@@ -190,6 +190,7 @@ techne (marketplace: ajbarea/techne)
 │   ├── docs-site         ── manages Zensical site + deploy
 │   ├── docsync           ── doc claims ↔ implementation
 │   ├── elenchus          ── adversarial pre-merge review (reproduce + trace + rubric)
+│   ├── lessons           ── decided quality lessons carried to the next deck, paper or app
 │   ├── logging           ── logs that name the cause, locally and in CI
 │   ├── periegesis        ── guided live browser tour that logs UX friction
 │   ├── research-grounded ── flags un-grounded design decisions
