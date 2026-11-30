@@ -510,7 +510,8 @@ repo names with `- rules: <glob>` (lessons, a bug-class catalog) needs a **Since
 or **Incidents** date within 90 days, and a rules file without entries (a `CLAUDE.md`) a
 `<!-- reviewed: YYYY-MM-DD -->` line. Every retry or flaky marker in a tracked test file or test
 config (pytest-rerunfailures, `@flaky`, a `retries:` or `retry:` key set to anything but 0 or a quoted string,
-`retryTimes`, a retry action, a skip that says flaky) needs `quarantine: until YYYY-MM-DD #<issue>` on its line or the two above, at most
+`retryTimes`, a test runner's `--retries` or `--retry` flag, a retry action, a skip that says
+flaky) needs `quarantine: until YYYY-MM-DD #<issue>` on its line or the two above, at most
 30 days out ([OneUptime](https://oneuptime.com/blog/post/2026-07-28-quarantine-flaky-tests/view),
 [GitLab](https://handbook.gitlab.com/handbook/engineering/testing/quarantine-process/)); past
 it, the test is fixed or deleted. Retries kept 4,962 of 5,000 buggy builds green in one

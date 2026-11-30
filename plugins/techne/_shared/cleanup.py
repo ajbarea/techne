@@ -18,8 +18,9 @@ check reports, per repo root, one line per finding (or one passing line):
              Since or Incidents date is over review_days old, or a rules file without
              entries and without a `reviewed:` date: rules are pruned as well as added
   flaky      a retry or flaky marker in a test or test config (pytest-rerunfailures, @flaky,
-             retries:, retryTimes, a retry action) without `quarantine: until YYYY-MM-DD`
-             within quarantine_days, or past it: fix the test or delete it
+             retries:, retryTimes, a runner's --retries, a retry action) without
+             `quarantine: until YYYY-MM-DD` within quarantine_days, or past it: fix the test
+             or delete it
   transient  a file matched by a transient glob has no `owner` plus `expires` or
              `reviewed` frontmatter (its own, for a markdown file, else the nearest
              README.md above it), or is past it
@@ -171,7 +172,13 @@ class Unreadable(Exception):
 
 
 def read_text(path: Path, limit: int = MAX_READ, head: bool = False) -> str | None:
-    """PATH's text, or None when there is none. Only a regular file is read, opened without
+    """PATH's text, or None when there is none, as UTF-8 that writes back byte for byte."""
+    raw = read_bytes(path, limit, head)
+    return None if raw is None else raw.decode("utf-8", errors="surrogateescape")
+
+
+def read_bytes(path: Path, limit: int = MAX_READ, head: bool = False) -> bytes | None:
+    """PATH's bytes, or None when there is none. Only a regular file is read, opened without
     blocking and checked through its descriptor, so a FIFO cannot hang the check. With HEAD,
     the first LIMIT bytes are returned instead of refusing a longer file."""
     try:
@@ -188,7 +195,7 @@ def read_text(path: Path, limit: int = MAX_READ, head: bool = False) -> str | No
         raw = f.read(limit + (0 if head else 1))
     if len(raw) > limit:
         raise Unreadable(f"is over {limit} bytes")
-    return raw.decode("utf-8", errors="surrogateescape")
+    return raw
 
 
 def byte_count(text: str) -> int:
@@ -197,6 +204,15 @@ def byte_count(text: str) -> int:
 
 def line_count(text: str) -> int:
     return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
+
+
+def sibling(name: str):
+    """A module beside this one in _shared, imported without leaving it on sys.path."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        return __import__(name)
+    finally:
+        sys.path.remove(str(Path(__file__).resolve().parent))
 
 
 # --- config -------------------------------------------------------------------------------
@@ -215,8 +231,50 @@ class Config:
         self.agent_files: list[str] = []
         self.rules: list[str] = []
         self.prune_off: str | None = None
-        self.registered = False  # `prune: off (registered report)`: the repo says so itself
         self.errors: list[str] = []
+
+    @property
+    def registered(self) -> bool:
+        """Whether the repo marks itself a registered report: `prune: off (registered report)`."""
+        return self.prune_off is not None and REGISTERED_REASON.search(self.prune_off) is not None
+
+
+def context_text(raw: bytes) -> str:
+    """skill-context.md as text, read as repo_kind reads it: UTF-16 by its byte-order mark,
+    else UTF-8, with a UTF-8 byte-order mark and the NULs of BOM-less UTF-16 dropped."""
+    return sibling("repo_kind").decode(raw).replace("\x00", "").lstrip("\ufeff")
+
+
+def cleanup_section(text: str) -> tuple[list[str], str | None]:
+    """The lines of TEXT's `## cleanup` section outside code fences, and why it cannot be read,
+    or None. The heading is any case; a heading inside a fence is an example, not the section;
+    a near miss (`## cleanup:`, `### cleanup`, `##cleanup`) or a second section is an error,
+    never a silent default."""
+    scan = Scan(text)
+    found = [(i, lv) for i, lv, title in scan.heads if lv == 2 and title.lower() == "cleanup"]
+    where = ".claude/skill-context.md"
+    heads = {i for i, _ in found}
+    titles = {i: t for i, _, t in scan.heads}
+    for n, line in scan.unfenced():
+        titled = titles.get(n - 1)
+        shown = titled if titled is not None else line
+        if n - 1 in heads or re.sub(r"[^a-z]", "", shown.lower()) != "cleanup":
+            continue
+        if titled is not None or line.lstrip().startswith("#"):
+            return [], (
+                f"{where}:{n} {line.strip()[:40]!r} looks like the cleanup section's heading "
+                "but is not read → write it as `## cleanup`"
+            )
+    if not found:
+        return [], None
+    if len(found) > 1:
+        return [], (
+            f"{where} has a `## cleanup` section at lines "
+            f"{', '.join(str(i + 1) for i, _ in found)} → keep one"
+        )
+    start = found[0][0]
+    end = next((i for i, lv, _ in scan.heads if i > start and lv <= 2), len(scan.lines))
+    return [scan.lines[i] for i in range(start + 1, end) if i not in scan.fenced], None
 
 
 def load_config(root: Path) -> Config:
@@ -225,16 +283,17 @@ def load_config(root: Path) -> Config:
     cfg = Config()
     path = root / ".claude" / "skill-context.md"
     try:
-        text = read_text(path)
+        raw_bytes = read_bytes(path)
     except Unreadable as exc:
         cfg.errors.append(f".claude/skill-context.md {exc} → make it a regular file")
         return cfg
-    if text is None:
+    if raw_bytes is None:
         return cfg
-    section = re.search(r"^## cleanup[ \t]*(?:\r?\n|\Z)(.*?)(?=^## |\Z)", text, re.M | re.S)
-    if not section:
+    body, why = cleanup_section(context_text(raw_bytes))
+    if why:
+        cfg.errors.append(why)
         return cfg
-    for raw in section.group(1).splitlines():
+    for raw in body:
         m = re.match(r"^\s*(?:[-*+]\s+)?(?:\*\*|__)?([A-Za-z_]+)\s*:(?:\*\*|__)?\s*(.*?)\s*$", raw)
         if not m:
             continue
@@ -264,7 +323,6 @@ def load_config(root: Path) -> Config:
             word = value.lower().strip("*_` ").split(" ")[0]
             if word == "off":
                 cfg.prune_off = value
-                cfg.registered = REGISTERED_REASON.search(value) is not None
             elif word != "on":
                 cfg.errors.append(f"## cleanup: prune {value!r} is neither off nor on → write one")
         else:
@@ -803,6 +861,7 @@ FLAKY_ANY = (
     r"pytest\.mark\.flaky|@flaky\b|--reruns\b|\breruns\s*=|rerunfailures|"
     rf"retryTimes{NONZERO_ARG}|\.retries{NONZERO_ARG}|"
     r"nick-fields/retry|wretry|"
+    r"\b(?:playwright|vitest|mocha|cypress|wdio|jest)\b[^\n]*--retr(?:y|ies)(?:=|[ \t]+)(?!0\b)\d|"
     r"\b(?:skip|xfail)\b[^\n]*(?<![Nn]ot )(?<![Nn]on-)(?<![Nn]on )\bflak(?:y|iness|es)\b"
 )
 FLAKY = re.compile(FLAKY_ANY)
@@ -812,13 +871,16 @@ FLAKY = re.compile(FLAKY_ANY)
 # `"retry": "^0.13.1"`, `"async-retry": "^1.3.3"`, a `"test:retry"` script.
 # Not read in workflows (actions/github-script's `retries` input retries API calls) or Python.
 FLAKY_KEYED = re.compile(
-    FLAKY_ANY + r"""|\bretr(?:y|ies)["']?[ \t]*:[ \t]*(?!(?:0|false|null|undefined)\b)[^\s,}#"'`]"""
+    FLAKY_ANY
+    + r"""|\b(?:specFileR|r)etr(?:y|ies)["']?[ \t]*:"""
+    + r"""[ \t]*(?!(?:0|false|null|undefined)\b)[^\s,}#"'`]"""
 )
 QUARANTINE = re.compile(r"quarantine[d]?:?\s*(?:until|expires?)?\s*(20\d\d-\d\d-\d\d)", re.I)
 TEST_FILE = re.compile(
     r"(?:^|/)(?:test_[^/]*\.(?:py|sh|bash)|[^/]*_test\.(?:py|go|sh)|conftest\.py|"
     r"[^/]*\.(?:test|spec)\.[cm]?[jt]sx?|pyproject\.toml|pytest\.ini|tox\.ini|setup\.cfg|"
     r"(?:playwright|jest|vitest|cypress)\.config\.[cm]?[jt]s|package\.json|requirements[^/]*\.txt|"
+    r"\.mocharc\.(?:ya?ml|jsonc?|[cm]?js)|cypress\.json|wdio(?:\.[^/]*)?\.conf\.[cm]?[jt]s|"
     r"\.github/workflows/[^/]*\.ya?ml)$"
 )
 
@@ -915,11 +977,7 @@ def roster_refusal(root: Path) -> str | None:
     workspace_root, its folder name or its origin's repo name, so a linked worktree or another
     clone is caught too; for a repo under workspace_root that is no sister; and when the roster
     cannot be read."""
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    try:
-        import techne_config
-    finally:
-        sys.path.pop(0)
+    techne_config = sibling("techne_config")
     try:
         cfg = techne_config.load()
         roster = techne_config.sisters(cfg) if cfg is not None else []
@@ -994,6 +1052,13 @@ def prune_refusal(root: Path, cfg: Config) -> str | None:
         return (
             "ROADMAP.md is not tracked by git, so a deletion could not be recovered "
             "→ commit it first"
+        )
+    flags = git_out(root, "ls-files", "-v", "--", "ROADMAP.md").stdout[:1]
+    if flags.islower() or flags == "S":
+        return (
+            "ROADMAP.md is marked assume-unchanged or skip-worktree, so git cannot say whether "
+            "it was edited → git update-index --no-assume-unchanged --no-skip-worktree "
+            "ROADMAP.md first"
         )
     dirty = git_out(root, "status", "--porcelain", "--", "ROADMAP.md")
     if dirty.returncode != 0 or dirty.stdout.strip():

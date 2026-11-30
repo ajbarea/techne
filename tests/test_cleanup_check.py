@@ -2222,3 +2222,144 @@ def test_a_registered_report_roadmap_is_left_alone_without_a_roster(
         assert got == ["cleanup ✓"]
     else:
         assert len(got) == 1 and "keeps a log of finished work" in got[0], got
+
+
+# --- review 11-30 round 1: the ## cleanup section, git's own flags, command-line retries -----
+
+
+def commit_all(root: Path) -> None:
+    g = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run([*g, "add", "-A"], check=True)
+    subprocess.run([*g, "commit", "-qm", "init"], check=True)
+
+
+def with_context(tmp_path: Path, ctx: bytes) -> Path:
+    root = make(tmp_path, {"ROADMAP.md": ROADMAP})
+    (root / ".claude").mkdir()
+    (root / ".claude" / "skill-context.md").write_bytes(ctx)
+    commit_all(root)
+    return root
+
+
+OFF = "## cleanup\n- prune: off\n"
+
+
+@pytest.mark.parametrize(
+    "ctx",
+    [
+        OFF.encode(),
+        b"## Cleanup\n- prune: off\n",
+        b"## CLEANUP ##\n- prune: off\n",
+        b"Cleanup\n---\n- prune: off\n",  # a setext heading
+        b"\xef\xbb\xbf" + OFF.encode(),  # a UTF-8 byte-order mark
+        OFF.encode("utf-16"),  # PowerShell 5's Set-Content
+        OFF.encode("utf-16-le"),  # no byte-order mark: NULs between the letters
+        OFF.replace("\n", "\r\n").encode(),
+        b"```\n## cleanup\n- prune: on\n```\n\n" + OFF.encode(),  # a fenced example first
+        b"## cleanup\n```\n## x\n```\n- prune: off\n",  # a fence inside the section
+        b"# Top\n\n" + OFF.encode() + b"\n### more\n- review_days: 90\n",  # a subheading
+        b"## cleanup\n### pruning\n- prune: off\n",  # a key under a subheading still counts
+    ],
+)
+def test_every_spelling_of_the_cleanup_section_is_read(tmp_path, ctx):
+    root = with_context(tmp_path, ctx)
+    assert "says prune: off" in refused(root, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "heading", ["## cleanup:", "### cleanup", "##cleanup", "# Cleanup", "## **cleanup**"]
+)
+def test_a_near_miss_cleanup_heading_is_an_error_not_silence(tmp_path, heading):
+    root = with_context(tmp_path, f"{heading}\n- prune: off\n".encode())
+    assert "looks like the cleanup section's heading but is not read" in refused(root, tmp_path)
+    got = check(root, tmp_path, "--only", "impl")
+    assert len(got) == 1 and got[0].startswith(f".claude/skill-context.md:1 '{heading}'"), got
+
+
+def test_two_cleanup_sections_are_an_error(tmp_path):
+    root = with_context(tmp_path, b"## cleanup\n- prune: on\n\n## Cleanup\n- prune: off\n")
+    assert "has a `## cleanup` section at lines 1, 4 → keep one" in refused(root, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "ctx",
+    [
+        b"## Cleanup checklist\n- prune: off\n",  # another section that only starts alike
+        b"```\n## cleanup\n- prune: off\n```\n",  # an example in a fence, nothing else
+        b"## cleanup\n```\n- prune: off\n```\n",  # a key inside a fence in the section
+        b"## cleanup\n\n## other\n- prune: off\n",  # a key past the section's end
+    ],
+)
+def test_text_that_is_not_the_cleanup_section_sets_nothing(tmp_path, ctx):
+    root = with_context(tmp_path, ctx)
+    out = run("prune", "--apply", str(root), home=tmp_path)
+    assert out.returncode == 0, out.stdout
+    assert "Completed" not in (root / "ROADMAP.md").read_text()
+
+
+def test_a_capitalised_registered_report_section_exempts_the_roadmap_in_ci(tmp_path):
+    root = with_context(tmp_path, b"## Cleanup\n- prune: off (registered report)\n")
+    assert check(root, tmp_path, "--only", "roadmap") == ["cleanup ✓"]
+    assert "says prune: off (registered report)" in refused(root, tmp_path)
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_prune_refuses_a_roadmap_git_was_told_not_to_watch(tmp_path, flag):
+    root = make(tmp_path, {"ROADMAP.md": ROADMAP}, git=True)
+    subprocess.run(["git", "-C", str(root), "update-index", flag, "ROADMAP.md"], check=True)
+    (root / "ROADMAP.md").write_text(ROADMAP + "- uncommitted\n")
+    status = subprocess.run(
+        ["git", "-C", str(root), "status", "--porcelain"], capture_output=True, text=True
+    )
+    assert status.stdout == ""  # git reports it clean, which is the hazard
+    assert "assume-unchanged or skip-worktree" in refused(root, tmp_path)
+    assert (root / "ROADMAP.md").read_text().endswith("- uncommitted\n")
+
+
+def test_prune_keeps_the_roadmap_file_mode(tmp_path):
+    root = make(tmp_path, {"ROADMAP.md": ROADMAP}, git=True)
+    (root / "ROADMAP.md").chmod(0o640)
+    subprocess.run(["git", "-C", str(root), "update-index", "--refresh"], capture_output=True)
+    assert run("prune", "--apply", str(root), home=tmp_path).returncode == 0
+    assert (root / "ROADMAP.md").stat().st_mode & 0o777 == 0o640
+
+
+RETRIES = "--retr" + "ies"
+
+
+@pytest.mark.parametrize(
+    ("rel", "line", "flagged"),
+    [
+        (".github/workflows/e2e.yml", f"      - run: npx playwright test {RETRIES}=2", True),
+        (".github/workflows/e2e.yml", f"      - run: npx playwright test {RETRIES} 2", True),
+        ("package.json", '    "test": "vitest run --retr' + 'y=3"', True),
+        ("package.json", f'    "test": "mocha {RETRIES} 2"', True),
+        (".mocharc.yml", "retr" + "ies: 2", True),
+        (".mocharc.json", '{ "retr' + 'ies": 2 }', True),
+        ("cypress.json", '{ "retr' + 'ies": { "runMode": 2 } }', True),
+        ("wdio.conf.ts", "  specFileRetr" + "ies: 1,", True),
+        ("wdio.ci.conf.js", "  mochaOpts: { retr" + "ies: 2 },", True),
+        (".github/workflows/e2e.yml", f"      - run: npx playwright test {RETRIES}=0", False),
+        (".github/workflows/e2e.yml", f"      - run: pip install {RETRIES} 5 x", False),
+        (".github/workflows/e2e.yml", "      - run: curl --retr" + "y 3 https://x", False),
+        (".mocharc.yml", "retr" + "ies: 0", False),
+    ],
+)
+def test_command_line_retries_and_runner_configs_are_found(tmp_path, rel, line, flagged):
+    root = make(tmp_path, {rel: line + "\n"}, git=True)
+    got = check(root, tmp_path, "--only", "flaky")
+    if flagged:
+        assert len(got) == 1 and got[0].startswith(f"{rel}:1 "), got
+    else:
+        assert got == ["cleanup ✓"]
+
+
+def test_registered_is_read_from_the_prune_line():
+    mod = load_module()
+    cfg = mod.Config()
+    assert cfg.registered is False
+    cfg.prune_off = "off"
+    assert cfg.registered is False
+    cfg.prune_off = "off (Registered_Report)"
+    assert cfg.registered is True
