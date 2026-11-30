@@ -14,8 +14,7 @@ cleanup check holds this file to 50 lines.
   sister from any worktree or clone, an unreadable roster). `--no-dates` = the PR gate
   (`make guards`, `.github/workflows/cleanup.yml`); `cleanup-weekly.yml` runs the dated half.
   klepsydra#514 imports `transient_status`/`Transient.expired`/`done_sections`.
-- ✅ Reader rounds 1-2, verify rounds 3-6, mutation runs 2-8, Heph r1 and the #414 survivor
-  cells done (history in git log; equivalents in mutation/equivalent.toml).
+- ✅ Reader rounds 1-2, verify rounds 3-6, mutation runs 2-8, Heph r1, #414 (git log).
 - ✅ 11-30: merged origin/main, renumbered 18 → 19 (#257 → 20, #259 → 21). agy first pass:
   S1 a quoted retry value is no count (package.json dependencies pass); S2 a repo's own
   `- prune: off (registered report)` exempts its ROADMAP in CI (reproduced first); nits: a
@@ -26,14 +25,20 @@ cleanup check holds this file to 50 lines.
   section is a config error, so prune refuses. prune refuses an assume-unchanged or
   skip-worktree ROADMAP (`git ls-files -v`). A runner's `--retries`/`--retry` N is a retry
   marker (curl/pip are not); `.mocharc.*`, `cypress.json`, `wdio*.conf.*` and wdio's
-  `specFileRetries` are scanned. `Config.registered` is a property of `prune_off`, so the
-  mutmut_8 survivor is gone. File-mode test added. `scripts/mutation.py --changed-since
-  85af7dc --module plugins/techne/_shared/cleanup.py` exits 0: 161 killed, 5 equivalent.
+  `specFileRetries` are scanned. `Config.registered` is a property of `prune_off`.
+- ✅ 11-30 review round 2 (fresh Opus, 1a60a60), the class not the instance: any other
+  heading naming cleanup (letters only, any level, ATX or setext: `## cleanup <!-- x -->`,
+  `## Cleanup settings`, `## Clean-up`) and any `prune:` key outside the section are config
+  errors; a cleanup heading or prune key past Scan.doubt_from (an unsure fence) is an error;
+  keys in HTML comments are ignored. Runner retry flags need the runner as a command (no
+  `pytest-playwright`, `download.cypress.io`), stop at `;&|`, read `--config retries=N`,
+  `npm|pnpm|yarn|bun [run] test`, and `\`-continued lines. sibling's insert(1) is killed by a
+  decoy-module test (equivalent dropped). Read-only sweep of 43 checkouts: no output change.
+  Mutation since 85af7dc on cleanup.py: rc 0, 237 killed, 5 equivalent.
 - 📋 Open:
   1. Nit left by design: freshness enforces both dates when a file carries both (a future
      `expires` does not excuse a stale `reviewed`); expires-only already needs no review.
-  2. Nit left by design: `prune --apply` keeps no copy; git history is the record and prune
-     refuses an untracked or dirty ROADMAP.
+  2. Nit left by design: `prune --apply` keeps no copy; git history is the record.
   3. sphragis needs `- prune: off (registered report)` in its `## cleanup` before it adopts
      the CI gate (its own PR).
   4. N5: a Windows leg for the cleanup tests (skipif mkfifo/symlink cells; windows-latest job
