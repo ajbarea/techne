@@ -27,8 +27,13 @@ cleanup check holds this file to 50 lines.
   non-blank line is a `- key: value` line or a config error; anywhere else a line that names
   cleanup, starts with prune or says prune off/on is a config error (headings, quotes, HTML
   blocks, tables, prose). Only a closed fence and a complete `<!-- -->` comment are ignored.
-  NFKC plus invisible-character removal first. Mutation since 85af7dc: 318 killed, 0
-  survived, 5 equivalent. Read-only `check --no-dates` on 43 checkouts: same output.
+  NFKC plus invisible-character removal first.
+- ✅ 11-30 review round 4: no comment starts in a fence; a fence inside the section is an
+  error; a `prun*` key or "pruning is off" outside it is an error; Cyrillic/Greek look-alikes
+  read as Latin. Class guard: tests/test_cleanup_section_differential.py renders 3,828
+  generated files with markdown-it-py (2,955 show `## cleanup` + `prune: off`) and asserts
+  each is read or refused. Mutation since 85af7dc: 333 killed, 0 survived, 5 equivalent.
+  Read-only `check --no-dates` on 43 checkouts: same output.
 - 📋 Open:
   1. Nit left by design: freshness enforces both dates when a file carries both (a future
      `expires` does not excuse a stale `reviewed`); expires-only already needs no review.
