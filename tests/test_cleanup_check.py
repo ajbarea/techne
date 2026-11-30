@@ -2523,6 +2523,7 @@ def test_sibling_imports_from_shared_even_when_a_same_named_module_comes_first(t
         (f"      - run: npx playwright test {RETRIES}=\\\n2\n", 1),  # the shell reads =2
         ("      - run: npx playwright test \\\n", None),  # a last line left continued
         ("      - run: npx playwright test \\", None),  # and no final newline
+        (f"      - run: npx playwright test {RETRIES}=2 \\", 1),  # read up to the end
         (f"      - run: |\n          npx playwright test\n          echo {RETRIES}=2\n", None),
         (f"      - run: npx playwright test && pip install {RETRIES} 5 x\n", None),
         (f"      - run: pip install pytest-jest {RETRIES} 5\n", None),  # named after a runner
