@@ -51,7 +51,7 @@ The installed copy updates on the next plugin update.
 
 ## Review the set
 
-Lessons are pruned as well as added. The cleanup check (`_shared/cleanup.py`, `rules` part, sisters check 18) flags a lesson whose newest **Since** or **Reviewed** date is over 90 days old. For each one: if a gate now enforces it, or the code makes it obvious, retire it (below); if it still catches mistakes, add `- **Reviewed:** YYYY-MM-DD` as its last field. A rule set that only grows trains the next agent to skim it.
+Lessons are pruned as well as added. The cleanup check (`_shared/cleanup.py`, `rules` part, sisters check 19) flags a lesson whose newest **Since** or **Reviewed** date is over 90 days old. For each one: if a gate now enforces it, or the code makes it obvious, retire it (below); if it still catches mistakes, add `- **Reviewed:** YYYY-MM-DD` as its last field. A rule set that only grows trains the next agent to skim it.
 
 ## Retire one
 

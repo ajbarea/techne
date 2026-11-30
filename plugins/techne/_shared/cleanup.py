@@ -25,7 +25,7 @@ check reports, per repo root, one line per finding (or one passing line):
              README.md above it), or is past it
 --ci exits 1 when any finding is printed; without it check always exits 0, as the other
 sisters checks do. --no-dates checks only what no calendar date decides (a pull-request gate);
-expiry, review age and quarantine ends then run on a schedule and in sisters check 18.
+expiry, review age and quarantine ends then run on a schedule and in sisters check 19.
 --only limits the parts run. --transient and --keep add to the repo's
 own globs.
 

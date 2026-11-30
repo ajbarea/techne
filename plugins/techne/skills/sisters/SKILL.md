@@ -25,7 +25,7 @@ If `~/.claude/techne.toml` is missing or yields zero active sisters, stop and te
 
 ## What to check
 
-Run every check, in order, using the commands in [references/checks.md](references/checks.md). Check 15's script is `<skill-dir>/scripts/agents_md.py`; check 16's is `<plugin-root>/skills/logging/scripts/logcheck.py`; check 17's is `<skill-dir>/scripts/security_floor.py`; check 18's is `<plugin-root>/_shared/cleanup.py`.
+Run every check, in order, using the commands in [references/checks.md](references/checks.md). Check 15's script is `<skill-dir>/scripts/agents_md.py`; check 16's is `<plugin-root>/skills/logging/scripts/logcheck.py`; check 17's is `<skill-dir>/scripts/security_floor.py`; check 18's is `<skill-dir>/scripts/citation.py`; check 19's is `<plugin-root>/_shared/cleanup.py`.
 Each check reports per repo; one broken repo never aborts the others.
 
 | # | Check | Drift means | Recommend |
@@ -46,8 +46,9 @@ Each check reports per repo; one broken repo never aborts the others.
 | 14 | Docs-site shared files | A site's copy of a shared docs-site file differs from techne's, or a `docs/` page is missing from the nav | Fix techne's copy and sync it; list or move the page |
 | 15 | Agent instruction file | No committed `AGENTS.md`; any `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` in the repo (tracked, untracked or ignored, at any depth; check 15 in `references/checks.md` covers ignored folders) or above it; a symlinked `CLAUDE.md` | Move the content into `AGENTS.md` and delete the file; personal notes go to `~/.claude/CLAUDE.md` |
 | 16 | Logging standard | A repo whose logging gates are off, or that logs a secret, writes an uncapped log file, prints errors to stdout, loses CI logs on failure or commits a log file (`techne:logging`'s check) | Run `/techne:logging` in that repo |
-| 17 | Security floor | Secret scanning or push protection off on a public repo, Dependabot alerts off, no zizmor in CI, an action not pinned to a full commit SHA (or the `actions.lock` lockfile), or a workflow without least-privilege `permissions:` | Fix by PR, one per repo; a private repo's secret scanning needs paid GitHub Secret Protection, so name it as the user's call |
-| 18 | Cleanup | A `ROADMAP.md` done-log (Completed, Shipped, Done, ...); a working doc or agent instruction file past its budget; a transient file with no `owner` + `expires` or past it; a rule or lesson not reviewed in 90 days; a retried or flaky-marked test without a live quarantine | Harvest and prune a done-log in [clean mode](#clean-mode); review or retire each stale rule; fix or delete a flaky test; trim the rest in the repo's own PR |
+| 17 | Security floor | Secret scanning or push protection off on a public repo, Dependabot alerts off, no zizmor or actionlint in CI, an action not pinned to a full commit SHA (or the `actions.lock` lockfile), or a workflow without least-privilege `permissions:` | Fix by PR, one per repo; a private repo's secret scanning needs paid GitHub Secret Protection, so name it as the user's call |
+| 18 | Citation metadata | A sister with Zenodo on whose `CITATION.cff` is missing, sits beside a `.zenodo.json`, or breaks the [citation convention](https://ajbarea.github.io/techne/conventions/#citation-metadata-and-zenodo) (title, ORCID, affiliation, keywords, license, concept DOI); a live Zenodo record whose title, creators or keywords differ from the file; one ORCID named differently across sisters | Fix the file by PR; fix a released record's metadata in Zenodo's edit form, which keeps its DOI |
+| 19 | Cleanup | A `ROADMAP.md` done-log (Completed, Shipped, Done, ...); a working doc or agent instruction file past its budget; a transient file with no `owner` + `expires` or past it; a rule or lesson not reviewed in 90 days; a retried or flaky-marked test without a live quarantine | Harvest and prune a done-log in [clean mode](#clean-mode); review or retire each stale rule; fix or delete a flaky test; trim the rest in the repo's own PR |
 
 ## Output format
 
@@ -135,6 +136,10 @@ A single block, no preamble (concrete repo names below are illustrative — subs
 - repo-a: security floor ✓
 - repo-b: 2 security floor gaps: no zizmor in CI; no permissions: in ci.yml
 
+### Citation metadata
+- repo-a: citation ✓
+- repo-b: 2 citation gaps: Ada Lovelace: no affiliation; Zenodo 123 keywords differ
+
 ### Cleanup
 - repo-a: cleanup ✓
 - repo-b: ROADMAP.md:31 'Completed' keeps a log of finished work (lines 31-132) → harvest its lessons and open follow-ups, then delete it
@@ -163,7 +168,7 @@ What the script counts as safe, and what it never touches:
 
 ### Done-log harvest
 
-Clean mode also retires a `ROADMAP.md` done-log that check 18 found, one repo at a time, on a branch of that repo with its own PR:
+Clean mode also retires a `ROADMAP.md` done-log that check 19 found, one repo at a time, on a branch of that repo with its own PR:
 
 1. `python3 <plugin-root>/_shared/cleanup.py done-log <repo-path>` prints each section with its line span.
 2. Harvest before deleting. A lesson (a correction meant to carry forward) goes to `/techne:lessons`; a rule the work still follows moves into the ROADMAP's design rules; an unfinished follow-up becomes an issue unless one is open. A plain record of what shipped is already in git and GitHub and is not copied anywhere.

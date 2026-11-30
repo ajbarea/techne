@@ -1,4 +1,4 @@
-"""Tests for the cleanup check (_shared/cleanup.py, sisters check 18).
+"""Tests for the cleanup check (_shared/cleanup.py, sisters check 19).
 
 Every guard here exists to go red: a done-log in a ROADMAP, a working doc past its budget, a
 transient file nobody owns or that has expired. Each test runs the script the way sisters and CI
