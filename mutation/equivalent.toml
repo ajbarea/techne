@@ -380,3 +380,7 @@ why = "read_text: codec names ignore case, so 'UTF-8' is 'utf-8'"
 [[mutant]]
 hash = "681802ce2ad3433330e7c6ce72a4540c6168e103e4bf2ce0cdb4b329b6186852"
 why = "cleanup_section: line doubt_from itself opens a fence or an HTML block, never a prune key or a heading, so > and >= flag the same lines"
+
+[[mutant]]
+hash = "8b92be764bf6ba9bf9fbc9af13443faf93fbea2bbf6d451c7c68acdc610f579f"
+why = "cleanup_section: the default only appends letters after a non-heading line's own; 'xxxx' cannot complete 'cleanup' or 'pruneon', nor change what the letters start with"

@@ -2441,6 +2441,7 @@ def test_any_other_heading_naming_cleanup_is_an_error(tmp_path, ctx):
         (b"## repo\n| prune | disabled |\n", 2, "with no `## cleanup` section"),
         (b"## repo\nSet prune on for this repo.\n", 2, "with no `## cleanup` section"),
         (b"## repo\n<!-- note --> - prune: off\n", 2, "with no `## cleanup` section"),
+        (b"## repo\n- pr<!-- -->une: off\n", 2, "with no `## cleanup` section"),  # renders prune
     ],
 )
 def test_a_prune_key_outside_the_section_is_an_error(tmp_path, ctx, line, where):
