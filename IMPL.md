@@ -19,22 +19,16 @@ cleanup check holds this file to 50 lines.
   S1 a quoted retry value is no count (package.json dependencies pass); S2 a repo's own
   `- prune: off (registered report)` exempts its ROADMAP in CI (reproduced first); nits: a
   `retries()` getter, `retries(0)`, `retryTimes(0)` and a "not flaky" reason are no markers.
-- ✅ 11-30 review round 1 (independent Opus, f002f9b): the `## cleanup` heading is read in
-  any case, from a BOM, UTF-16 (repo_kind.decode) or CRLF file, outside fences, with fenced
-  keys ignored; a near-miss heading (`## cleanup:`, `### cleanup`, `##cleanup`) or a second
-  section is a config error, so prune refuses. prune refuses an assume-unchanged or
-  skip-worktree ROADMAP (`git ls-files -v`). A runner's `--retries`/`--retry` N is a retry
-  marker (curl/pip are not); `.mocharc.*`, `cypress.json`, `wdio*.conf.*` and wdio's
-  `specFileRetries` are scanned. `Config.registered` is a property of `prune_off`.
-- ✅ 11-30 review round 2 (fresh Opus, 1a60a60), the class not the instance: any other
-  heading naming cleanup (letters only, any level, ATX or setext: `## cleanup <!-- x -->`,
-  `## Cleanup settings`, `## Clean-up`) and any `prune:` key outside the section are config
-  errors; a cleanup heading or prune key past Scan.doubt_from (an unsure fence) is an error;
-  keys in HTML comments are ignored. Runner retry flags need the runner as a command (no
-  `pytest-playwright`, `download.cypress.io`), stop at `;&|`, read `--config retries=N`,
-  `npm|pnpm|yarn|bun [run] test`, and `\`-continued lines. sibling's insert(1) is killed by a
-  decoy-module test (equivalent dropped). Read-only sweep of 43 checkouts: no output change.
-  Mutation since 85af7dc on cleanup.py: rc 0, 237 killed, 5 equivalent.
+- ✅ 11-30 review rounds 1-2 (fresh Opus each): `## cleanup` read in any case, BOM, UTF-16,
+  CRLF, outside fences; prune refuses an assume-unchanged/skip-worktree ROADMAP; runner retry
+  flags read as commands (`--config retries=N`, `npm test --`, `\`-continued lines); config
+  files `.mocharc.*`, `cypress.json`, `wdio*.conf.*`; sibling tested against a decoy module.
+- ✅ 11-30 review round 3: the section is a strict whitelist. Inside `## cleanup` every
+  non-blank line is a `- key: value` line or a config error; anywhere else a line that names
+  cleanup, starts with prune or says prune off/on is a config error (headings, quotes, HTML
+  blocks, tables, prose). Only a closed fence and a complete `<!-- -->` comment are ignored.
+  NFKC plus invisible-character removal first. Mutation since 85af7dc: 318 killed, 0
+  survived, 5 equivalent. Read-only `check --no-dates` on 43 checkouts: same output.
 - 📋 Open:
   1. Nit left by design: freshness enforces both dates when a file carries both (a future
      `expires` does not excuse a stale `reviewed`); expires-only already needs no review.
