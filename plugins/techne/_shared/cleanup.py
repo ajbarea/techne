@@ -263,15 +263,15 @@ COMMENT = re.compile(r"<!--.*?-->")
 
 def comment_lines(lines: list[str]) -> set[int]:
     """Indexes of the lines inside a complete `<!-- ... -->` comment block: from a line that
-    opens one to the line that closes it, with nothing after the close. An unclosed comment,
-    or text after its close, is read."""
+    opens one to the first line holding `-->` (CommonMark 0.31.2 4.6, type 2, so `<!-->` closes
+    on its own line), with nothing after the close. An unclosed comment, or text after its
+    close, is read."""
     out: set[int] = set()
     i = 0
     while i < len(lines):
-        m = re.match(r"^ {0,3}<!--", lines[i])
-        if m:
+        if re.match(r"^ {0,3}<!--", lines[i]):
             for j in range(i, len(lines)):
-                end = lines[j].find("-->", m.end() if j == i else 0)
+                end = lines[j].find("-->")
                 if end >= 0:
                     if not lines[j][end + 3 :].strip():
                         out.update(range(i, j + 1))
@@ -321,7 +321,7 @@ def cleanup_section(text: str) -> tuple[list[tuple[str, str]], str | None]:
         shown = f"{where}:{i + 1} {raw.strip()[:40]!r}"
         if i >= doubt and (prune or "cleanup" in said):
             return [], (
-                f"{shown} follows line {doubt + 1}, which opens a block CommonMark may end "
+                f"{shown} is at or past line {doubt + 1}, which opens a block CommonMark may end "
                 "elsewhere (a fence indented or in a list item), so the section cannot be read "
                 "for sure → close or unindent that fence"
             )

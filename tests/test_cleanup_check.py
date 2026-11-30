@@ -2464,7 +2464,7 @@ FENCE_IN_LIST = b"## notes\n- step:\n  ```sh\n  make x\n- next\n\n"
 def test_the_section_past_an_unsure_fence_is_an_error(tmp_path, tail):
     root = with_context(tmp_path, FENCE_IN_LIST + tail)
     msg = refused(root, tmp_path)
-    assert "follows line 3, which opens a block CommonMark may end elsewhere" in msg, msg
+    assert "is at or past line 3, which opens a block CommonMark may end elsewhere" in msg, msg
 
 
 def test_an_unsure_fence_after_the_section_changes_nothing(tmp_path):
@@ -2476,9 +2476,9 @@ def test_an_unsure_fence_after_the_section_changes_nothing(tmp_path):
 def test_the_unsure_fence_message_reads_whole(tmp_path):
     root = with_context(tmp_path, FENCE_IN_LIST + OFF.encode())
     assert check(root, tmp_path, "--only", "impl") == [
-        ".claude/skill-context.md:7 '## cleanup' follows line 3, which opens a block CommonMark "
-        "may end elsewhere (a fence indented or in a list item), so the section cannot be read "
-        "for sure → close or unindent that fence"
+        ".claude/skill-context.md:7 '## cleanup' is at or past line 3, which opens a block "
+        "CommonMark may end elsewhere (a fence indented or in a list item), so the section "
+        "cannot be read for sure → close or unindent that fence"
     ]
 
 
@@ -2630,4 +2630,36 @@ def test_the_round_2_unsure_fence_repro_refuses(tmp_path):
     )
     root = with_context(tmp_path, ctx)
     msg = refused(root, tmp_path)
-    assert "follows line 3, which opens a block CommonMark may end elsewhere" in msg, msg
+    assert "is at or past line 3, which opens a block CommonMark may end elsewhere" in msg, msg
+
+
+@pytest.mark.parametrize(
+    ("ctx", "expect"),
+    [
+        # the unsure fence's own line names cleanup
+        (b"- step:\n  ```cleanup\n", "skill-context.md:2 '```cleanup' is at or past line 2"),
+        (b"```cleanup\nx\n", "names cleanup"),  # an unclosed fence's opener is read
+        (b"## Cleanup notes\n<!-- x -->\n", "skill-context.md:1 "),  # a line before a comment
+        (b"<!-- a --> ## cleanup -->\n", "names cleanup"),  # text after the first close is read
+        (b"## cleanup\n<!--\nnote\n-->x\n", "is not a `- key: value` line"),  # one char after
+        (b"## clean<!-- -->up settings\n", "names cleanup"),  # a name split by a comment
+        (b"clean<!-- -->\nup settings\n---\n", "names cleanup"),  # over a setext title
+    ],
+)
+def test_comment_and_fence_edges_are_read_not_dropped(tmp_path, ctx, expect):
+    root = with_context(tmp_path, ctx)
+    msg = refused(root, tmp_path)
+    assert expect in msg, msg
+
+
+@pytest.mark.parametrize(
+    "ctx",
+    [
+        b"a --> b\n<!--\n## cleanup\n- prune: off\n-->\n",  # a close before the opener
+        b"<!-->\n## repo\n",  # `<!-->` closes on its own line
+    ],
+)
+def test_a_comment_closes_where_commonmark_closes_it(tmp_path, ctx):
+    root = with_context(tmp_path, ctx)
+    out = run("prune", "--apply", str(root), home=tmp_path)
+    assert out.returncode == 0, out.stdout
