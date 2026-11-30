@@ -39,7 +39,9 @@ in ~/.claude/techne.toml. check leaves the ROADMAP.md of a registered report alo
 marked in techne.toml, or one whose `## cleanup` says `- prune: off (registered report)`,
 the form CI can see.
 
-Budgets and globs come from the `## cleanup` section of ROOT/.claude/skill-context.md:
+Budgets and globs come from the `## cleanup` section of ROOT/.claude/skill-context.md, where
+every line is a `- key: value` line (notes go in an HTML comment); a line anywhere else that
+names cleanup or sets prune is a config error, and prune refuses:
     - roadmap_lines: 300
     - impl_lines: 50
     - agent_lines: 200
@@ -80,6 +82,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 
 DEFAULTS = {
@@ -239,26 +242,60 @@ class Config:
         return self.prune_off is not None and REGISTERED_REASON.search(self.prune_off) is not None
 
 
+# Characters that render as nothing (zero-width spaces and joiners, the soft hyphen, the
+# byte-order mark): dropped, so `pr\u200bune` reads as `prune` and parses or refuses.
+INVISIBLE = re.compile("[\u00ad\u180e\u200b-\u200f\u2060-\u2064\ufeff]")
+
+
 def context_text(raw: bytes) -> str:
-    """skill-context.md as text, read as repo_kind reads it: UTF-16 by its byte-order mark,
-    else UTF-8, with a UTF-8 byte-order mark and the NULs of BOM-less UTF-16 dropped."""
-    return sibling("repo_kind").decode(raw).replace("\x00", "").lstrip("\ufeff")
+    """skill-context.md as text, read as repo_kind reads it (UTF-16 by its byte-order mark, else
+    UTF-8, the NULs of BOM-less UTF-16 dropped), then NFKC-normalized with invisible characters
+    removed, so a look-alike (a full-width colon, a zero-width space) parses or refuses."""
+    text = sibling("repo_kind").decode(raw).replace("\x00", "")
+    return INVISIBLE.sub("", unicodedata.normalize("NFKC", text))
 
 
-# A `prune:` key line as load_config reads one. Outside the section it would be silently
-# ignored, and prune is the one key that guards a deletion, so it is an error there.
-PRUNE_KEY = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*|__)?prune\s*:", re.I)
+# The one shape of a key line in the section: `- key: value` (`*`/`+` bullets, no bullet, and
+# a bold key such as `- **prune:** off` read too).
+KEY_LINE = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*|__)?([A-Za-z_]+)\s*:(?:\*\*|__)?\s*(.*?)\s*$")
+COMMENT = re.compile(r"<!--.*?-->")
 
 
-def cleanup_section(text: str) -> tuple[list[str], str | None]:
-    """The lines of TEXT's `## cleanup` section outside code fences and HTML blocks (a key in
-    a comment is commented out), and why it cannot be read, or None. The heading is
-    `## cleanup` in any case; a heading inside a fence is an example, not the section. Anything
-    else that may be meant as the section is an error, never a silent default: another heading
-    that names cleanup (`## cleanup:`, `### Cleanup settings`, `##cleanup`), a second section,
-    a `prune:` key outside the section, or the section or such a line past a block CommonMark
-    may end elsewhere (Scan.doubt_from)."""
+def comment_lines(lines: list[str]) -> set[int]:
+    """Indexes of the lines inside a complete `<!-- ... -->` comment block: from a line that
+    opens one to the line that closes it, with nothing after the close. An unclosed comment,
+    or text after its close, is read."""
+    out: set[int] = set()
+    i = 0
+    while i < len(lines):
+        m = re.match(r"^ {0,3}<!--", lines[i])
+        if m:
+            for j in range(i, len(lines)):
+                end = lines[j].find("-->", m.end() if j == i else 0)
+                if end >= 0:
+                    if not lines[j][end + 3 :].strip():
+                        out.update(range(i, j + 1))
+                    i = j
+                    break
+        i += 1
+    return out
+
+
+def letters(text: str) -> str:
+    return re.sub(r"[^a-z]", "", text.lower())
+
+
+def cleanup_section(text: str) -> tuple[list[tuple[str, str]], str | None]:
+    """The (key, value) pairs of TEXT's `## cleanup` section, and why it cannot be read, or None.
+
+    A strict whitelist. Only a closed code fence and a complete `<!-- -->` comment are ignored.
+    Inside the section, every other non-blank line must be a `- key: value` line. Everywhere
+    else, any line (a heading, a block quote, an HTML block, a table row, prose) that names
+    cleanup, starts with prune or says prune off or on is an error, as is the section itself
+    or such a line past a block CommonMark may end elsewhere (Scan.doubt_from). So whatever
+    an author may have meant as a setting is read or refused, never silently dropped."""
     scan = Scan(text)
+    lines = scan.lines
     where = ".claude/skill-context.md"
     found = [i for i, lv, title in scan.heads if lv == 2 and title.lower() == "cleanup"]
     if len(found) > 1:
@@ -268,36 +305,48 @@ def cleanup_section(text: str) -> tuple[list[str], str | None]:
         )
     span = range(0)
     if found:
-        end = next((i for i, lv, _ in scan.heads if i > found[0] and lv <= 2), len(scan.lines))
+        end = next((i for i, lv, _ in scan.heads if i > found[0] and lv <= 2), len(lines))
         span = range(found[0] + 1, end)
+    doubt = len(lines) if scan.doubt_from is None else scan.doubt_from
+    unclosed = len(lines) if scan.open_fence is None else scan.open_fence
+    ignored = {i for i in scan.fenced if i < min(doubt, unclosed)} | comment_lines(lines)
     titles = {i: t for i, _, t in scan.heads}
-    doubt = len(scan.lines) if scan.doubt_from is None else scan.doubt_from
-    for i, line in enumerate(scan.lines):
-        title = titles.get(i)
-        named = "cleanup" in re.sub(r"[^a-z]", "", (line if title is None else title).lower())
-        heading = title is not None or (named and line.lstrip().startswith("#"))
-        prune = PRUNE_KEY.match(line) is not None
-        shown = f"{where}:{i + 1} {line.strip()[:40]!r}"
-        if i >= doubt and (prune or (named and line.lstrip().startswith("#"))):
+    pairs: list[tuple[str, str]] = []
+    for i, raw in enumerate(lines):
+        if i in ignored or i in found:
+            continue
+        line = COMMENT.sub("", raw)
+        said = letters(line) + letters(COMMENT.sub("", titles.get(i, "")))
+        prune = said.startswith("prune") or "pruneoff" in said or "pruneon" in said
+        shown = f"{where}:{i + 1} {raw.strip()[:40]!r}"
+        if i >= doubt and (prune or "cleanup" in said):
             return [], (
                 f"{shown} follows line {doubt + 1}, which opens a block CommonMark may end "
                 "elsewhere (a fence indented or in a list item), so the section cannot be read "
                 "for sure → close or unindent that fence"
             )
-        if i in scan.fenced or i in scan.hazards or i in found:
-            continue
-        if heading and named:
+        if i in span:
+            if not line.strip() or i in scan.underlines:  # a setext heading's underline
+                continue
+            m = KEY_LINE.match(line)
+            if m is None:
+                return [], (
+                    f"{shown} in the `## cleanup` section is not a `- key: value` line → write "
+                    "it as one, or keep a note in an HTML comment"
+                )
+            pairs.append((m.group(1).lower(), m.group(2)))
+        elif "cleanup" in said:
             return [], (
                 f"{shown} names cleanup but is not the `## cleanup` heading, so it is not read "
                 "→ write the section's heading as `## cleanup`, or reword this one"
             )
-        if prune and i not in span:
-            where_ = "outside the `## cleanup` section" if found else "with no `## cleanup` section"
+        elif prune:
+            place = "outside the `## cleanup` section" if found else "with no `## cleanup` section"
             return (
                 [],
-                f"{shown} is a prune key {where_}, so it is not read → move it under `## cleanup`",
+                f"{shown} is a prune key {place}, so it is not read → move it under `## cleanup`",
             )
-    return [scan.lines[i] for i in span if i not in scan.fenced and i not in scan.hazards], None
+    return pairs, None
 
 
 def load_config(root: Path) -> Config:
@@ -316,11 +365,7 @@ def load_config(root: Path) -> Config:
     if why:
         cfg.errors.append(why)
         return cfg
-    for raw in body:
-        m = re.match(r"^\s*(?:[-*+]\s+)?(?:\*\*|__)?([A-Za-z_]+)\s*:(?:\*\*|__)?\s*(.*?)\s*$", raw)
-        if not m:
-            continue
-        key, value = m.group(1).lower(), m.group(2)
+    for key, value in body:
         if key in DEFAULTS:
             if not re.fullmatch(r"[1-9][0-9]{0,5}", value):
                 cfg.errors.append(

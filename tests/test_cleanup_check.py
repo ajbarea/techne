@@ -1625,8 +1625,14 @@ def test_glob_double_star_inside_a_name():
 # --- mutation round 3: cells each guard needs to go red -----------------------------------
 
 
-def test_a_prose_line_in_the_cleanup_section_does_not_end_it(tmp_path):
+def test_a_prose_line_in_the_cleanup_section_is_an_error_and_a_comment_is_not(tmp_path):
     ctx = "## cleanup\nBudgets for this repo.\n- impl_lines: 10\n"
+    r = make(tmp_path, {".claude/skill-context.md": ctx, "IMPL.md": lines(11)})
+    assert one(r, tmp_path, "--only", "impl") == (
+        ".claude/skill-context.md:2 'Budgets for this repo.' in the `## cleanup` section is "
+        "not a `- key: value` line → write it as one, or keep a note in an HTML comment"
+    )
+    ctx = "## cleanup\n<!-- Budgets for this repo. -->\n- impl_lines: 10\n"
     r = make(tmp_path, {".claude/skill-context.md": ctx, "IMPL.md": lines(11)})
     assert one(r, tmp_path, "--only", "impl").startswith("IMPL.md has 11 lines")
 
@@ -2258,8 +2264,7 @@ OFF = "## cleanup\n- prune: off\n"
         OFF.replace("\n", "\r\n").encode(),
         b"```\n## cleanup\n- prune: on\n```\n\n" + OFF.encode(),  # a fenced example first
         b"## cleanup\n```\n## x\n```\n- prune: off\n",  # a fence inside the section
-        b"# Top\n\n" + OFF.encode() + b"\n### more\n- review_days: 90\n",  # a subheading
-        b"## cleanup\n### pruning\n- prune: off\n",  # a key under a subheading still counts
+        b"# Top\n\n" + OFF.encode() + b"\n## more\n- review_days: 90\n",  # the next section
     ],
 )
 def test_every_spelling_of_the_cleanup_section_is_read(tmp_path, ctx):
@@ -2289,7 +2294,6 @@ def test_two_cleanup_sections_are_an_error(tmp_path):
     [
         b"```\n## cleanup\n- prune: off\n```\n",  # an example in a fence, nothing else
         b"## cleanup\n```\n- prune: off\n```\n",  # a key inside a fence in the section
-        b"# Notes\n\nCleanup\n",  # the word as a paragraph, not a heading
     ],
 )
 def test_text_that_is_not_the_cleanup_section_sets_nothing(tmp_path, ctx):
@@ -2416,7 +2420,6 @@ def test_a_near_miss_setext_heading_over_two_lines_is_an_error(tmp_path):
         b"## Clean-up\n- review_days: 90\n",
         b"#### Notes on cleanup\n- review_days: 90\n",
         b"Cleanup rules\n=============\n- review_days: 90\n",
-        b"## cleanup\n- review_days: 90\n\n### Cleanup extras\n",  # a subheading inside
     ],
 )
 def test_any_other_heading_naming_cleanup_is_an_error(tmp_path, ctx):
@@ -2431,9 +2434,13 @@ def test_any_other_heading_naming_cleanup_is_an_error(tmp_path, ctx):
     [
         (b"## cleanup\n\n## other\n- prune: off\n", 4, "outside the `## cleanup` section"),
         (b"- prune: off\n\n## cleanup\n- review_days: 90\n", 1, "outside"),
-        (b"X## cleanup\n- **Prune:** off\n", 2, "with no `## cleanup` section"),
+        (b"## repo\n- **Prune:** off\n", 2, "with no `## cleanup` section"),
         (b"## repo\n- prune: off (registered report)\n", 2, "with no `## cleanup` section"),
         (b"- prune: off\n", 1, "with no `## cleanup` section"),
+        (b"## repo\n- [x] prune: off\n", 2, "with no `## cleanup` section"),
+        (b"## repo\n| prune | disabled |\n", 2, "with no `## cleanup` section"),
+        (b"## repo\nSet prune on for this repo.\n", 2, "with no `## cleanup` section"),
+        (b"## repo\n<!-- note --> - prune: off\n", 2, "with no `## cleanup` section"),
     ],
 )
 def test_a_prune_key_outside_the_section_is_an_error(tmp_path, ctx, line, where):
@@ -2461,7 +2468,7 @@ def test_the_section_past_an_unsure_fence_is_an_error(tmp_path, tail):
 
 
 def test_an_unsure_fence_after_the_section_changes_nothing(tmp_path):
-    tail = b"## other\n# x\nThe cleanup runs weekly.\n"  # no prune key, no heading naming it
+    tail = b"## other\n# x\nWeekly notes.\n"  # names neither cleanup nor prune
     root = with_context(tmp_path, OFF.encode() + b"\n" + FENCE_IN_LIST + tail)
     assert "says prune: off" in refused(root, tmp_path)
 
@@ -2538,3 +2545,89 @@ def test_a_runner_retry_flag_is_read_as_a_command(tmp_path, text, flagged_line):
         assert got == ["cleanup ✓"], got
     else:
         assert len(got) == 1 and got[0].startswith(f"{rel}:{flagged_line} "), got
+
+
+# --- review 11-30 round 3: the section is a strict whitelist ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- **prune**: off (registered report)",
+        "- `prune`: off",
+        "- `prune: off`",
+        "1. prune: off",
+        "- [x] prune: off",
+        "- prune - off",
+        "- prune = off",
+        "| prune | off (registered report) |",
+        "> - prune: off",
+        "<details>",
+        "Registered report, never pruned.",
+        "### pruning",
+    ],
+)
+def test_every_line_in_the_section_is_a_key_line_or_an_error(tmp_path, line):
+    root = with_context(tmp_path, f"## cleanup\n{line}\n".encode())
+    msg = refused(root, tmp_path)
+    assert "skill-context.md:2 " in msg and "is not a `- key: value` line" in msg, msg
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- prune\uff1a off",  # a full-width colon, NFKC to ':'
+        "- pr\u200bune: off",  # a zero-width space
+        "- pru\u00adne: off",  # a soft hyphen
+        "- \uff50\uff52\uff55\uff4e\uff45: off",  # full-width letters
+        "- prune: off <!-- why: a registered report -->",  # a trailing comment
+    ],
+)
+def test_a_look_alike_key_line_parses(tmp_path, line):
+    root = with_context(tmp_path, f"## cleanup\n{line}\n".encode())
+    assert "says prune: off" in refused(root, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "ctx",
+    [
+        b"> note\n## cleanup\n- prune: off (registered report)\n",  # CommonMark: a real h2
+        b"## cleanup\n\n> registered report\n- prune: off\n",
+        b"<details>\n- prune: off\n",
+        b"<div>\n## cleanup\n- prune: off\n",
+        b"> ## cleanup\n> - prune: off\n",
+        b"| key | value |\n|---|---|\n| prune | off |\n",
+        b"<!-- unclosed\n## cleanup\n- prune: off\n",
+        b"<!-- note --> ## cleanup\n- prune: off\n",  # text after a comment's close is read
+        b"```\n## cleanup\n- prune: off\n",  # a fence that never closes
+    ],
+)
+def test_a_block_quote_html_or_table_line_naming_the_section_is_an_error(tmp_path, ctx):
+    root = with_context(tmp_path, ctx)
+    msg = refused(root, tmp_path)
+    assert "its ## cleanup section has an error" in msg, msg
+
+
+@pytest.mark.parametrize(
+    "ctx",
+    [
+        b"<!--\n## cleanup\n- prune: off\n-->\n",  # a complete comment
+        b"```md\n## cleanup\n- prune: off\n```\n",  # a closed fence
+        b"## repo\n- the screenshot prune runs nightly\n",  # prose about pruning
+        b"## repo <!-- the cleanup section is below -->\n",  # a name inside a comment
+    ],
+)
+def test_a_complete_comment_a_closed_fence_and_prose_stay_ignored(tmp_path, ctx):
+    root = with_context(tmp_path, ctx)
+    out = run("prune", "--apply", str(root), home=tmp_path)
+    assert out.returncode == 0, out.stdout
+
+
+def test_the_round_2_unsure_fence_repro_refuses(tmp_path):
+    ctx = (
+        b"## notes\n- step:\n  ```sh\n  make x\n- next\n"
+        b"## cleanup\n- prune: off (registered report)\n"
+    )
+    root = with_context(tmp_path, ctx)
+    msg = refused(root, tmp_path)
+    assert "follows line 3, which opens a block CommonMark may end elsewhere" in msg, msg
