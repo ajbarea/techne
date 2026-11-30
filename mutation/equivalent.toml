@@ -376,7 +376,3 @@ why = "read_text: bytes.decode's encoding defaults to UTF-8 on every platform, w
 [[mutant]]
 hash = "dc4254f74214c266317cac264032470a163799021b5100e02d08ced6d071b2e0"
 why = "read_text: codec names ignore case, so 'UTF-8' is 'utf-8'"
-
-[[mutant]]
-hash = "dbbfd20ad67b9c324d1cb3f8c421ae561746fc8cb839e937f44bad8caa0da6c5"
-why = "sibling: run as a script, sys.path[0] is already this folder, so inserting it at 1 instead of 0 finds the same module"

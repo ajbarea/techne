@@ -2273,7 +2273,7 @@ def test_every_spelling_of_the_cleanup_section_is_read(tmp_path, ctx):
 )
 def test_a_near_miss_cleanup_heading_is_an_error_not_silence(tmp_path, heading):
     root = with_context(tmp_path, f"{heading}\n- prune: off\n".encode())
-    assert "looks like the cleanup section's heading but is not read" in refused(root, tmp_path)
+    assert "names cleanup but is not the `## cleanup` heading" in refused(root, tmp_path)
     got = check(root, tmp_path, "--only", "impl")
     shown = heading.strip()
     assert len(got) == 1 and got[0].startswith(f".claude/skill-context.md:1 '{shown}'"), got
@@ -2287,13 +2287,9 @@ def test_two_cleanup_sections_are_an_error(tmp_path):
 @pytest.mark.parametrize(
     "ctx",
     [
-        b"## Cleanup checklist\n- prune: off\n",  # another section that only starts alike
         b"```\n## cleanup\n- prune: off\n```\n",  # an example in a fence, nothing else
         b"## cleanup\n```\n- prune: off\n```\n",  # a key inside a fence in the section
-        b"## cleanup\n\n## other\n- prune: off\n",  # a key past the section's end
-        b"- prune: off\n\n## cleanup\n- review_days: 90\n",  # a key above the section
         b"# Notes\n\nCleanup\n",  # the word as a paragraph, not a heading
-        b"X## cleanup\n- prune: off\n",  # text that starts like a heading is not one
     ],
 )
 def test_text_that_is_not_the_cleanup_section_sets_nothing(tmp_path, ctx):
@@ -2378,8 +2374,9 @@ def test_a_near_miss_below_other_lines_and_a_setext_one_are_errors(tmp_path):
     root = with_context(tmp_path, b"# Notes\n\n- a\n\nCleanup:\n---\n- prune: off\n")
     got = check(root, tmp_path, "--only", "impl")
     assert got == [
-        ".claude/skill-context.md:5 'Cleanup:' looks like the cleanup section's heading but "
-        "is not read → write it as `## cleanup`"
+        ".claude/skill-context.md:5 'Cleanup:' names cleanup but is not the `## cleanup` "
+        "heading, so it is not read → write the section's heading as `## cleanup`, or reword "
+        "this one"
     ]
 
 
@@ -2387,8 +2384,9 @@ def test_a_long_near_miss_heading_is_shown_cut_to_40_characters(tmp_path):
     heading = "## " + "*" * 30 + "cleanup" + "*" * 30
     root = with_context(tmp_path, f"{heading}\n".encode())
     assert check(root, tmp_path, "--only", "impl") == [
-        f".claude/skill-context.md:1 {heading[:40]!r} looks like the cleanup section's heading "
-        "but is not read → write it as `## cleanup`"
+        f".claude/skill-context.md:1 {heading[:40]!r} names cleanup but is not the `## cleanup` "
+        "heading, so it is not read → write the section's heading as `## cleanup`, or reword "
+        "this one"
     ]
 
 
@@ -2400,5 +2398,126 @@ def test_an_oversized_skill_context_is_an_error_not_a_truncated_read(tmp_path):
 
 
 def test_a_near_miss_setext_heading_over_two_lines_is_an_error(tmp_path):
-    root = with_context(tmp_path, b"Clean\nup\n---\n- prune: off\n")
-    assert "looks like the cleanup section's heading" in refused(root, tmp_path)
+    root = with_context(tmp_path, b"Clean\nup\n---\n- review_days: 90\n")
+    assert "names cleanup but is not the `## cleanup` heading" in refused(root, tmp_path)
+
+
+# --- review 11-30 round 2: anything that may be meant as the section is an error -----------
+
+
+@pytest.mark.parametrize(
+    "ctx",
+    [
+        b"## cleanup <!-- techne -->\n- prune: off (registered report)\n",  # renders "cleanup"
+        b"## Cleanup settings\n- prune: off (registered report)\n",
+        b"## Cleanup checklist\n- review_days: 90\n",
+        b"## cleanup.\n- review_days: 90\n",
+        b"## *cleanup*\n- review_days: 90\n",
+        b"## Clean-up\n- review_days: 90\n",
+        b"#### Notes on cleanup\n- review_days: 90\n",
+        b"Cleanup rules\n=============\n- review_days: 90\n",
+        b"## cleanup\n- review_days: 90\n\n### Cleanup extras\n",  # a subheading inside
+    ],
+)
+def test_any_other_heading_naming_cleanup_is_an_error(tmp_path, ctx):
+    root = with_context(tmp_path, ctx)
+    assert "names cleanup but is not the `## cleanup` heading" in refused(root, tmp_path)
+    got = check(root, tmp_path, "--only", "impl")
+    assert len(got) == 1 and "names cleanup" in got[0], got
+
+
+@pytest.mark.parametrize(
+    ("ctx", "line", "where"),
+    [
+        (b"## cleanup\n\n## other\n- prune: off\n", 4, "outside the `## cleanup` section"),
+        (b"- prune: off\n\n## cleanup\n- review_days: 90\n", 1, "outside"),
+        (b"X## cleanup\n- **Prune:** off\n", 2, "with no `## cleanup` section"),
+        (b"## repo\n- prune: off (registered report)\n", 2, "with no `## cleanup` section"),
+    ],
+)
+def test_a_prune_key_outside_the_section_is_an_error(tmp_path, ctx, line, where):
+    root = with_context(tmp_path, ctx)
+    msg = refused(root, tmp_path)
+    assert f"skill-context.md:{line} " in msg and f"is a prune key {where}" in msg, msg
+
+
+FENCE_IN_LIST = b"## notes\n- step:\n  ```sh\n  make x\n- next\n\n"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        b"## cleanup\n- prune: off (registered report)\n",
+        b"## other\n- prune: off\n",
+        b"## Cleanup notes\n",
+    ],
+)
+def test_the_section_past_an_unsure_fence_is_an_error(tmp_path, tail):
+    root = with_context(tmp_path, FENCE_IN_LIST + tail)
+    msg = refused(root, tmp_path)
+    assert "follows line 3, which opens a block CommonMark may end elsewhere" in msg, msg
+
+
+def test_an_unsure_fence_after_the_section_changes_nothing(tmp_path):
+    root = with_context(tmp_path, OFF.encode() + b"\n" + FENCE_IN_LIST)
+    assert "says prune: off" in refused(root, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "ctx",
+    [
+        b"## cleanup\n<!--\n- prune: off\n-->\n",
+        b"## cleanup\n<!-- - prune: off -->\n",
+        b"## cleanup\n- review_days: 90\n<!--\n- prune: off\n- roadmap_lines: 10\n-->\n",
+        b"<!--\n## Cleanup notes\n- prune: off\n-->\n## cleanup\n- review_days: 90\n",  # outside
+    ],
+)
+def test_a_key_in_an_html_comment_is_commented_out(tmp_path, ctx):
+    root = with_context(tmp_path, ctx)
+    assert check(root, tmp_path, "--only", "roadmap") != ["cleanup ✓"]  # the done-log shows
+    out = run("prune", "--apply", str(root), home=tmp_path)
+    assert out.returncode == 0, out.stdout
+    assert "Completed" not in (root / "ROADMAP.md").read_text()
+
+
+def test_sibling_imports_from_shared_even_when_a_same_named_module_comes_first(tmp_path):
+    """klepsydra imports cleanup.py from its own folder, so sys.path[0] is not _shared."""
+    (tmp_path / "repo_kind.py").write_text("def decode(raw):\n    return 'decoy'\n")
+    (tmp_path / "main.py").write_text(
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('c', {str(CLEANUP_SCRIPT)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "print(mod.context_text(b'## cleanup\\n'))\n"
+    )
+    out = subprocess.run(
+        [sys.executable, str(tmp_path / "main.py")], capture_output=True, text=True, check=False
+    )
+    assert out.returncode == 0 and out.stdout == "## cleanup\n\n", out
+
+
+@pytest.mark.parametrize(
+    ("text", "flagged_line"),
+    [
+        (f"      - run: pip install pytest-playwright {RETRIES} 5\n", None),
+        ("      - run: curl -L https://download.cypress.io/desktop --retr" + "y 3\n", None),
+        ("      - run: npm install --fetch-retr" + "ies=5\n", None),
+        ("      - run: npx cypress run --config retr" + "ies=2\n", 1),
+        ("      - run: npx cypress run --config retr" + "ies=0\n", None),
+        (f"      - run: npm test -- {RETRIES}=2\n", 1),
+        (f"      - run: pnpm run test:e2e {RETRIES} 1\n", 1),
+        (f"      - run: |\n          npx playwright test \\\n            {RETRIES}=2\n", 2),
+        (f"      - run: |\n          npx playwright test\n          echo {RETRIES}=2\n", None),
+        (f"      - run: npx playwright test && pip install {RETRIES} 5 x\n", None),
+        (f"      - run: pip install pytest-jest {RETRIES} 5\n", None),  # named after a runner
+        (f"      - run: yarn test {RETRIES}=1\n", 1),
+    ],
+)
+def test_a_runner_retry_flag_is_read_as_a_command(tmp_path, text, flagged_line):
+    rel = ".github/workflows/e2e.yml"
+    root = make(tmp_path, {rel: text}, git=True)
+    got = check(root, tmp_path, "--only", "flaky")
+    if flagged_line is None:
+        assert got == ["cleanup ✓"], got
+    else:
+        assert len(got) == 1 and got[0].startswith(f"{rel}:{flagged_line} "), got

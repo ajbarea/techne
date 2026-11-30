@@ -245,36 +245,59 @@ def context_text(raw: bytes) -> str:
     return sibling("repo_kind").decode(raw).replace("\x00", "").lstrip("\ufeff")
 
 
+# A `prune:` key line as load_config reads one. Outside the section it would be silently
+# ignored, and prune is the one key that guards a deletion, so it is an error there.
+PRUNE_KEY = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*|__)?prune\s*:", re.I)
+
+
 def cleanup_section(text: str) -> tuple[list[str], str | None]:
-    """The lines of TEXT's `## cleanup` section outside code fences, and why it cannot be read,
-    or None. The heading is any case; a heading inside a fence is an example, not the section;
-    a near miss (`## cleanup:`, `### cleanup`, `##cleanup`) or a second section is an error,
-    never a silent default."""
+    """The lines of TEXT's `## cleanup` section outside code fences and HTML blocks (a key in
+    a comment is commented out), and why it cannot be read, or None. The heading is
+    `## cleanup` in any case; a heading inside a fence is an example, not the section. Anything
+    else that may be meant as the section is an error, never a silent default: another heading
+    that names cleanup (`## cleanup:`, `### Cleanup settings`, `##cleanup`), a second section,
+    a `prune:` key outside the section, or the section or such a line past a block CommonMark
+    may end elsewhere (Scan.doubt_from)."""
     scan = Scan(text)
-    found = [(i, lv) for i, lv, title in scan.heads if lv == 2 and title.lower() == "cleanup"]
     where = ".claude/skill-context.md"
-    heads = {i for i, _ in found}
-    titles = {i: t for i, _, t in scan.heads}
-    for n, line in scan.unfenced():
-        titled = titles.get(n - 1)
-        shown = titled if titled is not None else line
-        if n - 1 in heads or re.sub(r"[^a-z]", "", shown.lower()) != "cleanup":
-            continue
-        if titled is not None or line.lstrip().startswith("#"):
-            return [], (
-                f"{where}:{n} {line.strip()[:40]!r} looks like the cleanup section's heading "
-                "but is not read → write it as `## cleanup`"
-            )
-    if not found:
-        return [], None
+    found = [i for i, lv, title in scan.heads if lv == 2 and title.lower() == "cleanup"]
     if len(found) > 1:
         return [], (
             f"{where} has a `## cleanup` section at lines "
-            f"{', '.join(str(i + 1) for i, _ in found)} → keep one"
+            f"{', '.join(str(i + 1) for i in found)} → keep one"
         )
-    start = found[0][0]
-    end = next((i for i, lv, _ in scan.heads if i > start and lv <= 2), len(scan.lines))
-    return [scan.lines[i] for i in range(start + 1, end) if i not in scan.fenced], None
+    span = range(0)
+    if found:
+        end = next((i for i, lv, _ in scan.heads if i > found[0] and lv <= 2), len(scan.lines))
+        span = range(found[0] + 1, end)
+    titles = {i: t for i, _, t in scan.heads}
+    doubt = len(scan.lines) if scan.doubt_from is None else scan.doubt_from
+    for i, line in enumerate(scan.lines):
+        title = titles.get(i)
+        named = "cleanup" in re.sub(r"[^a-z]", "", (line if title is None else title).lower())
+        heading = title is not None or (named and line.lstrip().startswith("#"))
+        prune = PRUNE_KEY.match(line) is not None
+        shown = f"{where}:{i + 1} {line.strip()[:40]!r}"
+        if i >= doubt and (prune or (named and line.lstrip().startswith("#"))):
+            return [], (
+                f"{shown} follows line {doubt + 1}, which opens a block CommonMark may end "
+                "elsewhere (a fence indented or in a list item), so the section cannot be read "
+                "for sure → close or unindent that fence"
+            )
+        if i in scan.fenced or i in scan.hazards or i in found:
+            continue
+        if heading and named:
+            return [], (
+                f"{shown} names cleanup but is not the `## cleanup` heading, so it is not read "
+                "→ write the section's heading as `## cleanup`, or reword this one"
+            )
+        if prune and i not in span:
+            where_ = "outside the `## cleanup` section" if found else "with no `## cleanup` section"
+            return (
+                [],
+                f"{shown} is a prune key {where_}, so it is not read → move it under `## cleanup`",
+            )
+    return [scan.lines[i] for i in span if i not in scan.fenced and i not in scan.hazards], None
 
 
 def load_config(root: Path) -> Config:
@@ -855,13 +878,19 @@ def check_rules(root: Path, cfg: Config, today: dt.date | None) -> list[str]:
 
 
 # Retries and flaky markers: each hides a failure until it is quarantined with an end date.
+# A test runner run as a command (not `pytest-playwright` or `download.cypress.io`), and its
+# retry flag or `--config retries=N`: `npx playwright test --retries=2`, `npm test -- --retry 3`.
+RUNNER = (
+    r"(?<![\w./@-])(?:playwright[ \t]+test|vitest|mocha|cypress[ \t]+run|wdio|jest|"
+    r"(?:npm|pnpm|yarn|bun)[ \t]+(?:run[ \t]+)?test(?::[\w:-]+)?)\b"
+)
 # A retry call with an argument other than 0: `this.retries(2)`, not the getter `retries()`.
 NONZERO_ARG = r"\s*\((?!\s*(?:0\s*)?\))"
 FLAKY_ANY = (
     r"pytest\.mark\.flaky|@flaky\b|--reruns\b|\breruns\s*=|rerunfailures|"
     rf"retryTimes{NONZERO_ARG}|\.retries{NONZERO_ARG}|"
     r"nick-fields/retry|wretry|"
-    r"\b(?:playwright|vitest|mocha|cypress|wdio|jest)\b[^\n]*--retr(?:y|ies)(?:=|[ \t]+)(?!0\b)\d|"
+    rf"{RUNNER}[^\n;&|]*?(?:--retr(?:y|ies)(?:=|[ \t]+)|--config[= ]\S*\bretries=)(?!0\b)\d|"
     r"\b(?:skip|xfail)\b[^\n]*(?<![Nn]ot )(?<![Nn]on-)(?<![Nn]on )\bflak(?:y|iness|es)\b"
 )
 FLAKY = re.compile(FLAKY_ANY)
@@ -906,6 +935,23 @@ def candidate_tests(root: Path) -> list[str]:
     return [f for f in files if TEST_FILE.search(f)]
 
 
+CONTINUED = re.compile(r"\\\r?\n")  # a shell line continued on the next
+
+
+def logical_lines(lines: list[str]):
+    """(index of the first line, the line) for each shell line, with `\\`-continued lines
+    joined, so a runner and its retry flag on the next line are read as one command."""
+    i = 0
+    while i < len(lines):
+        first, parts = i, [lines[i]]
+        while parts[-1].endswith("\\") and i + 1 < len(lines):
+            parts[-1] = parts[-1][:-1]
+            i += 1
+            parts.append(lines[i])
+        yield first, " ".join(parts)
+        i += 1
+
+
 def check_flaky(root: Path, cfg: Config, today: dt.date | None) -> list[str]:
     """A retry or flaky marker in a test or its config needs `quarantine: until YYYY-MM-DD`
     (with its issue) on its line or the two above, at most quarantine_days ahead; past that
@@ -918,10 +964,10 @@ def check_flaky(root: Path, cfg: Config, today: dt.date | None) -> list[str]:
             continue
         keyed = not rel.endswith(".py") and not rel.startswith(".github/workflows/")
         flaky = FLAKY_KEYED if keyed else FLAKY
-        if not text or not flaky.search(text):
+        if not text or not flaky.search(CONTINUED.sub(" ", text)):
             continue
         lines = text.splitlines()
-        for i, line in enumerate(lines):
+        for i, line in logical_lines(lines):
             if not flaky.search(line):
                 continue
             q = next(filter(None, map(QUARANTINE.search, lines[max(0, i - 2) : i + 1])), None)
