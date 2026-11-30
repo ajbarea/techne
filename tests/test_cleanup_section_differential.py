@@ -1,0 +1,218 @@
+"""Differential test: cleanup.py's `## cleanup` reader against a real CommonMark parser.
+
+The property: whenever CommonMark (markdown-it-py) renders a `## cleanup` heading followed, before
+the next heading of level 1 or 2, by a list item whose text reads `prune: off`, cleanup.py's
+load_config either reads prune off or reports a config error, so prune refuses. It must never
+drop a setting a reader can see. Generated documents combine fences (backtick and tilde, with
+and without an info string, nested, unclosed, indented, in a list item), HTML comments (whole,
+split, mid-line, unclosed, an opener or closer inside a fence), block quotes, HTML blocks,
+lists, a byte-order mark, CRLF, invisible and look-alike characters and near-miss keys, seeded
+with every repro from the review rounds of techne#394.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import itertools
+import random
+import re
+import unicodedata
+from pathlib import Path
+
+from conftest import CLEANUP_SCRIPT
+from markdown_it import MarkdownIt
+
+spec = importlib.util.spec_from_file_location("cleanup_section_diff", CLEANUP_SCRIPT)
+assert spec and spec.loader
+cleanup = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cleanup)
+
+MD = MarkdownIt("commonmark")
+
+# What a reader sees: invisible characters show as nothing, and these Cyrillic and Greek letters
+# as the Latin ones. Written here on its own, not taken from cleanup.py.
+SEEN = str.maketrans(
+    {
+        **dict.fromkeys(map(chr, (0xAD, 0x180E, 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF)), ""),
+        "\u0430": "a",
+        "\u0435": "e",
+        "\u043e": "o",
+        "\u0440": "p",
+        "\u0441": "c",
+        "\u0443": "y",
+    }
+)
+PRUNE_OFF = re.compile(r"^prune\s*:\s*off\b")
+
+
+def seen(text: str) -> str:
+    return unicodedata.normalize("NFKC", text).translate(SEEN).strip().lower()
+
+
+def inline_text(token) -> str:
+    out = []
+    for child in token.children or []:
+        if child.type in ("text", "code_inline"):
+            out.append(child.content)
+        elif child.type in ("softbreak", "hardbreak"):
+            out.append(" ")
+    return "".join(out)
+
+
+def shows_prune_off(text: str) -> bool:
+    """Whether CommonMark renders a `## cleanup` heading and, under it, a `prune: off` item.
+    A leading byte-order mark is dropped first, as cmark, the reference parser, drops it
+    (markdown-it-py keeps it as text)."""
+    tokens = MD.parse(text.removeprefix("\ufeff"))
+    in_section, items = False, 0
+    for n, tok in enumerate(tokens):
+        if tok.type == "heading_open" and tok.tag in ("h1", "h2"):
+            in_section = tok.tag == "h2" and seen(inline_text(tokens[n + 1])) == "cleanup"
+        elif tok.type == "list_item_open":
+            items += 1
+        elif tok.type == "list_item_close":
+            items -= 1
+        elif (
+            tok.type == "inline"
+            and in_section
+            and items
+            and PRUNE_OFF.match(seen(inline_text(tok)))
+        ):
+            return True
+    return False
+
+
+def reads_or_refuses(root: Path, text: str) -> bool:
+    (root / ".claude" / "skill-context.md").write_bytes(text.encode("utf-8"))
+    cfg = cleanup.load_config(root)
+    return bool(cfg.errors) or cfg.prune_off is not None
+
+
+# Every repro the review rounds found, each a document CommonMark shows prune off in.
+SEEDS = [
+    "## Cleanup\n- prune: off (registered report)\n",
+    "\ufeff## cleanup\n- prune: off\n",
+    "```\n## cleanup\n- prune: on\n```\n\n## cleanup\n- prune: off\n",
+    "## cleanup\n```\n## x\n```\n- prune: off\n",
+    "## cleanup <!-- techne -->\n- prune: off (registered report)\n",
+    "## notes\n- step:\n  ```sh\n  make x\n- next\n\n"
+    "## cleanup\n- prune: off (registered report)\n",
+    "## notes\n- step:\n  ```sh\n- next\n## cleanup\n- prune: off (registered report)\n",
+    "## cleanup\n- **prune**: off (registered report)\n",
+    "## cleanup\n- `prune`: off\n",
+    "## cleanup\n- `prune: off`\n",
+    "## cleanup\n1. prune: off\n",
+    "## cleanup\n- prune\uff1a off\n",
+    "## cleanup\n- pr\u200bune: off\n",
+    "## cleanup\n- pru\u00adne: off\n",
+    "> note\n## cleanup\n- prune: off (registered report)\n",
+    "## cleanup\n\n> registered report\n- prune: off\n",
+    "<div>\n\n## cleanup\n- prune: off\n",
+    "> ## cleanup\n> - prune: off\n",
+    "```\n<!--\n```\n## cleanup\n- prune: off\n\n## x\n<!-- reviewed: 2026-11-01 -->\n",
+    "## cleanup\n```yaml\nprune: off\n```\n- prune: off\n",
+    "## cleanup\n- \u0440rune: off\n",
+    "## cleanup\n- prun\u0435: off\n",
+]
+
+# Near misses CommonMark shows as another heading; cleanup.py refuses them, checked elsewhere.
+NEAR_MISSES = [
+    "## cleanup:\n- prune: off\n",
+    "## Cleanup settings\n- prune: off (registered report)\n",
+]
+
+PREFIXES = [
+    "",
+    "# Notes\n\n",
+    "```\ncode\n```\n\n",
+    "~~~md\n## cleanup\n- prune: on\n~~~\n\n",
+    "````\n```\n## cleanup\n```\n````\n\n",
+    "```\n<!--\n```\n\n",
+    "    indented code\n\n",
+    "- step:\n  ```sh\n  make x\n- next\n\n",
+    "<!-- a whole comment -->\n\n",
+    "<!--\nsplit\ncomment\n-->\n\n",
+    "text <!-- mid-line\n\n",
+    "<!-- unclosed\n\n",
+    "> a quote\n",
+    "> a quote\n\n",
+    "<details>\n\n",
+    "<div>\n",
+    "- a\n- b\n\n",
+    "| k | v |\n|---|---|\n| a | b |\n\n",
+]
+HEADINGS = [
+    "## cleanup\n",
+    "## Cleanup\n",
+    "## cleanup ##\n",
+    "Cleanup\n-------\n",
+    "## cleanup <!-- x -->\n",
+    "## clean<!-- -->up\n",
+    "## Cleanup settings\n",
+    "> ## cleanup\n",
+]
+GAPS = ["", "\n", "<!-- note -->\n", "Some prose.\n", "```\nexample\n```\n", "> quoted\n"]
+BODIES = [
+    "- prune: off\n",
+    "- prune: off (registered report)\n",
+    "* prune: off\n",
+    "1. prune: off\n",
+    "- **prune**: off\n",
+    "- **prune:** off\n",
+    "- `prune`: off\n",
+    "- PRUNE: OFF\n",
+    "- prune\uff1a off\n",
+    "- pr\u200bune: off\n",
+    "- \u0440rune: off\n",
+    "> - prune: off\n",
+    "<details>\n\n- prune: off\n\n</details>\n",
+    "- review_days: 90\n- prune: off\n",
+    "```yaml\nprune: off\n```\n- prune: off\n",
+    "- prune: off <!-- why -->\n",
+]
+SUFFIXES = ["", "\n## next\n- x\n", "\n<!-- reviewed: 2026-11-01 -->\n", "\n```\n", "\n-->\n"]
+
+
+def documents():
+    yield from SEEDS + NEAR_MISSES
+    for n, (pre, head, body) in enumerate(itertools.product(PREFIXES, HEADINGS, BODIES)):
+        gap, suf = GAPS[n % len(GAPS)], SUFFIXES[n % len(SUFFIXES)]
+        yield pre + head + gap + body + suf
+    rng = random.Random(394)
+    for _ in range(1500):
+        doc = "".join(rng.choice(p) for p in (PREFIXES, HEADINGS, GAPS, BODIES, SUFFIXES))
+        if rng.random() < 0.3:
+            doc = doc.replace("\n", "\r\n")
+        if rng.random() < 0.1:
+            doc = "\ufeff" + doc
+        yield doc
+
+
+def test_every_seed_shows_prune_off_to_commonmark():
+    hidden = [s for s in SEEDS if not shows_prune_off(s)]
+    assert hidden == [], hidden
+
+
+def test_a_shown_prune_off_is_read_or_refused(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    shown = dropped = 0
+    failures = []
+    for doc in documents():
+        if not shows_prune_off(doc):
+            continue
+        shown += 1
+        if not reads_or_refuses(tmp_path, doc):
+            dropped += 1
+            failures.append(doc)
+    assert shown > 1000, shown  # the generator reaches the property, not only its edges
+    assert failures == [], f"{dropped} of {shown} dropped, first: {failures[:5]!r}"
+
+
+def test_the_oracle_and_the_reader_agree_on_the_plain_section(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    doc = "## cleanup\n- prune: off\n"
+    assert shows_prune_off(doc)
+    (tmp_path / ".claude" / "skill-context.md").write_text(doc)
+    assert cleanup.load_config(tmp_path).prune_off == "off"
+    assert not shows_prune_off("## repo\n- prune: off\n")
+    assert not shows_prune_off("```\n## cleanup\n- prune: off\n```\n")

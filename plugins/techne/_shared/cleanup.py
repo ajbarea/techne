@@ -261,15 +261,16 @@ KEY_LINE = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*|__)?([A-Za-z_]+)\s*:(?:\*\*|__)
 COMMENT = re.compile(r"<!--.*?-->")
 
 
-def comment_lines(lines: list[str]) -> set[int]:
+def comment_lines(lines: list[str], fenced: set[int]) -> set[int]:
     """Indexes of the lines inside a complete `<!-- ... -->` comment block: from a line that
     opens one to the first line holding `-->` (CommonMark 0.31.2 4.6, type 2, so `<!-->` closes
-    on its own line), with nothing after the close. An unclosed comment, or text after its
-    close, is read."""
+    on its own line), with nothing after the close. A comment never starts on a line inside a
+    code fence (FENCED), where `<!--` is code; Scan opens no fence inside a comment, so none ends
+    there either. An unclosed comment, or text after its close, is read."""
     out: set[int] = set()
     i = 0
     while i < len(lines):
-        if re.match(r"^ {0,3}<!--", lines[i]):
+        if i not in fenced and re.match(r"^ {0,3}<!--", lines[i]):
             for j in range(i, len(lines)):
                 end = lines[j].find("-->")
                 if end >= 0:
@@ -281,8 +282,20 @@ def comment_lines(lines: list[str]) -> set[int]:
     return out
 
 
+# Cyrillic and Greek letters that look like Latin ones, so prune spelled with a Cyrillic er reads
+# as prune.
+# fmt: off
+LOOKALIKE = str.maketrans(
+    "\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u04cf\u03bf\u03b1\u03c1\u03c5\u03bd\u03b9",
+    "aeopcyxijsloapuvi",
+)
+# fmt: on
+# A line that says prune off or on, as letters only: `pruning is off`, `prune: on`.
+SAYS_PRUNE = re.compile(r"prun(?:e|es|ed|ing)?(?:is|was|set|turned)?o(?:ff|n)")
+
+
 def letters(text: str) -> str:
-    return re.sub(r"[^a-z]", "", text.lower())
+    return re.sub(r"[^a-z]", "", text.lower().translate(LOOKALIKE))
 
 
 def cleanup_section(text: str) -> tuple[list[tuple[str, str]], str | None]:
@@ -309,7 +322,10 @@ def cleanup_section(text: str) -> tuple[list[tuple[str, str]], str | None]:
         span = range(found[0] + 1, end)
     doubt = len(lines) if scan.doubt_from is None else scan.doubt_from
     unclosed = len(lines) if scan.open_fence is None else scan.open_fence
-    ignored = {i for i in scan.fenced if i < min(doubt, unclosed)} | comment_lines(lines)
+    # A fence in the section is a line that is not a key line, so only fences outside it are
+    # ignored, and only closed ones before any unsure block.
+    fences = {i for i in scan.fenced if i < min(doubt, unclosed) and i not in span}
+    ignored = fences | comment_lines(lines, scan.fenced)
     titles = {i: t for i, _, t in scan.heads}
     pairs: list[tuple[str, str]] = []
     for i, raw in enumerate(lines):
@@ -317,7 +333,12 @@ def cleanup_section(text: str) -> tuple[list[tuple[str, str]], str | None]:
             continue
         line = COMMENT.sub("", raw)
         said = letters(line) + letters(COMMENT.sub("", titles.get(i, "")))
-        prune = said.startswith("prune") or "pruneoff" in said or "pruneon" in said
+        key = KEY_LINE.match(line)
+        prune = (
+            said.startswith("prune")
+            or SAYS_PRUNE.search(said) is not None
+            or (key is not None and letters(key.group(1)).startswith("prun"))
+        )
         shown = f"{where}:{i + 1} {raw.strip()[:40]!r}"
         if i >= doubt and (prune or "cleanup" in said):
             return [], (
@@ -328,13 +349,12 @@ def cleanup_section(text: str) -> tuple[list[tuple[str, str]], str | None]:
         if i in span:
             if not line.strip() or i in scan.underlines:  # a setext heading's underline
                 continue
-            m = KEY_LINE.match(line)
-            if m is None:
+            if key is None or i in scan.fenced:
                 return [], (
                     f"{shown} in the `## cleanup` section is not a `- key: value` line → write "
                     "it as one, or keep a note in an HTML comment"
                 )
-            pairs.append((m.group(1).lower(), m.group(2)))
+            pairs.append((key.group(1).lower(), key.group(2)))
         elif "cleanup" in said:
             return [], (
                 f"{shown} names cleanup but is not the `## cleanup` heading, so it is not read "

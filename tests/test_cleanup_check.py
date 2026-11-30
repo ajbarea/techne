@@ -2263,7 +2263,6 @@ OFF = "## cleanup\n- prune: off\n"
         OFF.encode("utf-16-le"),  # no byte-order mark: NULs between the letters
         OFF.replace("\n", "\r\n").encode(),
         b"```\n## cleanup\n- prune: on\n```\n\n" + OFF.encode(),  # a fenced example first
-        b"## cleanup\n```\n## x\n```\n- prune: off\n",  # a fence inside the section
         b"# Top\n\n" + OFF.encode() + b"\n## more\n- review_days: 90\n",  # the next section
     ],
 )
@@ -2293,7 +2292,6 @@ def test_two_cleanup_sections_are_an_error(tmp_path):
     "ctx",
     [
         b"```\n## cleanup\n- prune: off\n```\n",  # an example in a fence, nothing else
-        b"## cleanup\n```\n- prune: off\n```\n",  # a key inside a fence in the section
     ],
 )
 def test_text_that_is_not_the_cleanup_section_sets_nothing(tmp_path, ctx):
@@ -2664,3 +2662,69 @@ def test_a_comment_closes_where_commonmark_closes_it(tmp_path, ctx):
     root = with_context(tmp_path, ctx)
     out = run("prune", "--apply", str(root), home=tmp_path)
     assert out.returncode == 0, out.stdout
+
+
+# --- review 11-30 round 4 -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "ctx",
+    [
+        b"## cleanup\n```\n## x\n```\n- prune: off\n",
+        b"## cleanup\n```\n- prune: off\n```\n",
+        b"## cleanup\n```yaml\nprune: off\n```\n",
+        b"## cleanup\n~~~\n- prune: off\n~~~\n",
+    ],
+)
+def test_a_fence_inside_the_section_is_an_error(tmp_path, ctx):
+    root = with_context(tmp_path, ctx)
+    assert "is not a `- key: value` line" in refused(root, tmp_path)
+
+
+def test_a_comment_neither_starts_nor_ends_inside_a_fence(tmp_path):
+    ctx = b"```\n<!--\n```\n## cleanup\n- prune: off\n\n## x\n<!-- reviewed: 2026-11-01 -->\n"
+    (tmp_path / "a").mkdir()
+    root = with_context(tmp_path / "a", ctx)
+    assert "says prune: off" in refused(root, tmp_path)
+
+
+def test_a_comment_holding_a_fence_refuses_rather_than_guess(tmp_path):
+    # CommonMark closes the comment at the first -->; the scanner reads a fence opened inside an
+    # HTML block as a block it cannot vouch for, so it refuses (the safe direction).
+    ctx = b"<!--\n```\n-->\n## cleanup\n- prune: off\n"
+    root = with_context(tmp_path, ctx)
+    assert "CommonMark may end elsewhere" in refused(root, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- Pruning: off",
+        "- pruning: off",
+        "pruning is off",
+        "- Pruned: never",
+        "- prune-off",
+        "- prune:off",
+        "- \u0440rune: off",  # Cyrillic er
+        "- prun\u0435: off",  # Cyrillic ie
+        "- Prune policy: keep",
+        "- Pruning: never",  # only the key's own name says prune
+        "- pruning: disabled",
+    ],
+)
+def test_a_near_miss_prune_key_outside_the_section_is_an_error(tmp_path, line):
+    root = with_context(tmp_path, f"## repo\n{line}\n".encode())
+    assert "is a prune key with no `## cleanup` section" in refused(root, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Do not prune this ROADMAP.",
+        "- pruning (every refusal first), then the rest",
+        "- the screenshot prune runs nightly",
+    ],
+)
+def test_prose_about_pruning_stays_prose(tmp_path, line):
+    root = with_context(tmp_path, f"## repo\n{line}\n".encode())
+    assert run("prune", "--apply", str(root), home=tmp_path).returncode == 0
