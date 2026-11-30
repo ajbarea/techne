@@ -2268,13 +2268,15 @@ def test_every_spelling_of_the_cleanup_section_is_read(tmp_path, ctx):
 
 
 @pytest.mark.parametrize(
-    "heading", ["## cleanup:", "### cleanup", "##cleanup", "# Cleanup", "## **cleanup**"]
+    "heading",
+    ["## cleanup:", "### cleanup", "##cleanup", "# Cleanup", "## **cleanup**", "  ##cleanup"],
 )
 def test_a_near_miss_cleanup_heading_is_an_error_not_silence(tmp_path, heading):
     root = with_context(tmp_path, f"{heading}\n- prune: off\n".encode())
     assert "looks like the cleanup section's heading but is not read" in refused(root, tmp_path)
     got = check(root, tmp_path, "--only", "impl")
-    assert len(got) == 1 and got[0].startswith(f".claude/skill-context.md:1 '{heading}'"), got
+    shown = heading.strip()
+    assert len(got) == 1 and got[0].startswith(f".claude/skill-context.md:1 '{shown}'"), got
 
 
 def test_two_cleanup_sections_are_an_error(tmp_path):
@@ -2289,6 +2291,9 @@ def test_two_cleanup_sections_are_an_error(tmp_path):
         b"```\n## cleanup\n- prune: off\n```\n",  # an example in a fence, nothing else
         b"## cleanup\n```\n- prune: off\n```\n",  # a key inside a fence in the section
         b"## cleanup\n\n## other\n- prune: off\n",  # a key past the section's end
+        b"- prune: off\n\n## cleanup\n- review_days: 90\n",  # a key above the section
+        b"# Notes\n\nCleanup\n",  # the word as a paragraph, not a heading
+        b"X## cleanup\n- prune: off\n",  # text that starts like a heading is not one
     ],
 )
 def test_text_that_is_not_the_cleanup_section_sets_nothing(tmp_path, ctx):
@@ -2306,14 +2311,18 @@ def test_a_capitalised_registered_report_section_exempts_the_roadmap_in_ci(tmp_p
 
 @pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
 def test_prune_refuses_a_roadmap_git_was_told_not_to_watch(tmp_path, flag):
-    root = make(tmp_path, {"ROADMAP.md": ROADMAP}, git=True)
+    root = make(tmp_path, {"A.md": "a\n", "ROADMAP.md": ROADMAP}, git=True)  # A.md lists first
     subprocess.run(["git", "-C", str(root), "update-index", flag, "ROADMAP.md"], check=True)
     (root / "ROADMAP.md").write_text(ROADMAP + "- uncommitted\n")
     status = subprocess.run(
         ["git", "-C", str(root), "status", "--porcelain"], capture_output=True, text=True
     )
     assert status.stdout == ""  # git reports it clean, which is the hazard
-    assert "assume-unchanged or skip-worktree" in refused(root, tmp_path)
+    assert refused(root, tmp_path) == (
+        "repo: refused: ROADMAP.md is marked assume-unchanged or skip-worktree, so git cannot "
+        "say whether it was edited → git update-index --no-assume-unchanged --no-skip-worktree "
+        "ROADMAP.md first\n"
+    )
     assert (root / "ROADMAP.md").read_text().endswith("- uncommitted\n")
 
 
@@ -2363,3 +2372,28 @@ def test_registered_is_read_from_the_prune_line():
     assert cfg.registered is False
     cfg.prune_off = "off (Registered_Report)"
     assert cfg.registered is True
+
+
+def test_a_near_miss_below_other_lines_and_a_setext_one_are_errors(tmp_path):
+    root = with_context(tmp_path, b"# Notes\n\n- a\n\nCleanup:\n---\n- prune: off\n")
+    got = check(root, tmp_path, "--only", "impl")
+    assert got == [
+        ".claude/skill-context.md:5 'Cleanup:' looks like the cleanup section's heading but "
+        "is not read → write it as `## cleanup`"
+    ]
+
+
+def test_a_long_near_miss_heading_is_shown_cut_to_40_characters(tmp_path):
+    heading = "## " + "*" * 30 + "cleanup" + "*" * 30
+    root = with_context(tmp_path, f"{heading}\n".encode())
+    assert check(root, tmp_path, "--only", "impl") == [
+        f".claude/skill-context.md:1 {heading[:40]!r} looks like the cleanup section's heading "
+        "but is not read → write it as `## cleanup`"
+    ]
+
+
+def test_an_oversized_skill_context_is_an_error_not_a_truncated_read(tmp_path):
+    root = with_context(tmp_path, OFF.encode() + b"x" * (4 << 20))
+    assert check(root, tmp_path, "--only", "impl") == [
+        f".claude/skill-context.md is over {4 << 20} bytes → make it a regular file"
+    ]

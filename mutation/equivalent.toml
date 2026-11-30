@@ -360,3 +360,23 @@ why = 'Guards.check_gh: enabled() reads local only as `not local`, and None is a
 [[mutant]]
 hash = "d6e456051c608f6ea80ab89ae856fd64b24e20fa4d87d4bb0d0852e0e543719c"
 why = "safe_id: 'X' already passes isalnum(), so adding it to the kept set changes no output"
+
+[[mutant]]
+hash = "98ce022a134e12e3e3753bd0cceae82423c2f7c578b0973cce88956b7a2cd13a"
+why = "prune_refusal: the ls-files pathspec is the literal ROADMAP.md, never an option, so '--' changes nothing"
+
+[[mutant]]
+hash = "e83fdbf5d6ed8e4633e2d1c843c3ad9c554ec7b0468aec25a059ed5c77d3781d"
+why = "prune_refusal: an extra ls-files pathspec that matches no file adds no line, so the first flag is ROADMAP.md's either way"
+
+[[mutant]]
+hash = "e12fe1594a742e213ac00d0941da87f3b223cda25cdef452a2ed25cb9e442da7"
+why = "read_text: bytes.decode's encoding defaults to UTF-8 on every platform, whatever the locale"
+
+[[mutant]]
+hash = "dc4254f74214c266317cac264032470a163799021b5100e02d08ced6d071b2e0"
+why = "read_text: codec names ignore case, so 'UTF-8' is 'utf-8'"
+
+[[mutant]]
+hash = "dbbfd20ad67b9c324d1cb3f8c421ae561746fc8cb839e937f44bad8caa0da6c5"
+why = "sibling: run as a script, sys.path[0] is already this folder, so inserting it at 1 instead of 0 finds the same module"
