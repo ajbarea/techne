@@ -6,36 +6,39 @@ cleanup check holds this file to 50 lines.
 
 ## Cleanup check (branch feat/cleanup-check-390, issue #390, PR #394)
 
-- Slice: `plugins/techne/_shared/cleanup.py` + sisters check 18. Parts: roadmap (done-log,
-  300 lines), impl (50), agents (200 lines / 25,000 bytes), transient (owner + expires/reviewed),
-  rules (a `### slug:` entry dated within 90 days), flaky (retry markers need `quarantine: until`
-  within 30 days). `done-log` and `prune` (refuses untracked/dirty/linked ROADMAP, `prune: off`,
-  config errors, a `registered_report` sister from any worktree or clone, an unreadable roster).
-  `--no-dates` = the PR gate (`make guards`, `.github/workflows/cleanup.yml`); `cleanup-weekly.yml`
-  runs the dated half. klepsydra#514 imports `transient_status`/`Transient.expired`/`done_sections`.
-- ✅ Reader rounds 1-2, verify rounds 3-6 and mutation runs 2-8 done (history in git log);
-  equivalents with reasons in mutation/equivalent.toml.
-- ✅ Heph r1 (reports/cleanup-check-394-r1.md) fixed in 2e86d61 + docs commit: S1 CRLF
-  `## cleanup`; S2 span_hazard refuses a link/footnote definition in the cut, Scan: a plain
-  one-line definition starts no paragraph, others are hazards; rendered-HTML differential test
-  (kept_html) added; S3 retry keys with any non-zero value (not in .py or workflows: N6);
-  N1 no ROADMAP exit 0; N2 surrogateescape write; N3 no added final newline; N4 heading-like
-  indented # only; N7 prune prints `note:` for kept lines naming the cut (dangling, slug);
-  N8 check skips a registered_report ROADMAP. Tests pass locally; make lint clean.
-- 📋 PARKED 11-23 (Heph: Personal 5h room). Next, in order:
-  1. Mutation run (stopped part-way: 113 killed, 15 survived): `flock -o /tmp/fleet-heavy.lock
-     timeout 3000 uv run --no-sync python scripts/mutation.py --changed-since d6397e3 --module
-     plugins/techne/_shared/cleanup.py --workers 4`. Survivors seen: dangling mutmut_1/8/17/18/
-     25/26/29/31/32/33/35, prune 87/92/96, slug 20: add cells (limit cap, anchor-only match,
-     blank title) or equivalents with reasons.
-  2. N5: a Windows leg for the cleanup tests (AJ's Windows stations run the claude-prefs hook).
-     Local try: copy tracked files to %TEMP%\techne-win-394,
-     `cmd.exe /c "uv.exe run --python 3.12 python -m pytest tests/test_cleanup_check.py
-     tests/test_cleanup_markdown.py"` under the lock; skipif POSIX-only cells (mkfifo,
-     symlink); then a windows-latest job in validate.yml. Delete the temp copy after.
-  3. Push once, verify pass (fresh Opus reader), Heph r2 and merge. After merge: claude-prefs
+- Slice: `plugins/techne/_shared/cleanup.py` + sisters check 19 (main took 18 for citation
+  metadata, #428). Parts: roadmap (done-log, 300 lines), impl (50), agents (200 lines / 25,000
+  bytes), transient (owner + expires/reviewed), rules (a `### slug:` entry dated within 90
+  days), flaky (retry markers need `quarantine: until` within 30 days). `done-log` and `prune`
+  (refuses untracked/dirty/linked ROADMAP, `prune: off`, config errors, a `registered_report`
+  sister from any worktree or clone, an unreadable roster). `--no-dates` = the PR gate
+  (`make guards`, `.github/workflows/cleanup.yml`); `cleanup-weekly.yml` runs the dated half.
+  klepsydra#514 imports `transient_status`/`Transient.expired`/`done_sections`.
+- ✅ Reader rounds 1-2, verify rounds 3-6, mutation runs 2-8, Heph r1 and the #414 survivor
+  cells done (history in git log; equivalents in mutation/equivalent.toml).
+- ✅ 11-30: merged origin/main (7 conflicts; equivalents and pyproject dev deps unioned,
+  uv.lock re-locked), renumbered 18 → 19 everywhere; issues #257 → check 20, #259 → check 21
+  (titles edited, comment on each).
+- ✅ 11-30 agy first pass (PR comment): S1 a quoted retry value is no count, so package.json
+  `"retry": "^0.13.1"` / `"async-retry"` / a `test:retry` script pass; mocha `"retries": 2`
+  still found. S2 reproduced (empty HOME → finding, rc 1); a repo's own `## cleanup`
+  `- prune: off (registered report)` now exempts its ROADMAP in CI; plain `prune: off` does
+  not. Nits fixed: `.retries()` getter and `retries(0)` / `retryTimes(0)` are no markers; a
+  skip reason saying "not flaky" / "non-flaky" is no marker. Each guard mutation-checked by hand.
+- 📋 Open:
+  1. Nit left by design: freshness enforces both dates when a file carries both (a future
+     `expires` does not excuse a stale `reviewed`); expires-only already needs no review.
+  2. Nit left by design: `prune --apply` keeps no copy; git history is the record and prune
+     refuses an untracked or dirty ROADMAP.
+  3. sphragis needs `- prune: off (registered report)` in its `## cleanup` before it adopts
+     the CI gate (its own PR).
+  4. Mutation run on the changed functions: `flock -o /tmp/fleet-heavy.lock timeout 3000 uv run
+     --no-sync python scripts/mutation.py --changed-since a91dfcc --module
+     plugins/techne/_shared/cleanup.py --workers 4`.
+  5. N5: a Windows leg for the cleanup tests (skipif mkfifo/symlink cells; windows-latest job
+     in validate.yml).
+  6. Independent review until clean, then merge. After merge: the private settings repo's
      #56, then repin klepsydra#514's ci.yml techne ref to the merge SHA.
-- Bench red on e3fd401 was noise (no phylax change; bench passed on ead67ae and 00509fe).
-- Renumbered planned checks: #257 → check 19, #259 → check 20. Follow-ups filed: #391.
+- Follow-ups filed: #391.
 - Verify: `make lint`; `uv run pytest tests/test_cleanup_check.py tests/test_cleanup_markdown.py
   tests/test_lessons.py tests/test_bug_classes.py`; `make guards`.
