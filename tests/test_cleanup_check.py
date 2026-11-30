@@ -2397,3 +2397,8 @@ def test_an_oversized_skill_context_is_an_error_not_a_truncated_read(tmp_path):
     assert check(root, tmp_path, "--only", "impl") == [
         f".claude/skill-context.md is over {4 << 20} bytes → make it a regular file"
     ]
+
+
+def test_a_near_miss_setext_heading_over_two_lines_is_an_error(tmp_path):
+    root = with_context(tmp_path, b"Clean\nup\n---\n- prune: off\n")
+    assert "looks like the cleanup section's heading" in refused(root, tmp_path)

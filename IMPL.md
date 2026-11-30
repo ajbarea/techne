@@ -16,15 +16,19 @@ cleanup check holds this file to 50 lines.
   klepsydra#514 imports `transient_status`/`Transient.expired`/`done_sections`.
 - ✅ Reader rounds 1-2, verify rounds 3-6, mutation runs 2-8, Heph r1 and the #414 survivor
   cells done (history in git log; equivalents in mutation/equivalent.toml).
-- ✅ 11-30: merged origin/main (7 conflicts; equivalents and pyproject dev deps unioned,
-  uv.lock re-locked), renumbered 18 → 19 everywhere; issues #257 → check 20, #259 → check 21
-  (titles edited, comment on each).
-- ✅ 11-30 agy first pass (PR comment): S1 a quoted retry value is no count, so package.json
-  `"retry": "^0.13.1"` / `"async-retry"` / a `test:retry` script pass; mocha `"retries": 2`
-  still found. S2 reproduced (empty HOME → finding, rc 1); a repo's own `## cleanup`
-  `- prune: off (registered report)` now exempts its ROADMAP in CI; plain `prune: off` does
-  not. Nits fixed: `.retries()` getter and `retries(0)` / `retryTimes(0)` are no markers; a
-  skip reason saying "not flaky" / "non-flaky" is no marker. Each guard mutation-checked by hand.
+- ✅ 11-30: merged origin/main, renumbered 18 → 19 (#257 → 20, #259 → 21). agy first pass:
+  S1 a quoted retry value is no count (package.json dependencies pass); S2 a repo's own
+  `- prune: off (registered report)` exempts its ROADMAP in CI (reproduced first); nits: a
+  `retries()` getter, `retries(0)`, `retryTimes(0)` and a "not flaky" reason are no markers.
+- ✅ 11-30 review round 1 (independent Opus, f002f9b): the `## cleanup` heading is read in
+  any case, from a BOM, UTF-16 (repo_kind.decode) or CRLF file, outside fences, with fenced
+  keys ignored; a near-miss heading (`## cleanup:`, `### cleanup`, `##cleanup`) or a second
+  section is a config error, so prune refuses. prune refuses an assume-unchanged or
+  skip-worktree ROADMAP (`git ls-files -v`). A runner's `--retries`/`--retry` N is a retry
+  marker (curl/pip are not); `.mocharc.*`, `cypress.json`, `wdio*.conf.*` and wdio's
+  `specFileRetries` are scanned. `Config.registered` is a property of `prune_off`, so the
+  mutmut_8 survivor is gone. File-mode test added. `scripts/mutation.py --changed-since
+  85af7dc --module plugins/techne/_shared/cleanup.py` exits 0: 161 killed, 5 equivalent.
 - 📋 Open:
   1. Nit left by design: freshness enforces both dates when a file carries both (a future
      `expires` does not excuse a stale `reviewed`); expires-only already needs no review.
@@ -32,12 +36,9 @@ cleanup check holds this file to 50 lines.
      refuses an untracked or dirty ROADMAP.
   3. sphragis needs `- prune: off (registered report)` in its `## cleanup` before it adopts
      the CI gate (its own PR).
-  4. Mutation run on the changed functions: `flock -o /tmp/fleet-heavy.lock timeout 3000 uv run
-     --no-sync python scripts/mutation.py --changed-since a91dfcc --module
-     plugins/techne/_shared/cleanup.py --workers 4`.
-  5. N5: a Windows leg for the cleanup tests (skipif mkfifo/symlink cells; windows-latest job
+  4. N5: a Windows leg for the cleanup tests (skipif mkfifo/symlink cells; windows-latest job
      in validate.yml).
-  6. Independent review until clean, then merge. After merge: the private settings repo's
+  5. Independent review until clean, then merge. After merge: the private settings repo's
      #56, then repin klepsydra#514's ci.yml techne ref to the merge SHA.
 - Follow-ups filed: #391.
 - Verify: `make lint`; `uv run pytest tests/test_cleanup_check.py tests/test_cleanup_markdown.py
