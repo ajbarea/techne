@@ -2433,6 +2433,7 @@ def test_any_other_heading_naming_cleanup_is_an_error(tmp_path, ctx):
         (b"- prune: off\n\n## cleanup\n- review_days: 90\n", 1, "outside"),
         (b"X## cleanup\n- **Prune:** off\n", 2, "with no `## cleanup` section"),
         (b"## repo\n- prune: off (registered report)\n", 2, "with no `## cleanup` section"),
+        (b"- prune: off\n", 1, "with no `## cleanup` section"),
     ],
 )
 def test_a_prune_key_outside_the_section_is_an_error(tmp_path, ctx, line, where):
@@ -2450,6 +2451,7 @@ FENCE_IN_LIST = b"## notes\n- step:\n  ```sh\n  make x\n- next\n\n"
         b"## cleanup\n- prune: off (registered report)\n",
         b"## other\n- prune: off\n",
         b"## Cleanup notes\n",
+        b"   ## cleanup\n",
     ],
 )
 def test_the_section_past_an_unsure_fence_is_an_error(tmp_path, tail):
@@ -2459,8 +2461,18 @@ def test_the_section_past_an_unsure_fence_is_an_error(tmp_path, tail):
 
 
 def test_an_unsure_fence_after_the_section_changes_nothing(tmp_path):
-    root = with_context(tmp_path, OFF.encode() + b"\n" + FENCE_IN_LIST)
+    tail = b"## other\n# x\nThe cleanup runs weekly.\n"  # no prune key, no heading naming it
+    root = with_context(tmp_path, OFF.encode() + b"\n" + FENCE_IN_LIST + tail)
     assert "says prune: off" in refused(root, tmp_path)
+
+
+def test_the_unsure_fence_message_reads_whole(tmp_path):
+    root = with_context(tmp_path, FENCE_IN_LIST + OFF.encode())
+    assert check(root, tmp_path, "--only", "impl") == [
+        ".claude/skill-context.md:7 '## cleanup' follows line 3, which opens a block CommonMark "
+        "may end elsewhere (a fence indented or in a list item), so the section cannot be read "
+        "for sure → close or unindent that fence"
+    ]
 
 
 @pytest.mark.parametrize(
@@ -2507,6 +2519,10 @@ def test_sibling_imports_from_shared_even_when_a_same_named_module_comes_first(t
         (f"      - run: npm test -- {RETRIES}=2\n", 1),
         (f"      - run: pnpm run test:e2e {RETRIES} 1\n", 1),
         (f"      - run: |\n          npx playwright test \\\n            {RETRIES}=2\n", 2),
+        (f"      - run: |\n          npx playwright test\\\n            {RETRIES}=2\n", 2),
+        (f"      - run: npx playwright test {RETRIES}=\\\n2\n", 1),  # the shell reads =2
+        ("      - run: npx playwright test \\\n", None),  # a last line left continued
+        ("      - run: npx playwright test \\", None),  # and no final newline
         (f"      - run: |\n          npx playwright test\n          echo {RETRIES}=2\n", None),
         (f"      - run: npx playwright test && pip install {RETRIES} 5 x\n", None),
         (f"      - run: pip install pytest-jest {RETRIES} 5\n", None),  # named after a runner

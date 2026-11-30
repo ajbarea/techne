@@ -940,7 +940,8 @@ CONTINUED = re.compile(r"\\\r?\n")  # a shell line continued on the next
 
 def logical_lines(lines: list[str]):
     """(index of the first line, the line) for each shell line, with `\\`-continued lines
-    joined, so a runner and its retry flag on the next line are read as one command."""
+    joined as the shell joins them (the backslash and newline removed), so a runner and its
+    retry flag on the next line are read as one command."""
     i = 0
     while i < len(lines):
         first, parts = i, [lines[i]]
@@ -948,7 +949,7 @@ def logical_lines(lines: list[str]):
             parts[-1] = parts[-1][:-1]
             i += 1
             parts.append(lines[i])
-        yield first, " ".join(parts)
+        yield first, "".join(parts)
         i += 1
 
 
@@ -964,7 +965,7 @@ def check_flaky(root: Path, cfg: Config, today: dt.date | None) -> list[str]:
             continue
         keyed = not rel.endswith(".py") and not rel.startswith(".github/workflows/")
         flaky = FLAKY_KEYED if keyed else FLAKY
-        if not text or not flaky.search(CONTINUED.sub(" ", text)):
+        if not text or not flaky.search(CONTINUED.sub("", text)):
             continue
         lines = text.splitlines()
         for i, line in logical_lines(lines):

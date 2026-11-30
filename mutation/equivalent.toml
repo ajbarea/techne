@@ -376,3 +376,7 @@ why = "read_text: bytes.decode's encoding defaults to UTF-8 on every platform, w
 [[mutant]]
 hash = "dc4254f74214c266317cac264032470a163799021b5100e02d08ced6d071b2e0"
 why = "read_text: codec names ignore case, so 'UTF-8' is 'utf-8'"
+
+[[mutant]]
+hash = "681802ce2ad3433330e7c6ce72a4540c6168e103e4bf2ce0cdb4b329b6186852"
+why = "cleanup_section: line doubt_from itself opens a fence or an HTML block, never a prune key or a heading, so > and >= flag the same lines"
