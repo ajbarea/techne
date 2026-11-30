@@ -2129,3 +2129,96 @@ def test_check_leaves_a_registered_report_roadmap_alone(tmp_path, registered):
         assert got == ["cleanup ✓"]
     else:
         assert len(got) == 2 and "keeps a log of finished work" in got[0]
+
+
+# --- review 11-30 (agy first pass): false positives a clean repo would fail CI on -----------
+
+RETRY = "retr" + "y"  # built, so this file does not trip the check it tests
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f'    "{RETRY}": "^0.13.1",',
+        f'    "async-{RETRY}": "^1.3.3",',
+        f'    "p-{RETRY}": "^6.2.0",',
+        f'    "@octokit/plugin-{RETRY}": "^7.1.0",',
+        f'    "test:{RETRY}": "jest",',  # a script name
+    ],
+)
+def test_a_package_json_dependency_named_retry_is_no_retry_config(tmp_path, line):
+    pkg = '{\n  "dependencies": {\n' + line + '\n    "x": "1"\n  }\n}\n'
+    root = make(tmp_path, {"package.json": pkg}, git=True)
+    assert check(root, tmp_path, "--only", "flaky") == ["cleanup ✓"]
+
+
+def test_a_package_json_retry_count_beside_dependencies_is_still_found(tmp_path):
+    retries = "retr" + "ies"
+    pkg = (
+        '{\n  "dependencies": {\n'
+        f'    "async-{RETRY}": "^1.3.3",\n    "{RETRY}": "^0.13.1"\n  }},\n'
+        f'  "mocha": {{ "{retries}": 2 }}\n}}\n'
+    )
+    root = make(tmp_path, {"package.json": pkg}, git=True)
+    got = check(root, tmp_path, "--only", "flaky")
+    assert len(got) == 1 and got[0].startswith("package.json:6 "), got
+
+
+def test_pyproject_dependency_tables_naming_retry_are_no_retry_config(tmp_path):
+    text = (
+        f'[project]\ndependencies = ["{RETRY}>=0.9", "async-{RETRY}"]\n\n'
+        f'[tool.poetry.dependencies]\n{RETRY} = "^0.9"\n'
+    )
+    root = make(tmp_path, {"pyproject.toml": text}, git=True)
+    assert check(root, tmp_path, "--only", "flaky") == ["cleanup ✓"]
+
+
+@pytest.mark.parametrize(
+    ("rel", "text", "flagged"),
+    [
+        ("src/a.spec.js", "  this.retr" + "ies(2);\n", True),  # mocha's per-test retries
+        ("src/a.spec.js", "  this.retr" + "ies( 3 );\n", True),
+        ("src/a.spec.js", "  const n = this.retr" + "ies();\n", False),  # the getter
+        ("src/a.spec.js", "  this.retr" + "ies(0);\n", False),
+        ("src/a.spec.js", "  this.retr" + "ies( 0 );\n", False),
+        ("src/a.test.ts", "jest.retry" + "Times(0)\n", False),
+        ("tests/test_y.py", "@pytest.mark.xfail(reason='Not fla" + "ky, a real bug')\n", False),
+        ("tests/test_y.py", "@pytest.mark.skip(reason='non-fla" + "ky but slow')\n", False),
+        ("tests/test_y.py", "@pytest.mark.xfail(reason='fla" + "ky upstream')\n", True),
+        ("tests/test_y.py", "@pytest.mark.skip(reason='not slow, fla" + "ky')\n", True),
+    ],
+)
+def test_a_retry_getter_and_a_not_flaky_reason_are_no_markers(tmp_path, rel, text, flagged):
+    root = make(tmp_path, {rel: text}, git=True)
+    got = check(root, tmp_path, "--only", "flaky")
+    if flagged:
+        assert len(got) == 1 and got[0].startswith(f"{rel}:1 "), got
+    else:
+        assert got == ["cleanup ✓"]
+
+
+@pytest.mark.parametrize(
+    ("roster_marks", "prune_line", "exempt"),
+    [
+        (True, None, True),  # the roster on this machine marks it
+        (False, "- prune: off (registered report)", True),  # CI: no roster, the repo says so
+        (False, "- **prune:** off (Registered-Report)", True),
+        (False, None, False),  # neither
+        (False, "- prune: off", False),  # prune off for another reason still hears the finding
+        (False, "- prune: off (not ready)", False),
+    ],
+)
+def test_a_registered_report_roadmap_is_left_alone_without_a_roster(
+    tmp_path, roster_marks, prune_line, exempt
+):
+    files = {"ROADMAP.md": ROADMAP}
+    if prune_line:
+        files[".claude/skill-context.md"] = f"## cleanup\n{prune_line}\n"
+    root = make(tmp_path, files, git=True)
+    if roster_marks:
+        roster(tmp_path / "home", tmp_path, "registered_report = true\n")
+    got = check(root, tmp_path, "--only", "roadmap")
+    if exempt:
+        assert got == ["cleanup ✓"]
+    else:
+        assert len(got) == 1 and "keeps a log of finished work" in got[0], got

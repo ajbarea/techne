@@ -122,7 +122,7 @@ The [template](https://github.com/ajbarea/techne/blob/main/plugins/techne/skills
 | `## latex` | `latex` | `markers`, `overfull_pt`, `engine`. |
 | `## research_grounded` | `research-grounded` | `decision_docs`: files, directories or globs audited in addition to `IMPL.md` and `ROADMAP.md`. |
 | `## logging` | `logging`, `sisters` | `ignore` (rules this repo opts out of, each with its reason), `skip` (path prefixes the check leaves out). |
-| `## cleanup` | `sisters` (check 19), `_shared/cleanup.py` in CI | `roadmap_lines`, `impl_lines`, `agent_lines`, `agent_bytes`, `review_days`, `quarantine_days` (budgets), `transient` and `keep` (globs), `agent_file` (more instruction files, such as a memory index), `rules` (lesson and rule files reviewed every 90 days), `prune: off`. See [working docs](#implmd-and-roadmapmd-working-docs). |
+| `## cleanup` | `sisters` (check 19), `_shared/cleanup.py` in CI | `roadmap_lines`, `impl_lines`, `agent_lines`, `agent_bytes`, `review_days`, `quarantine_days` (budgets), `transient` and `keep` (globs), `agent_file` (more instruction files, such as a memory index), `rules` (lesson and rule files reviewed every 90 days), `prune: off` (`prune: off (registered report)` also exempts a registered report's `ROADMAP.md` from the check). See [working docs](#implmd-and-roadmapmd-working-docs). |
 | `## elenchus` | `elenchus` | `test_command`, `run_command`, `destructive_ops`, `load_bearing_surfaces`, `feature_works_means`; each is optional and sharpens one phase. |
 
 **Required for:** `techne:audit`, `techne:theoros`.

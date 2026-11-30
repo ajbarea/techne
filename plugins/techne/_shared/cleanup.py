@@ -34,7 +34,9 @@ lessons and open follow-ups can be harvested before it is deleted. prune deletes
 sections: a dry run without --apply. It refuses a ROADMAP.md that is not a tracked,
 unmodified regular file (the deleted text must stay in git history), a repo whose
 `## cleanup` section says `- prune: off`, and a sister marked `registered_report = true`
-in ~/.claude/techne.toml.
+in ~/.claude/techne.toml. check leaves the ROADMAP.md of a registered report alone: one
+marked in techne.toml, or one whose `## cleanup` says `- prune: off (registered report)`,
+the form CI can see.
 
 Budgets and globs come from the `## cleanup` section of ROOT/.claude/skill-context.md:
     - roadmap_lines: 300
@@ -200,6 +202,11 @@ def line_count(text: str) -> int:
 # --- config -------------------------------------------------------------------------------
 
 
+# The reason `prune: off (registered report)` marks a registered report in the repo itself,
+# where CI, which has no ~/.claude/techne.toml, can read it.
+REGISTERED_REASON = re.compile(r"\(\s*registered[ _-]reports?\b", re.I)
+
+
 class Config:
     def __init__(self) -> None:
         self.budgets = dict(DEFAULTS)
@@ -208,6 +215,7 @@ class Config:
         self.agent_files: list[str] = []
         self.rules: list[str] = []
         self.prune_off: str | None = None
+        self.registered = False  # `prune: off (registered report)`: the repo says so itself
         self.errors: list[str] = []
 
 
@@ -256,6 +264,7 @@ def load_config(root: Path) -> Config:
             word = value.lower().strip("*_` ").split(" ")[0]
             if word == "off":
                 cfg.prune_off = value
+                cfg.registered = REGISTERED_REASON.search(value) is not None
             elif word != "on":
                 cfg.errors.append(f"## cleanup: prune {value!r} is neither off nor on → write one")
         else:
@@ -527,7 +536,7 @@ def check_roadmap(root: Path, cfg: Config) -> list[str]:
             f"ROADMAP.md has {n} lines, over its {budget}-line budget → cut shipped scope "
             "and history; keep milestones, next-up order, design rules and backlog"
         )
-    if out and roster_refusal(root) == REGISTERED:
+    if out and (cfg.registered or roster_refusal(root) == REGISTERED):
         return []  # its text is never edited, so no finding could be cleared; done-log shows it
     return out
 
@@ -788,17 +797,22 @@ def check_rules(root: Path, cfg: Config, today: dt.date | None) -> list[str]:
 
 
 # Retries and flaky markers: each hides a failure until it is quarantined with an end date.
+# A retry call with an argument other than 0: `this.retries(2)`, not the getter `retries()`.
+NONZERO_ARG = r"\s*\((?!\s*(?:0\s*)?\))"
 FLAKY_ANY = (
     r"pytest\.mark\.flaky|@flaky\b|--reruns\b|\breruns\s*=|rerunfailures|"
-    r"retryTimes\s*\(|\.retries\s*\(|"
-    r"nick-fields/retry|wretry|\b(?:skip|xfail)\b[^\n]*\bflak(?:y|iness|es)\b"
+    rf"retryTimes{NONZERO_ARG}|\.retries{NONZERO_ARG}|"
+    r"nick-fields/retry|wretry|"
+    r"\b(?:skip|xfail)\b[^\n]*(?<![Nn]ot )(?<![Nn]on-)(?<![Nn]on )\bflak(?:y|iness|es)\b"
 )
 FLAKY = re.compile(FLAKY_ANY)
 # A JS, YAML or JSON test config's retry key set to anything but 0: `retries: 2`,
 # `retries: process.env.CI ? 2 : 0` (npm init playwright), vitest `retry:`, JSON `"retries": 2`.
+# A quoted value is a version range or a name, never a count: package.json's
+# `"retry": "^0.13.1"`, `"async-retry": "^1.3.3"`, a `"test:retry"` script.
 # Not read in workflows (actions/github-script's `retries` input retries API calls) or Python.
 FLAKY_KEYED = re.compile(
-    FLAKY_ANY + r"""|\bretr(?:y|ies)["']?[ \t]*:[ \t]*(?!(?:0|false|null|undefined)\b)[^\s,}#]"""
+    FLAKY_ANY + r"""|\bretr(?:y|ies)["']?[ \t]*:[ \t]*(?!(?:0|false|null|undefined)\b)[^\s,}#"'`]"""
 )
 QUARANTINE = re.compile(r"quarantine[d]?:?\s*(?:until|expires?)?\s*(20\d\d-\d\d-\d\d)", re.I)
 TEST_FILE = re.compile(
