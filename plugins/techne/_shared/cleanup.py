@@ -457,7 +457,7 @@ def load_config(root: Path) -> Config:
             }
             lists[key].append(value)
         elif key == "prune":
-            word = value.lower().strip("*_` ").split(" ")[0]
+            word = value.strip("*_` ").lower().split(" ")[0]
             if word == "off":
                 cfg.prune_off = value
             elif word != "on":
@@ -1148,8 +1148,8 @@ def roster_refusal(root: Path) -> str | None:
         return None  # no roster on this machine: nothing is marked
     main = main_worktree(root)
     url = git_out(root, "remote", "get-url", "origin").stdout.strip()
-    path = re.sub(r"/\.git$", "", url.rstrip("/"), flags=re.I)  # a local path to a .git folder
-    origin = re.sub(r"\.git$", "", re.split(r"[/:]", path)[-1], flags=re.I)
+    path = re.sub(r"(?i)/\.git$", "", url.rstrip("/"))  # a local path to a .git folder
+    origin = re.sub(r"(?i)\.git$", "", re.split(r"[/:]", path)[-1])
     ws = techne_config.workspace_root(cfg)
     # GitHub names ignore case, so every name compares lowercased. A name alone matches, owner
     # or not (a GitHub slug match is one of these), which only ever refuses more.
@@ -1208,20 +1208,20 @@ def prune_refusal(root: Path, cfg: Config) -> str | None:
     path = root / "ROADMAP.md"
     if os.path.islink(path) or not path.is_file():
         return "ROADMAP.md is not a regular file"
-    tracked = git_out(root, "ls-files", "--error-unmatch", "--", "ROADMAP.md")
+    tracked = git_out(root, "ls-files", "--error-unmatch", "ROADMAP.md")
     if tracked.returncode != 0:
         return (
             "ROADMAP.md is not tracked by git, so a deletion could not be recovered "
             "→ commit it first"
         )
-    flags = git_out(root, "ls-files", "-v", "--", "ROADMAP.md").stdout[:1]
+    flags = git_out(root, "ls-files", "-v", "ROADMAP.md").stdout[:1]
     if flags.islower() or flags == "S":
         return (
             "ROADMAP.md is marked assume-unchanged or skip-worktree, so git cannot say whether "
             "it was edited → git update-index --no-assume-unchanged --no-skip-worktree "
             "ROADMAP.md first"
         )
-    dirty = git_out(root, "status", "--porcelain", "--", "ROADMAP.md")
+    dirty = git_out(root, "status", "--porcelain", "ROADMAP.md")
     if dirty.returncode != 0 or dirty.stdout.strip():
         return (
             "ROADMAP.md has uncommitted changes → commit or drop them first, "

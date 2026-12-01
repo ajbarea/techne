@@ -695,7 +695,18 @@ def test_prune_off_in_any_spelling_refuses(tmp_path, line):
     assert "prune:" in refused(root, tmp_path)
 
 
-@pytest.mark.parametrize("line", ["- prune: false", "- prune: no", "- prune:"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "- prune: false",
+        "- prune: no",
+        "- prune:",
+        "- prune: offline",  # a word that starts with off is not off
+        "- prune: Xoff",  # nor one that ends with it
+        "- prune: OFFX",
+        "- prune: onX",
+    ],
+)
 def test_a_prune_value_that_is_neither_off_nor_on_refuses(tmp_path, line):
     root = make(
         tmp_path,
@@ -1522,6 +1533,83 @@ def test_read_text_limits(tmp_path):
     if not os.access(f, os.R_OK):
         with pytest.raises(mod.Unreadable, match=r"^Permission denied$"):
             mod.read_text(f)
+
+
+@pytest.mark.parametrize("system", ["posix", "windows"])
+def test_read_bytes_opens_read_only_without_blocking_and_in_binary_mode(
+    tmp_path, monkeypatch, system
+):
+    # POSIX has O_NONBLOCK (a FIFO cannot hang the read) and no O_BINARY; Windows has O_BINARY
+    # (CRLF bytes come back as written) and no O_NONBLOCK. Each flag is used only where it exists.
+    mod = load_module()
+    f = tmp_path / "f"
+    f.write_bytes(b"a\r\nb")
+    nonblock, binary = getattr(os, "O_NONBLOCK", 0x800), 0x8000
+    real_open, real_binary = os.open, getattr(os, "O_BINARY", 0)
+    seen: list[int] = []
+
+    def spy(path, flags, *rest):
+        seen.append(flags)
+        return real_open(path, os.O_RDONLY | real_binary, *rest)
+
+    monkeypatch.setattr(os, "open", spy)
+    if system == "posix":
+        monkeypatch.setattr(os, "O_NONBLOCK", nonblock, raising=False)
+        monkeypatch.delattr(os, "O_BINARY", raising=False)
+        want = os.O_RDONLY | nonblock
+    else:
+        monkeypatch.delattr(os, "O_NONBLOCK", raising=False)
+        monkeypatch.setattr(os, "O_BINARY", binary, raising=False)
+        want = os.O_RDONLY | binary
+    assert mod.read_bytes(f) == b"a\r\nb"
+    assert seen == [want]
+
+
+def test_read_bytes_names_an_os_error_that_has_no_errno(tmp_path, monkeypatch):
+    mod = load_module()
+
+    def fail(*_args):
+        raise OSError("the share went away")
+
+    monkeypatch.setattr(os, "open", fail)
+    with pytest.raises(mod.Unreadable, match=r"^the share went away$"):
+        mod.read_bytes(tmp_path / "f")
+
+
+@pytest.mark.parametrize(("head", "want"), [(False, [4]), (True, [3])])
+def test_read_bytes_reads_no_more_than_it_needs(tmp_path, monkeypatch, head, want):
+    # A file far over the limit costs one byte past it to refuse (or the limit, for a head read),
+    # never the whole file.
+    mod = load_module()
+    f = tmp_path / "f"
+    f.write_bytes(b"x" * 4096)
+    asked: list[int] = []
+    real_fdopen = os.fdopen
+
+    class Counting:
+        def __init__(self, fh):
+            self.fh = fh
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.fh.close()
+
+        def fileno(self):
+            return self.fh.fileno()
+
+        def read(self, n):
+            asked.append(n)
+            return self.fh.read(n)
+
+    monkeypatch.setattr(os, "fdopen", lambda fd, mode: Counting(real_fdopen(fd, mode)))
+    if head:
+        assert mod.read_bytes(f, 3, head=True) == b"xxx"
+    else:
+        with pytest.raises(mod.Unreadable, match=r"^is over 3 bytes$"):
+            mod.read_bytes(f, 3)
+    assert asked == want
 
 
 def test_frontmatter_details(tmp_path):
