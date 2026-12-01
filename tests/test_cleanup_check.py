@@ -2681,6 +2681,38 @@ def test_a_fence_inside_the_section_is_an_error(tmp_path, ctx):
     assert "is not a `- key: value` line" in refused(root, tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("ctx", "message"),
+    [
+        (b"## cleanup\n\n    - prune: off (registered report)\n", "indented 4 or more"),
+        (b"## cleanup\n    - prune: off\n", "indented 4 or more"),  # no paragraph to continue
+        (b"## cleanup\n\n\t- prune: off\n", "indented 4 or more"),
+        (b"## cleanup\n  \t- prune: off\n", "indented 4 or more"),  # the tab reaches column 4
+        (b"## cleanup\n- keep: x\n\n      - prune: off\n", "indented 4 or more"),  # in the item
+        (b"## cleanup\n<!-- c -->\n    - prune: off\n", "indented 4 or more"),  # after a comment
+        (b"## cleanup\n<!-- c -->    - prune: off\n", "is not a `- key: value` line"),  # HTML
+    ],
+)
+def test_indented_code_inside_the_section_is_an_error(tmp_path, ctx, message):
+    # CommonMark 4.4 shows these as code (or raw HTML), never as a list item: reading prune off
+    # from them would exempt a repo CommonMark shows no setting for.
+    root = with_context(tmp_path, ctx)
+    assert message in refused(root, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "ctx",
+    [
+        "## cleanup\n- keep: x\n    - prune: off\n",  # a nested item: no code after a paragraph
+        "## cleanup\n- keep: x\n\t- prune: off\n",
+        "## cleanup\n   - prune: off\n",  # 3 columns is never code
+    ],
+)
+def test_an_indented_line_continuing_a_key_line_is_read(tmp_path, ctx):
+    cfg = load_module().load_config(make(tmp_path, {".claude/skill-context.md": ctx}))
+    assert cfg.errors == [] and cfg.prune_off == "off", cfg.errors
+
+
 def test_a_comment_neither_starts_nor_ends_inside_a_fence(tmp_path):
     ctx = b"```\n<!--\n```\n## cleanup\n- prune: off\n\n## x\n<!-- reviewed: 2026-11-01 -->\n"
     (tmp_path / "a").mkdir()

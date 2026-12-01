@@ -327,6 +327,11 @@ def rendered(text: str) -> str:
     return INVISIBLE.sub("", unicodedata.normalize("NFKC", INLINE.sub(one, text)))
 
 
+def indent(line: str) -> int:
+    """The columns of LINE's leading spaces and tabs, a tab reaching the next multiple of 4."""
+    return len(line[: len(line) - len(line.lstrip(" \t"))].expandtabs(4))
+
+
 def letters(text: str) -> str:
     return re.sub(r"[^a-z]", "", rendered(text).lower().translate(LOOKALIKE))
 
@@ -361,6 +366,7 @@ def cleanup_section(text: str) -> tuple[list[tuple[str, str]], str | None]:
     ignored = fences | comment_lines(lines, scan.fenced)
     titles = {i: t for i, _, t in scan.heads}
     pairs: list[tuple[str, str]] = []
+    last_key = -2  # the index of the last key line read in the section
     for i, raw in enumerate(lines):
         if i in ignored or i in found:
             continue
@@ -382,12 +388,22 @@ def cleanup_section(text: str) -> tuple[list[tuple[str, str]], str | None]:
         if i in span:
             if not line.strip() or i in scan.underlines:  # a setext heading's underline
                 continue
-            if key is None or i in scan.fenced:
+            if key is None or i in scan.fenced or BLOCK_START.match(raw.expandtabs(4)):
                 return [], (
                     f"{shown} in the `## cleanup` section is not a `- key: value` line → write "
                     "it as one, or keep a note in an HTML comment"
                 )
+            # CommonMark 4.4: a line indented 4 or more columns (tabs to the next multiple of 4)
+            # is code unless it continues the paragraph of the key line right above it. Inside
+            # a list item the code starts 4 columns past the item's content, so this refuses
+            # some nested items too, never a code line.
+            if indent(raw) >= 4 and last_key != i - 1:
+                return [], (
+                    f"{shown} in the `## cleanup` section is indented 4 or more columns, which "
+                    "CommonMark may show as code → unindent it"
+                )
             pairs.append((key.group(1).lower(), key.group(2)))
+            last_key = i
         elif "cleanup" in said:
             return [], (
                 f"{shown} names cleanup but is not the `## cleanup` heading, so it is not read "

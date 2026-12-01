@@ -2,13 +2,14 @@
 
 The property: whenever CommonMark (markdown-it-py) renders a `## cleanup` heading followed, before
 the next heading of level 1 or 2, by a list item whose text reads `prune: off`, cleanup.py's
-load_config either reads prune off or reports a config error, so prune refuses. It must never
-drop a setting a reader can see. Generated documents combine fences (backtick and tilde, with
-and without an info string, nested, unclosed, indented, in a list item), HTML comments (whole,
-split, mid-line, unclosed, an opener or closer inside a fence), block quotes, HTML blocks,
-lists, a byte-order mark, CRLF, invisible and look-alike characters, character references and
-inline HTML tags inside a word, and near-miss keys, seeded
-with every repro from the review rounds of techne#394.
+load_config either reads prune off or reports a config error, so prune refuses. It must never drop
+a setting a reader can see. The reverse holds too: where CommonMark shows no `prune: off` text
+under `## cleanup`, load_config never reads prune off (it may refuse). Generated documents combine
+fences (backtick and tilde, with and without an info string, nested, unclosed, indented, in a list
+item), HTML comments (whole, split, mid-line, unclosed, an opener or closer inside a fence), block
+quotes, HTML blocks, lists, a byte-order mark, CRLF, invisible and look-alike characters, character
+references and inline HTML tags inside a word, near-miss keys, and indented code at the top level,
+by a tab and in a list item, seeded with every repro from the review rounds of techne#394.
 """
 
 from __future__ import annotations
@@ -81,6 +82,36 @@ def shows_prune_off(text: str) -> bool:
         ):
             return True
     return False
+
+
+def shows_prune_off_text(text: str) -> bool:
+    """Whether CommonMark shows, under a `## cleanup` heading, a line of text that reads
+    `prune: off`: a list item, a paragraph line (the documented no-bullet form) or a lazily
+    continued `- prune: off`. Code blocks and HTML blocks hold no inline text, so they never
+    count."""
+    tokens = MD.parse(text.removeprefix("\ufeff"))
+    in_section = False
+    for n, tok in enumerate(tokens):
+        if tok.type == "heading_open" and tok.tag in ("h1", "h2"):
+            in_section = tok.tag == "h2" and seen(inline_text(tokens[n + 1])) == "cleanup"
+        elif tok.type == "inline" and in_section and tokens[n - 1].type != "heading_open":
+            lines, line = [], []
+            for child in tok.children or []:
+                if child.type in ("softbreak", "hardbreak"):
+                    lines.append("".join(line))
+                    line = []
+                elif child.type in ("text", "code_inline"):
+                    line.append(child.content)
+            lines.append("".join(line))
+            if any(PRUNE_OFF.match(re.sub(r"^[-*+]\s+", "", seen(x))) for x in lines):
+                return True
+    return False
+
+
+def reads_prune_off(root: Path, text: str) -> bool:
+    (root / ".claude" / "skill-context.md").write_bytes(text.encode("utf-8"))
+    cfg = cleanup.load_config(root)
+    return not cfg.errors and cfg.prune_off is not None
 
 
 def reads_or_refuses(root: Path, text: str) -> bool:
@@ -188,6 +219,24 @@ BODIES = [
     "- prune: &#111;ff &amp; kept\n",
     "- pr<b></b>une: off\n",
     '- <span class="k">pr</span>une: off\n',
+    "- `pr&#117;ne`: off\n",  # a code span keeps the reference literal
+    "- pr\\&#117;ne: off\n",  # an escape keeps it literal too
+    "- prune&bogus;: off\n",  # an unknown entity shows as typed
+    "- <prune:off>\n",  # an autolink whose text reads prune:off
+    "- prune: <http://x.org/off>\n",
+    # Indented code (CommonMark 4.4), at the top level, by a tab, and inside a list item: no
+    # list item shows, so prune off must not be read.
+    "    - prune: off (registered report)\n",
+    "\n    - prune: off\n",
+    "\t- prune: off\n",
+    "  \t- prune: off\n",
+    "- keep: x\n\n      - prune: off\n",
+    "- keep: x\n\n\t  - prune: off\n",
+    "- keep: x\n      - prune: off\n",  # a paragraph continuation, shown as text
+    "- keep: x\n    - prune: off\n",  # a nested item
+    "- keep: x\n\n    - prune: off\n",  # a nested item after a blank line
+    "<!-- c -->    - prune: off\n",  # an HTML block's raw text
+    "<!-- c -->\n    - prune: off\n",
 ]
 SUFFIXES = ["", "\n## next\n- x\n", "\n<!-- reviewed: 2026-11-01 -->\n", "\n```\n", "\n-->\n"]
 
@@ -225,6 +274,30 @@ def test_a_shown_prune_off_is_read_or_refused(tmp_path):
             failures.append(doc)
     assert shown > 1000, shown  # the generator reaches the property, not only its edges
     assert failures == [], f"{dropped} of {shown} dropped, first: {failures[:5]!r}"
+
+
+def test_prune_off_is_read_only_where_commonmark_shows_it(tmp_path):
+    # The reverse property: a document CommonMark shows no `prune: off` text under `## cleanup`
+    # in may be refused, but never read as prune off (code, raw HTML, another section).
+    (tmp_path / ".claude").mkdir()
+    hidden = 0
+    failures = []
+    for doc in documents():
+        if shows_prune_off_text(doc):
+            continue
+        hidden += 1
+        if reads_prune_off(tmp_path, doc):
+            failures.append(doc)
+    assert hidden > 1000, hidden
+    assert failures == [], f"{len(failures)} of {hidden} read, first: {failures[:5]!r}"
+
+
+def test_the_text_oracle_sees_what_the_item_oracle_sees():
+    shown = [d for d in documents() if shows_prune_off(d)]
+    assert all(shows_prune_off_text(d) for d in shown)
+    assert shows_prune_off_text("## cleanup\nprune: off\n")
+    assert not shows_prune_off_text("## cleanup\n\n    - prune: off\n")
+    assert not shows_prune_off_text("## cleanup\n<!-- c -->    - prune: off\n")
 
 
 # Plain sections a reader must read as prune off with no error, so a reader that refuses
