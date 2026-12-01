@@ -263,3 +263,26 @@ def test_the_oracle_and_the_reader_agree_on_the_plain_section(tmp_path):
     assert cleanup.load_config(tmp_path).prune_off == "off"
     assert not shows_prune_off("## repo\n- prune: off\n")
     assert not shows_prune_off("```\n## cleanup\n- prune: off\n```\n")
+
+
+# Inline text whose letters CommonMark shows differently from how they are typed: escapes,
+# references, tags and code spans in each order.
+INLINE_CASES = [
+    "pr\\&#117;ne: off",
+    "\\*\\*prune\\*\\*: off",
+    "\\`pr&#117;ne\\`: off",
+    "\\\\&#117;",
+    "\\<b>x\\</b>",
+    "`pr&#117;ne`: off",
+    "``pr&#117;ne`",
+    "`` `pr&#117;ne` ``",
+    "clean&#117;p &#X55; &#x200b; &shy; &amp; &notanentity; &copy",
+    "pr<b></b>une <span class=\"a\" data-x='y'>off</span> <http://x.org/u> a<b",
+    "<em>clean</em>up` <b>` &#117;",
+]
+
+
+def test_the_letters_a_line_shows_match_commonmark():
+    for case in INLINE_CASES:
+        expected = re.sub(r"[^a-z]", "", seen(inline_text(MD.parseInline(case)[0])))
+        assert cleanup.letters(case) == expected, case
