@@ -158,6 +158,178 @@ hash = "29a72277415cb783675967e18b92d8ec8518359661b1e78450abdf20a0661d7b"
 why = "is_arith: find starts past the opening character, so j is never 0"
 
 [[mutant]]
+hash = "d5948fff6954b98d09937a8230f0b646962f4c0ccba7d139a1c3868af21aa7f5"
+why = "Config.__init__: prune_off is only read for truth, and printed only when truthy"
+
+[[mutant]]
+hash = "5c97e31a1ba8af4274b9f5933a685ef16e7c4dbeef7341529913ea1bd5ab8978"
+why = "candidate_tests: subprocess.run's check defaults to False, and None is falsy"
+
+[[mutant]]
+hash = "4c56b9e7016b434f8053daa1a51b3fb8a967f3414bd39fc2c73e51a6a5601e19"
+why = "candidate_tests: subprocess.run's check defaults to False, and None is falsy"
+
+[[mutant]]
+hash = "4911e46505bb181470bc70a42d3a1e682110f72c8d6af92de08962b2e7a5bcdd"
+why = "check_rules: an empty or vanished file has no entries and no reviewed date either way, so the finding is the same"
+
+[[mutant]]
+hash = "71038e812fe8484b7717bb501900b34bb9140b34b90963c888bc4de8630d6592"
+why = "git_out: subprocess.run's check defaults to False, and None is falsy"
+
+[[mutant]]
+hash = "093a5f6cbcbe1ae489b77b656254d2ca299b98dbc67e0d5671b24c0d36e43b86"
+why = "git_out: subprocess.run's check defaults to False, and None is falsy"
+
+[[mutant]]
+hash = "e781faa8e63ace2f0a2266c9a837e2077af46b6cf3ab23bfd9a00e23ec035780"
+why = "is_expired: parse_date('XXXX') is None, as parse_date('') is"
+
+[[mutant]]
+hash = "9b2445f578b4efd49e78b9948f2db5f2de811dedeca74ac7ba5154f4d3c7ac48"
+why = "load_config: the value is lowercased first, so stripping an uppercase X removes nothing"
+
+[[mutant]]
+hash = "58088755f0ea6adf3a00b976b925896e2d1ea3b4987e65d8b1bcd808fdc81b37"
+why = "main_worktree: a failed git rev-parse prints nothing on stdout, and Path('').name is not '.git', so root is returned either way"
+
+[[mutant]]
+hash = "573ddc376be2418d9b4acc6db43165f4ad321ba10b00f9954b498a2178e14c04"
+why = "main_worktree: a failed git rev-parse prints nothing on stdout, and Path('').name is not '.git', so root is returned either way"
+
+[[mutant]]
+hash = "3f2b2123da65ebdb4cff8289a3f7a650e250ba476ba56d953ececdba93c99940"
+why = "matching_files: base only narrows the walk; walking from any ancestor finds the same files in the same order, and the first piece of a split ignores maxsplit"
+
+[[mutant]]
+hash = "4c95f47f1458330ed00b3abaa18c61e9907866597db85d5b9f7c54c328f1436f"
+why = "matching_files: base only narrows the walk; walking from any ancestor finds the same files in the same order, and the first piece of a split ignores maxsplit"
+
+[[mutant]]
+hash = "e5f6fd256a6a12fbeb4811b9efb0fc8e5588e58faedb6836b3c8d58269657edd"
+why = "matching_files: only a folder literally named XXXX would narrow the walk; base only narrows it, the pattern still decides"
+
+[[mutant]]
+hash = "784197920e9d44ee7c0ef0a84d522ddb7c6b2945c8b1fbc25d15edb450eb859a"
+why = "prune_refusal: the pathspec is the literal ROADMAP.md, never an option, so '--' changes nothing; an extra pathspec that matches no file adds no line"
+
+[[mutant]]
+hash = "af477fe0229794e6af4060bcbdc187db8e275f791b6f351c550e49d4cef8dc44"
+why = "prune_refusal: the pathspec is the literal ROADMAP.md, never an option, so '--' changes nothing; an extra pathspec that matches no file adds no line"
+
+[[mutant]]
+hash = "5c8564cfb19576bb4939504e851cdaa793c2bc653cd3bdbafc8f560e1ad1de30"
+why = "prune_refusal: the pathspec is the literal ROADMAP.md, never an option, so '--' changes nothing; an extra pathspec that matches no file adds no line"
+
+[[mutant]]
+hash = "3c3ec2734feb5e70deae86418ec3ee013f32f8dade5f1f348a1a1fdaa84b3cc0"
+why = "read_text: os.O_NONBLOCK exists on POSIX, where the suite runs, so getattr's default is never read"
+
+[[mutant]]
+hash = "e12b8aee2b988511d9927e9a1fe8e635badfdc23e03e9d4c3760bdbbc136ee41"
+why = "read_text: os.O_NONBLOCK exists on POSIX, where the suite runs, so getattr's default is never read"
+
+[[mutant]]
+hash = "0fd904f3a2b747a346f9a16044aa9a2556a8337691758ea439b503fb01a6d941"
+why = "read_text: os.O_NONBLOCK exists on POSIX, where the suite runs, so getattr's default is never read"
+
+[[mutant]]
+hash = "f3e8f60494a78aaefb069e0e2a499b826a239203101233ce2f62da84f5d2036f"
+why = "read_text: os.O_BINARY exists only on Windows; on POSIX, where the suite runs, every form reads 0"
+
+[[mutant]]
+hash = "3c33b656ef4f2ed055d895fa93847303470e0ef06efefb39dcce95fb4b5cf6cc"
+why = "read_text: os.O_BINARY exists only on Windows; on POSIX, where the suite runs, every form reads 0"
+
+[[mutant]]
+hash = "52b4b3313149085e3bb03f2410f7f70209643b1b3f2ecb47ba305936272ce108"
+why = "read_text: os.O_BINARY exists only on Windows; on POSIX, where the suite runs, every form reads 0"
+
+[[mutant]]
+hash = "7514566bdf97ddbadc308e8429fa6c2c5763bcbc9749cc7fca8bdbc5b8deeae7"
+why = "read_text: an OSError from os.open always carries strerror, so str(exc) is never read"
+
+[[mutant]]
+hash = "855ca6ef4df250413aacbeb83fa23234547d566d37f02632b36f7cff7b3ddaee"
+why = "read_text: reading limit+2 bytes still exceeds limit exactly when limit+1 does"
+
+[[mutant]]
+hash = "5c4e7e3fa3211c9f4a2c88f898959a60b5c33244839d2e583e276e54c6f5b6c4"
+why = "read_text: bytes.decode defaults to UTF-8, and 'UTF-8' names the same codec"
+
+[[mutant]]
+hash = "339cb9a95cb4ee8f841db61c76d32ded25250386670e71301602d3d9ab107aaa"
+why = "read_text: bytes.decode defaults to UTF-8, and 'UTF-8' names the same codec"
+
+[[mutant]]
+hash = "30859f3c5e263b780da632681756c9b186555070b2eda4f77e469a69adbe60dc"
+why = "rule_entries: an equal date leaves the newest date unchanged"
+
+[[mutant]]
+hash = "20d65d116fc927d073b6c60346bee335b2d1410387dc05a3c42ea262d249bec6"
+why = "transient_status: the extra branch reads the same README's cached frontmatter (already found ungoverning) or a missing file (None), so it returns nothing new"
+
+[[mutant]]
+hash = "1c8120b6200217817670aa7c4ca1000c209728dc75d4950dd61b8fc850284c5c"
+why = "prune: done_sections reads only the scan when one is given, so the text argument is unused"
+
+[[mutant]]
+hash = "44666c25d8aab53d55d90e06bfe995aaff6a6783b08bb6828f1df7be6d1b5ae9"
+why = "prune: without the scan done_sections builds the same Scan from the same text"
+
+[[mutant]]
+hash = "944f3d14c7be5b413a9e172a528553b973daac493695995d2edae08c984b7906"
+why = "prune: without the scan done_sections builds the same Scan from the same text"
+
+[[mutant]]
+hash = "9e8822870e2f88f74b5b05b82b214437ddb8bc24cb6941e7b4dd8b29eed56214"
+why = "prune: newline=None writes \\n as os.linesep, which is \\n on POSIX, where the suite runs"
+
+[[mutant]]
+hash = "0f348702f4e7d95580bb76ce77c8125014b25564a1bf352c7e87c1b067f35174"
+why = "prune: newline=None writes \\n as os.linesep, which is \\n on POSIX, where the suite runs"
+
+[[mutant]]
+hash = "42ca64b3e4028168e2e840e90a2fbd66753548417c439a7edf4be06bed8332d7"
+why = "prune: 'UTF-8' and 'utf-8' name the same codec"
+
+[[mutant]]
+hash = "572b0dfb242f727b2d37a05576469926ff058c0fb21a394154a23950b3be766e"
+why = "roster_refusal: re.I is set, so '/.GIT$' matches what '/.git$' does"
+
+[[mutant]]
+hash = "7066ad37f884fb7848f3af455b58109b27cc831130f24b4360b45c1569962e1a"
+why = "roster_refusal: re.I is set, so '.GIT$' matches what '.git$' does"
+
+[[mutant]]
+hash = "d6385869adbb6badecb657d8a00e5ab79599013ebc4b328a6069982687823562"
+why = "without: line indexes are 0 or more, so i > -1 and i > -2 agree"
+
+[[mutant]]
+hash = "93da8a09cd5df323bcde247d4bf966d5d29460b35333fa8639d54dbd5d5804f9"
+why = "without: line indexes are 0 or more, so i > -1 and i > -2 agree"
+
+[[mutant]]
+hash = "7f95e5cc302d415311862a747bcee863cf1045d36459748b47c201c9e178677d"
+why = "span_hazard: at top 1 the loop starts at max(top, 1), so stepping to 0 changes nothing"
+
+[[mutant]]
+hash = "b1eeb502e58b5da27f16d60b05d495a14ce07b4282f38b290369e9a752871507"
+why = "span_hazard: b equals doubt_from only if the line after the span opens a block, but a span ends at a heading or the end"
+
+[[mutant]]
+hash = "397a1fdcdcefdd7a7afc3e80f1c11c59d7cf2669bfbd93a3e40c32d23f308831"
+why = "span_hazard: a fence still open at line a-2 would hold the heading at a-1, so no span starts there"
+
+[[mutant]]
+hash = "1a09f78f6f54a0dcce438ee82bce0f148689bf0c67ae9e8a8ff84b5f2dd24d00"
+why = "span_hazard: line a-1 is the span's heading, which never opens a fence"
+
+[[mutant]]
+hash = "b9af0683711920274bb02d5cf2c8e15fbf9ee213fc4dd7b526fbd8f93613c346"
+why = "span_hazard: line b is the next heading or past the end, never an opening fence"
+
+[[mutant]]
 hash = "37c18d2683696035c7ef6c0ab9ca078f6c40db7bdb3b2e1c755281cdd843977a"
 why = 'git_options.state_home: the default is read only through startswith("/"), which "" and "XXXX" both fail'
 
@@ -188,3 +360,31 @@ why = 'Guards.check_gh: enabled() reads local only as `not local`, and None is a
 [[mutant]]
 hash = "d6e456051c608f6ea80ab89ae856fd64b24e20fa4d87d4bb0d0852e0e543719c"
 why = "safe_id: 'X' already passes isalnum(), so adding it to the kept set changes no output"
+
+[[mutant]]
+hash = "98ce022a134e12e3e3753bd0cceae82423c2f7c578b0973cce88956b7a2cd13a"
+why = "prune_refusal: the ls-files pathspec is the literal ROADMAP.md, never an option, so '--' changes nothing"
+
+[[mutant]]
+hash = "e83fdbf5d6ed8e4633e2d1c843c3ad9c554ec7b0468aec25a059ed5c77d3781d"
+why = "prune_refusal: an extra ls-files pathspec that matches no file adds no line, so the first flag is ROADMAP.md's either way"
+
+[[mutant]]
+hash = "e12fe1594a742e213ac00d0941da87f3b223cda25cdef452a2ed25cb9e442da7"
+why = "read_text: bytes.decode's encoding defaults to UTF-8 on every platform, whatever the locale"
+
+[[mutant]]
+hash = "dc4254f74214c266317cac264032470a163799021b5100e02d08ced6d071b2e0"
+why = "read_text: codec names ignore case, so 'UTF-8' is 'utf-8'"
+
+[[mutant]]
+hash = "286856e45a010bb8799d3ba0e059e36d7e3295fe178772e4fba58c62b66b7828"
+why = "cleanup_section: the default only appends letters after a non-heading line's own; 'xxxx' cannot complete 'cleanup' or a prune off/on phrase, nor change what the letters start with"
+
+[[mutant]]
+hash = "e5cf3926204a5a4fb587e982d9aef5f6013dd2d5e3ed38b48f19a35a4dfd5e18"
+why = "cleanup_section: last_key starts below -1, so it never equals i - 1 before a key line is read; -3 does the same as -2"
+
+[[mutant]]
+hash = "219d4694eadb1eb1252d88fdeaa7d10d48109d2dabe6c692354459797b9b6c6d"
+why = "cleanup_section: None never equals the int i - 1, so a start of None, like -2, lets no indented line through before a key line is read"

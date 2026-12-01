@@ -23,6 +23,7 @@ Run from the shell after the config preamble in `SKILL.md`, which sets `$SISTERS
 - [16. Logging standard](#16-logging-standard)
 - [17. Security floor](#17-security-floor)
 - [18. Citation metadata](#18-citation-metadata)
+- [19. Cleanup](#19-cleanup)
 
 ## 1. Action-pin drift
 
@@ -483,3 +484,47 @@ it could not fetch, no release yet), then one line per ORCID whose names or affi
 between sisters. It always exits 0, and one sister's failure never stops the others. Report each
 gap line, each not-checked line and each ORCID line. Fix the file by PR; a released record that differs is fixed
 in Zenodo's edit form, which keeps its DOI, never by a new version.
+
+## 19. Cleanup
+
+Finished work is recorded once, in git and GitHub: merged PRs, closed issues, releases and
+`git log`. A file that keeps its own growing list of what shipped costs context in every
+session and goes stale. Each sister's `ROADMAP.md` is forward-only (milestones, next-up order,
+design rules, backlog) with no done-log section; `IMPL.md` stays the branch's short resume
+state; agent instruction files stay under budget; and a transient file (one the repo's
+`## cleanup` section names with `- transient: <glob>`) carries `owner` plus `expires` or
+`reviewed` frontmatter, its own or a `README.md` above it, and is not past it. Budgets:
+agent instruction files 200 lines and 25,000 bytes, from Claude Code's
+[memory docs](https://code.claude.com/docs/en/memory) ("target under 200 lines per CLAUDE.md
+file"; its every-session load cap is 25KB); `IMPL.md` 50 lines (the
+[working-docs convention](https://ajbarea.github.io/techne/conventions/#implmd-and-roadmapmd-working-docs));
+`ROADMAP.md` 300 lines; a `reviewed` date counts for 90 days, after Microsoft HVE-core's
+[freshness check](https://microsoft.github.io/hve-core/docs/contributing/documentation-maintenance).
+A repo changes any of them in its `## cleanup` section.
+
+Rules are pruned as well as added, and a flaky test is fixed or deleted, never retried until it
+passes: the Claude Code team "turn misses into rules - and routinely prune them" and delete flaky
+tests "so the agent doesn't get trained to just retry until things pass" (Addy Osmani, "How the
+Claude Code team thinks about verification", 2026-11). So each `### slug:` entry in a file the
+repo names with `- rules: <glob>` (lessons, a bug-class catalog) needs a **Since**, **Reviewed**
+or **Incidents** date within 90 days, and a rules file without entries (a `CLAUDE.md`) a
+`<!-- reviewed: YYYY-MM-DD -->` line. Every retry or flaky marker in a tracked test file or test
+config (pytest-rerunfailures, `@flaky`, a `retries:` or `retry:` key set to anything but 0 or a quoted string,
+`retryTimes`, a test runner's `--retries` or `--retry` flag, a retry action, a skip that says
+flaky) needs `quarantine: until YYYY-MM-DD #<issue>` on its line or the two above, at most
+30 days out ([OneUptime](https://oneuptime.com/blog/post/2026-07-28-quarantine-flaky-tests/view),
+[GitLab](https://handbook.gitlab.com/handbook/engineering/testing/quarantine-process/)); past
+it, the test is fixed or deleted. Retries kept 4,962 of 5,000 buggy builds green in one
+[experiment](https://devops.com/your-ci-retries-are-hiding-real-bugs).
+
+```
+python3 <cleanup script> check $(for r in $SISTERS; do printf '%s ' "$WORKSPACE/$r"; done)   # the cleanup.py path SKILL.md names
+```
+
+It prints one line per finding, `<repo>: <finding> → <fix>`, or `<repo>: cleanup ✓`, and exits 0
+(`--ci` exits 1 on a finding, for a repo's own CI). Report each line that is not ✓. A done-log
+section is pruned by [clean mode](../SKILL.md#clean-mode)'s harvest step; a budget overrun is
+fixed by hand, in the repo's own PR. A registered report gets no `ROADMAP.md` finding, since
+its text is never edited: a sister marked `registered_report = true`, or a repo whose
+`## cleanup` says `- prune: off (registered report)`, the mark its own CI can read.
+`cleanup.py done-log` shows what would move.
