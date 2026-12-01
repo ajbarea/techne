@@ -12,39 +12,37 @@ cleanup check holds this file to 50 lines.
   days), flaky (retry markers need `quarantine: until` within 30 days). `done-log` and `prune`
   (refuses untracked/dirty/linked ROADMAP, `prune: off`, config errors, a `registered_report`
   sister from any worktree or clone, an unreadable roster). `--no-dates` = the PR gate
-  (`make guards`, `.github/workflows/cleanup.yml`); `cleanup-weekly.yml` runs the dated half.
+  (`make guards`, `.github/actions/cleanup`); `cleanup-weekly.yml` runs the dated half.
   klepsydra#514 imports `transient_status`/`Transient.expired`/`done_sections`.
 - ✅ Reader rounds 1-2, verify rounds 3-6, mutation runs 2-8, Heph r1, #414 (git log).
 - ✅ 11-30: merged origin/main, renumbered 18 → 19 (#257 → 20, #259 → 21). agy first pass:
   S1 a quoted retry value is no count (package.json dependencies pass); S2 a repo's own
   `- prune: off (registered report)` exempts its ROADMAP in CI (reproduced first); nits: a
   `retries()` getter, `retries(0)`, `retryTimes(0)` and a "not flaky" reason are no markers.
-- ✅ 11-30 review rounds 1-2 (fresh Opus each): `## cleanup` read in any case, BOM, UTF-16,
-  CRLF, outside fences; prune refuses an assume-unchanged/skip-worktree ROADMAP; runner retry
-  flags read as commands (`--config retries=N`, `npm test --`, `\`-continued lines); config
-  files `.mocharc.*`, `cypress.json`, `wdio*.conf.*`; sibling tested against a decoy module.
-- ✅ 11-30 review rounds 3-5: the section is a strict whitelist. Inside `## cleanup` every
-  non-blank line is a `- key: value` line or a config error; anywhere else a line that names
-  cleanup, starts with prune or says prune off/on is an error. Only a closed fence outside
-  the section and a complete `<!-- -->` comment are ignored. Lines are read as rendered:
-  NFKC, invisible characters and look-alikes, character references, inline tags (code spans
-  and escapes kept literal). tests/test_cleanup_section_differential.py checks 7,576
-  generated files against markdown-it-py; a canonical section must read clean. Mutation:
-  333 killed / 5 equivalent since 85af7dc, 51/51 since e8ca235. 31 checkouts: same output.
-- ✅ 12-01 review r6: a section line CommonMark reads as indented code (4+ columns, tabs to 4,
-  not continuing the key line above) or a comment-led HTML line is refused; the differential
-  checks the reverse property (no prune off read where CommonMark shows none). Mutation: 17
-  killed / 2 equivalent on the diff; stale doubt-line equivalent dropped (now killed).
+- ✅ 11-30 review rounds 1-6 (fresh Opus each; detail in the PR thread and git log): the
+  `## cleanup` section is a strict whitelist read as CommonMark renders it (any case, BOM,
+  UTF-16, CRLF, fences, comments, character references, inline tags, indented code); prune
+  refuses an assume-unchanged/skip-worktree ROADMAP; runner retry flags and config files read.
+  tests/test_cleanup_section_differential.py checks 7,576 generated files against markdown-it-py.
+- ✅ 12-01 round 7 (CI red): `.github/workflows/cleanup.yml` (a reusable workflow on
+  `job.workflow_sha`, which actionlint 1.7.12 rejects) became `.github/actions/cleanup`, a
+  composite action that runs the script beside it at the caller's pinned ref; callers check out,
+  then `uses: ajbarea/techne/.github/actions/cleanup@<sha>` (docs/conventions.md). The 14
+  changed-line survivors (read_bytes flags, errno-less OSError, read bound; prune word; roster
+  `.git` suffix; prune git calls) are killed by tests or by dropping the redundancy behind them
+  (local run on those lines: 122/122 killed). Review r7 (fresh Opus): the action refuses a
+  workspace with no work tree and a `dates` other than true/false; validate.yml runs it on every
+  PR; tests/test_cleanup_action.py runs its step as a runner does. Verify pass: clean.
 - 📋 Open:
-  1. Nit left by design: freshness enforces both dates when a file carries both (a future
-     `expires` does not excuse a stale `reviewed`); expires-only already needs no review.
-  2. Nit left by design: `prune --apply` keeps no copy; git history is the record.
-  3. sphragis needs `- prune: off (registered report)` in its `## cleanup` before it adopts
+  1. Nits left by design: freshness enforces both dates when a file carries both; `prune
+     --apply` keeps no copy (git is the record); with no git on PATH, checkout fetches files
+     without .git and the action refuses (no sister uses `container:`).
+  2. sphragis needs `- prune: off (registered report)` in its `## cleanup` before it adopts
      the CI gate (its own PR).
-  4. N5: a Windows leg for the cleanup tests (skipif mkfifo/symlink cells; windows-latest job
+  3. N5: a Windows leg for the cleanup tests (skipif mkfifo/symlink cells; windows-latest job
      in validate.yml).
-  5. Independent review until clean, then merge. After merge: the private settings repo's
-     #56, then repin klepsydra#514's ci.yml techne ref to the merge SHA.
+  4. CodSpeed rerun after the push (upstream CDN error). Heph r2, then merge. After merge: the
+     private settings repo's #56, then repin klepsydra#514's ci.yml techne ref to the merge SHA.
 - Follow-ups filed: #391.
 - Verify: `make lint`; `uv run pytest tests/test_cleanup_check.py tests/test_cleanup_markdown.py
-  tests/test_lessons.py tests/test_bug_classes.py`; `make guards`.
+  tests/test_cleanup_action.py tests/test_lessons.py tests/test_bug_classes.py`; `make guards`.

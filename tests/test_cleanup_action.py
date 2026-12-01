@@ -78,11 +78,19 @@ def test_a_dates_value_other_than_true_or_false_fails(tmp_path, dates):
     assert "dates must be true or false" in res.stdout
 
 
-def test_a_workspace_with_no_checkout_fails(tmp_path):
+@pytest.mark.parametrize("where", ["empty", "git-dir", "bare"])
+def test_a_workspace_with_no_checkout_fails(tmp_path, where):
     # No actions/checkout before the step leaves an empty workspace: the gate must not pass.
-    empty = tmp_path / "workspace"
-    empty.mkdir()
-    res = run_step(empty)
+    # Inside a .git folder or a bare repo git answers `false` with exit 0: no work tree either.
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    directory = "."
+    if where == "git-dir":
+        subprocess.run(["git", "init", "-q", str(workspace)], check=True)
+        directory = ".git"
+    elif where == "bare":
+        subprocess.run(["git", "init", "-q", "--bare", str(workspace)], check=True)
+    res = run_step(workspace, directory=directory)
     assert res.returncode == 1
     assert "run actions/checkout before this action" in res.stdout
 
