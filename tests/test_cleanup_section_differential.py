@@ -6,7 +6,8 @@ load_config either reads prune off or reports a config error, so prune refuses. 
 drop a setting a reader can see. Generated documents combine fences (backtick and tilde, with
 and without an info string, nested, unclosed, indented, in a list item), HTML comments (whole,
 split, mid-line, unclosed, an opener or closer inside a fence), block quotes, HTML blocks,
-lists, a byte-order mark, CRLF, invisible and look-alike characters and near-miss keys, seeded
+lists, a byte-order mark, CRLF, invisible and look-alike characters, character references and
+inline HTML tags inside a word, and near-miss keys, seeded
 with every repro from the review rounds of techne#394.
 """
 
@@ -113,6 +114,10 @@ SEEDS = [
     "## cleanup\n```yaml\nprune: off\n```\n- prune: off\n",
     "## cleanup\n- \u0440rune: off\n",
     "## cleanup\n- prun\u0435: off\n",
+    "## clean&#117;p\n- pr&#117;ne: off\n",
+    "## clean&#x75;p\n- pr&#x75;ne: off\n",
+    "## clean<b></b>up\n- pr<b></b>une: off\n",
+    "## clean&#x200b;up\n- pr&#x200b;une: off\n",
 ]
 
 # Near misses CommonMark shows as another heading; cleanup.py refuses them, checked elsewhere.
@@ -150,6 +155,12 @@ HEADINGS = [
     "## clean<!-- -->up\n",
     "## Cleanup settings\n",
     "> ## cleanup\n",
+    "## clean&#117;p\n",
+    "## Clean&#X55;p\n",
+    "## clean&#x200b;up\n",
+    "## clean&shy;up\n",
+    "## clean<b></b>up\n",
+    "## <em>clean</em>up\n",
 ]
 GAPS = ["", "\n", "<!-- note -->\n", "Some prose.\n", "```\nexample\n```\n", "> quoted\n"]
 BODIES = [
@@ -169,6 +180,14 @@ BODIES = [
     "- review_days: 90\n- prune: off\n",
     "```yaml\nprune: off\n```\n- prune: off\n",
     "- prune: off <!-- why -->\n",
+    "- pr&#117;ne: off\n",
+    "- pr&#x75;ne: off\n",
+    "- pr&shy;une: off\n",
+    "- pr&#x200b;une: off\n",
+    "- prune&colon; off\n",
+    "- prune: &#111;ff &amp; kept\n",
+    "- pr<b></b>une: off\n",
+    '- <span class="k">pr</span>une: off\n',
 ]
 SUFFIXES = ["", "\n## next\n- x\n", "\n<!-- reviewed: 2026-11-01 -->\n", "\n```\n", "\n-->\n"]
 
@@ -206,6 +225,34 @@ def test_a_shown_prune_off_is_read_or_refused(tmp_path):
             failures.append(doc)
     assert shown > 1000, shown  # the generator reaches the property, not only its edges
     assert failures == [], f"{dropped} of {shown} dropped, first: {failures[:5]!r}"
+
+
+# Plain sections a reader must read as prune off with no error, so a reader that refuses
+# everything fails here (the differential above would pass it).
+CANONICAL = [
+    head + gap + body
+    for head in ("## cleanup\n", "## Cleanup\n", "## cleanup ##\n", "Cleanup\n-------\n")
+    for gap in ("", "\n", "<!-- note -->\n")
+    for body in (
+        "- prune: off\n",
+        "- prune: off (registered report)\n",
+        "* prune: off\n",
+        "- **prune:** off\n",
+        "- review_days: 90\n- prune: off\n",
+    )
+]
+
+
+def test_a_canonical_section_is_read_as_prune_off_with_no_error(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    wrong = []
+    for doc in CANONICAL:
+        assert shows_prune_off(doc), doc
+        (tmp_path / ".claude" / "skill-context.md").write_text(doc)
+        cfg = cleanup.load_config(tmp_path)
+        if cfg.errors or cfg.prune_off is None:
+            wrong.append((doc, cfg.errors))
+    assert wrong == []
 
 
 def test_the_oracle_and_the_reader_agree_on_the_plain_section(tmp_path):

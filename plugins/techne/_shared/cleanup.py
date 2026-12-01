@@ -75,6 +75,8 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import html
+import html.entities
 import io
 import os
 import re
@@ -294,8 +296,39 @@ LOOKALIKE = str.maketrans(
 SAYS_PRUNE = re.compile(r"prun(?:e|es|ed|ing)?(?:is|was|set|turned)?o(?:ff|n)")
 
 
+# The inline pieces CommonMark renders as other text, in one left-to-right scan (6.1 to 6.6): a
+# code span (content kept literal), a backslash escape (the character kept literal), a character
+# reference (decoded) and a raw HTML tag (dropped). Comments are removed before this.
+INLINE = re.compile(
+    r"(?P<code>(?<!`)(?P<ticks>`+)(?!`)(?P<body>.*?[^`])?(?P=ticks)(?!`))"
+    r"|\\(?P<esc>[!-/:-@\[-`{-~])"
+    r"|(?P<ref>&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{0,31});)"
+    r"|(?P<tag></?[A-Za-z][A-Za-z0-9-]*"
+    r"(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:[^\s\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*\s*/?>)"
+)
+
+
+def rendered(text: str) -> str:
+    """TEXT as CommonMark shows it inline: references decoded and tags dropped outside code
+    spans, so `clean&#117;p` and `pr<b></b>une` read as cleanup and prune."""
+
+    def one(m: re.Match[str]) -> str:
+        if m["code"] is not None:
+            return m["code"]
+        if m["esc"] is not None:
+            return m["esc"]
+        if m["ref"] is not None:
+            ref = m["ref"]
+            if ref[1] != "#" and ref[1:] not in html.entities.html5:
+                return ref  # not a known entity: CommonMark shows it as typed
+            return html.unescape(ref)
+        return ""
+
+    return INVISIBLE.sub("", unicodedata.normalize("NFKC", INLINE.sub(one, text)))
+
+
 def letters(text: str) -> str:
-    return re.sub(r"[^a-z]", "", text.lower().translate(LOOKALIKE))
+    return re.sub(r"[^a-z]", "", rendered(text).lower().translate(LOOKALIKE))
 
 
 def cleanup_section(text: str) -> tuple[list[tuple[str, str]], str | None]:
