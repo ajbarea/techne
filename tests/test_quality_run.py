@@ -1418,3 +1418,98 @@ def test_only_a_runs_own_sessions_may_read_back_their_saved_outputs(
     run.claude("p", "m", cwd, tmp_path / "s.jsonl", "Read")
     dirs = [seen[0][i + 1] for i, x in enumerate(seen[0]) if x == "--add-dir"]
     assert (str(run.session_store(cwd)) in dirs) is run_session
+
+
+# The fleet's heavy pool (klepsydra#423): tests and setup run through klepsydra's heavy.sh
+# when it is there, so the pool's memory check, line and run log cover the harness too.
+STUB_HEAVY = """#!/usr/bin/env bash
+printf '%s\\n' "$FLEET_HEAVY_TIMEOUT" "$@" >"$(dirname "$0")/argv"
+echo "heavy.sh: waiting for /tmp/fleet-heavy.lock: memory: this run needs ~900 MiB" >&2
+case ${STUB:-run} in
+  refuse) echo "heavy.sh: a caller (pid 1) already holds /tmp/fleet-heavy.lock" >&2; exit 2 ;;
+  limit) exit 124 ;;
+esac
+"$@"
+"""
+
+
+@pytest.fixture
+def stub_heavy(tmp_path, monkeypatch):
+    path = tmp_path / "klepsydra" / "fleet" / "heavy.sh"
+    path.parent.mkdir(parents=True)
+    path.write_text(STUB_HEAVY)
+    monkeypatch.delenv("QUALITY_NO_LOCK", raising=False)
+    monkeypatch.delenv("FLEET_HEAVY_SH", raising=False)
+    return path
+
+
+def test_heavy_sh_is_found_beside_the_fleet_command(stub_heavy, tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fleet = stub_heavy.parent / "fleet"
+    fleet.write_text("#!/bin/sh\n")
+    fleet.chmod(0o755)
+    (bin_dir / "fleet").symlink_to(fleet)
+    monkeypatch.setenv("PATH", f"{bin_dir}:/usr/bin:/bin")
+    assert run.heavy_prefix() == ["bash", str(stub_heavy)]
+
+
+@pytest.mark.parametrize("case", ["named", "no fleet", "fleet without heavy.sh", "no lock"])
+def test_heavy_prefix_cases(case, stub_heavy, tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("PATH", str(bin_dir))
+    if case == "named":
+        monkeypatch.setenv("FLEET_HEAVY_SH", str(stub_heavy))
+        assert run.heavy_prefix() == ["bash", str(stub_heavy)]
+        return
+    if case == "fleet without heavy.sh":
+        (bin_dir / "fleet").write_text("#!/bin/sh\n")
+        (bin_dir / "fleet").chmod(0o755)
+    if case == "no lock":
+        monkeypatch.setenv("FLEET_HEAVY_SH", str(stub_heavy))
+        monkeypatch.setenv("QUALITY_NO_LOCK", "1")
+    assert run.heavy_prefix() == []
+
+
+def test_heavy_run_limits_only_the_run_and_drops_its_own_lines(stub_heavy, tmp_path, monkeypatch):
+    monkeypatch.setenv("FLEET_HEAVY_SH", str(stub_heavy))
+    taken = []
+    monkeypatch.setattr(run, "lock", lambda: taken.append(1))  # the pool, not the slot-1 lock
+    out = run.heavy_run(
+        ["bash", "-c", "echo out; echo err >&2; exit 3"], tmp_path, {"PATH": "/usr/bin:/bin"}
+    )
+    assert (out.returncode, out.stdout, out.stderr) == (3, "out\n", "err\n")
+    argv = (stub_heavy.parent / "argv").read_text().splitlines()
+    assert argv == [str(run.TEST_TIMEOUT), "bash", "-c", "echo out; echo err >&2; exit 3"]
+    assert taken == []
+
+
+def test_heavy_run_maps_the_pool_limit_and_refusal(stub_heavy, tmp_path, monkeypatch):
+    monkeypatch.setenv("FLEET_HEAVY_SH", str(stub_heavy))
+    env = {"PATH": "/usr/bin:/bin"}
+    with pytest.raises(subprocess.TimeoutExpired):
+        run.heavy_run(["true"], tmp_path, {**env, "STUB": "limit"})
+    with pytest.raises(run.HarnessError, match="already holds"):
+        run.heavy_run(["true"], tmp_path, {**env, "STUB": "refuse"})
+    # A command's own exit 2 is the command's outcome, not a refusal.
+    assert run.heavy_run(["bash", "-c", "exit 2"], tmp_path, env).returncode == 2
+
+
+def test_heavy_run_without_heavy_sh_takes_the_lock(tmp_path, monkeypatch):
+    monkeypatch.delenv("QUALITY_NO_LOCK", raising=False)
+    monkeypatch.delenv("FLEET_HEAVY_SH", raising=False)
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setattr(run.shutil, "which", lambda _: None)
+    held = []
+
+    class Lock:
+        def __enter__(self):
+            held.append("in")
+
+        def __exit__(self, *exc):
+            held.append("out")
+
+    monkeypatch.setattr(run, "lock", Lock)
+    out = run.heavy_run(["bash", "-c", "echo ran"], tmp_path, {"PATH": "/usr/bin:/bin"})
+    assert (out.stdout, held) == ("ran\n", ["in", "out"])

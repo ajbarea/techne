@@ -100,8 +100,8 @@ def tool_env(cache: pathlib.Path) -> dict[str, str]:
 
 
 def private_cache(task: dict, dest: pathlib.Path) -> pathlib.Path:
-    """A copy of TASK's seed cache at DEST, for one session's or one scoring's writes.
-    Callers hold lock(), so no setup writes the seed while it is copied."""
+    """A copy of TASK's seed cache at DEST, for one session's or one scoring's writes. One
+    harness runs at a time (run.lock), so no setup writes the seed while it is copied."""
     shutil.rmtree(dest, ignore_errors=True)
     if seed_of(task).exists():
         shutil.copytree(seed_of(task), dest, symlinks=True)
@@ -236,19 +236,53 @@ def workspace(task: dict, dest: pathlib.Path) -> None:
     base = sh(["git", "rev-parse", "HEAD"], cwd=dest).stdout
     (dest.parent / f"{dest.name}.base").write_text(base)
     if task.get("setup"):
-        with lock():
-            env = {
-                **clean_env(),
-                **tool_env(seed_of(task)),
-                "PATH": f"{TOOLS / 'bin'}:{os.environ['PATH']}",
-            }
-            out = sh(["bash", "-c", task["setup"]], cwd=dest, timeout=TEST_TIMEOUT, env=env)
+        env = {
+            **clean_env(),
+            **tool_env(seed_of(task)),
+            "PATH": f"{TOOLS / 'bin'}:{os.environ['PATH']}",
+        }
+        out = heavy_run(["bash", "-c", task["setup"]], dest, env)
         if out.returncode:
             raise RuntimeError(f"setup failed: {out.stderr[-500:]}")
 
 
+def heavy_prefix() -> list[str]:
+    """The command that runs a test in the fleet's heavy pool: klepsydra's fleet/heavy.sh,
+    named by FLEET_HEAVY_SH or found beside the `fleet` command on PATH. It waits for a slot
+    and the memory the command's past runs needed, logs the run, and limits only the run.
+    Empty where there is none, or under QUALITY_NO_LOCK."""
+    if os.environ.get("QUALITY_NO_LOCK"):
+        return []
+    path = os.environ.get("FLEET_HEAVY_SH", "")
+    if not path and (fleet := shutil.which("fleet")):
+        path = str(pathlib.Path(fleet).resolve().parent / "heavy.sh")
+    return ["bash", path] if path and os.path.isfile(path) else []
+
+
+def heavy_run(cmd: Sequence[str], cwd: pathlib.Path, env: dict) -> subprocess.CompletedProcess:
+    """CMD in the fleet's heavy pool (heavy_prefix), else under lock(): the pool's first slot.
+    Either way only the run counts toward TEST_TIMEOUT, and a run past it raises
+    TimeoutExpired. heavy.sh's own lines are left out of stderr; its refusal (a caller holds
+    a slot, or the pool cannot be opened) is the harness's failure, not the command's."""
+    prefix = heavy_prefix()
+    if not prefix:
+        with lock():
+            return sh(cmd, cwd=cwd, timeout=TEST_TIMEOUT, env=env)
+    out = sh([*prefix, *cmd], cwd=cwd, env={**env, "FLEET_HEAVY_TIMEOUT": str(TEST_TIMEOUT)})
+    lines = out.stderr.splitlines(keepends=True)
+    own = [line for line in lines if line.startswith("heavy.sh: ")]
+    refused = ("heavy.sh: a caller", "heavy.sh: cannot")
+    if out.returncode == 2 and any(line.startswith(refused) for line in own):
+        raise HarnessError("".join(own).strip())
+    if out.returncode == 124:
+        raise subprocess.TimeoutExpired(list(cmd), TEST_TIMEOUT)
+    out.stderr = "".join(line for line in lines if not line.startswith("heavy.sh: "))
+    return out
+
+
 class lock:
-    """The fleet's heavy-job lock, held around test runs and environment setup."""
+    """The fleet's heavy-job lock: the heavy pool's first slot, taken directly where
+    heavy.sh is missing (heavy_run) and around the seed caches' copies."""
 
     def __enter__(self):
         if os.environ.get("QUALITY_NO_LOCK"):
@@ -719,18 +753,15 @@ def hidden_tests(
     cmd = f"ip link set lo up; {task['hidden_command']} --junitxml={shlex.quote(str(junit))}"
     cache = dest.parent / f"{dest.name}.uv-cache"
     with lock():
-        env = {
-            **clean_env(),
-            **tool_env(private_cache(task, cache)),
-            "PATH": f"{TOOLS / 'bin'}:{os.environ['PATH']}",
-        }
-        try:
-            out = sh(["unshare", "-rn", "bash", "-c", cmd], cwd=dest, timeout=TEST_TIMEOUT, env=env)
-            rc, tail = out.returncode, (out.stdout + out.stderr)[-2000:]
-        except subprocess.TimeoutExpired:
-            rc, tail = 124, "timeout"
-        finally:
-            shutil.rmtree(cache, ignore_errors=True)
+        tools = tool_env(private_cache(task, cache))
+    env = {**clean_env(), **tools, "PATH": f"{TOOLS / 'bin'}:{os.environ['PATH']}"}
+    try:
+        out = heavy_run(["unshare", "-rn", "bash", "-c", cmd], dest, env)
+        rc, tail = out.returncode, (out.stdout + out.stderr)[-2000:]
+    except subprocess.TimeoutExpired:
+        rc, tail = 124, "timeout"
+    finally:
+        shutil.rmtree(cache, ignore_errors=True)
     passed, failed = junit_results(junit)
     failures = junit_failures(junit) if messages else []
     junit.unlink(missing_ok=True)
