@@ -22,9 +22,16 @@ runs:
         CLEANUP_DIR: ${{ inputs.directory }}
         DATES: ${{ inputs.dates }}
       run: |
-        script="$GITHUB_ACTION_PATH/../../../plugins/techne/_shared/cleanup.py"
-        if [ "$DATES" = true ]; then
-          python3 "$script" check --ci "$CLEANUP_DIR"
-        else
-          python3 "$script" check --ci --no-dates "$CLEANUP_DIR"
+        if ! git -C "$CLEANUP_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+          echo "::error::$CLEANUP_DIR is not a git checkout, so there is nothing to check → run actions/checkout before this action"
+          exit 1
         fi
+        script="$GITHUB_ACTION_PATH/../../../plugins/techne/_shared/cleanup.py"
+        case "$DATES" in
+          true) python3 "$script" check --ci "$CLEANUP_DIR" ;;
+          false) python3 "$script" check --ci --no-dates "$CLEANUP_DIR" ;;
+          *)
+            echo "::error::dates must be true or false, not '$DATES'"
+            exit 1
+            ;;
+        esac
