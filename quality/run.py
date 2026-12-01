@@ -248,8 +248,9 @@ def workspace(task: dict, dest: pathlib.Path) -> None:
 
 def held_by_caller() -> bool:
     """A caller already holds a heavy-pool slot for this process: heavy.sh sets
-    FLEET_HEAVY_HELD=1 for the command it runs (`fleet heavy python quality/run.py ...`),
-    and CI sets it where there is no pool. Taking a second slot inside it would be refused."""
+    FLEET_HEAVY_HELD=1 for the command it runs, so run.py started under heavy.sh takes no
+    second slot (heavy.sh would refuse it). A whole set run that way holds one slot for
+    hours, and heavy.sh stops it at its FLEET_HEAVY_TIMEOUT: run sets bare."""
     return os.environ.get("FLEET_HEAVY_HELD") == "1"
 
 
@@ -281,40 +282,53 @@ HEAVY_PROGRESS = ("heavy.sh: waiting for ", "heavy.sh: still waiting: ", "heavy.
 
 def heavy_run(cmd: Sequence[str], cwd: pathlib.Path, env: dict) -> subprocess.CompletedProcess:
     """CMD in the fleet's heavy pool (heavy_prefix), else under lock(): the pool's first slot.
-    Only the run counts toward TEST_TIMEOUT: a run past it that ends on TERM raises
-    TimeoutExpired (as does a command's own exit 124 through heavy.sh), and one that
-    ignores TERM is killed and returns 137. heavy.sh's refusal is the harness's failure."""
+    Only the run counts toward TEST_TIMEOUT, and a run past it raises TimeoutExpired on both
+    paths (through heavy.sh: its exit 124 at the limit, or 137 once the run outlived the
+    limit and was killed; a command's own exit 124 reads as a timeout too). heavy.sh's
+    refusal, or an error in heavy.sh itself, is the harness's failure, not the command's."""
     prefix = heavy_prefix()
     if not prefix:
         with lock():
             return sh(cmd, cwd=cwd, timeout=TEST_TIMEOUT, env=env)
+    began = time.monotonic()
     out = sh([*prefix, *cmd], cwd=cwd, env={**env, "FLEET_HEAVY_TIMEOUT": str(TEST_TIMEOUT)})
     lines = out.stderr.splitlines(keepends=True)
-    own = [line for line in lines if line.startswith("heavy.sh: ")]
+    # Its own lines, and bash's about the script itself (a syntax error), which name its path.
+    mine = ("heavy.sh: ", f"{prefix[-1]}: ")
+    own = [line for line in lines if line.startswith(mine)]
     refusal = [line for line in own if not line.startswith(HEAVY_PROGRESS)]
     if out.returncode == 2 and refusal:
         raise HarnessError("".join(own).strip())
-    if out.returncode == 124:
+    if out.returncode == 124 or (
+        out.returncode == 137 and time.monotonic() - began >= TEST_TIMEOUT
+    ):
         raise subprocess.TimeoutExpired(list(cmd), TEST_TIMEOUT)
     out.stderr = "".join(line for line in lines if not line.startswith(HEAVY_PROGRESS))
     return out
 
 
+def heavy_lock_path() -> str:
+    """The heavy pool's first slot, where heavy.sh finds it: FLEET_HEAVY_LOCK, else
+    /tmp/fleet-heavy.lock, through any symlink."""
+    return os.path.realpath(os.environ.get("FLEET_HEAVY_LOCK") or "/tmp/fleet-heavy.lock")
+
+
 class lock:
-    """The fleet's heavy-job lock: the heavy pool's first slot, taken directly where
-    heavy.sh is missing (heavy_run) and around the seed caches' copies."""
+    """The heavy pool's first slot (heavy_lock_path), taken directly where heavy.sh is
+    missing (heavy_run) and around the seed caches' copies."""
 
     def __enter__(self):
         if os.environ.get("QUALITY_NO_LOCK") or held_by_caller():
             self.fh = open(os.devnull)
             return
 
-        self.fh = open("/tmp/fleet-heavy.lock", "a")
+        path = heavy_lock_path()
+        self.fh = open(path, "a")
         try:
             fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             print(
-                "waiting for /tmp/fleet-heavy.lock, held by another job (run.py takes it"
+                f"waiting for {path}, held by another job (run.py takes it"
                 " itself: under a `flock` on that file it would wait forever)",
                 file=sys.stderr,
                 flush=True,
