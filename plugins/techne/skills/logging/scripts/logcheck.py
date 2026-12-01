@@ -19,6 +19,8 @@ Rules:
                           workflow: not an annotation)
     ci-logs-not-uploaded  a workflow job writes a log file and uploads no artifact on failure
     log-file-tracked      a .log file is committed
+    refusal-without-inputs  a refusal (refused, denied, blocked, rejected, mismatch...) is logged
+                          or printed with no value in it, or a logger reports it below warning
 
 A line holding `logcheck: ignore` or `logcheck: ignore[rule, ...]` suppresses findings on the
 call or command it is part of. The `## logging` section of .claude/skill-context.md takes
@@ -63,6 +65,7 @@ RULES = (
     "stderr-for-errors",
     "ci-logs-not-uploaded",
     "log-file-tracked",
+    "refusal-without-inputs",
 )
 VENDORED = {
     "node_modules", "vendor", "third_party", "dist", "build", "site", "target", ".venv", "venv",
@@ -648,6 +651,33 @@ def safe_value(code: str, eq: int) -> bool:
     return describes(last) or last in SAFE_CALLS
 
 
+# --- refusals --------------------------------------------------------------------------------
+
+# A message that says a guard or check refused. Hyphens bound the word, so non-blocking and
+# well-formed text stay out.
+REFUSAL = re.compile(
+    r"(?<![\w-])(?:refus(?:e|es|ed|ing|al)|reject(?:s|ed|ing)?|den(?:y|ies|ied)|blocked"
+    r"|forbidden|disallowed|not (?:allowed|permitted)|mismatch(?:ed|es)?"
+    r"|does(?: not|n't) match)(?![\w-])",
+    re.I,
+)
+REFUSAL_BARE = (
+    "a refusal names no input → log the values it compared (both sides) and the test that "
+    "failed, as fields or in the message"
+)
+REFUSAL_LEVEL = "a refusal is logged below warning → log it at warning, with its inputs"
+QUIET_LEVELS = {"trace", "debug", "info"}
+# What is left of a string literal once its contents are blanked: quotes, a raw prefix, the
+# commas and pluses that join literals.
+LITERAL_SYNTAX = re.compile(r"(?<!\w)r#*\"|\"#*|[\s,'`+]")
+
+
+def no_values_between(code: str, a: int, b: int) -> bool:
+    """code[a:b], with string contents already blanked, holds nothing but string literals:
+    no argument, field or template expression besides the message."""
+    return not LITERAL_SYNTAX.sub("", code[a:b])
+
+
 # --- Rust ------------------------------------------------------------------------------------
 
 RS_MACRO = re.compile(
@@ -691,9 +721,16 @@ def scan_rust(path: str, text: str, report: Report) -> None:
         end = pairs.get(open_at, len(code))
         inside = strings[bisect_right(starts, open_at) : bisect_left(starts, end)]
         raw = [text[a:b] for a, b in inside]
+        span = (index.of(m.start()), index.of(end))
         if secret_names(code, (open_at + 1, end), pairs, raw, RS_INLINE):
-            span = (index.of(m.start()), index.of(end))
             report.add_line(path, lines, span, "secret-in-log", SECRET_MSG)
+        message = "".join(raw)
+        if m.group(1) != "dbg" and REFUSAL.search(message):
+            if "{" in message.replace("{{", "") or not no_values_between(code, open_at + 1, end):
+                if m.group(1) in QUIET_LEVELS:
+                    report.add_line(path, lines, span, "refusal-without-inputs", REFUSAL_LEVEL)
+            else:
+                report.add_line(path, lines, span, "refusal-without-inputs", REFUSAL_BARE)
     unbounded = (
         (r"\brolling\s*::\s*(daily|hourly|minutely|never)\s*\(", ROLLING_MSG),
         (r"\bRollingFileAppender\s*::\s*new\s*\(", ROLLING_MSG),
@@ -738,17 +775,25 @@ JS_CALL = re.compile(
 def scan_js(path: str, text: str, report: Report) -> None:
     lines = text.splitlines()
     index = LineIndex(text)
-    code, _ = mask(text, "js")
+    code, strings = mask(text, "js")
     pairs = bracket_pairs(code)
+    starts = [a for a, _ in strings]
     for m in JS_CALL.finditer(code):
         receiver = m.group(1)
         if receiver != "console" and not {"log", "logger"} & set(words(receiver)):
             continue
         open_at = m.end() - 1
         end = pairs.get(open_at, len(code))
+        span = (index.of(m.start()), index.of(end))
         if secret_names(code, (open_at + 1, end), pairs, [], RS_INLINE, "js"):
-            span = (index.of(m.start()), index.of(end))
             report.add_line(path, lines, span, "secret-in-log", SECRET_MSG)
+        inside = strings[bisect_right(starts, open_at) : bisect_left(starts, end)]
+        if REFUSAL.search("".join(text[a:b] for a, b in inside)):
+            if not no_values_between(code, open_at + 1, end):
+                if m.group(2) in QUIET_LEVELS or m.group(2) == "log":
+                    report.add_line(path, lines, span, "refusal-without-inputs", REFUSAL_LEVEL)
+            else:
+                report.add_line(path, lines, span, "refusal-without-inputs", REFUSAL_BARE)
 
 
 # --- Python ----------------------------------------------------------------------------------
@@ -946,6 +991,39 @@ def failure_prints(tree: ast.AST) -> list[tuple[int, int]]:
     return out
 
 
+# Keywords that shape output without carrying a value.
+LAYOUT_KEYWORDS = {"file", "end", "sep", "flush", "stacklevel", "stack_info", "err", "nl"}
+
+
+def py_refusal(call: ast.Call) -> str | None:
+    """REFUSAL_BARE or REFUSAL_LEVEL when a log or print call reports a refusal badly."""
+    func = call.func
+    method = func.attr if isinstance(func, ast.Attribute) else "print"
+    position = 1 if method == "log" and isinstance(func, ast.Attribute) else 0
+    if len(call.args) <= position:
+        return None
+    first = call.args[position]
+    if isinstance(first, ast.Constant) and isinstance(first.value, str):
+        literal, interpolated = first.value, False
+    elif isinstance(first, ast.JoinedStr):
+        parts = [v.value for v in first.values if isinstance(v, ast.Constant)]
+        literal = "".join(str(p) for p in parts)
+        interpolated = any(isinstance(v, ast.FormattedValue) for v in first.values)
+    else:
+        return None  # a variable or a built message: its values cannot be judged
+    if not REFUSAL.search(literal):
+        return None
+    carries = (
+        interpolated
+        or len(call.args) > position + 1
+        or method == "exception"
+        or any(k.arg not in LAYOUT_KEYWORDS for k in call.keywords)
+    )
+    if not carries:
+        return REFUSAL_BARE
+    return REFUSAL_LEVEL if method in QUIET_LEVELS else None
+
+
 def scan_python(path: str, text: str, report: Report) -> None:
     try:
         with warnings.catch_warnings():
@@ -968,6 +1046,9 @@ def scan_python(path: str, text: str, report: Report) -> None:
                     not safe_py_value(k.value) for k in named
                 ):
                     report.add_line(path, lines, span, "secret-in-log", SECRET_MSG)
+                refusal = py_refusal(node)
+                if refusal:
+                    report.add_line(path, lines, span, "refusal-without-inputs", refusal)
             kind = terminal(node.func)
             if kind in HANDLERS:
                 message = handler_message(
@@ -1019,6 +1100,7 @@ HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
 TO_STDERR = re.compile(r"(?:^|\s)(?:1?>&2|>\s*/dev/stderr)")
 TO_FILE = re.compile(r"(?:^|[^&\d])>>?\s*(?!&)(?!/dev/std(?:out|err))\S")
 EXPANSION = re.compile(r"\$\{?(?!#)([A-Za-z_][A-Za-z0-9_]*)")
+SH_VALUE = re.compile(r"\$(?:[{(A-Za-z_0-9@*#?!$-])|`")
 GHA_SECRET = re.compile(r"\$\{\{\s*secrets\.")
 
 
@@ -1142,6 +1224,8 @@ def scan_shell_line(
         if names or (workflow and GHA_SECRET.search(rest)):
             report.add_line(path, lines, span, "secret-in-log", SECRET_MSG)
         text = unquote(rest.strip())
+        if REFUSAL.search(text) and not SH_VALUE.search(outside_quotes(rest, True)):
+            report.add_line(path, lines, span, "refusal-without-inputs", REFUSAL_BARE)
         if text.startswith("::") or (to_stderr and not workflow):
             continue
         if ERROR_START.match(text) or before_exit:

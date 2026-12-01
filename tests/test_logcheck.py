@@ -1051,3 +1051,96 @@ def test_rust_comparison_is_not_logged(tmp_path: Path) -> None:
 def test_an_escaped_quote_does_not_hide_a_heredoc(tmp_path: Path) -> None:
     src = '#!/bin/bash\necho don\\\'t && cat <<EOF\necho "error: body"\nEOF\n'
     assert rules(tmp_path, {"run.sh": src}) == []
+
+
+# --- refusal-without-inputs: a refusal names what it compared -------------------------------
+
+BARE = "refusal-without-inputs"
+
+
+def refusal_hits(tmp_path: Path, files: dict[str, str], path: str) -> list[int]:
+    return [line for p, line, rule in findings(tmp_path, files) if p == path and rule == BARE]
+
+
+@pytest.mark.parametrize(
+    ("line", "hit"),
+    [
+        ('log.warning("refused: pane belongs to another session")', True),
+        ('log.warning("pane %s != %s: refused", want, got)', False),
+        ('log.warning("refused", extra={"want": want, "got": got})', False),
+        ('log.warning("refused", want=want, got=got)', False),
+        ('log.info("refused", extra={"want": want})', True),
+        ('log.debug("request denied: %s", reason)', True),
+        ('log.log(logging.WARNING, "access denied")', True),
+        ('log.exception("rejected")', False),
+        ('print("refusing to export: gate failed", file=sys.stderr)', True),
+        ('print(f"refusing to export: {gate} failed", file=sys.stderr)', False),
+        ('print(f"refusing to export", file=sys.stderr)', True),
+        ('sys.stderr.write("checksum mismatch\\n")', True),
+        ('print("non-blocking read")', False),
+        ('print("well-formed input")', False),
+        ("log.warning(message)", False),
+        ('log.warning("refused")  # logcheck: ignore[refusal-without-inputs]', False),
+    ],
+)
+def test_refusal_without_inputs_python(tmp_path: Path, line: str, hit: bool) -> None:
+    files = {**PY_OK, "app.py": f"import logging, sys\n{line}\n"}
+    assert refusal_hits(tmp_path, files, "app.py") == ([2] if hit else [])
+
+
+@pytest.mark.parametrize(
+    ("line", "hit"),
+    [
+        ('tracing::warn!("refused: pane taken");', True),
+        ('warn!(pane = %pane, owner = %owner, "refused: pane taken");', False),
+        ('warn!("refused: pane {pane} taken by {owner}");', False),
+        ('warn!("refused: {} != {}", a, b);', False),
+        ('info!(pane = %pane, "refused");', True),
+        ('eprintln!(r#"permission denied"#);', True),
+        ('eprintln!("{{literal}} denied");', True),
+        ('eprintln!("unblocked");', False),
+        ('dbg!("refused");', False),
+    ],
+)
+def test_refusal_without_inputs_rust(tmp_path: Path, line: str, hit: bool) -> None:
+    files = {**RS_OK, "src/lib.rs": f"pub fn f() {{\n    {line}\n}}\n"}
+    assert refusal_hits(tmp_path, files, "src/lib.rs") == ([2] if hit else [])
+
+
+@pytest.mark.parametrize(
+    ("line", "hit"),
+    [
+        ('console.warn("request rejected");', True),
+        ("console.warn(`request rejected: ${reason}`);", False),
+        ('console.error("request rejected:", reason);', False),
+        ('logger.info("request rejected", { reason });', True),
+        ('console.log("request rejected", reason);', True),
+        ('console.warn("request " + "rejected");', True),
+        ('console.warn("request accepted");', False),
+    ],
+)
+def test_refusal_without_inputs_js(tmp_path: Path, line: str, hit: bool) -> None:
+    files = {**JS_OK, "src/app.ts": f"export {{}};\n{line}\n"}
+    assert refusal_hits(tmp_path, files, "src/app.ts") == ([2] if hit else [])
+
+
+@pytest.mark.parametrize(
+    ("line", "hit"),
+    [
+        ('echo "launch refused: --settings sets a credential" >&2', True),
+        ('echo "launch refused: $KEY is set" >&2', False),
+        ("printf 'refused %s\\n' \"$1\" >&2", False),
+        ('echo "refused: $(id -u) is root" >&2', False),
+        ("echo 'refused: $X is literal' >&2", True),
+        ('echo "::error::refused, pane taken"', True),
+        ('echo "unblocked" >&2', False),
+    ],
+)
+def test_refusal_without_inputs_shell(tmp_path: Path, line: str, hit: bool) -> None:
+    files = {"run.sh": f"#!/bin/sh\n{line}\n"}
+    assert refusal_hits(tmp_path, files, "run.sh") == ([2] if hit else [])
+
+
+def test_a_refusal_in_a_test_file_is_not_read(tmp_path: Path) -> None:
+    files = {**PY_OK, "tests/test_app.py": 'print("refused")\n'}
+    assert refusal_hits(tmp_path, files, "tests/test_app.py") == []
