@@ -67,7 +67,6 @@ For a deck that already exists as a `.pptx` or a PDF:
   text can answer; contrast, alt text and notes live in the source and are
   reported as not checked. `render` rasterises it as built.
 
-
 ## A deck the team edits in Google Slides
 
 `# research(2026-11)` When the deliverable is a Google Slides deck, build a `.pptx` (python-pptx, or
@@ -81,7 +80,7 @@ taught:
 - Draw charts at the exact size they fill, with a transparent background, so their type keeps its
   point size and no pale box shows against the slide's ground.
 - python-pptx's default layouts are 4:3: set every title placeholder's position on a 16:9 deck.
-- The Slides API refuses `createVideo` from Drive: put a poster frame linked to the video and
-  insert the video by hand.
+- `createVideo` from Drive needs a `drive`, `drive.readonly` or `drive.file` scope, which the
+  connector lacked in that build: put a poster frame linked to the video and insert it by hand.
 - Read every slide back with `read_slide_page_thumbnail`; that is Google's own render. Stitch the
   2000 px thumbnails into the PDF backup, which then matches the presented deck.
