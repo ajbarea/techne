@@ -34,6 +34,11 @@ cleanup check holds this file to 50 lines.
   generated files with markdown-it-py (2,955 show `## cleanup` + `prune: off`) and asserts
   each is read or refused. Mutation since 85af7dc: 333 killed, 0 survived, 5 equivalent.
   Read-only `check --no-dates` on 43 checkouts: same output.
+- ✅ 11-30 review round 5: `letters()` reads a line as CommonMark renders it inline (character
+  references decoded, raw tags dropped, code spans and backslash escapes kept literal), so
+  `## clean&#117;p` + `- pr&#117;ne: off` is refused. Differential gains those shapes, an
+  inline-letters check against markdown-it, and a canonical-section test that fails a
+  refuse-everything reader. Mutation since e8ca235: 51 killed, 0 survived.
 - 📋 Open:
   1. Nit left by design: freshness enforces both dates when a file carries both (a future
      `expires` does not excuse a stale `reviewed`); expires-only already needs no review.
