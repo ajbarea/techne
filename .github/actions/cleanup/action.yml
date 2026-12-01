@@ -1,0 +1,30 @@
+name: cleanup
+description: Check the caller's working docs with techne's cleanup check (a ROADMAP.md done-log, IMPL.md and agent instruction budgets, transient files). Run it after actions/checkout.
+# The script comes from this action's own techne commit, the one the caller pinned in `uses:`.
+# research(2026-12): the runner downloads the whole repository at that ref, so github.action_path
+# reaches files beside the action (https://www.meziantou.net/accessing-files-from-the-action-repository-in-a-github-composite-action.htm;
+# github/codeql-action's init/action.yml runs ../lib/init-entry.js the same way).
+inputs:
+  directory:
+    description: Repository directory to check (defaults to the workspace root)
+    required: false
+    default: '.'
+  dates:
+    description: "Also check what a date decides (expiry, review age, quarantine ends): for a scheduled run, never a pull-request gate"
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Cleanup check
+      shell: bash
+      env:
+        CLEANUP_DIR: ${{ inputs.directory }}
+        DATES: ${{ inputs.dates }}
+      run: |
+        script="$GITHUB_ACTION_PATH/../../../plugins/techne/_shared/cleanup.py"
+        if [ "$DATES" = true ]; then
+          python3 "$script" check --ci "$CLEANUP_DIR"
+        else
+          python3 "$script" check --ci --no-dates "$CLEANUP_DIR"
+        fi
