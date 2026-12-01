@@ -28,7 +28,7 @@ cleanup check holds this file to 50 lines.
   cleanup, starts with prune or says prune off/on is an error. Only a closed fence outside
   the section and a complete `<!-- -->` comment are ignored. Lines are read as rendered:
   NFKC, invisible characters and look-alikes, character references, inline tags (code spans
-  and escapes kept literal). tests/test_cleanup_section_differential.py checks ~4,000
+  and escapes kept literal). tests/test_cleanup_section_differential.py checks 7,576
   generated files against markdown-it-py; a canonical section must read clean. Mutation:
   333 killed / 5 equivalent since 85af7dc, 51/51 since e8ca235. 31 checkouts: same output.
 - 📋 Open:
