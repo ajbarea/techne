@@ -1,4 +1,4 @@
-<!-- budget: 480 words -->
+<!-- budget: 620 words -->
 # Lessons for projects and app UI
 
 Read with `common.md` before building or restyling a project's user-facing surface.
@@ -7,6 +7,20 @@ Read with `common.md` before building or restyling a project's user-facing surfa
 
 - [klepsydra](https://github.com/ajbarea/klepsydra), for a live wall that reads at a glance.
 - Before calling the work done, open the reference and the new work side by side and name one way the new one is better and one way it is worse.
+
+### question-the-form: Mock a different form before polishing the current one
+
+- **Rule:** Before refining a layout, mock two or three different forms on real data (a timeline, a dial) and let `/techne:seele` or the owner pick.
+- **Why:** A card wall polished for weeks hid lock waits and stale agents that one round of real-data mockups showed.
+- **Since:** 2026-12-01
+- **Check:** guidance: whether a form fits a question is a judgment.
+
+### measure-before-cutting-motion: Profile motion on the real target before removing it
+
+- **Rule:** When motion carries meaning, measure frame times in the shipping runtime on the real GPU before cutting it.
+- **Why:** A panel's winning design cut animated flow as a hedge against a cost nobody had measured.
+- **Since:** 2026-12-01
+- **Check:** guidance: frame budgets depend on the device.
 
 ### one-purpose-per-surface: Give each purpose its own surface
 
