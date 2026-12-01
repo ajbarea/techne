@@ -23,22 +23,14 @@ cleanup check holds this file to 50 lines.
   CRLF, outside fences; prune refuses an assume-unchanged/skip-worktree ROADMAP; runner retry
   flags read as commands (`--config retries=N`, `npm test --`, `\`-continued lines); config
   files `.mocharc.*`, `cypress.json`, `wdio*.conf.*`; sibling tested against a decoy module.
-- ✅ 11-30 review round 3: the section is a strict whitelist. Inside `## cleanup` every
+- ✅ 11-30 review rounds 3-5: the section is a strict whitelist. Inside `## cleanup` every
   non-blank line is a `- key: value` line or a config error; anywhere else a line that names
-  cleanup, starts with prune or says prune off/on is a config error (headings, quotes, HTML
-  blocks, tables, prose). Only a closed fence and a complete `<!-- -->` comment are ignored.
-  NFKC plus invisible-character removal first.
-- ✅ 11-30 review round 4: no comment starts in a fence; a fence inside the section is an
-  error; a `prun*` key or "pruning is off" outside it is an error; Cyrillic/Greek look-alikes
-  read as Latin. Class guard: tests/test_cleanup_section_differential.py renders 3,828
-  generated files with markdown-it-py (2,955 show `## cleanup` + `prune: off`) and asserts
-  each is read or refused. Mutation since 85af7dc: 333 killed, 0 survived, 5 equivalent.
-  Read-only `check --no-dates` on 43 checkouts: same output.
-- ✅ 11-30 review round 5: `letters()` reads a line as CommonMark renders it inline (character
-  references decoded, raw tags dropped, code spans and backslash escapes kept literal), so
-  `## clean&#117;p` + `- pr&#117;ne: off` is refused. Differential gains those shapes, an
-  inline-letters check against markdown-it, and a canonical-section test that fails a
-  refuse-everything reader. Mutation since e8ca235: 51 killed, 0 survived.
+  cleanup, starts with prune or says prune off/on is an error. Only a closed fence outside
+  the section and a complete `<!-- -->` comment are ignored. Lines are read as rendered:
+  NFKC, invisible characters and look-alikes, character references, inline tags (code spans
+  and escapes kept literal). tests/test_cleanup_section_differential.py checks ~4,000
+  generated files against markdown-it-py; a canonical section must read clean. Mutation:
+  333 killed / 5 equivalent since 85af7dc, 51/51 since e8ca235. 31 checkouts: same output.
 - 📋 Open:
   1. Nit left by design: freshness enforces both dates when a file carries both (a future
      `expires` does not excuse a stale `reviewed`); expires-only already needs no review.
