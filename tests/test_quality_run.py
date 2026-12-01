@@ -1724,3 +1724,58 @@ def test_a_wait_in_line_is_not_run_time_and_heavy_sh_s_own_127_is_the_harness(
     # A test command's own "not found" (bash names itself, not heavy.sh) is the run's outcome.
     stub_heavy.write_text('echo "bash: line 1: foo: command not found" >&2; exit 127\n')
     assert run.heavy_run(["true"], tmp_path, env).returncode == 127
+
+
+# heavy.sh's path settings, written out here, not read from run.py, so a name dropped
+# there fails a case here.
+@pytest.mark.parametrize(
+    "var",
+    [
+        "FLEET_HEAVY_LOG",
+        "FLEET_STATE",
+        "FLEET_CGROUP_ROOT",
+        "FLEET_HEAVY_MEMINFO",
+        "FLEET_HEAVY_PSI_DIR",
+        "KLEPSYDRA_DIR",
+    ],
+)
+def test_every_path_setting_reaches_heavy_sh_absolute(var, stub_heavy, tmp_path, monkeypatch):
+    monkeypatch.setenv("FLEET_HEAVY_SH", str(stub_heavy))
+    monkeypatch.chdir(tmp_path)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    run.heavy_run(["true"], ws, {"PATH": "/usr/bin:/bin", var: "rel/x"})
+    got = dict(
+        line.split("=", 1)
+        for line in (stub_heavy.parent / "env").read_text().splitlines()
+        if "=" in line
+    )
+    assert got[var] == str(tmp_path / "rel" / "x")
+
+
+@pytest.mark.parametrize("line", ["running in slot 2 of 2", "running alone in slot 2 of 4"])
+def test_both_running_lines_say_how_long_it_waited(line, stub_heavy, tmp_path, monkeypatch):
+    monkeypatch.setenv("FLEET_HEAVY_SH", str(stub_heavy))
+    monkeypatch.setattr(run, "TEST_TIMEOUT", 1)
+    stub_heavy.write_text(f'echo "heavy.sh: {line} after 2 s" >&2; sleep 1.2; exit 137\n')
+    assert run.heavy_run(["true"], tmp_path, {"PATH": "/usr/bin:/bin"}).returncode == 137
+
+
+@pytest.mark.parametrize("rc", [2, 126, 127])
+def test_heavy_sh_s_own_error_on_each_of_its_codes_is_the_harness(
+    rc, stub_heavy, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("FLEET_HEAVY_SH", str(stub_heavy))
+    stub_heavy.write_text(f'echo "{stub_heavy}: line 9: setpriv: failed" >&2; exit {rc}\n')
+    with pytest.raises(run.HarnessError, match="setpriv"):
+        run.heavy_run(["true"], tmp_path, {"PATH": "/usr/bin:/bin"})
+
+
+def test_a_kill_at_exactly_the_limit_is_a_timeout(stub_heavy, tmp_path, monkeypatch):
+    monkeypatch.setenv("FLEET_HEAVY_SH", str(stub_heavy))
+    stub_heavy.write_text("exit 137\n")
+    monkeypatch.setattr(run, "TEST_TIMEOUT", 60)
+    clock = iter([100.0, 160.0])  # the run took exactly the limit
+    monkeypatch.setattr(run.time, "monotonic", lambda: next(clock))
+    with pytest.raises(subprocess.TimeoutExpired):
+        run.heavy_run(["true"], tmp_path, {"PATH": "/usr/bin:/bin"})

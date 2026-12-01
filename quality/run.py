@@ -256,8 +256,9 @@ def held_by_caller() -> bool:
 
 def heavy_prefix() -> list[str]:
     """The command that runs a test in the fleet's heavy pool: klepsydra's fleet/heavy.sh,
-    named by FLEET_HEAVY_SH or found beside the `fleet` command on PATH. It waits for a slot
-    and the memory the command's past runs needed, logs the run, and limits only the run.
+    named by FLEET_HEAVY_SH or found beside the `fleet` command on PATH. The pool version
+    (klepsydra#423) waits for a slot and the memory the command's past runs needed, logs
+    the run and says how long it waited; the older single-lock heavy.sh only waits.
     Empty where there is none, under QUALITY_NO_LOCK, or inside a caller's slot."""
     if os.environ.get("QUALITY_NO_LOCK") or held_by_caller():
         return []
@@ -274,9 +275,10 @@ def heavy_prefix() -> list[str]:
     return []
 
 
-# heavy.sh's progress lines, left out of a run's stderr. On its exit 2 any other line
-# of its own is a refusal (a caller holds a slot, the pool cannot be opened, a bad
-# setting), so the harness fails rather than score the run.
+# heavy.sh's progress lines (docs/heavy.md in klepsydra lists them), left out of a
+# run's stderr. On its exit 2, 126 or 127 any other line of its own is a refusal or
+# its own error (a caller holds a slot, the pool cannot be opened, a bad setting, a
+# missing setpriv), so the harness fails rather than score the run.
 HEAVY_PROGRESS = ("heavy.sh: waiting for ", "heavy.sh: still waiting: ", "heavy.sh: running ")
 HEAVY_WAITED = re.compile(r"^heavy\.sh: running (?:alone )?in slot \d+ of \d+ after (\d+) s")
 # heavy.sh's settings that name a path: made absolute here, since heavy.sh runs in the
@@ -357,7 +359,8 @@ class lock:
 
 
 class HarnessError(RuntimeError):
-    """Claude Code itself failed (not the model): retried by the run loop."""
+    """The harness failed, not the model (Claude Code itself, or heavy.sh refusing or
+    failing): retried by the run loop."""
 
 
 class UsageLimit(HarnessError):
