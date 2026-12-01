@@ -278,6 +278,20 @@ def heavy_prefix() -> list[str]:
 # of its own is a refusal (a caller holds a slot, the pool cannot be opened, a bad
 # setting), so the harness fails rather than score the run.
 HEAVY_PROGRESS = ("heavy.sh: waiting for ", "heavy.sh: still waiting: ", "heavy.sh: running ")
+HEAVY_WAITED = re.compile(r"^heavy\.sh: running (?:alone )?in slot \d+ of \d+ after (\d+) s")
+# heavy.sh's settings that name a path: made absolute here, since heavy.sh runs in the
+# workspace, where a relative one would put the pool's files into the task's tree.
+HEAVY_PATH_VARS = ("FLEET_HEAVY_LOG", "FLEET_STATE", "FLEET_CGROUP_ROOT", "FLEET_HEAVY_MEMINFO")
+HEAVY_PATH_VARS += ("FLEET_HEAVY_PSI_DIR", "KLEPSYDRA_DIR")
+
+
+def heavy_env(env: dict) -> dict:
+    """ENV for heavy.sh: the same first slot lock() takes (heavy_lock_path), its path
+    settings absolute, its run limit TEST_TIMEOUT, and no FLEET_HEAVY_PROBE (which would
+    print the pool's size and run nothing)."""
+    out = {k: v for k, v in env.items() if k != "FLEET_HEAVY_PROBE"}
+    out |= {k: os.path.abspath(out[k]) for k in HEAVY_PATH_VARS if out.get(k)}
+    return out | {"FLEET_HEAVY_LOCK": heavy_lock_path(), "FLEET_HEAVY_TIMEOUT": str(TEST_TIMEOUT)}
 
 
 def heavy_run(cmd: Sequence[str], cwd: pathlib.Path, env: dict) -> subprocess.CompletedProcess:
@@ -291,16 +305,19 @@ def heavy_run(cmd: Sequence[str], cwd: pathlib.Path, env: dict) -> subprocess.Co
         with lock():
             return sh(cmd, cwd=cwd, timeout=TEST_TIMEOUT, env=env)
     began = time.monotonic()
-    out = sh([*prefix, *cmd], cwd=cwd, env={**env, "FLEET_HEAVY_TIMEOUT": str(TEST_TIMEOUT)})
+    out = sh([*prefix, *cmd], cwd=cwd, env=heavy_env(env))
     lines = out.stderr.splitlines(keepends=True)
-    # Its own lines, and bash's about the script itself (a syntax error), which name its path.
+    # Its own lines, and bash's about the script itself (a syntax error, a missing
+    # setpriv), which name its path.
     mine = ("heavy.sh: ", f"{prefix[-1]}: ")
     own = [line for line in lines if line.startswith(mine)]
     refusal = [line for line in own if not line.startswith(HEAVY_PROGRESS)]
-    if out.returncode == 2 and refusal:
+    if out.returncode in (2, 126, 127) and refusal:
         raise HarnessError("".join(own).strip())
+    # The run's own time: heavy.sh says how long it waited in line before it ran.
+    waited = sum(int(m.group(1)) for line in own if (m := HEAVY_WAITED.search(line)))
     if out.returncode == 124 or (
-        out.returncode == 137 and time.monotonic() - began >= TEST_TIMEOUT
+        out.returncode == 137 and time.monotonic() - began - waited >= TEST_TIMEOUT
     ):
         raise subprocess.TimeoutExpired(list(cmd), TEST_TIMEOUT)
     out.stderr = "".join(line for line in lines if not line.startswith(HEAVY_PROGRESS))

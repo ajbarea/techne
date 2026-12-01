@@ -15,6 +15,12 @@ import run  # ty: ignore[import-not-found]
 
 
 @pytest.fixture(autouse=True)
+def _private_heavy_lock(tmp_path, monkeypatch):
+    """No test ever queues on the fleet's real /tmp/fleet-heavy.lock."""
+    monkeypatch.setenv("FLEET_HEAVY_LOCK", str(tmp_path / "heavy.lock"))
+
+
+@pytest.fixture(autouse=True)
 def _no_claude_binary(monkeypatch):
     """CI has no `claude`: every test sees one fixed version unless it sets its own."""
     monkeypatch.setattr(run, "claude_version", lambda: "v1")
@@ -1424,6 +1430,7 @@ def test_only_a_runs_own_sessions_may_read_back_their_saved_outputs(
 # when it is there, so the pool's memory check, line and run log cover the harness too.
 STUB_HEAVY = """#!/usr/bin/env bash
 printf '%s\\n' "$FLEET_HEAVY_TIMEOUT" "$@" >"$(dirname "$0")/argv"
+env >"$(dirname "$0")/env"
 echo "heavy.sh: waiting for /tmp/fleet-heavy.lock: memory: this run needs ~900 MiB" >&2
 case ${STUB:-run} in
   refuse) echo "heavy.sh: a caller (pid 1) already holds /tmp/fleet-heavy.lock" >&2; exit 2 ;;
@@ -1672,3 +1679,48 @@ def test_an_error_in_heavy_sh_itself_and_a_late_kill(stub_heavy, tmp_path, monke
         run.heavy_run(["true"], tmp_path, env)
     monkeypatch.setattr(run, "TEST_TIMEOUT", 60)
     assert run.heavy_run(["true"], tmp_path, env).returncode == 137  # killed early: an OOM, say
+
+
+def test_heavy_sh_gets_the_same_slot_absolute_paths_and_no_probe(stub_heavy, tmp_path, monkeypatch):
+    monkeypatch.setenv("FLEET_HEAVY_SH", str(stub_heavy))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FLEET_HEAVY_LOCK", "rel.lock")
+    env = {"PATH": "/usr/bin:/bin", "FLEET_HEAVY_LOG": "runs.tsv", "FLEET_HEAVY_PROBE": "1"}
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    run.heavy_run(["true"], ws, env)
+    got = dict(
+        line.split("=", 1)
+        for line in (stub_heavy.parent / "env").read_text().splitlines()
+        if "=" in line
+    )
+    held = run.lock()
+    held.__enter__()
+    try:
+        assert got["FLEET_HEAVY_LOCK"] == held.fh.name == str(tmp_path / "rel.lock")
+    finally:
+        held.__exit__(None, None, None)
+    assert got["FLEET_HEAVY_LOG"] == str(tmp_path / "runs.tsv")
+    assert "FLEET_HEAVY_PROBE" not in got
+    assert got["FLEET_HEAVY_TIMEOUT"] == str(run.TEST_TIMEOUT)
+
+
+def test_a_wait_in_line_is_not_run_time_and_heavy_sh_s_own_127_is_the_harness(
+    stub_heavy, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("FLEET_HEAVY_SH", str(stub_heavy))
+    env = {"PATH": "/usr/bin:/bin"}
+    monkeypatch.setattr(run, "TEST_TIMEOUT", 1)
+    # Waited 2 s in line, then killed at once: an OOM kill, not a timeout.
+    stub_heavy.write_text(
+        'echo "heavy.sh: running in slot 2 of 2 after 2 s" >&2; sleep 1.2; exit 137\n'
+    )
+    assert run.heavy_run(["true"], tmp_path, env).returncode == 137
+    stub_heavy.write_text(
+        f'echo "{stub_heavy}: line 9: setpriv: command not found" >&2; exit 127\n'
+    )
+    with pytest.raises(run.HarnessError, match="setpriv"):
+        run.heavy_run(["true"], tmp_path, env)
+    # A test command's own "not found" (bash names itself, not heavy.sh) is the run's outcome.
+    stub_heavy.write_text('echo "bash: line 1: foo: command not found" >&2; exit 127\n')
+    assert run.heavy_run(["true"], tmp_path, env).returncode == 127
