@@ -378,9 +378,13 @@ hash = "dc4254f74214c266317cac264032470a163799021b5100e02d08ced6d071b2e0"
 why = "read_text: codec names ignore case, so 'UTF-8' is 'utf-8'"
 
 [[mutant]]
-hash = "681802ce2ad3433330e7c6ce72a4540c6168e103e4bf2ce0cdb4b329b6186852"
-why = "cleanup_section: line doubt_from itself opens a fence or an HTML block, never a prune key or a heading, so > and >= flag the same lines"
+hash = "286856e45a010bb8799d3ba0e059e36d7e3295fe178772e4fba58c62b66b7828"
+why = "cleanup_section: the default only appends letters after a non-heading line's own; 'xxxx' cannot complete 'cleanup' or a prune off/on phrase, nor change what the letters start with"
 
 [[mutant]]
-hash = "9db5bd3db2c8a50f045f11fcf503427e635c07595c797c5ea8b10423434ece4b"
-why = "cleanup_section: the default only appends letters after a non-heading line's own; 'xxxx' cannot complete 'cleanup' or a prune off/on phrase, nor change what the letters start with"
+hash = "e5cf3926204a5a4fb587e982d9aef5f6013dd2d5e3ed38b48f19a35a4dfd5e18"
+why = "cleanup_section: last_key starts below -1, so it never equals i - 1 before a key line is read; -3 does the same as -2"
+
+[[mutant]]
+hash = "219d4694eadb1eb1252d88fdeaa7d10d48109d2dabe6c692354459797b9b6c6d"
+why = "cleanup_section: None never equals the int i - 1, so a start of None, like -2, lets no indented line through before a key line is read"

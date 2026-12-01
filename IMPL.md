@@ -31,6 +31,10 @@ cleanup check holds this file to 50 lines.
   and escapes kept literal). tests/test_cleanup_section_differential.py checks 7,576
   generated files against markdown-it-py; a canonical section must read clean. Mutation:
   333 killed / 5 equivalent since 85af7dc, 51/51 since e8ca235. 31 checkouts: same output.
+- ✅ 12-01 review r6: a section line CommonMark reads as indented code (4+ columns, tabs to 4,
+  not continuing the key line above) or a comment-led HTML line is refused; the differential
+  checks the reverse property (no prune off read where CommonMark shows none). Mutation: 17
+  killed / 2 equivalent on the diff; stale doubt-line equivalent dropped (now killed).
 - 📋 Open:
   1. Nit left by design: freshness enforces both dates when a file carries both (a future
      `expires` does not excuse a stale `reviewed`); expires-only already needs no review.

@@ -388,7 +388,7 @@ def cleanup_section(text: str) -> tuple[list[tuple[str, str]], str | None]:
         if i in span:
             if not line.strip() or i in scan.underlines:  # a setext heading's underline
                 continue
-            if key is None or i in scan.fenced or BLOCK_START.match(raw.expandtabs(4)):
+            if key is None or i in scan.fenced or BLOCK_START.match(raw):
                 return [], (
                     f"{shown} in the `## cleanup` section is not a `- key: value` line → write "
                     "it as one, or keep a note in an HTML comment"

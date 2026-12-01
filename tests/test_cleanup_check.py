@@ -2697,7 +2697,13 @@ def test_indented_code_inside_the_section_is_an_error(tmp_path, ctx, message):
     # CommonMark 4.4 shows these as code (or raw HTML), never as a list item: reading prune off
     # from them would exempt a repo CommonMark shows no setting for.
     root = with_context(tmp_path, ctx)
-    assert message in refused(root, tmp_path)
+    msg = refused(root, tmp_path)
+    assert message in msg, msg
+    if message.startswith("indented"):
+        assert (
+            "in the `## cleanup` section is indented 4 or more columns, which CommonMark may show "
+            "as code → unindent it"
+        ) in msg, msg
 
 
 @pytest.mark.parametrize(
