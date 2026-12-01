@@ -1427,6 +1427,10 @@ printf '%s\\n' "$FLEET_HEAVY_TIMEOUT" "$@" >"$(dirname "$0")/argv"
 echo "heavy.sh: waiting for /tmp/fleet-heavy.lock: memory: this run needs ~900 MiB" >&2
 case ${STUB:-run} in
   refuse) echo "heavy.sh: a caller (pid 1) already holds /tmp/fleet-heavy.lock" >&2; exit 2 ;;
+  cannot) echo "heavy.sh: cannot open /tmp/fleet-heavy.lock" >&2; exit 2 ;;
+  setting) echo "heavy.sh: FLEET_HEAVY_SLOTS ... must be 1 or more" >&2; exit 2 ;;
+  progress2) echo "heavy.sh: running in slot 2 of 2 after 3 s" >&2; exit 2 ;;
+  killed) echo "heavy.sh: line 9: 4242 Killed setpriv" >&2; exit 137 ;;
   limit) exit 124 ;;
 esac
 "$@"
@@ -1440,6 +1444,7 @@ def stub_heavy(tmp_path, monkeypatch):
     path.write_text(STUB_HEAVY)
     monkeypatch.delenv("QUALITY_NO_LOCK", raising=False)
     monkeypatch.delenv("FLEET_HEAVY_SH", raising=False)
+    monkeypatch.delenv("FLEET_HEAVY_HELD", raising=False)
     return path
 
 
@@ -1454,7 +1459,9 @@ def test_heavy_sh_is_found_beside_the_fleet_command(stub_heavy, tmp_path, monkey
     assert run.heavy_prefix() == ["bash", str(stub_heavy)]
 
 
-@pytest.mark.parametrize("case", ["named", "no fleet", "fleet without heavy.sh", "no lock"])
+@pytest.mark.parametrize(
+    "case", ["named", "named relative", "no fleet", "fleet without heavy.sh", "no lock", "held"]
+)
 def test_heavy_prefix_cases(case, stub_heavy, tmp_path, monkeypatch):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -1463,6 +1470,14 @@ def test_heavy_prefix_cases(case, stub_heavy, tmp_path, monkeypatch):
         monkeypatch.setenv("FLEET_HEAVY_SH", str(stub_heavy))
         assert run.heavy_prefix() == ["bash", str(stub_heavy)]
         return
+    if case == "named relative":
+        monkeypatch.chdir(stub_heavy.parent)
+        monkeypatch.setenv("FLEET_HEAVY_SH", "heavy.sh")
+        assert run.heavy_prefix() == ["bash", str(stub_heavy)]  # absolute: the run's cwd differs
+        return
+    if case == "held":
+        monkeypatch.setenv("FLEET_HEAVY_SH", str(stub_heavy))
+        monkeypatch.setenv("FLEET_HEAVY_HELD", "1")
     if case == "fleet without heavy.sh":
         (bin_dir / "fleet").write_text("#!/bin/sh\n")
         (bin_dir / "fleet").chmod(0o755)
@@ -1490,8 +1505,18 @@ def test_heavy_run_maps_the_pool_limit_and_refusal(stub_heavy, tmp_path, monkeyp
     env = {"PATH": "/usr/bin:/bin"}
     with pytest.raises(subprocess.TimeoutExpired):
         run.heavy_run(["true"], tmp_path, {**env, "STUB": "limit"})
-    with pytest.raises(run.HarnessError, match="already holds"):
-        run.heavy_run(["true"], tmp_path, {**env, "STUB": "refuse"})
+    for stub, says in (
+        ("refuse", "already holds"),
+        ("cannot", "cannot open"),
+        ("setting", "must be 1"),
+    ):
+        with pytest.raises(run.HarnessError, match=says):
+            run.heavy_run(["true"], tmp_path, {**env, "STUB": stub})
+    # Exit 2 with only progress lines is the command's own outcome.
+    assert run.heavy_run(["true"], tmp_path, {**env, "STUB": "progress2"}).returncode == 2
+    # A run killed after the grace is the run's outcome, bash's notice and all.
+    killed = run.heavy_run(["true"], tmp_path, {**env, "STUB": "killed"})
+    assert (killed.returncode, "Killed" in killed.stderr) == (137, True)
     # A command's own exit 2 is the command's outcome, not a refusal.
     assert run.heavy_run(["bash", "-c", "exit 2"], tmp_path, env).returncode == 2
 
@@ -1513,3 +1538,33 @@ def test_heavy_run_without_heavy_sh_takes_the_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(run, "lock", Lock)
     out = run.heavy_run(["bash", "-c", "echo ran"], tmp_path, {"PATH": "/usr/bin:/bin"})
     assert (out.stdout, held) == ("ran\n", ["in", "out"])
+
+
+def test_inside_a_callers_slot_neither_heavy_sh_nor_the_lock_is_taken(
+    stub_heavy, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("FLEET_HEAVY_SH", str(stub_heavy))
+    monkeypatch.setenv("FLEET_HEAVY_HELD", "1")
+
+    def no_flock(*_):  # fail at once, never wait on the real /tmp/fleet-heavy.lock
+        raise AssertionError("the heavy lock was taken inside a caller's slot")
+
+    monkeypatch.setattr(run.fcntl, "flock", no_flock)
+    out = run.heavy_run(["bash", "-c", "echo ran"], tmp_path, {"PATH": "/usr/bin:/bin"})
+    assert out.stdout == "ran\n"
+    assert not (stub_heavy.parent / "argv").exists()
+    held = run.lock()
+    held.__enter__()
+    try:
+        assert held.fh.name == run.os.devnull  # a no-op: /tmp/fleet-heavy.lock is not opened
+    finally:
+        held.__exit__(None, None, None)
+
+
+def test_a_named_heavy_sh_that_is_missing_falls_back_saying_so(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("QUALITY_NO_LOCK", raising=False)
+    monkeypatch.delenv("FLEET_HEAVY_HELD", raising=False)
+    monkeypatch.setenv("FLEET_HEAVY_SH", str(tmp_path / "nowhere.sh"))
+    monkeypatch.setattr(run.shutil, "which", lambda _: None)
+    assert run.heavy_prefix() == []
+    assert "names no file" in capsys.readouterr().err

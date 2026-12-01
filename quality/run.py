@@ -246,24 +246,44 @@ def workspace(task: dict, dest: pathlib.Path) -> None:
             raise RuntimeError(f"setup failed: {out.stderr[-500:]}")
 
 
+def held_by_caller() -> bool:
+    """A caller already holds a heavy-pool slot for this process: heavy.sh sets
+    FLEET_HEAVY_HELD=1 for the command it runs (`fleet heavy python quality/run.py ...`),
+    and CI sets it where there is no pool. Taking a second slot inside it would be refused."""
+    return os.environ.get("FLEET_HEAVY_HELD") == "1"
+
+
 def heavy_prefix() -> list[str]:
     """The command that runs a test in the fleet's heavy pool: klepsydra's fleet/heavy.sh,
     named by FLEET_HEAVY_SH or found beside the `fleet` command on PATH. It waits for a slot
     and the memory the command's past runs needed, logs the run, and limits only the run.
-    Empty where there is none, or under QUALITY_NO_LOCK."""
-    if os.environ.get("QUALITY_NO_LOCK"):
+    Empty where there is none, under QUALITY_NO_LOCK, or inside a caller's slot."""
+    if os.environ.get("QUALITY_NO_LOCK") or held_by_caller():
         return []
-    path = os.environ.get("FLEET_HEAVY_SH", "")
-    if not path and (fleet := shutil.which("fleet")):
+    named = os.environ.get("FLEET_HEAVY_SH", "")
+    if named:
+        path = os.path.abspath(named)
+        if os.path.isfile(path):
+            return ["bash", path]
+        print(f"FLEET_HEAVY_SH names no file ({named}); looking beside `fleet`", file=sys.stderr)
+    if fleet := shutil.which("fleet"):
         path = str(pathlib.Path(fleet).resolve().parent / "heavy.sh")
-    return ["bash", path] if path and os.path.isfile(path) else []
+        if os.path.isfile(path):
+            return ["bash", path]
+    return []
+
+
+# heavy.sh's progress lines, left out of a run's stderr. On its exit 2 any other line
+# of its own is a refusal (a caller holds a slot, the pool cannot be opened, a bad
+# setting), so the harness fails rather than score the run.
+HEAVY_PROGRESS = ("heavy.sh: waiting for ", "heavy.sh: still waiting: ", "heavy.sh: running ")
 
 
 def heavy_run(cmd: Sequence[str], cwd: pathlib.Path, env: dict) -> subprocess.CompletedProcess:
     """CMD in the fleet's heavy pool (heavy_prefix), else under lock(): the pool's first slot.
-    Either way only the run counts toward TEST_TIMEOUT, and a run past it raises
-    TimeoutExpired. heavy.sh's own lines are left out of stderr; its refusal (a caller holds
-    a slot, or the pool cannot be opened) is the harness's failure, not the command's."""
+    Only the run counts toward TEST_TIMEOUT: a run past it that ends on TERM raises
+    TimeoutExpired (as does a command's own exit 124 through heavy.sh), and one that
+    ignores TERM is killed and returns 137. heavy.sh's refusal is the harness's failure."""
     prefix = heavy_prefix()
     if not prefix:
         with lock():
@@ -271,12 +291,12 @@ def heavy_run(cmd: Sequence[str], cwd: pathlib.Path, env: dict) -> subprocess.Co
     out = sh([*prefix, *cmd], cwd=cwd, env={**env, "FLEET_HEAVY_TIMEOUT": str(TEST_TIMEOUT)})
     lines = out.stderr.splitlines(keepends=True)
     own = [line for line in lines if line.startswith("heavy.sh: ")]
-    refused = ("heavy.sh: a caller", "heavy.sh: cannot")
-    if out.returncode == 2 and any(line.startswith(refused) for line in own):
+    refusal = [line for line in own if not line.startswith(HEAVY_PROGRESS)]
+    if out.returncode == 2 and refusal:
         raise HarnessError("".join(own).strip())
     if out.returncode == 124:
         raise subprocess.TimeoutExpired(list(cmd), TEST_TIMEOUT)
-    out.stderr = "".join(line for line in lines if not line.startswith("heavy.sh: "))
+    out.stderr = "".join(line for line in lines if not line.startswith(HEAVY_PROGRESS))
     return out
 
 
@@ -285,7 +305,7 @@ class lock:
     heavy.sh is missing (heavy_run) and around the seed caches' copies."""
 
     def __enter__(self):
-        if os.environ.get("QUALITY_NO_LOCK"):
+        if os.environ.get("QUALITY_NO_LOCK") or held_by_caller():
             self.fh = open(os.devnull)
             return
 
