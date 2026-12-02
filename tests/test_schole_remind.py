@@ -591,6 +591,28 @@ def test_no_course_for_the_term_gets_its_own_line(run_cli):
     def none(path):
         return 200, json.dumps({"Items": [], "PagingInfo": {"HasMoreItems": False}})
 
-    assert run_cli.run(site=none) == 4
+    assert run_cli.run(site=none) == 5
     text = run_cli.todo.read_text()
     assert "found no course for the term" in text and "--term" in text
+
+
+@pytest.mark.parametrize(
+    ("reply", "code", "says", "never"),
+    [
+        ((403, "{}"), 3, "run `!schole-login`", "by hand"),
+        ((500, "{}"), 4, "run `schole-remind` by hand", "schole-login"),
+    ],
+)
+def test_the_failure_line_names_the_right_fix(run_cli, reply, code, says, never):
+    assert run_cli.run(site=lambda path: reply) == code
+    line = next(x for x in run_cli.todo.read_text().splitlines() if "schole:login" in x)
+    assert says in line and never not in line
+    alert = json.loads(run_cli.alerts.read_text().splitlines()[0])
+    assert alert["kind"] == ("schole-login" if code == 3 else "schole-read")
+
+
+def test_no_course_for_the_term_exits_5():
+    from pathlib import Path
+
+    unit = Path(remind.__file__).parent.parent / "systemd" / "schole-remind.service"
+    assert "RestartPreventExitStatus=3 5" in unit.read_text()

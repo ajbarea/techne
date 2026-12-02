@@ -265,16 +265,20 @@ def plan(
     return out
 
 
-def alert(path: Path, site: str, item: ledger.Item | None, text: str) -> None:
+def alert(
+    path: Path, site: str, item: ledger.Item | None, text: str, why: str = "needs login"
+) -> None:
     """One wake line in the fleet's alerts file; its watcher asks the orchestrator to push."""
     path.parent.mkdir(parents=True, exist_ok=True)
     who = short(item.course) if item else "course site"
     entry = {
         "at": int(time.time()),
-        "kind": "schole-due" if item else "schole-login",
+        "kind": "schole-due"
+        if item
+        else ("schole-login" if why == "needs login" else "schole-read"),
         "wake": True,
         "repo": who,
-        "branch": "due today" if item else "needs login",
+        "branch": "due today" if item else why,
         "run_id": item.key if item else LOGIN_KEY,
         "url": f"{site}/d2l/home/{item.course.ou}" if item else f"{site}/d2l/home",
         "text": re.sub(r"\s*<!--.*?-->", "", text).lstrip("- "),

@@ -5,6 +5,10 @@
 Description=schole: due-soon lines for open course items, and a due-day push
 Wants=network-online.target
 After=network-online.target
+# a failure that needs the user (3: sign in; 5: no course for the term) is not retried,
+# and transient retries stop after four in two hours
+StartLimitIntervalSec=2h
+StartLimitBurst=4
 
 [Service]
 Type=oneshot
@@ -12,6 +16,7 @@ TimeoutStartSec=600
 # a run at boot or resume before the network is up tries again
 Restart=on-failure
 RestartSec=15min
+RestartPreventExitStatus=3 5
 Environment=SCHOLE_NEEDS_YOU=%h/briefing/needs-you.md
 Environment=SCHOLE_ALERTS=%h/.local/state/schole/alerts.jsonl
 ExecStart=/usr/bin/bash -lc 'exec "$(ls -td "$HOME"/.claude/plugins/cache/techne/schole/*/bin/schole-remind | head -1)"'

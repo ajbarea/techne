@@ -29,6 +29,7 @@ EXIT_CODES = """exit codes:
   2    an unknown option, a --since that is not a number, or schole-fetch without --list
   3    needs login: run !schole-login
   4    the site or the browser failed; the line names the fix
+  5    schole-remind found no course for the term
   127  uv is not on PATH"""
 LOGIN_EPILOG = f"""examples:
   schole-login --site https://mycourses.example.edu --term 2261 --timezone America/New_York
@@ -347,10 +348,10 @@ def ledger_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
-def push(alerts: Path, site: str, item: Any, line: str) -> bool:
+def push(alerts: Path, site: str, item: Any, line: str, why: str = "needs login") -> bool:
     """Append one wake line; False, said on stderr, when the alerts file cannot be written."""
     try:
-        remind.alert(alerts, site, item, line)
+        remind.alert(alerts, site, item, line, why)
     except OSError as exc:
         print(f"schole: could not write {alerts}: {exc}", file=sys.stderr)
         return False
@@ -391,7 +392,7 @@ def remind_cmd(args: argparse.Namespace) -> int:
     if failure is None and ledgers and all(len(x.failed) == len(ledger.KINDS) for x in ledgers):
         failure, code = "could not be read (every list failed)", 4  # a closed browser, say
     if failure is None and not ledgers:
-        failure, code = "found no course for the term", 4
+        failure, code = "found no course for the term", 5
         fix = f"check the term code ({cfg.term!r}) with `!schole-login --term <code>`"
     if failure is not None:
         line = remind.login_line(failure, fix)
@@ -408,7 +409,7 @@ def remind_cmd(args: argparse.Namespace) -> int:
                 print(f"schole: the to-do file was not changed: {done}", file=sys.stderr)
                 return code  # nothing recorded, so the next run writes and pushes again
         sent[remind.LOGIN_KEY] = {**sent.get(remind.LOGIN_KEY, {}), "stage": "failing"}
-        if alerts is not None and first and push(alerts, cfg.site, None, line):
+        if alerts is not None and first and push(alerts, cfg.site, None, line, failure):
             sent[remind.LOGIN_KEY]["pushed"] = today.isoformat()
         try:  # recorded before anything more is printed: a closed pipe cannot undo it
             remind.save_state(sent_path, sent, seen)
