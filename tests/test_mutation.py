@@ -1036,3 +1036,43 @@ def test_sigterm_after_partial_progress_leaves_out_incomplete(tmp_path, capsys):
     assert "incomplete" in capsys.readouterr().out
     assert mutation.main(["--merge", str(out), "--report-only"]) == 0
     assert "incomplete" in capsys.readouterr().out
+
+
+def test_a_complete_record_over_too_few_results_is_incomplete(tmp_path):
+    spliced = tmp_path / "spliced.json"
+    spliced.write_text(
+        json.dumps(
+            [
+                {"planned": 5},
+                _sample_result_dict("m.x_f__mutmut_1", "killed"),
+                {"complete": True, "planned": 5, "results": 1, "outside": 0},
+            ]
+        )
+    )
+    assert mutation.read_results(spliced).complete is False
+
+
+def test_merge_names_each_incomplete_file_by_its_path_and_keeps_the_table_a_table(tmp_path, capsys):
+    for shard in ("a", "b"):
+        (tmp_path / shard).mkdir()
+        (tmp_path / shard / "out.json").write_text(
+            json.dumps([{"planned": 3}, _sample_result_dict(f"m.x_f__mutmut_{shard}", "killed")])
+        )
+    summary = tmp_path / "summary.md"
+    files = [str(tmp_path / s / "out.json") for s in ("a", "b")]
+    mutation.main(["--merge", *files, "--summary", str(summary), "--report-only"])
+    out = capsys.readouterr().out
+    assert all(f in out for f in files)
+    # A blank line after the status line, or GitHub renders the table as paragraph text.
+    assert "\n\n|" in summary.read_text()
+
+
+def test_an_unwritable_out_leaves_no_scratch_dir_and_restores_signals(toy, tmp_path, monkeypatch):
+    scratch = tmp_path / "tmp"
+    scratch.mkdir()
+    monkeypatch.setattr(mutation.tempfile, "tempdir", str(scratch))
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(OSError):
+        mutation.main(["--root", str(toy), "--out", str(tmp_path / "missing" / "out.json")])
+    assert list(scratch.iterdir()) == []
+    assert signal.getsignal(signal.SIGTERM) is before

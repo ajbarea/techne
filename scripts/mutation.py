@@ -514,7 +514,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--out", type=pathlib.Path, help="write each mutant's result here (JSON)")
     ap.add_argument("--summary", type=pathlib.Path, help="append the score table here (markdown)")
-    ap.add_argument("--report-only", action="store_true", help="exit 0 even when a mutant survived")
+    ap.add_argument(
+        "--report-only",
+        action="store_true",
+        help="exit 0 even when a mutant survived or a run is incomplete",
+    )
     ap.add_argument("--merge", nargs="+", type=pathlib.Path, help="--out files to combine")
     ap.add_argument("--root", type=pathlib.Path, default=ROOT, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
@@ -530,9 +534,9 @@ def main(argv: list[str] | None = None) -> int:
             if not loaded.complete:
                 if loaded.planned is not None:
                     done = len(loaded.results) + loaded.outside
-                    incomplete_notes.append(f"{f.name} ({done}/{loaded.planned} planned)")
+                    incomplete_notes.append(f"{f} ({done}/{loaded.planned} planned)")
                 else:
-                    incomplete_notes.append(f"{f.name} (no complete record)")
+                    incomplete_notes.append(f"{f} (no complete record)")
         return report(
             merged,
             args.summary,
@@ -575,8 +579,8 @@ def main(argv: list[str] | None = None) -> int:
     results: list[Result] = []
     planned = 0
     outside = 0
-    write_results(args.out, results, complete=False)
     try:
+        write_results(args.out, results, complete=False)
         scratch = base / "w0"
         scratch_copy(scratch, root)
         reached, seconds = trace(scratch, config, modules)
@@ -718,6 +722,10 @@ def read_results(path: pathlib.Path) -> LoadedResults:
     ):
         outside = data[-1]["outside"]
     results = [Result(**r) for r in data if isinstance(r, dict) and "name" in r]
+    # A complete record over fewer results than were planned (a hand-edited or spliced file)
+    # is not a finished run.
+    if complete and planned is not None and len(results) + outside != planned:
+        complete = False
     return LoadedResults(results, complete, planned, outside)
 
 
@@ -771,7 +779,8 @@ def report(
         else:
             status_line = f"Status: complete ({n_res} {res_word})\n"
     table = score_table(results)
-    output = f"{status_line}{table}"
+    # A blank line, so the table after the status line is a Markdown table, not paragraph text.
+    output = f"{status_line}\n{table}" if status_line else table
     print(output)
     if not report_only:  # the gating run only: a --report-only merge would repeat each line
         for line in survivor_annotations(results, pathlib.Path(".")):
