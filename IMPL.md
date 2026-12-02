@@ -18,9 +18,9 @@ the fallback and around the seed-cache copies, on the same first slot (`heavy_lo
   raises `TimeoutExpired` on both paths; waits in line are not run time.
 - Tests in `tests/test_quality_run.py` (every test on a private `FLEET_HEAVY_LOCK`);
   hand mutation checks on each guard.
-- Review: four rounds; round 4 clean, its Minors fixed (a09ec9a).
+- Review: four rounds; round 4 clean, its Minors fixed (1aab0de).
 
-**Next:** one verify reader on the last fixes; PR linked with klepsydra's #423 PR.
+**Next:** verify reader clean (round 5); PR linked with klepsydra's #423 PR.
 Merge klepsydra first: the installed `fleet` must have the pool version for the
 "waited W s" line.
 
