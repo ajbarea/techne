@@ -1182,7 +1182,7 @@ def test_seats_warns_below_fleet_memory_floor_only_for_fleet_seats(tmp_path, lan
     warnings = [line for line in below.stdout.splitlines() if line.startswith("warning:")]
     assert len(warnings) == 1
     assert "2500 MiB" in warnings[0] and "3000 MiB" in warnings[0]
-    assert "FLEET_MIN_AVAIL_MB" in warnings[0] and "--claude-only" in warnings[0]
+    assert "FLEET_MIN_AVAIL_MB" in warnings[0] and "refuses fleet seats" in warnings[0]
 
     env_low = run_with_meminfo(
         tmp_path,

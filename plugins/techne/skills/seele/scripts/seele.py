@@ -281,7 +281,8 @@ def lineup(claude_only: bool = False) -> tuple[list[str], list[str]]:
 
 
 def fleet_mem_floor_mb() -> int:
-    """fleet delegate's floor: FLEET_MIN_AVAIL_MB when it is a whole number, else its default."""
+    """fleet delegate's floor: FLEET_MIN_AVAIL_MB when it is a whole number, else 3000. The
+    delegate reads other values through bash arithmetic, which this does not copy."""
     raw = os.environ.get("FLEET_MIN_AVAIL_MB", "").strip()
     if not raw:
         return FLEET_MIN_AVAIL_MB
@@ -316,8 +317,8 @@ def fleet_mem_warning(path: pathlib.Path | None = None) -> str | None:
         return None
     return (
         f"warning: MemAvailable is {avail} MiB, below fleet delegate's {floor} MiB floor "
-        "(FLEET_MIN_AVAIL_MB), so fleet seats wait for memory; free some, or open the panel "
-        "with --claude-only"
+        "(FLEET_MIN_AVAIL_MB), so it refuses fleet seats (NO SIGNAL); free memory first, or "
+        "re-ask a refused seat with `ask --seat <n> --again` once it frees"
     )
 
 
