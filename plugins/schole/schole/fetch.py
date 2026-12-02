@@ -7,14 +7,13 @@ topic's LastModifiedDate as of the last `--record`.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from schole import config, d2l
+from schole import config, d2l, state
 
 STATE_NAME = "fetch-state.json"
 MAX_DEPTH = 40
@@ -27,8 +26,7 @@ CODE = re.compile(r"^([A-Za-z]{3,4})\.(\d{3}(?:/?\d{3})*)(?!\d)")
 COMPACT = re.compile(r"^([A-Za-z]{3,4})(\d{3})\d{2}(?!\d)")
 
 
-class StateError(RuntimeError):
-    """The state file exists but cannot be read as state."""
+StateError = state.StateError
 
 
 def state_path() -> Path:
@@ -51,33 +49,12 @@ def state_path() -> Path:
 
 def load_state(path: Path) -> dict[str, dict[str, str]]:
     """{course id: {topic id: LastModifiedDate}}; a missing file is an empty state."""
-    try:
-        raw = path.read_text()
-    except FileNotFoundError:
-        return {}
-    except (OSError, UnicodeDecodeError) as exc:
-        raise StateError(f"cannot read {path}: {exc}") from None
-    try:
-        data = json.loads(raw)
-        courses = data["courses"]
-        ok = data.get("version") == 1 and isinstance(courses, dict)
-        ok = ok and all(
-            isinstance(v, dict)
-            and all(isinstance(k, str) and isinstance(d, str) for k, d in v.items())
-            for v in courses.values()
-        )
-    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        ok = False
-    if not ok:
-        raise StateError(f"{path} is not schole-fetch state; move it aside to start again.")
-    return courses
+    courses = state.load(path, "courses", state.map_of_str_maps, "schole-fetch")
+    return courses if isinstance(courses, dict) else {}
 
 
 def save_state(path: Path, courses: dict[str, dict[str, str]]) -> None:
-    path.parent.mkdir(
-        mode=0o700, parents=True, exist_ok=True
-    )  # a folder the user named keeps its mode
-    config.write_private(path, json.dumps({"version": 1, "courses": courses}, sort_keys=True))
+    state.save(path, courses=courses)
 
 
 @dataclass

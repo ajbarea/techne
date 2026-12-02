@@ -4,13 +4,14 @@ description: schole plugin, a read-only Brightspace (D2L) course-site reader for
 
 # schole
 
-schole (σχολή, school) reads a Brightspace (D2L) course site, such as RIT's myCourses, for Claude Code. It reports new announcements and new or updated content since a time, what is due in the next two weeks, and what came due without a submission. You sign in once in a real browser window; after that it reads the site's own REST API headless with that session.
+schole (σχολή, school) reads a Brightspace (D2L) course site, such as RIT's myCourses, for Claude Code. It reports new announcements and new or updated content since a time, what is due in the next two weeks, and what came due without a submission, and it keeps a ledger of every assignment, quiz, discussion topic and calendar event in every current course with its due date and your own state. You sign in once in a real browser window; after that it reads the site's own REST API headless with that session.
 
-It only reads. Every request is a GET on a fixed allowlist (enrollments, announcements, the content outline, assignment folders, and the student Assignments page for submission state), and anything else is refused before it is sent. It never opens a content page, because Brightspace marks a page read, and its module complete, when you view it. It never types into a sign-in, SSO or Duo page.
+It only reads. Every request is a GET on a fixed allowlist (enrollments, announcements, the content outline, assignment folders and your own submissions to them, quizzes, discussion forums and topics, your calendar, and the student Assignments and Quizzes pages for submission and attempt state), and anything else is refused before it is sent. It never opens a content page, because Brightspace marks a page read, and its module complete, when you view it. It never types into a sign-in, SSO or Duo page.
 
 ## Use it when
 
 - You ask what is due, what is new in your courses, or whether you missed a deadline.
+- You want every assignment in every course in one list, including ones due months out or with no due date.
 - You want course announcements without opening the site.
 
 ## Install
@@ -52,6 +53,7 @@ epistole's [`catch-me-up`](../skills/catch-me-up.md) also runs the course sweep 
 | `schole-login --site URL --term TEXT [--timezone ZONE]` | Opens a browser window on the site and waits up to 10 minutes for you to sign in. The options are saved in `schole.toml`; later runs may omit them. |
 | `schole-login --status` | Checks the sign-in headless and prints the site, the term filter and `signed in` or `needs login`. Exits 0 only when signed in. |
 | `schole-sweep [--since EPOCH]` | Prints what changed since `EPOCH` (epoch seconds; default 24 hours ago) and what is due. |
+| `schole-ledger [--open] [--record] [--state FILE]` | Prints every dropbox, quiz, discussion topic and calendar event in every current course, soonest first, with its due date (or `due date missing`) and your own state. An item new or changed since the last `--record` ends in `NEW` or `NEW (changed)`; the first recorded run marks nothing. `--open` leaves out items known to be done. State lives in `~/.local/state/schole/ledger-state.json`. Output lines: `OK`, `APIFAIL`, `ITEM`. |
 | `schole-fetch --list [--classes DIR] [--state FILE] [--record]` | Prints the modules whose files are new or changed since the last `--record`, from the content tree alone: nothing is opened or downloaded. With `--classes`, each course also names its class repo (the one git repo for the course that holds `AGENTS.md`) and how many new files it already holds by title. State lives in `~/.local/state/schole/fetch-state.json`; `SCHOLE_STATE_HOME` (or `XDG_STATE_HOME`) moves it. Output lines: `COURSE`, `MODULE`, `APIFAIL`. |
 
 Exit codes: `0` success, `1` a missing or bad setting (`schole.toml`, `--site`, `--timezone`, `--classes`, a bad fetch state file or one that cannot be saved) or a sign-in that did not finish (a closed window, or a login that ran out of time), `2` an unknown option, a `--since` that is not a number, or `schole-fetch` without `--list`, `3` `needs login`, `4` the course site failed or the browser could not run (Chromium missing, profile in use), `127` uv is not on PATH. `--help` on each command lists them with examples.
@@ -66,6 +68,16 @@ Exit codes: `0` success, `1` a missing or bad setting (`schole.toml`, `--site`, 
 | `CONTENT <course> :: <title> :: <time> :: UNREAD\|seen` | Content changed after the window start. |
 | `DUE <course> :: <assignment> :: <due time> :: <state>` | Due within two weeks. The state is `NOT SUBMITTED`, `<n> submitted`, or `NOROW` or `LISTFAIL <status>` when it could not be checked. |
 | `PASTDUE <course> :: <assignment> :: <due time> :: <state>` | Came due inside the window. The state is `NOT SUBMITTED`, `<n> submitted`, or `NOROW` or `LISTFAIL <status>` when it could not be checked. |
+
+`schole-ledger` prints a header line (`<site>: N courses, N items, N NEW`), then for each course an `OK` or `APIFAIL` line followed by one line per item:
+
+| Line | Meaning |
+|---|---|
+| `OK <course> :: dropbox N quizzes N discussions N events N` | Every list in the course was read. |
+| `APIFAIL <course> :: quizzes:500` | That list could not be read; its items are missing from this run and are not new again once it reads. |
+| `ITEM <course> :: <kind> :: <name> :: <when> :: <state>` | One item. `<kind>` is `dropbox`, `quiz`, `discussion` or `event`. `<when>` is `due <time>`, `due date missing` (with `(closes <time>)` when only the availability end is set), or `on <time>` for an event. A trailing `:: NEW`, `:: NEW (changed)` or `:: optional` (the name says bonus, extra credit or optional) may follow. |
+
+The state of a dropbox is `submitted <date>` (`by the group` for a group folder), `NOT SUBMITTED`, or `graded with no submission`, from Brightspace's own record of your submissions; a closed folder refuses that record, so its state comes from the Assignments page (`<n> submitted (list page)`). A quiz is `attempted <used>/<allowed>` or `NOT ATTEMPTED 0/<allowed>`, from the Quizzes page, since the attempts API needs a grader's permission. A discussion topic is `posts not checked`: reading its posts could mark them read. An event is `calendar event`; events that only mirror a listed dropbox, quiz or topic are left out.
 
 ## Configuration
 
@@ -95,6 +107,7 @@ Brightspace's API needs an OAuth app your institution registers; students cannot
 - **`needs login`, exit 3.** The site's session ended. Brightspace ends it after an idle timeout the school sets, and on a password change. A refused cookie restore can also cause it. The line ends with when the site last accepted the session, if it ever did. Run `!schole-login`.
 - **Zero courses.** The term filter matches no course code. Run `!schole-login --site <site> --term <code>` with the text your current courses' codes contain.
 - **`APIFAIL <course> :: news:404`.** That part of that course could not be read; the rest still was. Check it on the site yourself.
+- **`schole: ... is not schole-ledger state`.** The ledger state file is damaged; move it aside, and the next recorded run starts over with nothing marked NEW.
 - **`schole: the course site failed (...); try again later.`** The site did not answer. Exit 4.
 - **`the browser profile is in use; close the schole-login window and try again`.** Another schole browser is open on the same profile.
 - **`Chromium is not installed for schole; run: ...`.** Run the command it prints. On Linux, if the browser then fails for missing libraries, run `uv run --no-project --with playwright==1.63.0 playwright install-deps chromium`.
