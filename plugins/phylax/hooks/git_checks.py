@@ -152,34 +152,8 @@ GH_REPO_READS = {
         "license", "gitignore", "credits", "garden", "read-file", "read-dir",
     },
 }  # fmt: skip
-# Checked writes that take no -R: gh reads no GH_REPO for them either (it reads both in the
-# same place). repo's take the repo as their argument; skill publish reads only the remotes.
-GH_NO_R = {
-    ("repo", "edit"), ("repo", "archive"), ("repo", "unarchive"), ("repo", "delete"),
-    ("skill", "publish"),
-}  # fmt: skip
-# Subcommands whose own subcommand decides whether they read (`gh repo deploy-key list`),
-# with those that read; the group alone prints its help.
-_NESTED_READS = {"list", "ls", "view", "download"}
-GH_NESTED = {
-    ("repo", "deploy-key"): _NESTED_READS,
-    ("repo", "autolink"): _NESTED_READS,
-    ("issue", "artifact"): _NESTED_READS,
-}
-# Options of checked subcommands that take a value, besides those GH_TEXT, GH_FILE and
-# GH_VALUE_FLAGS list: their value is never read as -R. Per subcommand, as gh reads them
-# (`-m` takes a value in `pr edit` but is `--merge` in `pr merge`).
-_CLOSE_VALUES = {"-c", "--comment"}
-_LABEL_VALUES = {"-c", "--color", "-d", "--description"}
-GH_REPO_VALUE_FLAGS = {
-    ("pr", "close"): _CLOSE_VALUES, ("pr", "reopen"): _CLOSE_VALUES,
-    ("issue", "close"): _CLOSE_VALUES, ("issue", "reopen"): _CLOSE_VALUES,
-    ("label", "create"): _LABEL_VALUES, ("label", "edit"): _LABEL_VALUES | {"-n", "--name"},
-    ("release", "create"): {"-n", "--notes", "--notes-file", "--target", "--notes-start-tag"},
-    ("release", "edit"): {"-n", "--notes", "--notes-file", "--target", "--tag"},
-    ("workflow", "run"): {"-f", "--raw-field", "-F", "--field", "-r", "--ref"},
-}  # fmt: skip
-GH_ANY_VALUES = set().union(*GH_REPO_VALUE_FLAGS.values())
+# The nested subcommands that only read (`gh repo deploy-key list`); the group alone prints help.
+GH_NESTED_READS = {"list", "ls", "view", "download"}
 # `gh secret` and `gh variable` act on an organization or the user with these, not on a repo.
 GH_NOT_REPO_FLAGS = {"-o", "--org", "-u", "--user"}
 # A repo as -R or GH_REPO names it: [HOST/]OWNER/NAME, or its URL.
@@ -212,86 +186,6 @@ GH_BODY_KINDS = {
     ("pr", "review"): "comment",
 }
 GH_BODY_TEXT = {"-b", "--body"}
-# The options each body-writing gh subcommand takes a value for, besides the body's own
-# (`-b`, `-F`) and `-R`: the rest are on/off (`gh pr review -a` approves, `-r` requests
-# changes). `gh_body` reads short ones grouped as gh's flag parser does.
-_EDIT_VALUES = {
-    "-t",
-    "--title",
-    "-B",
-    "--base",
-    "-m",
-    "--milestone",
-    "--add-label",
-    "--remove-label",
-    "--add-assignee",
-    "--remove-assignee",
-    "--add-reviewer",
-    "--remove-reviewer",
-    "--add-project",
-    "--remove-project",
-    "--attach",
-}
-GH_VALUE_FLAGS = {
-    ("pr", "create"): {
-        "-t",
-        "--title",
-        "-a",
-        "--assignee",
-        "-B",
-        "--base",
-        "-H",
-        "--head",
-        "-l",
-        "--label",
-        "-m",
-        "--milestone",
-        "-p",
-        "--project",
-        "-r",
-        "--reviewer",
-        "-T",
-        "--template",
-        "--recover",
-        "--attach",
-    },
-    ("issue", "create"): {
-        "-t",
-        "--title",
-        "-a",
-        "--assignee",
-        "-l",
-        "--label",
-        "-m",
-        "--milestone",
-        "-p",
-        "--project",
-        "-T",
-        "--template",
-        "--recover",
-        # gh 2.8x and later
-        "--attach",
-        "--type",
-        "--parent",
-        "--blocked-by",
-        "--blocking",
-    },
-    ("pr", "edit"): _EDIT_VALUES,
-    ("issue", "edit"): (_EDIT_VALUES - {"-B", "--base", "--add-reviewer", "--remove-reviewer"})
-    | {
-        "--add-blocked-by",
-        "--remove-blocked-by",
-        "--add-blocking",
-        "--remove-blocking",
-        "--add-sub-issue",
-        "--remove-sub-issue",
-    },
-    ("pr", "merge"): {"-A", "--author-email", "--match-head-commit"},
-    ("pr", "comment"): {"--attach"},
-    ("issue", "comment"): {"--attach"},
-}
-GH_VALUE_FLAGS[("pr", "new")] = GH_VALUE_FLAGS[("pr", "create")]
-GH_VALUE_FLAGS[("issue", "new")] = GH_VALUE_FLAGS[("issue", "create")]
 # `gh pr create` options that build the body from commit messages.
 GH_FILL = {"-f", "--fill", "--fill-first", "--fill-verbose"}
 # A heredoc's opener (`<<EOF`, `<<-'EOF'`), not a here-string (`<<<`).
@@ -1062,7 +956,7 @@ def parse_gh_pr(args: list[str], words: tuple[str, ...] = ()) -> tuple[list[str]
     """Every title and body text and file a `gh pr` command names, its options read as
     gh's parser reads them: grouped short options (`-dF msg.txt`), `=` values, and the
     values of its other options (`--label -F`) skipped."""
-    values = GH_VALUE_FLAGS.get(words, set()) | GH_GLOBAL_VALUE_FLAGS
+    values = gh_values(gh_table()["commands"].get(" ".join(words))) | GH_GLOBAL_VALUE_FLAGS
     texts: list[str] = []
     files: list[str] = []
     i = 0
@@ -1193,15 +1087,18 @@ def cobra_width(tok: str) -> int:
 
 
 def pflag_options(args: list[str], values: set[str]):
-    """Each option in ARGS as gh's flag parser (pflag) reads it, as (flag, value): a long
+    """Each word of ARGS as gh's flag parser (pflag) reads it, as (flag, value): a long
     option's value after `=` or, for one in VALUES, in the next word; short options grouped in
     one word (`-fd TEXT`), the first in VALUES taking the rest of the word (dropping a leading
-    `=`) or the next word. A switch's value is None. Reading stops at `--`."""
+    `=`) or the next word. A switch's value is None, or what follows its `=`. An argument,
+    and every word after `--`, comes as (None, word)."""
     i = 0
     while i < len(args):
         tok = args[i]
         i += 1
         if tok == "--":
+            for word in args[i:]:
+                yield None, word
             return
         if tok.startswith("--"):
             name, eq, value = tok.partition("=")
@@ -1211,6 +1108,7 @@ def pflag_options(args: list[str], values: set[str]):
             yield name, value if eq or name in values else None
             continue
         if not tok.startswith("-") or tok == "-":
+            yield None, tok
             continue
         for k in range(1, len(tok)):
             flag = "-" + tok[k]
@@ -1223,9 +1121,58 @@ def pflag_options(args: list[str], values: set[str]):
                     i += 1
                 yield flag, value
                 break
-            yield flag, None
             if tok[k + 1 : k + 2] == "=":
+                yield flag, tok[k + 2 :]
                 break  # `-d=t`: the switch's own value, and no more options after it
+            yield flag, None
+
+
+def pflag_true(value: str | None) -> bool:
+    """Whether a switch pflag_options read is on: given alone, or set to a value Go's
+    strconv.ParseBool reads as true."""
+    return value is None or value in ("1", "t", "T", "TRUE", "true", "True")
+
+
+_GH_TABLE: dict | None = None
+
+
+def gh_table() -> dict:
+    """gh's commands as scripts/gh_commands.py read them from gh's own help: `groups`, the
+    paths that have subcommands, and `commands`, each path's facts (R: it takes -R; h: its -h
+    is help; values: its options that take a value; is: its own name, for an alias)."""
+    global _GH_TABLE
+    if _GH_TABLE is None:
+        table = Path(__file__).with_name("gh_commands.json").read_text(encoding="utf-8")
+        _GH_TABLE = json.loads(table)
+    return _GH_TABLE
+
+
+def gh_values(spec: dict | None) -> set[str]:
+    """The options of the command SPEC describes that take a value, -R/--repo among them when
+    it takes one; none for a command the table lacks."""
+    if spec is None:
+        return set()
+    return set(spec["values"]) | (GH_GLOBAL_VALUE_FLAGS if spec["R"] else set())
+
+
+def gh_command(
+    words: list[str], argv: list[str], at: list[int]
+) -> tuple[str, dict | None, list[int]]:
+    """The gh command WORDS (its first two words, found at AT in ARGV) runs: its path by its
+    own name, its facts from gh_table (None for one the table lacks: a variable, an alias, an
+    extension, a newer gh's), and where each of its words sits in ARGV. A nested group's
+    subcommand (`gh repo deploy-key add`) is found as cobra finds the others; a group alone
+    keeps the group's path."""
+    table = gh_table()
+    key = " ".join(words)
+    if len(words) == 2 and key in table["groups"]:
+        i = at[1] + 1
+        while i < len(argv) and cobra_width(argv[i]):
+            i += cobra_width(argv[i])
+        if i < len(argv):
+            key, at = f"{key} {argv[i]}", [*at, i]
+    spec = table["commands"].get(key)
+    return (spec.get("is", key) if spec else key), spec, at
 
 
 def parse_gh_api(args: list[str]) -> tuple[str | None, list[tuple[str, str]]]:
@@ -1908,7 +1855,7 @@ class Guards:
                 # The unknown word sits where the subcommand does, never as an option.
                 self.check_gh_target([*words, unknown], argv, [*at, i], cwd, env)
             return
-        if self.acts_on_resolved_repo(words, argv, at):
+        if self.acts_on_resolved_repo(words, argv, at, env):
             self.check_gh_target(words, argv, at, cwd, env)
         writer = len(words) == 2 and words[0] == "pr" and words[1] in GH_PR_WRITERS
         if writer and self.enabled(ATTRIBUTION, Command(cwd), local=False):
@@ -1930,35 +1877,70 @@ class Guards:
                     self.verdict.deny(BODIES, why)
                 self.verdict.warnings.extend(warnings)
 
-    def acts_on_resolved_repo(self, words: list[str], argv: list[str], at: list[int]) -> bool:
+    def acts_on_resolved_repo(
+        self, words: list[str], argv: list[str], at: list[int], env: dict[str, str]
+    ) -> bool:
         """Whether this gh command may change something on the repo gh resolves when none is
         named: any subcommand of a group outside GH_NO_REPO except the reads GH_REPO_READS
         lists, and a `gh api` write whose endpoint has an {owner} or {repo} placeholder. Help
-        (`-h`, `--help`, `gh pr help`) only reads."""
-        if not words or words[0] in GH_NO_REPO or any(a in ("-h", "--help") for a in argv):
+        (`--help`, a `-h` that means help there, `gh pr help`, a group alone) only reads."""
+        if not words or words[0] in GH_NO_REPO:
             return False
-        if words[0] == "api":
+        key, spec, at = gh_command(words, argv, at)
+        if key in gh_table()["groups"]:
+            return False  # a group alone prints its help
+        path = key.split()
+        if path[0] == "api":
             endpoint, options = parse_gh_api(argv[at[0] + 1 :])
             methods = [v.upper() for n, v in options if n in ("-X", "--method")]
             fields = any(n in GH_API_FIELDS for n, _ in options)
             writes = methods[-1] != "GET" if methods else fields
-            return bool(endpoint and writes and GH_API_PLACEHOLDER_RE.search(endpoint))
-        if len(words) < 2 or words[1] == "help":
-            return len(words) < 2 and words[0] not in GH_REPO_READS
-        if words[0] in ("secret", "variable") and any(
-            a.split("=")[0] in GH_NOT_REPO_FLAGS for a in argv
+            if not (endpoint and writes and GH_API_PLACEHOLDER_RE.search(endpoint)):
+                return False
+        elif len(path) < 2:
+            return True  # an alias or an extension: any subcommand
+        elif path[1] == "help":
+            return False
+        if spec is None:
+            # Not a command gh lists: a read only when its words name one.
+            if len(path) == 3:
+                return path[2] not in GH_NESTED_READS
+            return path[1] not in GH_REPO_READS.get(path[0], set())
+        options = list(pflag_options(self.gh_args(argv, at, env), gh_values(spec)))
+        for flag, value in options:
+            if (flag == "--help" or (flag == "-h" and spec["h"])) and pflag_true(value):
+                return False
+        if path[0] == "api":
+            return True
+        if path[0] in ("secret", "variable") and any(f in GH_NOT_REPO_FLAGS for f, _ in options):
+            return False
+        if path[:2] == ["issue", "develop"] and any(
+            f in ("-l", "--list") and pflag_true(v) for f, v in options
         ):
             return False
-        reads = GH_NESTED.get((words[0], words[1]))
-        if reads is not None:  # its subcommand is found as cobra finds the others
-            i = at[1] + 1
-            while i < len(argv) and cobra_width(argv[i]):
-                i += cobra_width(argv[i])
-            nested = argv[i] if i < len(argv) else ""  # "": the group alone prints help
-            return nested not in {"", *reads}
-        if tuple(words) == ("issue", "develop") and any(a in ("-l", "--list") for a in argv):
-            return False
-        return words[1] not in GH_REPO_READS.get(words[0], set())
+        if len(path) == 3:
+            return path[2] not in GH_NESTED_READS
+        return path[1] not in GH_REPO_READS.get(path[0], set())
+
+    def gh_args(self, argv: list[str], at: list[int], env: dict[str, str]) -> list[str]:
+        """ARGV without gh and its command words, as cobra hands the rest to pflag, each word
+        as bash hands it to gh (`D=-d; ... "$D" -Rme/tool` is `-d -Rme/tool`). A word this
+        check cannot know may be an option that takes the next word (`-fRme/tool` too), so the
+        words end there, with "\0" in its place."""
+        known_env = {**env, **self.raw}
+        rest = []
+        for j, a in enumerate(argv):
+            if not j or j in at:
+                continue
+            if "$" in a or "`" in a:
+                a = expand(a, known_env, unknown=None)
+                if "$" in a or "`" in a:
+                    rest.append("\0")
+                    break
+            # An option word with a space in it (`"-R x y"`) names no repo and takes no next
+            # word, so it reads as an argument.
+            rest.append("_" if a.startswith("-") and any(c.isspace() for c in a) else a)
+        return rest
 
     def gh_repo_value(self, name: str) -> str | None:
         """NAME as gh's process would get it: a `NAME=value` prefix, else what this command
@@ -1969,45 +1951,33 @@ class Guards:
             return self.child_env[name]
         return os.environ.get(name)
 
-    def names_repo(self, words: list[str], argv: list[str], at: list[int], env: dict[str, str]):
-        """Whether the command names its repo as gh reads one: the last -R/--repo value shaped
-        [HOST/]OWNER/NAME or a repo URL after expansion, GH_REPO as gh's process gets it, or,
-        as its first argument, an issue or PR URL (pr, issue) or a repo (repo). Its options
-        are read as gh reads them once cobra drops the subcommand words, so another option's
-        value (`-b "-R me/tool"`, `-fd -Rme/tool`) is never a -R."""
-        repo = None
-        values = set(GH_TEXT) | set(GH_FILE) | GH_VALUE_FLAGS.get(tuple(words[:2]), set())
-        # A subcommand given as a variable or by an alias could be any: read every table.
-        known = len(words) == 2 and words[1].replace("-", "").isalpha()
-        values |= GH_REPO_VALUE_FLAGS.get(tuple(words), set()) if known else GH_ANY_VALUES
-        known_env = {**env, **self.raw}
-        rest = []
-        for j, a in enumerate(argv):
-            if not j or j in at:
-                continue
-            # Each word as bash hands it to gh (`D=-d; ... "$D" -Rme/tool` is `-d -Rme/tool`).
-            if "$" in a or "`" in a:
-                a = expand(a, known_env, unknown=None)
-                if "$" in a or "`" in a:
-                    # A value this check cannot know may be an option that takes the next
-                    # word (`-fRme/tool` too), so -R is read only up to it.
-                    rest.append("\0")
-                    break
-            # A word with a space in it names no repo and takes no next word, so it reads
-            # as an argument: a value table this check lacks (`-f "-R x y"`) misreads nothing.
-            rest.append("_" if any(c.isspace() for c in a) else a)
-        for flag, value in pflag_options(rest, values | GH_GLOBAL_VALUE_FLAGS):
-            if flag in GH_GLOBAL_VALUE_FLAGS:
-                repo = value
-        if repo is not None:  # its words are expanded already
-            return bool(GH_REPO_RE.match(repo))
-        value = self.gh_repo_value("GH_REPO") if tuple(words[:2]) not in GH_NO_R else None
-        if value and GH_REPO_RE.match(expand(value, known_env)):
+    def names_repo(
+        self, key: str, spec: dict | None, argv: list[str], at: list[int], env: dict[str, str]
+    ) -> bool:
+        """Whether the gh command KEY names its repo as gh reads one: for a command that takes
+        -R, the last -R/--repo value shaped [HOST/]OWNER/NAME or a repo URL, else GH_REPO as
+        gh's process gets it (`gh api` reads GH_REPO too); or, as its first argument, an issue
+        or PR URL (pr, issue) or the repo of a `gh repo` command that takes no -R. A command
+        the table lacks names none: whether it reads -R or GH_REPO is unknown."""
+        if spec is None:
+            return False
+        if spec["R"]:
+            repo = None
+            for flag, value in pflag_options(self.gh_args(argv, at, env), gh_values(spec)):
+                if flag in GH_GLOBAL_VALUE_FLAGS:
+                    repo = value
+            if repo is not None:  # its words are expanded already
+                return bool(GH_REPO_RE.match(repo))
+        if spec["R"] or key == "api":
+            value = self.gh_repo_value("GH_REPO")
+            if value and GH_REPO_RE.match(expand(value, {**env, **self.raw})):
+                return True
+        path = key.split()
+        first = argv[at[-1] + 1] if at[-1] + 1 < len(argv) else ""
+        if path[0] in ("pr", "issue") and len(path) == 2 and GH_ITEM_URL_RE.match(first):
             return True
-        first = argv[at[1] + 1] if len(at) == 2 and at[1] + 1 < len(argv) else ""
-        if words[0] in ("pr", "issue") and GH_ITEM_URL_RE.match(first):
-            return True
-        return words[0] == "repo" and bool(GH_REPO_RE.match(first) or GH_ITEM_URL_RE.match(first))
+        repo_arg = path[0] == "repo" and len(path) == 2 and not spec["R"]
+        return repo_arg and bool(GH_REPO_RE.match(first) or GH_ITEM_URL_RE.match(first))
 
     def check_gh_target(
         self, words: list[str], argv: list[str], at: list[int], cwd: Path, env: dict[str, str]
@@ -2015,19 +1985,44 @@ class Guards:
         """Refuse a gh write that names no repo unless every remote of the clone names one repo
         (implicit_repo): in a fork clone with an `upstream` remote, or with a default set on
         the parent, gh acts on the parent."""
-        if self.names_repo(words, argv, at, env):
+        key, spec, at = gh_command(words, argv, at)
+        if self.names_repo(key, spec, argv, at, env):
             return
         if not self.enabled(IMPLICIT_REPO, Command(cwd)):
             return
-        repo, why, home = implicit_repo(cwd)
+        where = cwd
+        cmd = " ".join(words)
+        if key == "skill publish":
+            # It reads the remotes of the folder it is given, not the current one.
+            args = self.gh_args(argv, at, env)
+            folders = [v for f, v in pflag_options(args, gh_values(spec)) if f is None]
+            folder = folders[0] if folders else ("\0" if args[-1:] == ["\0"] else "")
+            if folder == "\0":
+                self.verdict.deny(
+                    IMPLICIT_REPO,
+                    f"phylax: `gh {cmd}` publishes from a folder this check cannot know, so it "
+                    "cannot tell which repo it publishes to. Write the folder out.",
+                )
+                return
+            where = Path(os.path.normpath(cwd / os.path.expanduser(folder))) if folder else cwd
+        repo, why, home = implicit_repo(where)
         if repo is not None:
             return
         meant = repo_flag(home) if home else "HOST/OWNER/NAME"
-        cmd = " ".join(words)
-        if tuple(words[:2]) == ("skill", "publish"):
-            fix = "It reads its repo from the remotes alone: run it in a clone of that one repo."
-        elif tuple(words[:2]) in GH_NO_R:
+        if spec is None:
+            fix = (
+                "phylax cannot tell which command this runs (a variable, an alias, an extension "
+                "or a gh newer than its table), so it cannot tell whether -R or GH_REPO counts: "
+                f"write the gh command out in full, with `-R {meant}`."
+            )
+        elif key == "skill publish":
+            fix = "It reads its repo from that folder's remotes: publish from a clone of one repo."
+        elif key == "api":
+            fix = f"gh api takes no -R: prefix it with `GH_REPO={meant}`."
+        elif key.split()[0] == "repo" and not spec["R"]:
             fix = f"It takes no -R: name the repo as its argument, `gh {cmd} {meant}`."
+        elif not spec["R"]:
+            fix = "It takes no -R: run it in a clone whose remotes name that one repo."
         else:
             fix = f"Name it: add `-R {meant}`."
         self.verdict.deny(
@@ -2280,7 +2275,8 @@ class Guards:
         after `=` or in the next word; short options grouped in one word (`-rb TEXT`), the
         first that takes a value taking the rest of the word or the next word."""
         body_flags = GH_BODY_TEXT | GH_BODY_FILE
-        values = GH_VALUE_FLAGS.get(words, set()) | GH_GLOBAL_VALUE_FLAGS | body_flags
+        spec = gh_table()["commands"].get(" ".join(words))
+        values = gh_values(spec) | GH_GLOBAL_VALUE_FLAGS | body_flags
         body: str | None = None
         from_file: str | None = None  # `create` sends the file whatever the order
         given = file_given = fill = False
