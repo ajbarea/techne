@@ -318,7 +318,8 @@ def fleet_mem_warning(path: pathlib.Path | None = None) -> str | None:
     return (
         f"warning: MemAvailable is {avail} MiB, below fleet delegate's {floor} MiB floor "
         "(FLEET_MIN_AVAIL_MB), so it refuses fleet seats (NO SIGNAL); free memory first, or "
-        "re-ask a refused seat with `ask --seat <n> --again` once it frees"
+        "re-ask a refused seat with `ask --run <run> --round <r> --seat <n> --again` once it "
+        "frees"
     )
 
 
