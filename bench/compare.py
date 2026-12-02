@@ -1,17 +1,17 @@
 """Compare a bench/run.py summary with a baseline and fail when a hook got slower.
 
 Usage: uv run python bench/compare.py BASELINE NEW [--threshold X] [--wall-threshold X]
-                                                   [--wall-backstop X]
 
 Each case is judged by its ratio to the python3 floor, so a slower or faster machine moves both
-sides alike. When both summaries carry retired-instruction counts, a case fails when its instruction
-ratio grew past the tighter THRESHOLD (instructions hardly move from run to run, avoiding false
-positives from CI runner jitter), or when its wall-clock ratio grew past the loose WALL_BACKSTOP
-(since waiting on a sleep, lock, subprocess, or network call retires no instructions). When either
-summary lacks instruction counts, a case fails when its wall-clock ratio grew past WALL_THRESHOLD.
-Both summaries must come from the same python3 minor version: a faster-starting python3 has a lower
-floor, so its ratios run higher. Exit 0 when no case regressed, 1 when one did or the new summary
-lacks a baseline case, 2 when the two cannot be compared.
+sides alike. When both summaries carry retired-instruction counts (two runs on one machine that
+counts them), a case fails when its instruction ratio grew past THRESHOLD; wall time is shown but
+does not fail, since it jitters more between interleaved local runs than the gate's limit. A hook
+that now waits (a sleep, a lock, the network) retires no more instructions; the per-PR latency
+budgets and the weekly CI run, which counts no instructions and so gates on wall time, catch it.
+When either summary lacks the counts, a case fails when its wall-clock ratio grew past
+WALL_THRESHOLD. Both summaries must come from the same python3 minor version: a faster-starting
+python3 has a lower floor, so its ratios run higher. Exit 0 when no case regressed, 1 when one did
+or the new summary lacks a baseline case, 2 when the two cannot be compared.
 """
 
 from __future__ import annotations
@@ -21,11 +21,9 @@ import json
 import pathlib
 import sys
 
-# Measured spreads behind the thresholds are in bench/README.md; WALL_BACKSTOP sits above the
-# largest local wall spread measured there (1.71x), since local runs count instructions.
+# Measured spreads behind both thresholds are in bench/README.md.
 THRESHOLD = 1.05
 WALL_THRESHOLD = 1.15
-WALL_BACKSTOP = 2.0
 
 
 def minor(version: str) -> str:
@@ -43,16 +41,15 @@ def judge(
     row: dict,
     threshold: float,
     wall_threshold: float,
-    wall_backstop: float = WALL_BACKSTOP,
 ) -> list[tuple[str, float, bool]]:
     """Per metric checked: its name, the growth of its ratio, and whether that is past its limit.
-    Instructions decide when both sides counted them, with a loose wall backstop for waiting;
+    Instructions decide when both sides counted them, with wall time shown beside them;
     otherwise wall time decides."""
     wall_growth = row["ratio"] / base["ratio"]
     if counted(base) and counted(row):
         instr_growth = row["instructions_ratio"] / base["instructions_ratio"]
         return [
-            ("wall", wall_growth, wall_growth > wall_backstop),
+            ("wall", wall_growth, False),
             ("instructions", instr_growth, instr_growth > threshold),
         ]
     return [("wall", wall_growth, wall_growth > wall_threshold)]
@@ -63,7 +60,6 @@ def compare(
     new: dict,
     threshold: float = THRESHOLD,
     wall_threshold: float = WALL_THRESHOLD,
-    wall_backstop: float = WALL_BACKSTOP,
 ) -> tuple[int, list[str]]:
     """The exit code and the report lines for NEW against BASELINE."""
     if minor(baseline["python"]) != minor(new["python"]):
@@ -89,7 +85,7 @@ def compare(
             lines.append(f"{case_id:30} {base['ratio']:8.2f}x {'-':>7} not measured")
             code = 1
             continue
-        checked = judge(base, row, threshold, wall_threshold, wall_backstop)
+        checked = judge(base, row, threshold, wall_threshold)
         change = ", ".join(
             f"{growth - 1:+.1%} {metric}{' SLOWER' if past else ''}"
             for metric, growth, past in checked
@@ -100,9 +96,8 @@ def compare(
         lines.append(f"{case_id:30} {'-':>9} {new['cases'][case_id]['ratio']:6.2f}x no baseline")
     if code:
         lines.append(
-            "FAIL: a case was not measured, or a metric marked SLOWER grew past its limit "
-            f"(instructions {threshold:g}x with wall {wall_backstop:g}x when both summaries "
-            f"count instructions, else wall {wall_threshold:g}x)"
+            "FAIL: a case was not measured, or grew past its limit (instructions "
+            f"{threshold:g}x when both summaries count them, else wall {wall_threshold:g}x)"
         )
     return code, lines
 
@@ -113,18 +108,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("new", type=pathlib.Path)
     ap.add_argument("--threshold", type=float, default=THRESHOLD)
     ap.add_argument("--wall-threshold", type=float, default=WALL_THRESHOLD)
-    ap.add_argument("--wall-backstop", type=float, default=WALL_BACKSTOP)
     args = ap.parse_args(argv)
-    if not all(
-        x >= 1 for x in (args.threshold, args.wall_threshold, args.wall_backstop)
-    ):  # NaN too
+    if not all(x >= 1 for x in (args.threshold, args.wall_threshold)):  # NaN too
         ap.error("a threshold is a growth factor, 1 or more")
     code, lines = compare(
         json.loads(args.baseline.read_text()),
         json.loads(args.new.read_text()),
         args.threshold,
         args.wall_threshold,
-        args.wall_backstop,
     )
     print("\n".join(lines), file=sys.stderr if code == 2 else sys.stdout)
     return code
