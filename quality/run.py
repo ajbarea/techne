@@ -100,8 +100,8 @@ def tool_env(cache: pathlib.Path) -> dict[str, str]:
 
 
 def private_cache(task: dict, dest: pathlib.Path) -> pathlib.Path:
-    """A copy of TASK's seed cache at DEST, for one session's or one scoring's writes.
-    Callers hold lock(), so no setup writes the seed while it is copied."""
+    """A copy of TASK's seed cache at DEST, for one session's or one scoring's writes. One
+    harness runs at a time (run.lock), so no setup writes the seed while it is copied."""
     shutil.rmtree(dest, ignore_errors=True)
     if seed_of(task).exists():
         shutil.copytree(seed_of(task), dest, symlinks=True)
@@ -236,31 +236,118 @@ def workspace(task: dict, dest: pathlib.Path) -> None:
     base = sh(["git", "rev-parse", "HEAD"], cwd=dest).stdout
     (dest.parent / f"{dest.name}.base").write_text(base)
     if task.get("setup"):
-        with lock():
-            env = {
-                **clean_env(),
-                **tool_env(seed_of(task)),
-                "PATH": f"{TOOLS / 'bin'}:{os.environ['PATH']}",
-            }
-            out = sh(["bash", "-c", task["setup"]], cwd=dest, timeout=TEST_TIMEOUT, env=env)
+        env = {
+            **clean_env(),
+            **tool_env(seed_of(task)),
+            "PATH": f"{TOOLS / 'bin'}:{os.environ['PATH']}",
+        }
+        out = heavy_run(["bash", "-c", task["setup"]], dest, env)
         if out.returncode:
             raise RuntimeError(f"setup failed: {out.stderr[-500:]}")
 
 
+def held_by_caller() -> bool:
+    """A caller already holds a heavy-pool slot for this process: heavy.sh sets
+    FLEET_HEAVY_HELD=1 for the command it runs, so run.py started under heavy.sh takes no
+    second slot (heavy.sh would refuse it). A whole set run that way holds one slot for
+    hours, and heavy.sh stops it at its FLEET_HEAVY_TIMEOUT: run sets bare."""
+    return os.environ.get("FLEET_HEAVY_HELD") == "1"
+
+
+def heavy_prefix() -> list[str]:
+    """The command that runs a test in the fleet's heavy pool: klepsydra's fleet/heavy.sh,
+    named by FLEET_HEAVY_SH or found beside the `fleet` command on PATH. The pool version
+    (klepsydra#423) waits for a slot and the memory the command's past runs needed, logs
+    the run and says how long it waited; the older single-lock heavy.sh only waits.
+    Empty where there is none, under QUALITY_NO_LOCK, or inside a caller's slot."""
+    if os.environ.get("QUALITY_NO_LOCK") or held_by_caller():
+        return []
+    named = os.environ.get("FLEET_HEAVY_SH", "")
+    if named:
+        path = os.path.abspath(named)
+        if os.path.isfile(path):
+            return ["bash", path]
+        print(f"FLEET_HEAVY_SH names no file ({named}); looking beside `fleet`", file=sys.stderr)
+    if fleet := shutil.which("fleet"):
+        path = str(pathlib.Path(fleet).resolve().parent / "heavy.sh")
+        if os.path.isfile(path):
+            return ["bash", path]
+    return []
+
+
+# heavy.sh's progress lines (docs/heavy.md in klepsydra lists them), left out of a
+# run's stderr. On its exit 2, 126 or 127 any other line of its own is a refusal or
+# its own error (a caller holds a slot, the pool cannot be opened, a bad setting, a
+# missing setpriv), so the harness fails rather than score the run.
+HEAVY_PROGRESS = ("heavy.sh: waiting for ", "heavy.sh: still waiting: ", "heavy.sh: running ")
+HEAVY_WAITED = re.compile(r"^heavy\.sh: running (?:alone )?in slot \d+ of \d+ after (\d+) s")
+# heavy.sh's settings that name a path: made absolute here, since heavy.sh runs in the
+# workspace, where a relative one would put the pool's files into the task's tree.
+HEAVY_PATH_VARS = ("FLEET_HEAVY_LOG", "FLEET_STATE", "FLEET_CGROUP_ROOT", "FLEET_HEAVY_MEMINFO")
+HEAVY_PATH_VARS += ("FLEET_HEAVY_PSI_DIR", "KLEPSYDRA_DIR")
+
+
+def heavy_env(env: dict) -> dict:
+    """ENV for heavy.sh: the same first slot lock() takes (heavy_lock_path), its path
+    settings absolute, its run limit TEST_TIMEOUT, and no FLEET_HEAVY_PROBE (which would
+    print the pool's size and run nothing)."""
+    out = {k: v for k, v in env.items() if k != "FLEET_HEAVY_PROBE"}
+    out |= {k: os.path.abspath(out[k]) for k in HEAVY_PATH_VARS if out.get(k)}
+    return out | {"FLEET_HEAVY_LOCK": heavy_lock_path(), "FLEET_HEAVY_TIMEOUT": str(TEST_TIMEOUT)}
+
+
+def heavy_run(cmd: Sequence[str], cwd: pathlib.Path, env: dict) -> subprocess.CompletedProcess:
+    """CMD in the fleet's heavy pool (heavy_prefix), else under lock(): the pool's first slot.
+    Only the run counts toward TEST_TIMEOUT, and a run past it raises TimeoutExpired on both
+    paths (through heavy.sh: its exit 124 at the limit, or 137 once the run outlived the
+    limit and was killed; a command's own exit 124 reads as a timeout too). heavy.sh's
+    refusal, or an error in heavy.sh itself, is the harness's failure, not the command's."""
+    prefix = heavy_prefix()
+    if not prefix:
+        with lock():
+            return sh(cmd, cwd=cwd, timeout=TEST_TIMEOUT, env=env)
+    began = time.monotonic()
+    out = sh([*prefix, *cmd], cwd=cwd, env=heavy_env(env))
+    lines = out.stderr.splitlines(keepends=True)
+    # Its own lines, and bash's about the script itself (a syntax error, a missing
+    # setpriv), which name its path.
+    mine = ("heavy.sh: ", f"{prefix[-1]}: ")
+    own = [line for line in lines if line.startswith(mine)]
+    refusal = [line for line in own if not line.startswith(HEAVY_PROGRESS)]
+    if out.returncode in (2, 126, 127) and refusal:
+        raise HarnessError("".join(own).strip())
+    # The run's own time: heavy.sh says how long it waited in line before it ran.
+    waited = sum(int(m.group(1)) for line in own if (m := HEAVY_WAITED.search(line)))
+    if out.returncode == 124 or (
+        out.returncode == 137 and time.monotonic() - began - waited >= TEST_TIMEOUT
+    ):
+        raise subprocess.TimeoutExpired(list(cmd), TEST_TIMEOUT)
+    out.stderr = "".join(line for line in lines if not line.startswith(HEAVY_PROGRESS))
+    return out
+
+
+def heavy_lock_path() -> str:
+    """The heavy pool's first slot, where heavy.sh finds it: FLEET_HEAVY_LOCK, else
+    /tmp/fleet-heavy.lock, through any symlink."""
+    return os.path.realpath(os.environ.get("FLEET_HEAVY_LOCK") or "/tmp/fleet-heavy.lock")
+
+
 class lock:
-    """The fleet's heavy-job lock, held around test runs and environment setup."""
+    """The heavy pool's first slot (heavy_lock_path), taken directly where heavy.sh is
+    missing (heavy_run) and around the seed caches' copies."""
 
     def __enter__(self):
-        if os.environ.get("QUALITY_NO_LOCK"):
+        if os.environ.get("QUALITY_NO_LOCK") or held_by_caller():
             self.fh = open(os.devnull)
             return
 
-        self.fh = open("/tmp/fleet-heavy.lock", "a")
+        path = heavy_lock_path()
+        self.fh = open(path, "a")
         try:
             fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             print(
-                "waiting for /tmp/fleet-heavy.lock, held by another job (run.py takes it"
+                f"waiting for {path}, held by another job (run.py takes it"
                 " itself: under a `flock` on that file it would wait forever)",
                 file=sys.stderr,
                 flush=True,
@@ -272,7 +359,8 @@ class lock:
 
 
 class HarnessError(RuntimeError):
-    """Claude Code itself failed (not the model): retried by the run loop."""
+    """The harness failed, not the model (Claude Code itself, or heavy.sh refusing or
+    failing): retried by the run loop."""
 
 
 class UsageLimit(HarnessError):
@@ -719,18 +807,15 @@ def hidden_tests(
     cmd = f"ip link set lo up; {task['hidden_command']} --junitxml={shlex.quote(str(junit))}"
     cache = dest.parent / f"{dest.name}.uv-cache"
     with lock():
-        env = {
-            **clean_env(),
-            **tool_env(private_cache(task, cache)),
-            "PATH": f"{TOOLS / 'bin'}:{os.environ['PATH']}",
-        }
-        try:
-            out = sh(["unshare", "-rn", "bash", "-c", cmd], cwd=dest, timeout=TEST_TIMEOUT, env=env)
-            rc, tail = out.returncode, (out.stdout + out.stderr)[-2000:]
-        except subprocess.TimeoutExpired:
-            rc, tail = 124, "timeout"
-        finally:
-            shutil.rmtree(cache, ignore_errors=True)
+        tools = tool_env(private_cache(task, cache))
+    env = {**clean_env(), **tools, "PATH": f"{TOOLS / 'bin'}:{os.environ['PATH']}"}
+    try:
+        out = heavy_run(["unshare", "-rn", "bash", "-c", cmd], dest, env)
+        rc, tail = out.returncode, (out.stdout + out.stderr)[-2000:]
+    except subprocess.TimeoutExpired:
+        rc, tail = 124, "timeout"
+    finally:
+        shutil.rmtree(cache, ignore_errors=True)
     passed, failed = junit_results(junit)
     failures = junit_failures(junit) if messages else []
     junit.unlink(missing_ok=True)
