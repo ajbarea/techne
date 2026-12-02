@@ -173,14 +173,18 @@ def _referenced_mapped_modules(source: str, mapped: Iterable[str]) -> set[str]:
 
 
 def test_every_test_that_imports_or_runs_a_mapped_module_is_mapped():
+    # A static check of the module each test names. A module reached only through another one
+    # (git_guards.py importing git_options.py), a conftest fixture or a script the test runs
+    # (board.py importing project_board.py) is not seen: list such a test by hand.
     config = mutation.load_config()
+    listed = {m: {t.split("::")[0] for t in tests} for m, tests in config.items()}
     missing: list[tuple[str, str]] = []
     for path in sorted((ROOT / "tests").rglob("test_*.py")):
         rel = path.relative_to(ROOT).as_posix()
         if rel in NON_MUTATION_TESTS or rel.startswith("tests/bench/"):
             continue
         for module in sorted(_referenced_mapped_modules(path.read_text(), config)):
-            if rel not in config[module]:
+            if rel not in listed[module]:
                 missing.append((rel, module))
     assert not missing, (
         "Tests exercising mapped modules must be listed in [tool.techne.mutation] in "
@@ -1202,3 +1206,17 @@ def test_a_mistyped_argument_keeps_the_earlier_out_file(toy, tmp_path):
     with pytest.raises(SystemExit):
         mutation.main(["--root", str(toy), "--shard", "0/1", "--out", str(out)])
     assert out.exists()
+
+
+def test_the_completeness_check_reads_a_node_id_entry_as_its_file(monkeypatch):
+    config = mutation.load_config()
+    module = next(m for m, tests in config.items() if "tests/test_git_guards.py" in tests)
+    with_node = {
+        **config,
+        module: [
+            "tests/test_git_guards.py::test_x" if t == "tests/test_git_guards.py" else t
+            for t in config[module]
+        ],
+    }
+    monkeypatch.setattr(mutation, "load_config", lambda *a, **k: with_node)
+    test_every_test_that_imports_or_runs_a_mapped_module_is_mapped()

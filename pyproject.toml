@@ -64,6 +64,8 @@ extra-paths = ["tests", "plugins/epistole", "plugins/heuresis", "plugins/schole"
 "plugins/phylax/hooks/git_options.py" = [
     "tests/test_git_guards.py",
     "tests/test_secret_guard.py",
+    "tests/test_body_gate.py",
+    "tests/test_phylax_options.py",
     "tests/test_command_shapes.py",
     "tests/test_denial_log.py",
 ]
@@ -100,7 +102,7 @@ extra-paths = ["tests", "plugins/epistole", "plugins/heuresis", "plugins/schole"
 ]
 "plugins/phylax/hooks/denial_log.py" = ["tests/test_denial_log.py"]
 "plugins/techne/hooks/board_add.py" = ["tests/test_board_hook.py"]
-"plugins/techne/_shared/project_board.py" = ["tests/test_board_hook.py"]
+"plugins/techne/_shared/project_board.py" = ["tests/test_board_hook.py", "tests/test_board_script.py"]
 "plugins/techne/_shared/cleanup.py" = [
     "tests/test_cleanup_check.py",
     "tests/test_cleanup_markdown.py",
