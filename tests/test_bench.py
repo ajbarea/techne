@@ -415,7 +415,26 @@ def test_median_refuses_summaries_that_differ(change):
 
 def test_the_docs_state_the_thresholds_compare_uses():
     # The thresholds are typed into the prose that explains them; a change to one must reach it.
-    wall, instr = f"{compare.WALL_THRESHOLD:g}x", f"{compare.THRESHOLD:g}x"
+    limits = [f"{x:g}x" for x in (compare.WALL_THRESHOLD, compare.THRESHOLD, compare.WALL_BACKSTOP)]
     for doc in ("bench/README.md", "docs/architecture.md"):
         text = (ROOT / doc).read_text()
-        assert wall in text and instr in text, doc
+        assert all(limit in text for limit in limits), doc
+
+
+@pytest.mark.parametrize("flag", ["--threshold", "--wall-threshold", "--wall-backstop"])
+def test_a_nan_threshold_is_refused(tmp_path, flag):
+    base, new = tmp_path / "base.json", tmp_path / "new.json"
+    base.write_text("{}")
+    new.write_text("{}")
+    with pytest.raises(SystemExit) as e:
+        compare.main([str(base), str(new), flag, "nan"])
+    assert e.value.code == 2
+
+
+@pytest.mark.parametrize("value", [None, 0, "1.2", True])
+def test_an_unusable_instruction_ratio_falls_back_to_wall(value):
+    base = {"ratio": 2.0, "instructions_ratio": 1.2}
+    row = {"ratio": 2.4, "instructions_ratio": value}  # wall +20%: past 1.15x, under 2.0x
+    assert compare.judge(base, row, compare.THRESHOLD, compare.WALL_THRESHOLD) == [
+        ("wall", pytest.approx(1.2), True)
+    ]

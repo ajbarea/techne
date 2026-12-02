@@ -21,7 +21,8 @@ import json
 import pathlib
 import sys
 
-# Measured spreads behind both thresholds are in bench/README.md.
+# Measured spreads behind the thresholds are in bench/README.md; WALL_BACKSTOP sits above the
+# largest local wall spread measured there (1.71x), since local runs count instructions.
 THRESHOLD = 1.05
 WALL_THRESHOLD = 1.15
 WALL_BACKSTOP = 2.0
@@ -29,6 +30,12 @@ WALL_BACKSTOP = 2.0
 
 def minor(version: str) -> str:
     return ".".join(version.split(".")[:2])
+
+
+def counted(summary_case: dict) -> bool:
+    """Whether a case carries a usable retired-instruction ratio (a null or 0 is none)."""
+    value = summary_case.get("instructions_ratio")
+    return isinstance(value, int | float) and not isinstance(value, bool) and value > 0
 
 
 def judge(
@@ -42,7 +49,7 @@ def judge(
     Instructions decide when both sides counted them, with a loose wall backstop for waiting;
     otherwise wall time decides."""
     wall_growth = row["ratio"] / base["ratio"]
-    if "instructions_ratio" in base and "instructions_ratio" in row:
+    if counted(base) and counted(row):
         instr_growth = row["instructions_ratio"] / base["instructions_ratio"]
         return [
             ("wall", wall_growth, wall_growth > wall_backstop),
@@ -93,9 +100,9 @@ def compare(
         lines.append(f"{case_id:30} {'-':>9} {new['cases'][case_id]['ratio']:6.2f}x no baseline")
     if code:
         lines.append(
-            f"FAIL: a case grew past {wall_threshold:g}x its baseline wall-clock ratio "
-            f"(or {wall_backstop:g}x backstop), {threshold:g}x its instruction ratio, "
-            "or was not measured"
+            "FAIL: a case was not measured, or a metric marked SLOWER grew past its limit "
+            f"(instructions {threshold:g}x with wall {wall_backstop:g}x when both summaries "
+            f"count instructions, else wall {wall_threshold:g}x)"
         )
     return code, lines
 
@@ -108,7 +115,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--wall-threshold", type=float, default=WALL_THRESHOLD)
     ap.add_argument("--wall-backstop", type=float, default=WALL_BACKSTOP)
     args = ap.parse_args(argv)
-    if min(args.threshold, args.wall_threshold, args.wall_backstop) < 1:
+    if not all(
+        x >= 1 for x in (args.threshold, args.wall_threshold, args.wall_backstop)
+    ):  # NaN too
         ap.error("a threshold is a growth factor, 1 or more")
     code, lines = compare(
         json.loads(args.baseline.read_text()),
