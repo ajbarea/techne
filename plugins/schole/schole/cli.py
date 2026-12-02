@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from schole import config, d2l, fetch, ledger, remind, state
+from schole import config, d2l, fetch, ledger, remind, state, sync
 
 LOGIN_WAIT = 600  # seconds the login window waits for the user to finish signing in
 POLL = 3
@@ -27,6 +27,7 @@ EXIT_CODES = """exit codes:
   1    a missing or bad setting (schole.toml, --site, --timezone, --classes, a bad state file),
        a state file that could not be saved, or sign-in not finished
   2    an unknown option, a --since that is not a number, or schole-fetch without --list
+       or --download
   3    needs login: run !schole-login
   4    the site or the browser failed; the line names the fix
   5    schole-remind found no course for the term
@@ -47,9 +48,18 @@ output lines: OK, APIFAIL, ANNOUNCE, CONTENT, DUE, PASTDUE (see /schole:courses)
 FETCH_EPILOG = f"""examples:
   schole-fetch --list --classes ~/classes           what is new, and what repos hold
   schole-fetch --list --classes ~/classes --record  the same, then mark it seen
+  schole-fetch --download --classes ~/classes       new files and announcements into each repo
 
-output lines: COURSE, MODULE, APIFAIL. Reads each course's content tree only: nothing is
-opened or downloaded, so nothing is marked read.
+--list output lines: COURSE, MODULE, APIFAIL. It reads each course's content tree only:
+nothing is opened or downloaded, so nothing is marked read.
+
+--download writes new and updated content files and full announcements under each class repo's
+mycourses/ folder, uncommitted. A file whose bytes the repo already holds is not written; one
+schole wrote and you changed is never written over (the update lands beside it, dated).
+The first run records the files already on the site as delivered and downloads only the
+announcements; --all downloads those files too (try it with --dry-run first).
+Downloading a file may count as viewing it on the site. Output lines: COURSE, FILE (NEW,
+UPDATED, BESIDE, PRESENT, SAME, WOULD WRITE), BASELINE, APIFAIL, SKIP, REFUSED.
 
 {EXIT_CODES}"""
 LEDGER_EPILOG = f"""examples:
@@ -292,6 +302,52 @@ def user_path(text: str) -> Path:
     return path if path.is_absolute() else Path(os.environ.get("SCHOLE_CWD") or ".") / path
 
 
+def bytes_getter(ctx: Any, site: str) -> sync.GetBytes:
+    def get(path: str) -> tuple[int, bytes]:
+        def call() -> tuple[int, bytes]:
+            r = ctx.request.get(site + path, max_redirects=0, timeout=120_000)
+            return r.status, r.body()
+
+        return answered(path, call, b"")
+
+    return sync.guarded_bytes(get)
+
+
+def fetch_download(args: argparse.Namespace) -> int:
+    base = config.home()
+    cfg = config.load(base)
+    tz = config.zone(cfg)
+    if args.classes is None:
+        raise config.ConfigError("--download needs --classes, the folder of class repos.")
+    classes = user_path(args.classes)
+    if not classes.is_dir():
+        raise config.ConfigError(f"--classes {args.classes!r} is not a folder.")
+    path = sync.state_path() if args.state is None else user_path(args.state)
+    sent = sync.load_state(path)
+    lines: list[str] = []
+    state = {k: dict(v) for k, v in sent.items()}
+    code, saved = 0, True
+    try:
+        with browser(base, cfg.site, headless=True) as ctx:
+            sync.run(
+                getter(ctx, cfg.site), bytes_getter(ctx, cfg.site), cfg.term, classes, sent,
+                datetime.now(tz), tz, args.dry_run, args.all, lines, state,
+            )  # fmt: skip
+    except d2l.NoSession:
+        print(NEEDS_LOGIN + last_confirmed(base, cfg), file=sys.stderr)
+        code = 3
+    finally:  # whatever stopped the run, record what landed first, then say it
+        if not args.dry_run and state != sent:
+            try:
+                sync.save_state(path, state)
+            except OSError as exc:
+                print(f"schole: could not save {path}: {exc}", file=sys.stderr)
+                saved = False
+        print(f"{cfg.site}: {sum(1 for x in lines if x.startswith('COURSE '))} courses")
+        print("\n".join(lines))
+    return code if saved else 1
+
+
 def fetch_list(args: argparse.Namespace) -> int:
     base = config.home()
     cfg = config.load(base)
@@ -490,10 +546,22 @@ def main(argv: list[str] | None = None) -> int:
         epilog=FETCH_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    ft.add_argument("--list", action="store_true", required=True, help="list; downloads nothing")
-    ft.add_argument("--classes", help="folder of class repos to compare file titles against")
+    mode = ft.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--list", action="store_true", help="list; downloads nothing")
+    mode.add_argument(
+        "--download",
+        action="store_true",
+        help="download new and updated files and announcements into each class repo's mycourses/",
+    )
+    ft.add_argument("--classes", help="folder of class repos (required with --download)")
     ft.add_argument("--state", help="state file; default under ~/.local/state/schole")
     ft.add_argument("--record", action="store_true", help="save what the list showed as seen")
+    ft.add_argument("--dry-run", action="store_true", help="with --download: write nothing")
+    ft.add_argument(
+        "--all",
+        action="store_true",
+        help="with --download: on the first run, download the files already on the site too",
+    )
     ld = sub.add_parser(
         "ledger",
         prog="schole-ledger",
@@ -524,7 +592,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "ledger":
             return ledger_cmd(args)
         if args.cmd == "fetch":
-            return fetch_list(args)
+            return fetch_download(args) if args.download else fetch_list(args)
         return login(args) if args.cmd == "login" else sweep(args)
     except state.StateError as exc:
         print(f"schole: {exc}", file=sys.stderr)

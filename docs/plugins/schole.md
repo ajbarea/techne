@@ -1,12 +1,12 @@
 ---
-description: schole plugin, a read-only Brightspace (D2L) course-site reader for Claude Code. Reports new announcements and content, what is due, and what came due unsubmitted after one browser sign-in.
+description: schole plugin, a Brightspace (D2L) course-site reader for Claude Code. Lists every assignment with its due date and your state, writes due-soon reminders, reports new announcements and content, and files course files into class repos, after one browser sign-in.
 ---
 
 # schole
 
 schole (σχολή, school) reads a Brightspace (D2L) course site, such as RIT's myCourses, for Claude Code. It reports new announcements and new or updated content since a time, what is due in the next two weeks, and what came due without a submission, and it keeps a ledger of every assignment, quiz, discussion topic and calendar event in every current course with its due date and your own state. You sign in once in a real browser window; after that it reads the site's own REST API headless with that session.
 
-It only reads. Every request is a GET on a fixed allowlist (enrollments, announcements, the content outline, assignment folders and your own submissions to them, quizzes, discussion forums and topics, your calendar, and the student Assignments and Quizzes pages for submission and attempt state), and anything else is refused before it is sent. It never opens a content page, because Brightspace marks a page read, and its module complete, when you view it. It never types into a sign-in, SSO or Duo page.
+It only reads. Every request is a GET on a fixed allowlist (enrollments, announcements, the content outline, assignment folders and your own submissions to them, quizzes, discussion forums and topics, your calendar, and the student Assignments and Quizzes pages for submission and attempt state), and anything else is refused before it is sent. It never opens a content page, because Brightspace marks a page read, and its module complete, when you view it. The one exception is `schole-fetch --download`, which fetches each new content file through the API's file route (`content/topics/<id>/file`, admitted only for that command); Brightspace may count that as viewing the file, as it does for its own zip download. It never types into a sign-in, SSO or Duo page.
 
 ## Use it when
 
@@ -56,8 +56,9 @@ epistole's [`catch-me-up`](../skills/catch-me-up.md) also runs the course sweep 
 | `schole-ledger [--open] [--record] [--state FILE]` | Prints every dropbox, quiz, discussion topic and calendar event in every current course, soonest first, with its due date (or `due date missing`) and your own state. An item new or changed since the last `--record` ends in `NEW` or `NEW (changed)`; the first recorded run marks nothing. `--open` leaves out items known to be done. State lives in `~/.local/state/schole/ledger-state.json`. Output lines: `OK`, `APIFAIL`, `ITEM`. |
 | `schole-remind [--needs-you FILE] [--alerts FILE] [--dry-run]` | The daily reminder run: reads and records the ledger, then keeps one line per open item in a to-do file (see [Daily reminders](#daily-reminders)). `SCHOLE_NEEDS_YOU` and `SCHOLE_ALERTS` set the two files. Output lines: `LINE`, `DROP`, `PUSH`, `APIFAIL`. |
 | `schole-fetch --list [--classes DIR] [--state FILE] [--record]` | Prints the modules whose files are new or changed since the last `--record`, from the content tree alone: nothing is opened or downloaded. With `--classes`, each course also names its class repo (the one git repo for the course that holds `AGENTS.md`) and how many new files it already holds by title. State lives in `~/.local/state/schole/fetch-state.json`; `SCHOLE_STATE_HOME` (or `XDG_STATE_HOME`) moves it. Output lines: `COURSE`, `MODULE`, `APIFAIL`. |
+| `schole-fetch --download --classes DIR [--state FILE] [--dry-run] [--all]` | Downloads each course's new and updated content files, and every announcement in full, into its class repo under `mycourses/` (see [Course files](#course-files)). State lives in `~/.local/state/schole/sync-state.json`. Output lines: `COURSE`, `FILE`, `BASELINE`, `APIFAIL`, `SKIP`, `REFUSED`. |
 
-Exit codes: `0` success, `1` a missing or bad setting (`schole.toml`, `--site`, `--timezone`, `--classes`, a bad fetch state file or one that cannot be saved) or a sign-in that did not finish (a closed window, or a login that ran out of time), `2` an unknown option, a `--since` that is not a number, or `schole-fetch` without `--list`, `3` `needs login`, `4` the course site failed or the browser could not run (Chromium missing, profile in use), `5` `schole-remind` found no course for the term, `127` uv is not on PATH. `--help` on each command lists them with examples.
+Exit codes: `0` success, `1` a missing or bad setting (`schole.toml`, `--site`, `--timezone`, `--classes`, a damaged state file, or one that cannot be saved) or a sign-in that did not finish (a closed window, or a login that ran out of time), `2` an unknown option, a `--since` that is not a number, or `schole-fetch` without `--list` or `--download`, `3` `needs login`, `4` the course site failed or the browser could not run (Chromium missing, profile in use), `5` `schole-remind` found no course for the term, `127` uv is not on PATH. `--help` on each command lists them with examples.
 
 `schole-sweep` prints a header line (`<site> since <time>: N courses`), then for each course an `OK` or `APIFAIL` line followed by that course's lines:
 
@@ -89,9 +90,26 @@ The state of a dropbox is `submitted <date>` (`by the group` for a group folder)
 - once if it came due in the last week without a submission (`came due, not submitted`);
 - again whenever its name or due date changes (`its date changed` when it moves out of range).
 
-Each line ends in `<!-- schole:<item> -->`, so the next run replaces it in place, wherever you moved it, and removes it once the item is submitted. A line you delete stays deleted until the item reaches its next stage. Items whose name says bonus, extra credit or optional get no line. In an item's last 24 hours it also appends one JSON line with `"wake": true` to the `--alerts` file, for a watcher that sends a push. A `needs login`, a site, network or browser failure gets its own line, and one alert a day, until a run reads the site again, so a lapsed sign-in cannot hide a deadline. Without a to-do file it only prints and records nothing, so a run by hand cannot use up the daily run's lines or pushes. It never submits anything.
+Each line ends in `<!-- schole:<item> -->`, so the next run replaces it in place, wherever you moved it, and removes it once the item is submitted. A line you delete stays deleted until the item reaches its next stage. Items whose name says bonus, extra credit or optional get no line. In an item's last 24 hours it also appends one JSON line with `"wake": true` to the `--alerts` file, for a watcher that sends a push. A `needs login`, a site, network or browser failure, or a term filter that finds no course gets its own line, and one alert a day, until a run reads the site again, so a lapsed sign-in cannot hide a deadline. Without a to-do file it only prints and records nothing, so a run by hand cannot use up the daily run's lines or pushes. It never submits anything.
 
 Two systemd user units in [`plugins/schole/systemd/`](https://github.com/ajbarea/techne/tree/main/plugins/schole/systemd) run it at 07:00 every day: copy them to `~/.config/systemd/user/`, set the two `Environment` lines, and run `systemctl --user enable --now schole-remind.timer`.
+
+## Course files
+
+`schole-fetch --download --classes DIR` finds each course's class repo the way `--list` does (the one git repo in `DIR` named for the course number that holds `AGENTS.md`), then downloads every file topic that is new or changed since it last delivered it, and writes each announcement as `mycourses/announcements/<date>-<title>.md` with its full text. Files land under `mycourses/<module>/`, kebab-cased, and are left uncommitted for the repo's own filing rules.
+
+| `FILE` ends in | Meaning |
+|---|---|
+| `NEW <path>` | Written. |
+| `PRESENT <path>` | The repo already holds these exact bytes at `<path>`, under any name; nothing written. |
+| `UPDATED <path>` | The course changed a file schole wrote and nobody edited since; replaced. |
+| `BESIDE <path>` | A file is already at that name and is not schole's unedited copy, so the new one lands beside it, dated. Nothing you changed is ever written over. |
+| `SAME` | The course touched the file but its bytes did not change. |
+| `WOULD WRITE <path>` | `--dry-run` only. |
+
+A `BASELINE <course> :: N files ...` line counts the files the first run recorded without downloading.
+
+The first run records the files already on the site as delivered without downloading them, since a repo filled by hand already holds what it keeps; it still files every announcement. `--all` downloads those files too: run it with `--dry-run` first to see what a repo is missing. Each file and announcement is delivered once per version: one you delete after filing it does not come back unless the course changes it. Nothing is written through a symlink or outside the repo (`REFUSED`), and files over 200 MB are skipped (`SKIP`). Brightspace may count a downloaded file as viewed, as it does for the zips the site's own Download button builds.
 
 ## Configuration
 

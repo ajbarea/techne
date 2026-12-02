@@ -28,7 +28,7 @@
 | `heuresis` | Idea triage: capture an idea, search papers, patents, products and your own work for anything like it, and file it with a verdict grounded in checked records | Claude Code (needs `uv` and git; `gh` for GitHub search and the private remote) |
 | `phylax` | Opt-in git and PR guards (a mod), a model on every subagent call, restart onto an updated Claude Code, budget mode | Claude Code |
 | `epistole` | Gmail across accounts: search, read and draft in each configured account, and send a draft only after you approve it ([docs](https://ajbarea.github.io/techne/plugins/epistole/)) | Claude Code (MCP server, needs `uv`) |
-| `schole` | Brightspace (D2L) course sites, read-only: new announcements and content, what is due, what came due unsubmitted ([docs](https://ajbarea.github.io/techne/plugins/schole/)) | Claude Code (needs `uv` and Chromium) |
+| `schole` | Brightspace (D2L) course sites: every assignment with its due date and your state, due-soon reminders, new announcements and content, course files filed into class repos ([docs](https://ajbarea.github.io/techne/plugins/schole/)) | Claude Code (needs `uv` and Chromium) |
 | [`keryx`](https://github.com/ajbarea/keryx) | Speaks a short gist of each reply in a local voice (WSL2) | Claude Code |
 
 Install only the ones you use: every enabled plugin's skill list sits in the agent's context on every turn. claude.ai and Cowork can install graphe too, but its build and check steps run shell commands (`uv`, TeX Live, Typst) that need an agent CLI on your machine.
@@ -87,7 +87,7 @@ A local Gmail MCP server and skills: `epistole:catch-me-up` sweeps every account
 
 ### schole
 
-Skills: `schole:courses` reports a Brightspace (D2L) course site's new announcements and content, what is due, and what came due unsubmitted; `schole:setup` signs you in once in a browser window. It reads the site's API with GET requests on a fixed allowlist and never opens a content page, so nothing gets marked read. See [schole](https://ajbarea.github.io/techne/plugins/schole/).
+Skills: `schole:courses` reports a Brightspace (D2L) course site's new announcements and content, what is due, and what came due unsubmitted; `schole:setup` signs you in once in a browser window. It reads the site's API with GET requests on a fixed allowlist and never opens a content page, so nothing gets marked read; only `schole-fetch --download` fetches content files, which may count as viewed. See [schole](https://ajbarea.github.io/techne/plugins/schole/).
 
 ### phylax
 
