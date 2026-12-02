@@ -39,8 +39,9 @@ Exit 0 when no mutant survived, 1 when one did (0 with --report-only), and 1 on 
 with --report-only: a mutant that could not be applied or run, or a timeout the unmutated tests
 share. --changed-since reads only the configured modules' lines, so a change to the mapping,
 this script or the workflow alone mutates nothing; the weekly full run covers it. --out starts
-with `{"planned": N}` and ends with `{"complete": true, ...}` only when all planned mutants
-finish; a cut-off run lacks the final record. --merge reads the --out files of several shards,
+with `{"planned": N}` once the mutants are listed (`[]` before) and ends with
+`{"complete": true, ...}` only when all of them finish; a cut-off run lacks the final record,
+and a run that mutates nothing leaves no file. --merge reads the --out files of several shards,
 prints their combined table, and reports "incomplete" (and exits 1 without --report-only) when
 any file lacks the final complete record.
 """
@@ -543,8 +544,9 @@ def main(argv: list[str] | None = None) -> int:
             args.report_only,
             incomplete=incomplete_notes,
             file_count=len(args.merge),
-            complete_run=not incomplete_notes,
         )
+    if args.out:  # an exit before the first write must not leave an earlier run's file
+        args.out.unlink(missing_ok=True)
     root = args.root.resolve()
     config = load_config(root)
     unknown = [m for m in args.module if m not in config]
@@ -685,7 +687,7 @@ def main(argv: list[str] | None = None) -> int:
             signal.signal(sig, previous)
         shutil.rmtree(base, ignore_errors=True)
     write_results(args.out, results, planned=planned, complete=True, outside=outside)
-    return report(results, args.summary, args.report_only, incomplete=[], complete_run=True)
+    return report(results, args.summary, args.report_only, incomplete=[])
 
 
 def read_results(path: pathlib.Path) -> LoadedResults:
@@ -765,12 +767,13 @@ def report(
     *,
     incomplete: list[str] | None = None,
     file_count: int = 0,
-    complete_run: bool = False,
 ) -> int:
+    """Print and (with SUMMARY) append the score table; INCOMPLETE, when given, adds a status
+    line naming each incomplete file, or saying the run is complete when it is empty."""
     status_line = ""
     if incomplete:
         status_line = f"Status: incomplete ({'; '.join(incomplete)})\n"
-    elif complete_run:
+    elif incomplete is not None:
         n_res = len(results)
         res_word = "result" if n_res == 1 else "results"
         if file_count:

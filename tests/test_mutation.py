@@ -257,9 +257,12 @@ def test_merge_combines_shards_and_report_only_exits_zero(tmp_path, capsys):
             "tests": 1,
         }
 
+    def finished(row):  # a complete file, so the exit below is the survivor's alone
+        return [{"planned": 1}, row, {"complete": True, "planned": 1, "results": 1, "outside": 0}]
+
     one, two = tmp_path / "1.json", tmp_path / "2.json"
-    one.write_text(json.dumps([r("m.x_f__mutmut_1", "killed")]))
-    two.write_text(json.dumps([r("m.x_f__mutmut_2", "survived")]))
+    one.write_text(json.dumps(finished(r("m.x_f__mutmut_1", "killed"))))
+    two.write_text(json.dumps(finished(r("m.x_f__mutmut_2", "survived"))))
     summary = tmp_path / "summary.md"
     assert mutation.main(["--merge", str(one), str(two), "--summary", str(summary)]) == 1
     assert "| `m.py` | 2 | 1 | 1 | 0 | 0 | 50.0% |" in summary.read_text()
@@ -1076,3 +1079,10 @@ def test_an_unwritable_out_leaves_no_scratch_dir_and_restores_signals(toy, tmp_p
         mutation.main(["--root", str(toy), "--out", str(tmp_path / "missing" / "out.json")])
     assert list(scratch.iterdir()) == []
     assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_a_run_that_mutates_nothing_leaves_no_earlier_out_file(toy, tmp_path):
+    out = tmp_path / "out.json"
+    out.write_text(json.dumps([{"planned": 1}, {"complete": True}]))  # an earlier run's
+    assert mutation.main(["--root", str(toy), "--changed-since", "HEAD", "--out", str(out)]) == 0
+    assert not out.exists()
