@@ -54,9 +54,10 @@ epistole's [`catch-me-up`](../skills/catch-me-up.md) also runs the course sweep 
 | `schole-login --status` | Checks the sign-in headless and prints the site, the term filter and `signed in` or `needs login`. Exits 0 only when signed in. |
 | `schole-sweep [--since EPOCH]` | Prints what changed since `EPOCH` (epoch seconds; default 24 hours ago) and what is due. |
 | `schole-ledger [--open] [--record] [--state FILE]` | Prints every dropbox, quiz, discussion topic and calendar event in every current course, soonest first, with its due date (or `due date missing`) and your own state. An item new or changed since the last `--record` ends in `NEW` or `NEW (changed)`; the first recorded run marks nothing. `--open` leaves out items known to be done. State lives in `~/.local/state/schole/ledger-state.json`. Output lines: `OK`, `APIFAIL`, `ITEM`. |
+| `schole-remind [--needs-you FILE] [--alerts FILE] [--dry-run]` | The daily reminder run: reads and records the ledger, then keeps one line per open item in a to-do file (see [Daily reminders](#daily-reminders)). `SCHOLE_NEEDS_YOU` and `SCHOLE_ALERTS` set the two files. Output lines: `LINE`, `DROP`, `PUSH`, `APIFAIL`. |
 | `schole-fetch --list [--classes DIR] [--state FILE] [--record]` | Prints the modules whose files are new or changed since the last `--record`, from the content tree alone: nothing is opened or downloaded. With `--classes`, each course also names its class repo (the one git repo for the course that holds `AGENTS.md`) and how many new files it already holds by title. State lives in `~/.local/state/schole/fetch-state.json`; `SCHOLE_STATE_HOME` (or `XDG_STATE_HOME`) moves it. Output lines: `COURSE`, `MODULE`, `APIFAIL`. |
 
-Exit codes: `0` success, `1` a missing or bad setting (`schole.toml`, `--site`, `--timezone`, `--classes`, a bad fetch state file or one that cannot be saved) or a sign-in that did not finish (a closed window, or a login that ran out of time), `2` an unknown option, a `--since` that is not a number, or `schole-fetch` without `--list`, `3` `needs login`, `4` the course site failed or the browser could not run (Chromium missing, profile in use), `127` uv is not on PATH. `--help` on each command lists them with examples.
+Exit codes: `0` success, `1` a missing or bad setting (`schole.toml`, `--site`, `--timezone`, `--classes`, a bad fetch state file or one that cannot be saved) or a sign-in that did not finish (a closed window, or a login that ran out of time), `2` an unknown option, a `--since` that is not a number, or `schole-fetch` without `--list`, `3` `needs login`, `4` the course site failed or the browser could not run (Chromium missing, profile in use), `5` `schole-remind` found no course for the term, `127` uv is not on PATH. `--help` on each command lists them with examples.
 
 `schole-sweep` prints a header line (`<site> since <time>: N courses`), then for each course an `OK` or `APIFAIL` line followed by that course's lines:
 
@@ -78,6 +79,19 @@ Exit codes: `0` success, `1` a missing or bad setting (`schole.toml`, `--site`, 
 | `ITEM <course> :: <kind> :: <name> :: <when> :: <state>` | One item. `<kind>` is `dropbox`, `quiz`, `discussion` or `event`. `<when>` is `due <time>`, `due date missing` (with `(closes <time>)` when only the availability end is set), or `on <time>` for an event. A trailing `:: NEW`, `:: NEW (changed)` or `:: optional` (the name says bonus, extra credit or optional) may follow. |
 
 The state of a dropbox is `submitted <date>` (`by the group` for a group folder), `NOT SUBMITTED`, or `graded with no submission`, from Brightspace's own record of your submissions; a closed folder refuses that record, so its state comes from the Assignments page (`<n> submitted (list page)`). A quiz is `attempted <used>/<allowed>` or `NOT ATTEMPTED 0/<allowed>`, from the Quizzes page, since the attempts API needs a grader's permission. A discussion topic is `posts not checked`: reading its posts could mark them read. An event is `calendar event`; events that only mirror a listed dropbox, quiz or topic are left out.
+
+## Daily reminders
+
+`schole-remind` is meant to run once each morning. It keeps one line per open dropbox, quiz or discussion topic under the `Needs you` heading of a markdown to-do file you name:
+
+- the day a new item appears (`new`, or `new, due date missing`), and the day a calendar event appears;
+- when it has less than 8, 3 and 2 days left, and in its last 24 hours (`due in 5 days, not submitted`, `due tomorrow`, `due today`). Stages count hours, not dates, so a deadline at 12:00 AM gets its last line, and its push, the morning before;
+- once if it came due in the last week without a submission (`came due, not submitted`);
+- again whenever its name or due date changes (`its date changed` when it moves out of range).
+
+Each line ends in `<!-- schole:<item> -->`, so the next run replaces it in place, wherever you moved it, and removes it once the item is submitted. A line you delete stays deleted until the item reaches its next stage. Items whose name says bonus, extra credit or optional get no line. In an item's last 24 hours it also appends one JSON line with `"wake": true` to the `--alerts` file, for a watcher that sends a push. A `needs login`, a site, network or browser failure gets its own line, and one alert a day, until a run reads the site again, so a lapsed sign-in cannot hide a deadline. Without a to-do file it only prints and records nothing, so a run by hand cannot use up the daily run's lines or pushes. It never submits anything.
+
+Two systemd user units in [`plugins/schole/systemd/`](https://github.com/ajbarea/techne/tree/main/plugins/schole/systemd) run it at 07:00 every day: copy them to `~/.config/systemd/user/`, set the two `Environment` lines, and run `systemctl --user enable --now schole-remind.timer`.
 
 ## Configuration
 

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from schole import config, d2l, fetch, ledger, state
+from schole import config, d2l, fetch, ledger, remind, state
 
 LOGIN_WAIT = 600  # seconds the login window waits for the user to finish signing in
 POLL = 3
@@ -29,6 +29,7 @@ EXIT_CODES = """exit codes:
   2    an unknown option, a --since that is not a number, or schole-fetch without --list
   3    needs login: run !schole-login
   4    the site or the browser failed; the line names the fix
+  5    schole-remind found no course for the term
   127  uv is not on PATH"""
 LOGIN_EPILOG = f"""examples:
   schole-login --site https://mycourses.example.edu --term 2261 --timezone America/New_York
@@ -59,6 +60,20 @@ LEDGER_EPILOG = f"""examples:
 output lines: OK, APIFAIL, ITEM (see /schole:courses). NEW marks an item that is new or changed
 since the last --record; the first recorded run marks nothing. Reads lists only: nothing is
 opened, so nothing is marked read.
+
+{EXIT_CODES}"""
+REMIND_EPILOG = f"""examples:
+  schole-remind --dry-run                      what it would write, writing nothing
+  schole-remind --needs-you ~/briefing/needs-you.md --alerts ~/.local/state/fleet/alerts.jsonl
+
+Reads the ledger and records it, then keeps one line per open item under the file's
+"Needs you" heading: new items, then 7, 2, 1 and 0 days before they are due, and once if they
+came due unsubmitted. Done items lose their line. On an item's due day it appends one wake line
+to --alerts. A sign-in or site failure gets its own line until a run reads again. Without
+--needs-you it only prints. SCHOLE_NEEDS_YOU and SCHOLE_ALERTS set the defaults. It never
+submits anything.
+
+output lines: LINE, DROP, PUSH, APIFAIL, then what was written
 
 {EXIT_CODES}"""
 CHROMIUM = "uv run --no-project --with playwright==1.63.0 playwright install chromium"
@@ -333,6 +348,116 @@ def ledger_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def push(alerts: Path, site: str, item: Any, line: str, why: str = "needs login") -> bool:
+    """Append one wake line; False, said on stderr, when the alerts file cannot be written."""
+    try:
+        remind.alert(alerts, site, item, line, why)
+    except OSError as exc:
+        print(f"schole: could not write {alerts}: {exc}", file=sys.stderr)
+        return False
+    return True
+
+
+def remind_cmd(args: argparse.Namespace) -> int:
+    base = config.home()
+    cfg = config.load(base)
+    tz = config.zone(cfg)
+    now = datetime.now(tz)
+    today = now.date()
+    todo_path = args.needs_you or os.environ.get("SCHOLE_NEEDS_YOU") or None
+    alerts_path = args.alerts or os.environ.get("SCHOLE_ALERTS") or None
+    todo = user_path(todo_path) if todo_path else None
+    alerts = user_path(alerts_path) if alerts_path else None
+    sent_path = remind.state_path()
+    sent, seen = remind.load_state(sent_path)
+    if todo is None and not args.dry_run:
+        print("schole: no --needs-you (or SCHOLE_NEEDS_YOU): printing only, nothing recorded.")
+        args.dry_run = True
+    failure, code, fix = None, 0, "run `schole-remind` by hand to see why"
+    try:
+        with browser(base, cfg.site, headless=True) as ctx:
+            _, led_state, ledgers = ledger.run_lines(getter(ctx, cfg.site), cfg.term, now, tz, seen)
+    except d2l.NoSession:
+        failure, code, fix = "needs login", 3, "run `!schole-login`"
+        print(NEEDS_LOGIN + last_confirmed(base, cfg), file=sys.stderr)
+    except d2l.SiteError as exc:
+        failure, code = f"could not be read ({d2l.clean(exc, 120)})", 4
+        print(f"schole: the course site failed ({exc}).", file=sys.stderr)
+    except Exception as exc:  # the browser, the network or the allowlist: still a missed read
+        if not (is_browser_error(exc) or isinstance(exc, PermissionError)):
+            raise
+        why = browser_failure(exc) if is_browser_error(exc) else str(exc)
+        failure, code = f"could not be read ({d2l.clean(why, 120)})", 4
+        print(f"schole: {why}", file=sys.stderr)
+    if failure is None and ledgers and all(len(x.failed) == len(ledger.KINDS) for x in ledgers):
+        failure, code = "could not be read (every list failed)", 4  # a closed browser, say
+    if failure is None and not ledgers:
+        failure, code = "found no course for the term", 5
+        fix = f"check the term code ({cfg.term!r}) with `!schole-login --term <code>`"
+    if failure is not None:
+        line = remind.login_line(failure, fix)
+        print(f"LINE {line}")
+        first = sent.get(remind.LOGIN_KEY, {}).get("pushed") != today.isoformat()
+        if alerts is not None and first:
+            print(f"PUSH {line}")
+        if args.dry_run:
+            return code
+        done = "no to-do file"
+        if todo is not None:
+            done = remind.rewrite(todo, lambda t: remind.set_line(t, remind.LOGIN_KEY, line))
+            if done not in ("written", "unchanged"):
+                print(f"schole: the to-do file was not changed: {done}", file=sys.stderr)
+                return code  # nothing recorded, so the next run writes and pushes again
+        sent[remind.LOGIN_KEY] = {**sent.get(remind.LOGIN_KEY, {}), "stage": "failing"}
+        if alerts is not None and first and push(alerts, cfg.site, None, line, failure):
+            sent[remind.LOGIN_KEY]["pushed"] = today.isoformat()
+        try:  # recorded before anything more is printed: a closed pipe cannot undo it
+            remind.save_state(sent_path, sent, seen)
+        except OSError as exc:
+            print(f"schole: could not save the state: {exc}", file=sys.stderr)
+        print(f"{todo}: {done}")
+        return code
+    p = remind.plan(ledgers, seen, sent, now, tz)
+    if remind.LOGIN_KEY in p.state:
+        p.lines[remind.LOGIN_KEY] = None
+        p.state.pop(remind.LOGIN_KEY)
+    for key, line in p.lines.items():
+        print(f"LINE {line}" if line is not None else f"DROP {key}")
+    for _, line in p.pushes:
+        print(f"PUSH {line}")
+    fails = [x for x in ledgers if x.failed]
+    for x in fails:
+        print(f"APIFAIL {d2l.clean(x.course.name)} :: " + " ".join(x.failed.values()))
+    if args.dry_run:
+        return 0
+    if todo is not None:
+
+        def change(text: str) -> str | None:
+            for key, line in p.lines.items():
+                new = remind.set_line(text, key, line)
+                if new is None:
+                    return None
+                text = new
+            return text
+
+        done = remind.rewrite(todo, change)
+        if done not in ("written", "unchanged"):
+            print(f"schole: nothing recorded, so the next run tries again: {done}", file=sys.stderr)
+            return 1
+    if alerts is not None:
+        for item, line in p.pushes:
+            if push(alerts, cfg.site, item, line):
+                p.pushed(item.key, today.isoformat())
+    try:  # recorded before anything more is printed: a closed pipe cannot undo it
+        remind.save_state(sent_path, p.state, led_state)
+    except OSError as exc:
+        print(f"schole: could not save the state: {exc}", file=sys.stderr)
+        return 1
+    if todo is not None:
+        print(f"{todo}: {done}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="schole")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -381,8 +506,21 @@ def main(argv: list[str] | None = None) -> int:
     ld.add_argument("--open", action="store_true", help="only items not known to be done")
     ld.add_argument("--record", action="store_true", help="save what was listed as seen")
     ld.add_argument("--state", help="state file; default under ~/.local/state/schole")
+    rm = sub.add_parser(
+        "remind",
+        prog="schole-remind",
+        help="the daily reminder run: due-soon lines in a to-do file and a due-day push",
+        description="Keep one line per open course item in a to-do file as it nears its due date.",
+        epilog=REMIND_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    rm.add_argument("--needs-you", help="the to-do file with a 'Needs you' heading")
+    rm.add_argument("--alerts", help="JSON-lines file to append a wake line to on a due day")
+    rm.add_argument("--dry-run", action="store_true", help="print only; write and record nothing")
     args = parser.parse_args(argv)
     try:
+        if args.cmd == "remind":
+            return remind_cmd(args)
         if args.cmd == "ledger":
             return ledger_cmd(args)
         if args.cmd == "fetch":
