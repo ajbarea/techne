@@ -97,9 +97,11 @@ Do both of these at once:
   Write your answer to: <answer>
   ```
 
-  Send the Agent calls in one message so the seats answer at the same time, unless this session's rules cap how many subagents run at once. If the `techne:seele-seat` agent type is not available, use `general-purpose` with the same model and add one line to the prompt: `Read only the first file. Write your answer to the second file with the Write tool, in the form your paper asks for. A reply in chat is not counted.`
+  Send the Agent calls in one message so the seats answer at the same time, unless this session's rules cap how many subagents run at once. If the `techne:seele-seat` agent type is not available, use `general-purpose` with the same model and add one line to the prompt: `Read only the first file. Write your answer to the second file with the Write tool, in the form your paper asks for, then reply done.`
 
 Wait for every seat and for `ask` to finish. Do not read the answers aloud or comment on them; the next command reads them.
+
+A Claude seat whose Agent reply is its answer rather than `done` answered in chat. When its answer path has no file, or `pool`, `tally` or `report` called that file unusable (a re-asked seat), write the reply there with the Write tool, unchanged: the Agent result is the seat's own last message, so it stays that seat's answer. A one-line reason it could not read its paper is not an answer; leave that seat to `NO SIGNAL`. Do the same in round 2 and for the chair.
 
 ## 4. Pool
 
