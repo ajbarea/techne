@@ -472,6 +472,8 @@ why = "check_gh_target: words holds at most two entries (check_gh stops at two, 
 [[mutant]]
 hash = "354a51c0ced39d8a551d6fcf4c0f1680d52d79fb05054126a4682869c3346b63"
 why = "check_gh_target: words holds at most two entries (check_gh stops at two, and adds an unknown word only after [], [pr] or [issue]), so words[:3] == words[:2]"
+
+[[mutant]]
 hash = "98ce022a134e12e3e3753bd0cceae82423c2f7c578b0973cce88956b7a2cd13a"
 why = "prune_refusal: the ls-files pathspec is the literal ROADMAP.md, never an option, so '--' changes nothing"
 
