@@ -41,9 +41,9 @@ share. --changed-since reads only the configured modules' lines, so a change to 
 this script or the workflow alone mutates nothing; the weekly full run covers it. --out starts
 with `{"planned": N}` once the mutants are listed (`[]` before) and ends with
 `{"complete": true, ...}` only when all of them finish; a cut-off run lacks the final record,
-and a run that finds no changed module leaves no file. --merge reads the --out files of several shards,
-prints their combined table, and reports "incomplete" (and exits 1 without --report-only) when
-any file lacks the final complete record.
+and a run that finds no changed module leaves no file. --merge reads the --out files of
+several shards, prints their combined table, and reports "incomplete" (and exits 1 without
+--report-only) when any file lacks the final complete record.
 """
 
 # research(2026-11): mutmut 3 runs mutants from a trampolined copy and selects tests by in-process
