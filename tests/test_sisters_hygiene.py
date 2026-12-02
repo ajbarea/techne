@@ -375,26 +375,46 @@ def test_stale_index_never_suggests_removal_over_untracked_files(fleet, hy):
     item = fleet.survey()[("worktree", ".claude/worktrees/moved")]
     assert hy.STALE_INDEX in item.reason
     assert "remove the worktree" not in item.reason
-    assert "keeps the untracked files" in item.reason
+    assert "move the untracked files aside" in item.reason
 
 
-def test_stale_index_works_without_reflog_via_ancestor_tree(fleet, hy):
+def test_stale_index_is_not_flagged_without_a_reflog(fleet, hy):
+    # Against an ancestor, an intended `git revert --no-commit HEAD` looks the same, and the
+    # advice would throw it away.
     fleet.branch("feat/moved", "m1")
     moved_wt = add_worktree(fleet, "moved", "feat/moved")
     advance_branch_elsewhere(fleet, "feat/moved", {"m1": "updated"})
     gitdir = Path(sh(moved_wt, "rev-parse", "--absolute-git-dir"))
     (gitdir / "logs" / "HEAD").unlink()
 
-    fleet.branch("feat/staged", "s1")
-    staged_wt = add_worktree(fleet, "staged", "feat/staged")
-    (staged_wt / "s1").write_text("real staged edit")
-    sh(staged_wt, "add", "s1")
-    staged_gitdir = Path(sh(staged_wt, "rev-parse", "--absolute-git-dir"))
-    (staged_gitdir / "logs" / "HEAD").unlink()
+    item = fleet.survey()[("worktree", ".claude/worktrees/moved")]
+    assert hy.STALE_INDEX not in item.reason
+    assert "1 uncommitted change(s)" in item.reason
 
-    items = fleet.survey()
-    assert hy.STALE_INDEX in items[("worktree", ".claude/worktrees/moved")].reason
-    assert hy.STALE_INDEX not in items[("worktree", ".claude/worktrees/staged")].reason
+
+def test_stale_index_survives_a_new_file_added_on_the_old_files(fleet, hy):
+    fleet.branch("feat/moved", "m1")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    advance_branch_elsewhere(fleet, "feat/moved", {"m1": "updated"})
+    (wt / "fresh.txt").write_text("new")
+    sh(wt, "add", "fresh.txt")
+
+    item = fleet.survey()[("worktree", ".claude/worktrees/moved")]
+    assert hy.STALE_INDEX in item.reason
+
+
+def test_the_stale_index_check_does_not_write_the_index(fleet, hy):
+    fleet.branch("feat/moved", "m1")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    advance_branch_elsewhere(fleet, "feat/moved", {"m1": "updated"})
+    (wt / "fresh.txt").write_text("new")
+    sh(wt, "add", "fresh.txt")  # leaves the index's cached tree out of date, as write-tree fixes
+    index = Path(sh(wt, "rev-parse", "--git-path", "index"))
+    if not index.is_absolute():
+        index = wt / index
+    before = index.stat().st_mtime_ns
+    assert hy.STALE_INDEX in fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert index.stat().st_mtime_ns == before
 
 
 def test_stale_index_detects_non_ancestor_ref_move_such_as_rebase(fleet, hy):

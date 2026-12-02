@@ -404,11 +404,13 @@ def _head_reflog_tip(wpath: str) -> str:
     gitdir = (_git_ok(wpath, "rev-parse", "--absolute-git-dir") or "").strip()
     if not gitdir:
         return ""
-    log = Path(gitdir, "logs", "HEAD")
-    try:
-        lines = [ln for ln in log.read_text(errors="replace").splitlines() if ln.strip()]
+    try:  # only the last line counts; a long-lived reflog can be large
+        with Path(gitdir, "logs", "HEAD").open("rb") as fh:
+            fh.seek(max(0, fh.seek(0, os.SEEK_END) - 4096))
+            tail = fh.read().decode(errors="replace")
     except OSError:
         return ""
+    lines = [ln for ln in tail.splitlines() if ln.strip()]
     if not lines:
         return ""
     parts = lines[-1].split()
@@ -431,24 +433,25 @@ def stale_index(wpath: str, branch: str | None, changes: list[str]) -> str:
     if not branch:
         return ""
     head = (_git_ok(wpath, "rev-parse", "--verify", "--quiet", "HEAD") or "").strip()
-    head_tree = (_git_ok(wpath, "rev-parse", "--verify", "--quiet", "HEAD^{tree}") or "").strip()
-    index_tree = (_git_ok(wpath, "write-tree") or "").strip()
-    if not head or not head_tree or not index_tree or index_tree == head_tree:
-        return ""
-    # Read logs/HEAD directly: git 2.46+ changed rev-parse HEAD@{0} when HEAD's symref moved.
+    # The commit this worktree last set HEAD to; with no reflog nothing is flagged (an intended
+    # `git revert --no-commit` would look the same against an ancestor).
     prev = _head_reflog_tip(wpath)
-    if prev:
-        if prev == head:
-            return ""
-        prev_tree = (
-            _git_ok(wpath, "rev-parse", "--verify", "--quiet", f"{prev}^{{tree}}") or ""
-        ).strip()
-        if index_tree != prev_tree:
-            return ""
-    else:
-        ancestors = (_git_ok(wpath, "log", "--format=%T", "-n", "100", "HEAD~1") or "").splitlines()
-        if index_tree not in ancestors:
-            return ""
+    if not head or not prev or prev == head:
+        return ""
+    # Read-only (write-tree would take index.lock and touch the index the idle check reads):
+    # the index must equal prev's tree, apart from new files HEAD does not have either.
+    raw = _git_ok(wpath, "diff-index", "--cached", "--name-status", "--no-renames", "-z", prev)
+    if raw is None:
+        return ""
+    fields = raw.split("\0")
+    pairs = list(zip(fields[0::2], fields[1::2], strict=False))
+    if any(status != "A" for status, _ in pairs):
+        return ""
+    added = [path for _, path in pairs]
+    if added and _git_ok(
+        wpath, "--literal-pathspecs", "ls-tree", "--name-only", "HEAD", "--", *added
+    ):
+        return ""
     staged_raw = _git_ok(wpath, "diff", "--cached", "--name-only", "-z") or ""
     staged = [p for p in staged_raw.split("\0") if p]
     if not staged:
@@ -459,7 +462,10 @@ def stale_index(wpath: str, branch: str | None, changes: list[str]) -> str:
             "save the edits `git diff` shows (made on the old files) before `git reset --hard HEAD`"
         )
     elif any(ln.startswith("?? ") for ln in changes):
-        step = "run `git reset --hard HEAD`, which keeps the untracked files"
+        step = (
+            "move the untracked files aside (reset overwrites one at a path HEAD added), "
+            "then `git reset --hard HEAD`"
+        )
     else:
         step = "run `git reset --hard HEAD` or remove the worktree"
     return (
