@@ -1079,6 +1079,8 @@ def refusal_hits(tmp_path: Path, files: dict[str, str], path: str) -> list[int]:
         ('sys.stderr.write("checksum mismatch\\n")', True),
         ('print("non-blocking read")', False),
         ('print("well-formed input")', False),
+        ('print("job un-blocked")', False),
+        ('print("blocked-list reloaded")', False),
         ("log.warning(message)", False),
         ('log.warning("refused")  # logcheck: ignore[refusal-without-inputs]', False),
     ],
@@ -1134,6 +1136,8 @@ def test_refusal_without_inputs_js(tmp_path: Path, line: str, hit: bool) -> None
         ("echo 'refused: $X is literal' >&2", True),
         ('echo "::error::refused, pane taken"', True),
         ('echo "unblocked" >&2', False),
+        ("echo denied; return", False),
+        ('echo "denied" >&2', True),
     ],
 )
 def test_refusal_without_inputs_shell(tmp_path: Path, line: str, hit: bool) -> None:
@@ -1144,3 +1148,9 @@ def test_refusal_without_inputs_shell(tmp_path: Path, line: str, hit: bool) -> N
 def test_a_refusal_in_a_test_file_is_not_read(tmp_path: Path) -> None:
     files = {**PY_OK, "tests/test_app.py": 'print("refused")\n'}
     assert refusal_hits(tmp_path, files, "tests/test_app.py") == []
+
+
+@pytest.mark.parametrize("name", ["test_push.sh", "fleet/test_ci.bash", "run_test.sh", "x.bats"])
+def test_a_shell_test_file_is_not_read(tmp_path: Path, name: str) -> None:
+    files = {name: '#!/bin/sh\necho "the push is refused"\n'}
+    assert refusal_hits(tmp_path, files, name) == []

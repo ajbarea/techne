@@ -9,10 +9,8 @@ reads for. Sources are listed at the end; each was read in late October 2026 or 
 
 ## Where this lives, and why
 
-A logging review reads source, linter configs and workflow files on any branch, so it is a
-skill of its own, `techne:logging`, not part of `ci-audit`, which reads one finished run's log.
-`sisters` runs the same script across every sister (its check 16), and `ci-audit` points here
-when a failed run's log does not name the cause. One script serves all three, so a rule cannot
+A logging review reads source and configs on any branch, so it is its own skill;
+`ci-audit` reads one finished run. `sisters` runs the same script (check 16), so a rule cannot
 drift between them.
 
 Code-level rules belong to each stack's linter, which already runs in `make lint` and CI:
@@ -31,20 +29,19 @@ no input, CI logs that vanish with the runner, and committed log files.
 - **Every event says when, where, who and what** (OWASP): a UTC timestamp, the logger or module,
   the run or session id, the event and its outcome. A message names the value that was wrong and
   what was expected, not only that something failed.
-- **Each event has a stable name**, a fixed snake_case string (`gate_refused`) beside the
-  message, so a filter does not depend on wording. In OpenTelemetry it is the log record's
-  `EventName`. Fields take semantic convention names where one exists (`code.function.name`,
-  `exception.type`); semconv 1.45 deprecates `code.function` and `code.lineno`.
+- **Each event has a stable name** beside the message, so a filter does not depend on wording
+  (OpenTelemetry's `EventName`): lowercase, a dotted namespace, snake_case words
+  (`fleet.delegate.refused`). Fields take
+  semantic convention names where one exists (`code.function.name`, `exception.type`).
   `# research(2026-12)`
 - **A refusal names what it compared.** A guard or check that refuses logs, at warning, both
   values it compared and the test that failed:
-  `event=pane_claim_refused pane=%1 owner=%7 test=pane_owner_matches`. Across processes (hook,
-  CLI, backend) the fields keep the same names, so one grep follows the request. OWASP lists
-  authorization and validation failures as events to log; its vocabulary rates `authz_fail`
-  critical, but a refusal is the guard working, so warning. "Both sides" has no source; it
-  comes from klepsydra#641, whose refusal named neither pane. The secret rule still applies.
-  → `refusal-without-inputs` (a refusal message with no value in it, or below warning);
-  same names across processes is a review item. `# research(2026-12)`
+  `event=fleet.pane.claim_refused pane=%1 owner=%7 test=pane_owner_matches`, with the same field
+  names in every process the request crosses. OWASP lists authorization and validation failures
+  as events to log; warning, since a refusal is the guard working. "Both sides" comes from
+  klepsydra#641, whose refusal named neither pane; no source covers it.
+  → `refusal-without-inputs`; same names across processes is a review item.
+  `# research(2026-12)`
 - **Levels:**
 
   | Level | Belongs here | Example |
@@ -56,9 +53,8 @@ no input, CI logs that vanish with the runner, and committed log files.
   | CRITICAL | The program cannot continue | the config does not parse |
 
   An exception is logged once, where it is handled, with its traceback; a function that re-raises
-  does not also log it. In OpenTelemetry, WARN is severity 13 and INFO 9. To cut volume,
-  drop DEBUG at the Collector (`severity_number < 9`), never WARN or above (a vendor guide;
-  no spec covers sampling logs). `# research(2026-12)`
+  does not also log it. To cut volume, drop DEBUG, never WARNING or above (OpenTelemetry
+  severity: INFO 9, WARN 13). `# research(2026-12)`
 - **Never log a secret.** Passwords, tokens, API keys, auth session tokens, connection strings,
   keys and cookies are removed, masked or hashed before they reach a log call (OWASP; CWE-532).
   A run or Claude Code session id is a correlation id, not a credential, and is logged. Log a
@@ -68,9 +64,9 @@ no input, CI logs that vanish with the runner, and committed log files.
 - **One id across processes.** A run that spans processes (a hook, a CLI, a backend) carries one
   id in every line. When OpenTelemetry is in use, that is the W3C `traceparent` trace id, passed
   to a child process in the `TRACEPARENT` environment variable (OpenTelemetry's environment
-  carrier spec, now Stable), and each line carries `trace_id` and `span_id` in hex. Log an
-  exception as a record tied to the span; span events are being deprecated. Without it, generate one id at the entry point, pass it
-  down in an environment variable named after the repo (`KLEPSYDRA_RUN_ID`), and log it as
+  carrier spec, Stable), and each line carries `trace_id` and `span_id` in hex; an exception
+  is a log record, since span events are deprecated. Without it, generate one id at the entry
+  point, pass it down in an environment variable named after the repo (`KLEPSYDRA_RUN_ID`), and log it as
   `run_id`. A Claude Code hook already has `session_id` in its input; log that.
 - **Files have a cap.** A log file rotates by size or by time and keeps a fixed number of old
   files. Nothing is kept forever.
@@ -85,7 +81,7 @@ no input, CI logs that vanish with the runner, and committed log files.
 | Windows | `%LOCALAPPDATA%\<app>\Logs` | `%LOCALAPPDATA%\<author>\<app>\Logs` |
 
 The XDG spec names logs as state data. On WSL, a Linux program writes to the Linux file system,
-not the mounted Windows drive, which is slower across the boundary (Microsoft's WSL guidance). A Tauri app's
+not the slower mounted Windows drive. A Tauri app's
 `LogDir` target uses `%LOCALAPPDATA%\<bundle id>\logs` on Windows, `~/.local/share/<bundle
 id>/logs` on Linux and `~/Library/Logs/<bundle id>` on macOS. A repo's own development runs
 write to `logs/` in the repo (the dev-runner convention), ignored by git and pruned after 30
@@ -109,11 +105,9 @@ days by `make clean`.
   either is 0, it never rotates. `TimedRotatingFileHandler` needs `backupCount`. A plain
   `FileHandler` or `basicConfig(filename=...)` grows without a cap. `WatchedFileHandler` is
   for a file that `logrotate` rotates. → `unbounded-log-file`.
-- A slow handler (network, email) sits behind `QueueHandler` and `QueueListener`; from Python
-  3.14 the listener is a context manager (`with listener:`).
-- OpenTelemetry export uses the handler in `opentelemetry-instrumentation-logging`; the SDK's
-  `LoggingHandler` is deprecated (1.40), the Events API removed (1.44), and the logs API is
-  still experimental. `# research(2026-12)`
+- A slow handler (network, email) sits behind `QueueHandler` and `QueueListener`.
+- OpenTelemetry export uses `opentelemetry-instrumentation-logging`'s handler; the SDK's
+  `LoggingHandler` is deprecated (1.40) and the Events API removed (1.44). `# research(2026-12)`
 - A script without a logger prints a refusal or warning with `print(..., file=sys.stderr)`. A
   `print()` to stdout in the run of prints right before `return 1`, `sys.exit(1)` or
   `raise SystemExit(1)` is the failure's message on the wrong stream. A checker's findings
@@ -126,9 +120,8 @@ days by `make clean`.
   plain-text layer on stderr and a JSON layer for the file.
 - Files through `tracing-appender` (0.2.5): `RollingFileAppender::builder()` with a rotation and
   `.max_log_files(n)` and a rotation other than `Rotation::NEVER`. The `rolling::daily()` style
-  constructors keep every file. 0.2.4 prunes old files at startup and adds weekly rotation, but
-  there is still no size-based rotation (tracing#1940). Keep the non-blocking writer's guard alive until exit, or
-  the last lines are lost. → `unbounded-log-file`.
+  constructors keep every file, and there is no size-based rotation (tracing#1940). Keep the
+  non-blocking writer's guard alive until exit, or the last lines are lost. → `unbounded-log-file`.
 - OpenTelemetry export is the `opentelemetry-appender-tracing` layer (0.33, Stable).
   `# research(2026-12)`
 - A Tauri app may use `tauri-plugin-log` (2.10.2, built on the `log` crate) instead; then set
@@ -164,10 +157,9 @@ days by `make clean`.
 ## GitHub Actions
 
 - **Annotations name the cause.** A step reports a failure with
-  `::error file=<path>,line=<n>,title=<short>::<message>`, which shows on the run summary and
-  the PR's changed lines. Tools that can emit them should: `logcheck.py --format github`, and
-  ruff through `RUFF_OUTPUT_FORMAT: github` in the workflow's `env:` (ruff 0.16 and later apply
-  it to `format --check` too), so each step stays the command `make lint` runs locally.
+  `::error file=<path>,line=<n>,title=<short>::<message>`, shown on the run summary and the PR's
+  changed lines: `logcheck.py --format github`, and ruff through `RUFF_OUTPUT_FORMAT: github` in
+  the workflow's `env:`, so each step stays the command `make lint` runs locally.
   → in a workflow, `stderr-for-errors` asks for `::error::`.
 - **Groups keep the log readable.** Wrap long output in `::group::<title>` and `::endgroup::`.
 - **Masking.** `::add-mask::<value>` before a value derived from a secret is printed; each value
@@ -176,14 +168,12 @@ days by `make clean`.
   `ACTIONS_STEP_DEBUG` secret is `true` or on a debug re-run.
 - **Logs outlive the runner.** A job that writes a log file uploads it with
   `actions/upload-artifact` (v7) under `if: failure()` (or `always()`), with a
-  `retention-days` short enough for the repo's storage. Run logs and artifacts are kept 90 days
-  by default, and since 2026-10-01 checks, runs and statuses follow the same setting.
+  `retention-days` short enough for the repo's storage. Logs, artifacts, checks and runs are
+  kept 90 days by default.
   → `ci-logs-not-uploaded`. `# research(2026-12)`
-- **Step summaries** (`$GITHUB_STEP_SUMMARY`) hold a short table of results: at most 1 MiB per
-  step, and 20 per job are shown.
-- **Skips are visible.** pytest runs with `-ra`, so each skip reason is in the log next to the
-  failures, and an audit can count skips. `-rs` alone replaces pytest's default `fE` and drops
-  the FAILED lines from the short summary (pytest 9.1).
+- **Step summaries** (`$GITHUB_STEP_SUMMARY`) hold a short table of results (1 MiB a step).
+- **Skips are visible.** pytest runs with `-ra`, so each skip reason is in the log beside the
+  failures; `-rs` alone drops the FAILED lines from the short summary.
 
 ## Sources
 
@@ -221,5 +211,6 @@ days by `make clean`.
 - tracing-appender changelog: https://github.com/tokio-rs/tracing/blob/main/tracing-appender/CHANGELOG.md
 - tracing size-based rotation, tokio-rs/tracing#1940: https://github.com/tokio-rs/tracing/issues/1940
 - GitHub, retention covers checks, runs and statuses (2026-10-01): https://github.blog/changelog/2026-10-01-actions-retention-now-covers-checks-runs-and-statuses/
+- OpenTelemetry attribute and event naming: https://opentelemetry.io/docs/specs/semconv/general/naming/
 - OWASP Logging Vocabulary Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Logging_Vocabulary_Cheat_Sheet.html
 - Collector severity filtering (vendor guide, 2026-02): https://oneuptime.com/blog/post/2026-02-06-log-level-filtering-drop-debug-production-opentelemetry-collector/view

@@ -4,24 +4,20 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## Branch feat/schole-sync (techne#479, PR 3 of 3, on PR 2)
+## Branch logging/sota-2612 (logging standard, 2026-12 refresh)
 
-**Slice:** `schole-fetch --download --classes DIR`: new and changed content files, and every
-announcement in full, into each class repo's `mycourses/` (uncommitted, kebab-case). Dedupe by
-content against every file in the repo; delivered once per version; never written over an edited
-file (lands beside it, dated); refuses `..`, absolute paths and symlinks; 200 MB cap.
+**Slice:** the standard refreshed to December 2026 practice (stable dotted event names with
+OpenTelemetry field names; env carrier Stable; span events deprecated; LOG014; retention) and a
+new `refusal-without-inputs` check: a guard that refuses logs both values it compared and the
+failed test, at warning (from klepsydra#641).
 
-**Done:** sync.py + CLI + tests. A course's first read records its current files as delivered
-(the repos were filled by hand; ISTE-782 deliberately drops its VAST zips) and files only the
-announcements; `--all` downloads them too. Live `--all --dry-run` 12-02: 172 of 212 already in
-the repos by content. Review fixes: one StateError for every state file, per-course baseline,
-digest cache, the download exception named wherever "never opens content" is claimed.
-Round 2: a course is baselined once its tree has read (an empty first read no longer swallows
-its first file); updates replace through a hidden temp file. 59 hand mutants killed.
+**Done:** standard + SKILL + docs; logcheck rule for Python, Rust, JS and shell with fixtures;
+shell test files (`test_*.sh`, `*_test.sh`, `.bats`) now count as tests for every line rule;
+a one-word `echo denied` on stdout is a function's result, not a message. Hand mutants over
+each clause of the rule. Standard trimmed (gate counter 1629 of 1800 words).
 
-**Next:** verify reader; PR; live run into the class repos; one file landing in a repo.
+**Next:** `make lint`, suite, PR, elenchus with an independent reader, merge. The workflow
+tracing work (event schema, `fleet trace`) builds on this in a second PR.
 
-**Deferred:** the size cap is checked after Playwright buffers the body (no streaming API).
-
-**Verify:** `uv run pytest -q tests/test_schole_sync.py`; `make lint`; live:
-`plugins/schole/bin/schole-fetch --download --dry-run --all --classes ~/ajsoftworks/classes`.
+**Verify:** `uv run pytest -q tests/test_logcheck.py`; `make lint`;
+`python3 plugins/techne/skills/logging/scripts/logcheck.py --summary <sister>...`.

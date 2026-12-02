@@ -241,8 +241,8 @@ def is_test(path: str) -> bool:
     return bool(
         TEST_DIRS & set(p.parts[:-1])
         or name == "conftest.py"
-        or (name.startswith("test_") and name.endswith(".py"))
-        or name.endswith(("_test.py", "_test.rs", "_test.go"))
+        or (name.startswith("test_") and name.endswith((".py", ".sh", ".bash")))
+        or name.endswith(("_test.py", "_test.rs", "_test.go", "_test.sh", ".bats"))
         or re.search(r"\.(test|spec)\.[cm]?[jt]sx?$", name)
     )
 
@@ -1224,7 +1224,13 @@ def scan_shell_line(
         if names or (workflow and GHA_SECRET.search(rest)):
             report.add_line(path, lines, span, "secret-in-log", SECRET_MSG)
         text = unquote(rest.strip())
-        if REFUSAL.search(text) and not SH_VALUE.search(outside_quotes(rest, True)):
+        # One word on stdout (`echo denied; return`) is a function's result, not a message.
+        returned = not to_stderr and not workflow and len(text.split()) == 1
+        if (
+            REFUSAL.search(text)
+            and not returned
+            and not SH_VALUE.search(outside_quotes(rest, True))
+        ):
             report.add_line(path, lines, span, "refusal-without-inputs", REFUSAL_BARE)
         if text.startswith("::") or (to_stderr and not workflow):
             continue
