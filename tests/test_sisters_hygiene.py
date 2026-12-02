@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -344,7 +345,7 @@ def test_stale_index_flags_only_ref_moved_worktree(fleet, hy):
     assert "feat/moved" in moved_item.reason
     assert "2 file(s) still hold" in moved_item.reason
     assert "git add -A" in moved_item.reason
-    assert "git stash push -u -m stale-feat/moved" in moved_item.reason
+    assert "git stash push -u -m stale-feat/moved-" in moved_item.reason
     assert hy.UNCOMMITTED not in moved_item.reason
     assert hy.UNRESUMABLE not in moved_item.reason
     assert moved_wt.exists()
@@ -1675,18 +1676,41 @@ def test_following_the_stale_index_advice_loses_nothing(fleet, hy):
 
     reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
     assert hy.STALE_INDEX in reason
-    sh(wt, "stash", "push", "-u", "-m", "stale-feat/moved")  # the advised step
-
+    tag = re.search(r"git stash push -u -m (\S+?)`", reason).group(1)
+    prev = re.search(r"git diff (\w+) <sha>", reason).group(1)
+    sh(wt, "stash", "push", "-u", "-m", tag)  # the advised step
     assert sh(wt, "status", "--porcelain") == ""
-    assert (wt / "m1").read_text() == "updated" and (wt / "IMPL.md").read_text() == "from HEAD"
-    entry = next(
-        line.split(":")[0]
-        for line in sh(wt, "stash", "list").splitlines()
-        if "stale-feat/moved" in line
+    sha = next(
+        line.split()[0]
+        for line in sh(wt, "stash", "list", "--format=%H %gs").splitlines()
+        if line.endswith(tag)
     )
-    assert sh(wt, "show", f"{entry}:fresh.txt") == "staged new file"
-    assert sh(wt, "show", f"{entry}:m2") == "unstaged edit"
-    assert sh(wt, "show", f"{entry}^3:IMPL.md") == "local notes"
+    replay = subprocess.run(  # the advised replay
+        f"git diff {prev} {sha} | git apply -3",
+        shell=True,
+        cwd=wt,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    # A path both the session and the branch added comes back as a conflict holding HEAD's text.
+    assert replay.returncode in (0, 1), replay.stderr
+    assert (wt / "m1").read_text() == "updated"  # the other checkout's work survives
+    assert (wt / "m2").read_text() == "unstaged edit"
+    assert (wt / "fresh.txt").read_text() == "staged new file"
+    assert "from HEAD" in (wt / "IMPL.md").read_text()
+    assert sh(wt, "show", f"{sha}^3:IMPL.md") == "local notes"
+
+
+def test_a_repaired_worktree_editing_a_moved_file_is_not_flagged(fleet, hy):
+    fleet.branch("feat/moved", "m1")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    advance_branch_elsewhere(fleet, "feat/moved", {"m1": "updated"})
+    sh(wt, "reset", "-q", "--hard", "HEAD")  # repaired; the reflog's last move is still old
+    (wt / "m1").write_text("a new edit on top of the update")
+    sh(wt, "add", "m1")
+
+    assert hy.STALE_INDEX not in fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
 
 
 def test_stale_index_survives_git_add_all_after_an_edit(fleet, hy):

@@ -410,20 +410,30 @@ def _head_reflog_tip(wpath: str) -> str:
     try:  # only the last line counts; a long-lived reflog can be large
         with Path(gitdir, "logs", "HEAD").open("rb") as fh:
             size = fh.seek(0, os.SEEK_END)
-            fh.seek(max(0, size - 4096))
-            tail = fh.read()
-            if size > 4096 and tail.rstrip(b"\n").count(b"\n") == 0:
-                fh.seek(0)  # one line longer than the window: read it whole
-                tail = fh.read()
+            window = 4096
+            while True:
+                fh.seek(max(0, size - window))
+                found = _last_move(fh.read(), whole=window >= size)
+                if found is not None or window >= size:
+                    return found or ""
+                window *= 8  # only no-op entries (or a long line) in the window: look further
     except OSError:
         return ""
-    # The newest entry that moved HEAD: `git reset` to the same commit (unstaging) writes one
-    # whose old and new commits match, which says nothing about where HEAD came from.
-    for line in reversed(tail.decode(errors="replace").splitlines()):
+
+
+def _last_move(chunk: bytes, whole: bool) -> str | None:
+    """The newest reflog entry in CHUNK that moved HEAD, "" for a non-SHA, None if none seen.
+
+    `git reset` to the same commit (unstaging, or the advised stash) writes an entry whose old
+    and new commits match, which says nothing about where HEAD came from."""
+    lines = chunk.decode(errors="replace").splitlines()
+    if not whole and lines:
+        lines = lines[1:]  # the first line may be cut by the window
+    for line in reversed(lines):
         parts = line.split()
         if len(parts) >= 2 and parts[0] != parts[1]:
             return parts[1] if _SHA.fullmatch(parts[1]) else ""
-    return ""
+    return None
 
 
 def _paths(raw: str | None) -> set[str]:
@@ -465,17 +475,20 @@ def stale_index(wpath: str, branch: str | None, changes: list[str]) -> str:
     ) | (differs("diff", head) - differs("diff", prev))
     if not reverted:
         return ""
-    tag = shlex.quote(f"stale-{branch}")
+    tag = shlex.quote(f"stale-{branch}-{prev[:12]}")
     # One step that loses nothing: the stash keeps staged, unstaged and untracked files, and
     # leaves the worktree at HEAD. The stash stack is shared by every worktree, so the advice
-    # names the entry by its message, not stash@{n}.
+    # names the entry by its message, not stash@{n}. Getting work back replays only this
+    # worktree's own changes (old commit to stash) onto the new files; a checkout from the
+    # stash would bring back the old versions of the moved files.
     return (
         f"{STALE_INDEX}`{branch}` ({len(reverted)} file(s) still hold the version before the "
         f"branch moved; do not run `git add -A`. Run `git stash push -u -m {tag}`: it keeps "
         "every local change and leaves the files at HEAD. Its SHA is on the line "
-        f"`git stash list --format='%H %gs'` prints for {tag}; take a tracked file back with "
-        "`git checkout <sha> -- <path>`, an untracked one with `git checkout <sha>^3 -- <path>`, "
-        "and never `git stash pop`, which restores the old versions)"
+        f"`git stash list --format='%H %gs'` prints for {tag}. Replay your own changes with "
+        f"`git diff {prev[:12]} <sha> | git apply -3`, and untracked files with "
+        "`git checkout <sha>^3 -- <path>`; never `git stash pop` or `git checkout <sha> -- "
+        "<path>`, which restore the old versions)"
     )
 
 
