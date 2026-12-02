@@ -1676,8 +1676,10 @@ def test_following_the_stale_index_advice_loses_nothing(fleet, hy):
 
     reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
     assert hy.STALE_INDEX in reason
-    tag = re.search(r"git stash push -u -m (\S+?)`", reason).group(1)
-    prev = re.search(r"git diff (\w+) <sha>", reason).group(1)
+    tag_match = re.search(r"git stash push -u -m (\S+?)`", reason)
+    prev_match = re.search(r"git diff (\w+) <sha>", reason)
+    assert tag_match and prev_match, reason
+    tag, prev = tag_match.group(1), prev_match.group(1)
     sh(wt, "stash", "push", "-u", "-m", tag)  # the advised step
     assert sh(wt, "status", "--porcelain") == ""
     sha = next(
