@@ -399,6 +399,9 @@ def _git_ok(path: str, *args: str) -> str | None:
     return proc.stdout if proc.returncode == 0 else None
 
 
+_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
 def _head_reflog_tip(wpath: str) -> str:
     """Last recorded commit in this worktree's own HEAD reflog, or "" if absent."""
     gitdir = (_git_ok(wpath, "rev-parse", "--absolute-git-dir") or "").strip()
@@ -406,25 +409,32 @@ def _head_reflog_tip(wpath: str) -> str:
         return ""
     try:  # only the last line counts; a long-lived reflog can be large
         with Path(gitdir, "logs", "HEAD").open("rb") as fh:
-            fh.seek(max(0, fh.seek(0, os.SEEK_END) - 4096))
-            tail = fh.read().decode(errors="replace")
+            size = fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, size - 4096))
+            tail = fh.read()
+            if size > 4096 and tail.rstrip(b"\n").count(b"\n") == 0:
+                fh.seek(0)  # one line longer than the window: read it whole
+                tail = fh.read()
     except OSError:
         return ""
-    lines = [ln for ln in tail.splitlines() if ln.strip()]
-    if not lines:
-        return ""
-    parts = lines[-1].split()
-    return parts[1] if len(parts) >= 2 else ""
+    lines = [ln for ln in tail.decode(errors="replace").splitlines() if ln.strip()]
+    parts = lines[-1].split() if lines else []
+    return parts[1] if len(parts) >= 2 and _SHA.fullmatch(parts[1]) else ""
+
+
+def _paths(raw: str | None) -> set[str]:
+    return {p for p in (raw or "").split("\0") if p}
 
 
 def stale_index(wpath: str, branch: str | None, changes: list[str]) -> str:
-    """Flag a worktree whose index matches an earlier commit because its branch ref moved elsewhere.
+    """Flag a worktree whose index still holds files its branch has moved past.
 
     When another checkout updates the shared branch ref, this worktree's HEAD advances while its
     index and files stay at the old commit, so `git status` shows inverse staged diffs and a later
-    `git add -A` would revert newer work. Returns "" when there are no staged diffs, it is
-    detached, or the staged diffs are real edits made in this worktree. An active worktree is
-    flagged too: a session working on the old files is the one about to run `git add -A`.
+    `git add -A` would revert newer work. A path counts when the move changed it and the index
+    still holds the old version; edits elsewhere, staged or not, do not hide it. With no HEAD
+    reflog nothing is flagged (an intended `git revert --no-commit` would look the same). An
+    active worktree is flagged too: its session is the one about to run `git add -A`.
     """
     if not any(len(ln) >= 2 and ln[0] not in (" ", "?") for ln in changes):
         return ""
@@ -433,44 +443,27 @@ def stale_index(wpath: str, branch: str | None, changes: list[str]) -> str:
     if not branch:
         return ""
     head = (_git_ok(wpath, "rev-parse", "--verify", "--quiet", "HEAD") or "").strip()
-    # The commit this worktree last set HEAD to; with no reflog nothing is flagged (an intended
-    # `git revert --no-commit` would look the same against an ancestor).
     prev = _head_reflog_tip(wpath)
     if not head or not prev or prev == head:
         return ""
-    # Read-only (write-tree would take index.lock and touch the index the idle check reads):
-    # the index must equal prev's tree, apart from new files HEAD does not have either.
-    raw = _git_ok(wpath, "diff-index", "--cached", "--name-status", "--no-renames", "-z", prev)
-    if raw is None:
+    # Read-only throughout: write-tree would take index.lock and touch the index's mtime.
+    moved = _paths(_git_ok(wpath, "diff", "--name-only", "--no-renames", "-z", prev, head))
+    if not moved:
         return ""
-    fields = raw.split("\0")
-    pairs = list(zip(fields[0::2], fields[1::2], strict=False))
-    if any(status != "A" for status, _ in pairs):
+    spec = ["--literal-pathspecs", "diff-index", "--cached", "--name-only", "--no-renames", "-z"]
+    not_head = _paths(_git_ok(wpath, *spec, head, "--", *sorted(moved)))
+    not_prev = _paths(_git_ok(wpath, *spec, prev, "--", *sorted(moved)))
+    reverted = not_head - not_prev
+    if not reverted:
         return ""
-    added = [path for _, path in pairs]
-    if added and _git_ok(
-        wpath, "--literal-pathspecs", "ls-tree", "--name-only", "HEAD", "--", *added
-    ):
-        return ""
-    staged_raw = _git_ok(wpath, "diff", "--cached", "--name-only", "-z") or ""
-    staged = [p for p in staged_raw.split("\0") if p]
-    if not staged:
-        return ""
-    # `git reset --hard` drops unstaged edits and keeps untracked files; removal drops both.
-    if any(len(ln) >= 2 and ln[1] not in (" ", "?") for ln in changes):
-        step = (
-            "save the edits `git diff` shows (made on the old files) before `git reset --hard HEAD`"
-        )
-    elif any(ln.startswith("?? ") for ln in changes):
-        step = (
-            "move the untracked files aside (reset overwrites one at a path HEAD added), "
-            "then `git reset --hard HEAD`"
-        )
-    else:
-        step = "run `git reset --hard HEAD` or remove the worktree"
+    # One step that loses nothing: the stash keeps staged, unstaged and untracked files, and
+    # leaves the worktree at HEAD.
     return (
-        f"{STALE_INDEX}`{branch}` ({len(staged)} file(s) differ from HEAD; "
-        f"ref moved elsewhere, so do not run `git add -A`; {step})"
+        f"{STALE_INDEX}`{branch}` ({len(reverted)} file(s) still hold the version before the "
+        "branch moved; do not run `git add -A`. Run `git stash push -u -m stale-"
+        f"{branch}`: it keeps every local change and leaves the files at HEAD. Take files back "
+        "from that entry (`git stash list`) with `git checkout <entry> -- <path>`, never "
+        "`git stash pop`, which restores the old versions)"
     )
 
 

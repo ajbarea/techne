@@ -342,9 +342,9 @@ def test_stale_index_flags_only_ref_moved_worktree(fleet, hy):
     assert moved_item.group == "review"
     assert hy.STALE_INDEX in moved_item.reason
     assert "feat/moved" in moved_item.reason
-    assert "2 file(s) differ" in moved_item.reason
+    assert "2 file(s) still hold" in moved_item.reason
     assert "git add -A" in moved_item.reason
-    assert "git reset --hard HEAD" in moved_item.reason
+    assert "git stash push -u -m stale-feat/moved" in moved_item.reason
     assert hy.UNCOMMITTED not in moved_item.reason
     assert hy.UNRESUMABLE not in moved_item.reason
     assert moved_wt.exists()
@@ -363,7 +363,7 @@ def test_stale_index_flags_an_active_worktree_too(fleet, hy, monkeypatch):
     item = fleet.survey()[("worktree", ".claude/worktrees/moved")]
     assert "active 0 min ago" in item.reason
     assert hy.STALE_INDEX in item.reason
-    assert "2 file(s) differ" in item.reason
+    assert "2 file(s) still hold" in item.reason
 
 
 def test_stale_index_never_suggests_removal_over_untracked_files(fleet, hy):
@@ -375,7 +375,7 @@ def test_stale_index_never_suggests_removal_over_untracked_files(fleet, hy):
     item = fleet.survey()[("worktree", ".claude/worktrees/moved")]
     assert hy.STALE_INDEX in item.reason
     assert "remove the worktree" not in item.reason
-    assert "move the untracked files aside" in item.reason
+    assert "git stash push -u" in item.reason
 
 
 def test_stale_index_is_not_flagged_without_a_reflog(fleet, hy):
@@ -428,7 +428,7 @@ def test_stale_index_detects_non_ancestor_ref_move_such_as_rebase(fleet, hy):
 
     item = fleet.survey()[("worktree", ".claude/worktrees/rebased")]
     assert hy.STALE_INDEX in item.reason
-    assert "2 file(s) differ" in item.reason
+    assert "2 file(s) still hold" in item.reason
     assert wt.exists()
 
 
@@ -440,10 +440,10 @@ def test_stale_index_warns_before_reset_when_unstaged_edits_coexist(fleet, hy):
 
     item = fleet.survey()[("worktree", ".claude/worktrees/moved")]
     assert hy.STALE_INDEX in item.reason
-    assert "2 file(s) differ" in item.reason
+    assert "2 file(s) still hold" in item.reason
     assert "1 uncommitted change(s)" in item.reason
-    assert "save the edits `git diff` shows" in item.reason
-    assert "remove the worktree" not in item.reason
+    assert "git stash push -u" in item.reason
+    assert "reset --hard" not in item.reason
 
 
 def test_stale_index_holds_merged_worktree_in_auto_and_execute(fleet, auto, hy):
@@ -1662,3 +1662,52 @@ def test_a_repo_name_from_the_command_line_must_be_one_folder(hy, monkeypatch, t
     monkeypatch.setattr(hy, "TECHNE_TOML", path)
     with pytest.raises(SystemExit, match="is not a repo folder name"):
         hy.load_sisters([name])
+
+
+def test_following_the_stale_index_advice_loses_nothing(fleet, hy):
+    fleet.branch("feat/moved", "m1", "m2")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    advance_branch_elsewhere(fleet, "feat/moved", {"m1": "updated", "IMPL.md": "from HEAD"})
+    (wt / "m2").write_text("unstaged edit")
+    (wt / "IMPL.md").write_text("local notes")  # untracked, at a path HEAD added
+    (wt / "fresh.txt").write_text("staged new file")
+    sh(wt, "add", "fresh.txt")
+
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert hy.STALE_INDEX in reason
+    sh(wt, "stash", "push", "-u", "-m", "stale-feat/moved")  # the advised step
+
+    assert sh(wt, "status", "--porcelain") == ""
+    assert (wt / "m1").read_text() == "updated" and (wt / "IMPL.md").read_text() == "from HEAD"
+    entry = next(
+        line.split(":")[0]
+        for line in sh(wt, "stash", "list").splitlines()
+        if "stale-feat/moved" in line
+    )
+    assert sh(wt, "show", f"{entry}:fresh.txt") == "staged new file"
+    assert sh(wt, "show", f"{entry}:m2") == "unstaged edit"
+    assert sh(wt, "show", f"{entry}^3:IMPL.md") == "local notes"
+
+
+def test_stale_index_survives_git_add_all_after_an_edit(fleet, hy):
+    fleet.branch("feat/moved", "m1", "m2")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    advance_branch_elsewhere(fleet, "feat/moved", {"m1": "updated"})
+    (wt / "m2").write_text("an edit")
+    sh(wt, "add", "-A")
+
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert hy.STALE_INDEX in reason and "1 file(s) still hold" in reason
+
+
+@pytest.mark.parametrize("subject", ["x" * 5000, "main"])
+def test_the_reflog_tip_is_a_sha_or_nothing(fleet, hy, subject):
+    fleet.branch("feat/moved", "m1")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    gitdir = Path(sh(wt, "rev-parse", "--absolute-git-dir"))
+    head = sh(wt, "rev-parse", "HEAD")
+    log = gitdir / "logs" / "HEAD"
+    log.write_text(log.read_text() + f"{head} {head} A <a@b> 0 +0000\tcommit: {subject}\n")
+    assert hy._head_reflog_tip(str(wt)) == head
+    log.write_text(f"{subject} {subject} A <a@b> 0 +0000\tgarbled\n")
+    assert hy._head_reflog_tip(str(wt)) == ""
