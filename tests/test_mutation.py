@@ -1086,3 +1086,11 @@ def test_a_run_that_mutates_nothing_leaves_no_earlier_out_file(toy, tmp_path):
     out.write_text(json.dumps([{"planned": 1}, {"complete": True}]))  # an earlier run's
     assert mutation.main(["--root", str(toy), "--changed-since", "HEAD", "--out", str(out)]) == 0
     assert not out.exists()
+
+
+def test_a_mistyped_argument_keeps_the_earlier_out_file(toy, tmp_path):
+    out = tmp_path / "out.json"
+    out.write_text("[]")
+    with pytest.raises(SystemExit):
+        mutation.main(["--root", str(toy), "--shard", "0/1", "--out", str(out)])
+    assert out.exists()

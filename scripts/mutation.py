@@ -41,7 +41,7 @@ share. --changed-since reads only the configured modules' lines, so a change to 
 this script or the workflow alone mutates nothing; the weekly full run covers it. --out starts
 with `{"planned": N}` once the mutants are listed (`[]` before) and ends with
 `{"complete": true, ...}` only when all of them finish; a cut-off run lacks the final record,
-and a run that mutates nothing leaves no file. --merge reads the --out files of several shards,
+and a run that finds no changed module leaves no file. --merge reads the --out files of several shards,
 prints their combined table, and reports "incomplete" (and exits 1 without --report-only) when
 any file lacks the final complete record.
 """
@@ -545,8 +545,6 @@ def main(argv: list[str] | None = None) -> int:
             incomplete=incomplete_notes,
             file_count=len(args.merge),
         )
-    if args.out:  # an exit before the first write must not leave an earlier run's file
-        args.out.unlink(missing_ok=True)
     root = args.root.resolve()
     config = load_config(root)
     unknown = [m for m in args.module if m not in config]
@@ -555,6 +553,10 @@ def main(argv: list[str] | None = None) -> int:
     shard, of = (int(x) for x in args.shard.split("/"))
     if not 1 <= shard <= of:
         ap.error("--shard is I/N with 1 <= I <= N")
+    # Past the argument checks, so a typo keeps the file; an exit before the first write must
+    # not leave an earlier run's.
+    if args.out:
+        args.out.unlink(missing_ok=True)
     modules = args.module or list(config)
     wanted: dict[str, set[str] | None] = dict.fromkeys(modules)
     diff_lines: dict[str, set[int] | None] = dict.fromkeys(modules)
