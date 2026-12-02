@@ -19,7 +19,7 @@ the --repo names, and sorts what it finds into three groups per repo:
            locked, busy, recently active or ignored-work-holding worktree, a
            remote branch with no PR or someone else's. A dirty, idle worktree whose
            IMPL.md is unchanged since its branch left the default branch is marked
-           not resumable; an idle worktree whose index still matches an earlier
+           not resumable; a worktree whose index still matches an earlier
            commit after its branch ref moved elsewhere is flagged as a stale index.
   info     branches of open PRs, stashes, uncommitted changes in the main checkout
 
@@ -415,18 +415,15 @@ def _head_reflog_tip(wpath: str) -> str:
     return parts[1] if len(parts) >= 2 else ""
 
 
-def stale_index(
-    wpath: str, branch: str | None, changes: list[str], last: float | None, idle: float
-) -> str:
+def stale_index(wpath: str, branch: str | None, changes: list[str]) -> str:
     """Flag a worktree whose index matches an earlier commit because its branch ref moved elsewhere.
 
     When another checkout updates the shared branch ref, this worktree's HEAD advances while its
     index and files stay at the old commit, so `git status` shows inverse staged diffs and a later
-    `git add -A` would revert newer work. Returns "" when there are no staged diffs, the worktree
-    has recent edits, it is detached, or the staged diffs are real edits made in this worktree.
+    `git add -A` would revert newer work. Returns "" when there are no staged diffs, it is
+    detached, or the staged diffs are real edits made in this worktree. An active worktree is
+    flagged too: a session working on the old files is the one about to run `git add -A`.
     """
-    if last is None or idle < IDLE_SECONDS:
-        return ""
     if not any(len(ln) >= 2 and ln[0] not in (" ", "?") for ln in changes):
         return ""
     if branch is None:
@@ -452,26 +449,17 @@ def stale_index(
         ancestors = (_git_ok(wpath, "log", "--format=%T", "-n", "100", "HEAD~1") or "").splitlines()
         if index_tree not in ancestors:
             return ""
-    unstaged_raw = _git_ok(wpath, "diff", "--name-only", "-z") or ""
-    unstaged = [p for p in unstaged_raw.split("\0") if p]
-    cutoff = time.time() - IDLE_SECONDS
-    for rel in unstaged:
-        try:
-            if os.lstat(os.path.join(wpath, rel)).st_mtime > cutoff:
-                return ""
-        except OSError:
-            pass
     staged_raw = _git_ok(wpath, "diff", "--cached", "--name-only", "-z") or ""
     staged = [p for p in staged_raw.split("\0") if p]
     if not staged:
         return ""
-    staged_set = set(staged)
-    untracked = [unquote(ln[3:]) for ln in changes if ln.startswith("?? ")]
-    has_local_edits = bool(unstaged) or any(p in staged_set for p in untracked)
-    if has_local_edits:
+    # `git reset --hard` drops unstaged edits and keeps untracked files; removal drops both.
+    if any(len(ln) >= 2 and ln[1] not in (" ", "?") for ln in changes):
         step = (
-            "inspect working-tree edits with `git diff` before resetting or removing the worktree"
+            "save the edits `git diff` shows (made on the old files) before `git reset --hard HEAD`"
         )
+    elif any(ln.startswith("?? ") for ln in changes):
+        step = "run `git reset --hard HEAD`, which keeps the untracked files"
     else:
         step = "run `git reset --hard HEAD` or remove the worktree"
     return (
@@ -498,7 +486,7 @@ def worktree_blockers(
     ignored = [ln[3:].strip() for ln in lines if ln.startswith("!!")]
     last = last_activity(wpath, ignored)
     idle = IDLE_SECONDS if last is None else time.time() - last
-    stale = stale_index(wpath, branch, changes, last, idle)
+    stale = stale_index(wpath, branch, changes)
     if stale:
         changes = [ln for ln in changes if len(ln) >= 2 and ln[1] != " "]
     blockers = [

@@ -352,22 +352,30 @@ def test_stale_index_flags_only_ref_moved_worktree(fleet, hy):
     assert not (moved_wt / "m3").exists()
 
 
-def test_stale_index_skips_recently_active_worktrees_and_fires_once_idle(fleet, hy, monkeypatch):
+def test_stale_index_flags_an_active_worktree_too(fleet, hy, monkeypatch):
+    # A session at work on the old files is the one about to run `git add -A`.
     monkeypatch.setattr(hy, "IDLE_SECONDS", 3600)
+    fleet.branch("feat/moved", "m1", "m2")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    advance_branch_elsewhere(fleet, "feat/moved", {"m1": "updated", "m2": "updated"})
+    (wt / "m1").write_text("an edit made just now")
+
+    item = fleet.survey()[("worktree", ".claude/worktrees/moved")]
+    assert "active 0 min ago" in item.reason
+    assert hy.STALE_INDEX in item.reason
+    assert "2 file(s) differ" in item.reason
+
+
+def test_stale_index_never_suggests_removal_over_untracked_files(fleet, hy):
     fleet.branch("feat/moved", "m1")
     wt = add_worktree(fleet, "moved", "feat/moved")
     advance_branch_elsewhere(fleet, "feat/moved", {"m1": "updated"})
+    (wt / "notes.txt").write_text("not in any commit")
 
-    active = fleet.survey()[("worktree", ".claude/worktrees/moved")]
-    assert active.group == "review"
-    assert "active 0 min ago" in active.reason
-    assert hy.STALE_INDEX not in active.reason
-
-    make_idle(wt)
-    idle = fleet.survey()[("worktree", ".claude/worktrees/moved")]
-    assert idle.group == "review"
-    assert hy.STALE_INDEX in idle.reason
-    assert "1 file(s) differ" in idle.reason
+    item = fleet.survey()[("worktree", ".claude/worktrees/moved")]
+    assert hy.STALE_INDEX in item.reason
+    assert "remove the worktree" not in item.reason
+    assert "keeps the untracked files" in item.reason
 
 
 def test_stale_index_works_without_reflog_via_ancestor_tree(fleet, hy):
@@ -414,8 +422,8 @@ def test_stale_index_warns_before_reset_when_unstaged_edits_coexist(fleet, hy):
     assert hy.STALE_INDEX in item.reason
     assert "2 file(s) differ" in item.reason
     assert "1 uncommitted change(s)" in item.reason
-    assert "git reset --hard HEAD" not in item.reason
-    assert "git diff" in item.reason
+    assert "save the edits `git diff` shows" in item.reason
+    assert "remove the worktree" not in item.reason
 
 
 def test_stale_index_holds_merged_worktree_in_auto_and_execute(fleet, auto, hy):
