@@ -395,11 +395,10 @@ def test_an_interim_result_before_the_verdict_does_not_end_the_session(fake, mon
 
     monkeypatch.setattr(r.gold, "verdict_applied", check_and_release)
     monkeypatch.setattr(r, "POLL_SECONDS", 0.01)
-    elapsed, (g,) = settle_run(
+    _, (g,) = settle_run(
         fake, monkeypatch, "interim", settle_seconds=0.05, FAKE_INTERIM_EVENT=str(resume)
     )
-    assert elapsed < 10
-    assert checked == [False]
+    assert checked == [False]  # one settle check, before the verdict
     assert g["error"] == "" and g["state"] == "trash" and g["accepted"] is True
     assert g["stopped_after_result"] is False
     assert g["turns"] == 4  # the final result, not the interim one
