@@ -1711,3 +1711,26 @@ def test_the_reflog_tip_is_a_sha_or_nothing(fleet, hy, subject):
     assert hy._head_reflog_tip(str(wt)) == head
     log.write_text(f"{subject} {subject} A <a@b> 0 +0000\tgarbled\n")
     assert hy._head_reflog_tip(str(wt)) == ""
+
+
+def test_stale_index_survives_unstaging_the_old_files(fleet, hy):
+    fleet.branch("feat/moved", "m1")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    advance_branch_elsewhere(fleet, "feat/moved", {"m1": "updated"})
+    sh(wt, "reset", "-q")  # the index now matches HEAD; the file is still the old one
+
+    assert (wt / "m1").read_text() == "m1"
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert hy.STALE_INDEX in reason and "1 file(s) still hold" in reason
+
+
+def test_the_stale_index_check_passes_no_path_per_moved_file(fleet, hy, monkeypatch):
+    # One argument per moved path can exceed ARG_MAX on a large move (E2BIG drops the repo).
+    fleet.branch("feat/moved", "m1")
+    add_worktree(fleet, "moved", "feat/moved")
+    advance_branch_elsewhere(fleet, "feat/moved", {f"n{i}": "x" for i in range(60)} | {"m1": "u"})
+    widest = []
+    real = hy._git_ok
+    monkeypatch.setattr(hy, "_git_ok", lambda path, *a: widest.append(len(a)) or real(path, *a))
+    assert hy.STALE_INDEX in fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert max(widest) < 20

@@ -403,7 +403,7 @@ _SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
 def _head_reflog_tip(wpath: str) -> str:
-    """Last recorded commit in this worktree's own HEAD reflog, or "" if absent."""
+    """The commit this worktree's own HEAD reflog last moved HEAD to, or "" if absent."""
     gitdir = (_git_ok(wpath, "rev-parse", "--absolute-git-dir") or "").strip()
     if not gitdir:
         return ""
@@ -417,9 +417,13 @@ def _head_reflog_tip(wpath: str) -> str:
                 tail = fh.read()
     except OSError:
         return ""
-    lines = [ln for ln in tail.decode(errors="replace").splitlines() if ln.strip()]
-    parts = lines[-1].split() if lines else []
-    return parts[1] if len(parts) >= 2 and _SHA.fullmatch(parts[1]) else ""
+    # The newest entry that moved HEAD: `git reset` to the same commit (unstaging) writes one
+    # whose old and new commits match, which says nothing about where HEAD came from.
+    for line in reversed(tail.decode(errors="replace").splitlines()):
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] != parts[1]:
+            return parts[1] if _SHA.fullmatch(parts[1]) else ""
+    return ""
 
 
 def _paths(raw: str | None) -> set[str]:
@@ -436,7 +440,7 @@ def stale_index(wpath: str, branch: str | None, changes: list[str]) -> str:
     reflog nothing is flagged (an intended `git revert --no-commit` would look the same). An
     active worktree is flagged too: its session is the one about to run `git add -A`.
     """
-    if not any(len(ln) >= 2 and ln[0] not in (" ", "?") for ln in changes):
+    if not any(len(ln) >= 2 and not ln.startswith("??") for ln in changes):
         return ""
     if branch is None:
         branch = (_git_ok(wpath, "branch", "--show-current") or "").strip()
@@ -450,20 +454,28 @@ def stale_index(wpath: str, branch: str | None, changes: list[str]) -> str:
     moved = _paths(_git_ok(wpath, "diff", "--name-only", "--no-renames", "-z", prev, head))
     if not moved:
         return ""
-    spec = ["--literal-pathspecs", "diff-index", "--cached", "--name-only", "--no-renames", "-z"]
-    not_head = _paths(_git_ok(wpath, *spec, head, "--", *sorted(moved)))
-    not_prev = _paths(_git_ok(wpath, *spec, prev, "--", *sorted(moved)))
-    reverted = not_head - not_prev
+
+    # Whole-tree diffs intersected here: a pathspec per moved path can pass ARG_MAX.
+    def differs(*args: str) -> set[str]:
+        return moved & _paths(_git_ok(wpath, *args, "--name-only", "--no-renames", "-z"))
+
+    # Old versions in the index, or in the files after the session unstaged them.
+    reverted = (
+        differs("diff-index", "--cached", head) - differs("diff-index", "--cached", prev)
+    ) | (differs("diff", head) - differs("diff", prev))
     if not reverted:
         return ""
+    tag = shlex.quote(f"stale-{branch}")
     # One step that loses nothing: the stash keeps staged, unstaged and untracked files, and
-    # leaves the worktree at HEAD.
+    # leaves the worktree at HEAD. The stash stack is shared by every worktree, so the advice
+    # names the entry by its message, not stash@{n}.
     return (
         f"{STALE_INDEX}`{branch}` ({len(reverted)} file(s) still hold the version before the "
-        "branch moved; do not run `git add -A`. Run `git stash push -u -m stale-"
-        f"{branch}`: it keeps every local change and leaves the files at HEAD. Take files back "
-        "from that entry (`git stash list`) with `git checkout <entry> -- <path>`, never "
-        "`git stash pop`, which restores the old versions)"
+        f"branch moved; do not run `git add -A`. Run `git stash push -u -m {tag}`: it keeps "
+        "every local change and leaves the files at HEAD. Its SHA is on the line "
+        f"`git stash list --format='%H %gs'` prints for {tag}; take a tracked file back with "
+        "`git checkout <sha> -- <path>`, an untracked one with `git checkout <sha>^3 -- <path>`, "
+        "and never `git stash pop`, which restores the old versions)"
     )
 
 
