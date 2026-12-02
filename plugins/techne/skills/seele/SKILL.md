@@ -101,6 +101,8 @@ Do both of these at once:
 
 Wait for every seat and for `ask` to finish. Do not read the answers aloud or comment on them; the next command reads them.
 
+A Claude seat whose Agent reply is its answer rather than `done`, with no file at its answer path, answered in chat. Write that reply to its answer path with the Write tool, unchanged: the Agent result is the seat's own last message, so it stays that seat's answer. A one-line reason it could not read its paper is not an answer; leave that seat to `NO SIGNAL`. Do the same in round 2 and for the chair.
+
 ## 4. Pool
 
 ```bash
