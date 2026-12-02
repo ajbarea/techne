@@ -64,7 +64,7 @@ hide:
       </div>
       <div class="skill-card">
         <div class="skill-name"><a href="plugins/schole/">schole</a></div>
-        <p>Brightspace (D2L) course sites, read-only: new announcements and content, what is due, what came due unsubmitted.</p>
+        <p>Brightspace (D2L) course sites: every assignment with its due date and your state, due-soon reminders, new announcements and content, course files filed into class repos.</p>
         <code class="plugin-install">/plugin install schole@techne</code>
       </div>
       <div class="skill-card">

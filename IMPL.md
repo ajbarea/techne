@@ -4,25 +4,24 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## Branch feat/schole-remind (techne#479, PR 2 of 3, on PR 1)
+## Branch feat/schole-sync (techne#479, PR 3 of 3, on PR 2)
 
-**Slice:** `schole-remind`, the daily run: one marked line per open item under the to-do file's
-`Needs you` heading (new; less than 8, 3, 2 days left; last 24 hours; came due within a week),
-removed once submitted; one wake line in an alerts file in the last 24 hours (Heph's watcher
-reads `ci/alerts.jsonl` and pushes); a sign-in, site, network or browser failure gets its own line
-and one alert a day. Systemd user units in `plugins/schole/systemd/`.
+**Slice:** `schole-fetch --download --classes DIR`: new and changed content files, and every
+announcement in full, into each class repo's `mycourses/` (uncommitted, kebab-case). Dedupe by
+content against every file in the repo; delivered once per version; never written over an edited
+file (lands beside it, dated); refuses `..`, absolute paths and symlinks; 200 MB cap.
 
-**Done:** remind.py + CLI + tests (fixture-driven Assignment 4 walk: new on Nov 18, 7 days on
-Nov 30, pushed Dec 07). Review round 1 fixes: own seen record (a manual `schole-ledger --record`
-cannot eat NEW marks), lines of unknown state dropped long past, mode/CRLF/symlink kept on the
-to-do file, failure-path errors, hours-left stages (a 12:00 AM deadline is pushed the morning
-before), exact heading, marker stripped from names. Live dry run 12-02: one line, ISTE-782
-Project Presentation, due Mon 12-07, not submitted.
+**Done:** sync.py + CLI + tests. A course's first read records its current files as delivered
+(the repos were filled by hand; ISTE-782 deliberately drops its VAST zips) and files only the
+announcements; `--all` downloads them too. Live `--all --dry-run` 12-02: 172 of 212 already in
+the repos by content. Review fixes: one StateError for every state file, per-course baseline,
+digest cache, the download exception named wherever "never opens content" is claimed.
+Round 2: a course is baselined once its tree has read (an empty first read no longer swallows
+its first file); updates replace through a hidden temp file. 59 hand mutants killed.
 
-**Next:** verify reader; PR; after merge install the timer with
-`SCHOLE_NEEDS_YOU` set to the fleet's to-do file and
-`SCHOLE_ALERTS=~/.local/state/fleet-orchestrator/ci/alerts.jsonl`. The watcher prints alerts as
-`CI SCHOLE-DUE ...`; a klepsydra follow-up can drop the CI prefix for non-CI kinds.
+**Next:** verify reader; PR; live run into the class repos; one file landing in a repo.
 
-**Verify:** `uv run pytest -q tests/test_schole_remind.py`; `make lint`;
-live: `plugins/schole/bin/schole-remind --dry-run`.
+**Deferred:** the size cap is checked after Playwright buffers the body (no streaming API).
+
+**Verify:** `uv run pytest -q tests/test_schole_sync.py`; `make lint`; live:
+`plugins/schole/bin/schole-fetch --download --dry-run --all --classes ~/ajsoftworks/classes`.

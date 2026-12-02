@@ -1,6 +1,6 @@
 # schole setup runbook
 
-This is the setup guide for schole, written for an agent guiding a user. schole reads a Brightspace (D2L) course site through the site's own API, using a browser profile the user signs into once. It only reads: every request is a GET on a fixed allowlist, and it never opens a content page, which would mark the item read.
+This is the setup guide for schole, written for an agent guiding a user. schole reads a Brightspace (D2L) course site through the site's own API, using a browser profile the user signs into once. It never writes to the site: every request is a GET on a fixed allowlist, and it never opens a content page, which would mark the item read. The one exception is `schole-fetch --download`, which fetches new content files through the API and may count them as viewed.
 
 ## Rules
 

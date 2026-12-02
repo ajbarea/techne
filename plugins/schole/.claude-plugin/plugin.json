@@ -1,6 +1,6 @@
 {
   "name": "schole",
-  "description": "Read-only Brightspace (D2L) course sites for Claude Code: new announcements and content, what is due, and what came due unsubmitted, through the site's API after one browser sign-in.",
+  "description": "Brightspace (D2L) course sites for Claude Code, read through the site's API after one browser sign-in: every assignment, quiz and discussion with its due date and your state, due-soon reminders, new announcements and content, and course files filed into your class repos. It never submits or posts.",
   "author": {"name": "AJ"},
   "repository": "https://github.com/ajbarea/techne",
   "homepage": "https://ajbarea.github.io/techne/plugins/schole/",
