@@ -281,6 +281,7 @@ def lineup(claude_only: bool = False) -> tuple[list[str], list[str]]:
 
 
 def fleet_mem_floor_mb() -> int:
+    """fleet delegate's floor: FLEET_MIN_AVAIL_MB when it is a whole number, else its default."""
     raw = os.environ.get("FLEET_MIN_AVAIL_MB", "").strip()
     if not raw:
         return FLEET_MIN_AVAIL_MB
@@ -290,11 +291,10 @@ def fleet_mem_floor_mb() -> int:
         return FLEET_MIN_AVAIL_MB
 
 
-def mem_available_mb(path: pathlib.Path | str | None = None) -> int | None:
+def mem_available_mb(path: pathlib.Path | None = None) -> int | None:
     """Available RAM in MiB from /proc/meminfo, or None when absent or unreadable."""
-    target = MEMINFO if path is None else pathlib.Path(path)
     try:
-        text = target.read_text(encoding="utf-8", errors="replace")
+        text = (path or MEMINFO).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
     for line in text.splitlines():
@@ -308,7 +308,7 @@ def mem_available_mb(path: pathlib.Path | str | None = None) -> int | None:
     return None
 
 
-def fleet_mem_warning(path: pathlib.Path | str | None = None) -> str | None:
+def fleet_mem_warning(path: pathlib.Path | None = None) -> str | None:
     """One-line warning when MemAvailable is below fleet delegate's floor, else None."""
     avail = mem_available_mb(path)
     floor = fleet_mem_floor_mb()
@@ -316,8 +316,8 @@ def fleet_mem_warning(path: pathlib.Path | str | None = None) -> str | None:
         return None
     return (
         f"warning: MemAvailable is {avail} MiB, below fleet delegate's {floor} MiB floor "
-        "(FLEET_MIN_AVAIL_MB); fleet seats may hold or stall "
-        "(free memory, raise --timeout, or use --claude-only or direct agy/copilot seats)"
+        "(FLEET_MIN_AVAIL_MB), so fleet seats wait for memory; free some, or open the panel "
+        "with --claude-only"
     )
 
 
