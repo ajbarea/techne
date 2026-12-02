@@ -1,0 +1,17 @@
+# The daily schole reminder run. Copy both files to ~/.config/systemd/user/, set the two
+# Environment lines (or delete them to only log), then:
+#   systemctl --user daemon-reload && systemctl --user enable --now schole-remind.timer
+[Unit]
+Description=schole: due-soon lines for open course items, and a due-day push
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=600
+# a run at boot or resume before the network is up tries again
+Restart=on-failure
+RestartSec=15min
+Environment=SCHOLE_NEEDS_YOU=%h/briefing/needs-you.md
+Environment=SCHOLE_ALERTS=%h/.local/state/schole/alerts.jsonl
+ExecStart=/usr/bin/bash -lc 'exec "$(ls -td "$HOME"/.claude/plugins/cache/techne/schole/*/bin/schole-remind | head -1)"'
