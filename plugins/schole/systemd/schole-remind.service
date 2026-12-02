@@ -6,7 +6,8 @@ Description=schole: due-soon lines for open course items, and a due-day push
 Wants=network-online.target
 After=network-online.target
 # a failure that needs the user (3: sign in; 5: no course for the term) is not retried,
-# and transient retries stop after four in two hours
+# and transient failures are retried at most three times in two hours (the burst counts
+# the timer's own start)
 StartLimitIntervalSec=2h
 StartLimitBurst=4
 

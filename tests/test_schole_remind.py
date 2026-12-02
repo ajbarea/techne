@@ -609,10 +609,24 @@ def test_the_failure_line_names_the_right_fix(run_cli, reply, code, says, never)
     assert says in line and never not in line
     alert = json.loads(run_cli.alerts.read_text().splitlines()[0])
     assert alert["kind"] == ("schole-login" if code == 3 else "schole-read")
+    assert alert["branch"] == (
+        "needs login" if code == 3 else "could not be read (enrollments returned HTTP 500)"
+    )
 
 
-def test_no_course_for_the_term_exits_5():
+def test_the_unit_never_retries_what_needs_the_user():
     from pathlib import Path
 
     unit = Path(remind.__file__).parent.parent / "systemd" / "schole-remind.service"
-    assert "RestartPreventExitStatus=3 5" in unit.read_text()
+    keys, section = {}, ""
+    for raw in unit.read_text().splitlines():
+        text = raw.strip()
+        if text.startswith("["):
+            section = text.strip("[]")
+        elif "=" in text and not text.startswith("#"):
+            key, value = text.split("=", 1)
+            keys[(section, key)] = value
+    assert keys[("Unit", "StartLimitIntervalSec")] == "2h"
+    assert keys[("Unit", "StartLimitBurst")] == "4"
+    assert keys[("Service", "Restart")] == "on-failure"
+    assert set(keys[("Service", "RestartPreventExitStatus")].split()) == {"3", "5"}
