@@ -69,7 +69,7 @@ For each item, report what is missing and where:
   `run_id`, `session_id` or trace id.
 - **Refusals:** each guard that refuses logs both values it compared and the test that failed,
   at warning, under the same field names in every process the request crosses; each event has
-  a stable snake_case name.
+  a stable name (`fleet.delegate.refused`).
 - **Location and cap:** log files under the OS's user log folder (or the repo's ignored `logs/`
   for development runs), rotated with a fixed number kept, `*.log` in `.gitignore`.
 - **CI:** failures surface as annotations, long output sits in groups, log files are uploaded
