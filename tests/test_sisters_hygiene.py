@@ -301,12 +301,18 @@ def test_a_worktree_whose_directory_is_gone_is_pruned(fleet):
 # ---------------------------------------------------------- stale index --
 
 
-def advance_branch_elsewhere(fleet, branch: str, files: dict[str, str]) -> str:
-    """Commit FILES onto BRANCH from a detached HEAD in the main checkout and update-ref."""
+def advance_branch_elsewhere(fleet, branch: str, files: dict[str, str], chmod=(), binary=None):
+    """Commit FILES, BINARY and +x on CHMOD onto BRANCH from a detached main checkout."""
     old = sh(fleet.path, "rev-parse", branch)
     sh(fleet.path, "checkout", "-q", "--detach", old)
+    for name, data in (binary or {}).items():
+        (fleet.path / name).write_bytes(data)
+        sh(fleet.path, "add", name)
     for name, text in files.items():
         (fleet.path / name).write_text(text)
+        sh(fleet.path, "add", name)
+    for name in chmod:
+        (fleet.path / name).chmod(0o755)
         sh(fleet.path, "add", name)
     sh(fleet.path, "commit", "-q", "-m", f"advance {branch}")
     new = sh(fleet.path, "rev-parse", "HEAD")
@@ -1704,15 +1710,136 @@ def test_following_the_stale_index_advice_loses_nothing(fleet, hy):
     assert sh(wt, "show", f"{sha}^3:IMPL.md") == "local notes"
 
 
-def test_a_repaired_worktree_editing_a_moved_file_is_not_flagged(fleet, hy):
+TEN = "".join(f"line {i}\n" for i in range(1, 11))
+
+
+def edit_line(text: str, n: int) -> str:
+    return text.replace(f"line {n}\n", f"line {n} edited here\n")
+
+
+def moved_text_file(fleet, **advance) -> Path:
+    """A worktree on feat/moved whose ten-line m1 another checkout then changed on line 1."""
     fleet.branch("feat/moved", "m1")
     wt = add_worktree(fleet, "moved", "feat/moved")
-    advance_branch_elsewhere(fleet, "feat/moved", {"m1": "updated"})
+    if "binary" in advance:
+        (wt / "m1").write_bytes(b"\0old")
+    else:
+        (wt / "m1").write_text(TEN)
+    sh(wt, "commit", "-qam", "ten lines")
+    advance = advance or {"files": {"m1": edit_line(TEN, 1)}}
+    advance_branch_elsewhere(fleet, "feat/moved", **advance)
+    return wt
+
+
+@pytest.mark.parametrize("move", ["edit", "mode"])
+@pytest.mark.parametrize("stage", [True, False])
+def test_a_repaired_worktree_editing_a_moved_file_is_not_flagged(fleet, hy, stage, move):
+    wt = moved_text_file(fleet, **({"files": {}, "chmod": ("m1",)} if move == "mode" else {}))
     sh(wt, "reset", "-q", "--hard", "HEAD")  # repaired; the reflog's last move is still old
-    (wt / "m1").write_text("a new edit on top of the update")
-    sh(wt, "add", "m1")
+    (wt / "m1").write_text(edit_line((wt / "m1").read_text(), 9))
+    if stage:
+        sh(wt, "add", "m1")
 
     assert hy.STALE_INDEX not in fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+
+
+def _staged_edit(wt):
+    (wt / "m1").write_text(edit_line(TEN, 9))
+    sh(wt, "add", "m1")
+
+
+def _unstaged_edit(wt):
+    sh(wt, "reset", "-q")  # the index matches HEAD; the file is the old one
+    (wt / "m1").write_text(edit_line(TEN, 9))
+
+
+def _overlap(wt):
+    (wt / "m1").write_text(TEN.replace("line 1\n", "line 1 rewritten by this session\n"))
+    sh(wt, "add", "m1")
+
+
+def _both_added(wt):
+    (wt / "n1").write_text("this session's own n1")
+    sh(wt, "add", "n1")
+
+
+def _staged_then_replaced(wt):
+    _staged_edit(wt)  # only the index holds the session's version; a commit reverts the move
+    (wt / "m1").write_text(sh(wt, "show", "HEAD:m1") + "\n")
+
+
+def _emptied(wt):
+    (wt / "m1").write_bytes(b"")  # git cannot merge the binary versions
+    sh(wt, "add", "m1")
+
+
+BINARY = {"files": {}, "binary": {"m1": b"\0new"}}
+
+
+# Every path the move touched was changed again by this session, so neither commit matches.
+STALE_CELLS = {
+    "staged edit": (_staged_edit, {}),
+    "unstaged edit after unstaging": (_unstaged_edit, {}),
+    "edit on the lines the move changed": (_overlap, {}),
+    "staged delete": (lambda wt: sh(wt, "rm", "-qf", "m1"), {}),
+    "rename": (lambda wt: sh(wt, "mv", "m1", "m9"), {}),
+    "both added": (_both_added, {"files": {"n1": "the other checkout's n1"}}),
+    "edit under a mode change": (_staged_edit, {"files": {}, "chmod": ("m1",)}),
+    "staged edit, file since replaced": (_staged_then_replaced, {}),
+    "binary file emptied": (_emptied, BINARY),
+}
+
+
+@pytest.mark.parametrize("cell", STALE_CELLS)
+def test_stale_index_is_flagged_when_the_session_changed_every_moved_file(fleet, hy, cell):
+    act, advance = STALE_CELLS[cell]
+    wt = moved_text_file(fleet, **advance)
+    act(wt)
+
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert hy.STALE_INDEX in reason and "1 file(s) still hold" in reason, reason
+
+
+def test_paths_past_the_unsure_cap_count_as_stale(fleet, hy, monkeypatch):
+    monkeypatch.setattr(hy, "UNSURE_CAP", 0)
+    wt = moved_text_file(fleet)
+    sh(wt, "reset", "-q", "--hard", "HEAD")
+    (wt / "m1").write_text(edit_line((wt / "m1").read_text(), 9))
+    sh(wt, "add", "m1")
+
+    assert hy.STALE_INDEX in fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+
+
+def _reflog(wt) -> tuple[Path, str]:
+    gitdir = Path(sh(wt, "rev-parse", "--absolute-git-dir"))
+    return gitdir / "logs" / "HEAD", sh(wt, "rev-parse", "HEAD")
+
+
+def test_the_reflog_tip_survives_a_form_feed_in_a_commit_subject(fleet, hy):
+    fleet.branch("feat/moved", "m1")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    log, head = _reflog(wt)
+    zero = "0" * len(head)
+    log.write_text(f"{zero} {head} A <a@b> 0 +0000\tcommit: fix\x0ctwo words\u2028and more\n")
+    assert hy._head_reflog_tip(str(wt)) == head
+
+
+def test_a_no_op_line_cut_by_the_window_is_not_read_as_a_move(fleet, hy):
+    fleet.branch("feat/moved", "m1")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    log, old = _reflog(wt)
+    new = "f" * len(old)  # the branch's new tip, written by no-op entries after the move
+    base = log.read_bytes()
+    noop = f"{new} {new} A <a@b> 0 +0000\treset: moving to HEAD\n"
+    for pad in range(len(noop)):  # cut the window inside the first SHA of a no-op line
+        first = f"{new} {new} A <a@b> 0 +0000\treset: {'x' * pad}\n"
+        data = base + (first + noop * 40).encode()
+        start = len(data) - 4096
+        line_start = data.rfind(b"\n", 0, start) + 1
+        if line_start >= len(base) and 0 < start - line_start < len(new):
+            break
+    log.write_bytes(data)
+    assert hy._head_reflog_tip(str(wt)) == old
 
 
 def test_stale_index_survives_git_add_all_after_an_edit(fleet, hy):

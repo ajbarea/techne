@@ -58,10 +58,12 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 sys.dont_write_bytecode = True  # the plugin cache stays as installed
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "_shared"))
@@ -187,8 +189,9 @@ def over_deadline() -> bool:
     return _deadline is not None and time.time() >= _deadline
 
 
-def sp(cmd: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
-    """subprocess.run with captured text; under --auto it times out and obeys the deadline."""
+def sp(cmd: list[str], cwd: str | None = None, out: Any = None) -> subprocess.CompletedProcess:
+    """subprocess.run with captured text (raw bytes into OUT when given); under --auto it times
+    out and obeys the deadline."""
     timeout = None
     if _deadline is not None:
         timeout = min(CALL_TIMEOUT, _deadline - time.time())
@@ -198,8 +201,9 @@ def sp(cmd: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(
             cmd,
             cwd=cwd,
-            capture_output=True,
-            text=True,
+            stdout=subprocess.PIPE if out is None else out,
+            stderr=subprocess.PIPE,
+            text=out is None,
             timeout=timeout,
             env=without_repo_overrides() if _env is None else _env,
         )
@@ -426,11 +430,12 @@ def _last_move(chunk: bytes, whole: bool) -> str | None:
 
     `git reset` to the same commit (unstaging, or the advised stash) writes an entry whose old
     and new commits match, which says nothing about where HEAD came from."""
-    lines = chunk.decode(errors="replace").splitlines()
-    if not whole and lines:
+    # Split on LF only: git keeps \f, \x1c, U+2028 and the like inside a reflog message.
+    lines = chunk.split(b"\n")
+    if not whole:
         lines = lines[1:]  # the first line may be cut by the window
     for line in reversed(lines):
-        parts = line.split()
+        parts = line.decode(errors="replace").split()
         if len(parts) >= 2 and parts[0] != parts[1]:
             return parts[1] if _SHA.fullmatch(parts[1]) else ""
     return None
@@ -440,13 +445,74 @@ def _paths(raw: str | None) -> set[str]:
     return {p for p in (raw or "").split("\0") if p}
 
 
+UNSURE_CAP = 50  # paths past this many, each changed on top of both versions, count as stale
+_REGULAR = ("100644", "100755")
+
+
+def _entry(wpath: str, rev: str | None, path: str) -> tuple[str, str] | None:
+    """(mode, blob) of PATH at commit REV, or in the index when REV is None; None if absent,
+    unmerged, or not a regular file."""
+    if rev is None:
+        cmd = ("ls-files", "--stage", "-z", "--", path)
+    else:
+        cmd = ("ls-tree", "-r", "-z", rev, "--", path)
+    lines = [ln for ln in (_git_ok(wpath, "--literal-pathspecs", *cmd) or "").split("\0") if ln]
+    if len(lines) != 1:
+        return None
+    meta, _, name = lines[0].partition("\t")
+    fields = meta.split()
+    if name != path or fields[0] not in _REGULAR:
+        return None
+    return fields[0], fields[1] if rev is None else fields[2]
+
+
+def _lacks_move(wpath: str, prev: str, head: str, path: str, index: bool, tmp: str) -> bool:
+    """True unless the index (INDEX) or the file already holds the move's change to PATH.
+
+    For a version that matches neither commit: a 3-way merge (base the old commit, theirs HEAD)
+    that comes out clean and unchanged shows the move's change is already in it, as after a
+    repair and a new edit. A conflict, a binary file, or a side with no content (a delete, an
+    add, a rename) cannot be dated, so it counts as stale; the advised stash loses nothing."""
+    old, new = _entry(wpath, prev, path), _entry(wpath, head, path)
+    if old is None or new is None:
+        return True
+    if index:
+        mine = _entry(wpath, None, path)
+    else:
+        file = Path(wpath, path)
+        st = os.lstat(file) if os.path.lexists(file) else None
+        mine = None
+        if st is not None and stat.S_ISREG(st.st_mode):
+            mine = ("100755" if st.st_mode & stat.S_IXUSR else "100644", "")
+    if mine is None:
+        return True
+    if old[0] != new[0] and mine[0] == old[0]:
+        return True  # the move's mode change is undone
+    if old[1] == new[1]:
+        return False
+    names = {}
+    for side, blob in (("base", old[1]), ("theirs", new[1]), ("ours", mine[1])):
+        if not blob:
+            continue
+        names[side] = os.path.join(tmp, side)
+        with open(names[side], "wb") as fh:
+            if sp(["git", "-C", wpath, "cat-file", "blob", blob], out=fh).returncode != 0:
+                return True
+    ours = names.get("ours") or os.path.join(wpath, path)
+    result = os.path.join(tmp, "merged")
+    with open(result, "wb") as fh:  # -p: ours is read, never written
+        merge = sp(["git", "merge-file", "-p", "-q", ours, names["base"], names["theirs"]], out=fh)
+    return merge.returncode != 0 or Path(result).read_bytes() != Path(ours).read_bytes()
+
+
 def stale_index(wpath: str, branch: str | None, changes: list[str]) -> str:
     """Flag a worktree whose index still holds files its branch has moved past.
 
     When another checkout updates the shared branch ref, this worktree's HEAD advances while its
     index and files stay at the old commit, so `git status` shows inverse staged diffs and a later
     `git add -A` would revert newer work. A path counts when the move changed it and the index
-    still holds the old version; edits elsewhere, staged or not, do not hide it. With no HEAD
+    or the file still holds the old version, or a change made on top of it (see _lacks_move);
+    edits elsewhere, staged or not, do not hide it. With no HEAD
     reflog nothing is flagged (an intended `git revert --no-commit` would look the same). An
     active worktree is flagged too: its session is the one about to run `git add -A`.
     """
@@ -470,9 +536,19 @@ def stale_index(wpath: str, branch: str | None, changes: list[str]) -> str:
         return moved & _paths(_git_ok(wpath, *args, "--name-only", "--no-renames", "-z"))
 
     # Old versions in the index, or in the files after the session unstaged them.
-    reverted = (
-        differs("diff-index", "--cached", head) - differs("diff-index", "--cached", prev)
-    ) | (differs("diff", head) - differs("diff", prev))
+    index_head = differs("diff-index", "--cached", head)
+    index_prev = differs("diff-index", "--cached", prev)
+    files_head, files_prev = differs("diff", head), differs("diff", prev)
+    reverted = (index_head - index_prev) | (files_head - files_prev)
+    # A version that matches neither commit: the session changed the old one, or a repaired one.
+    unsure = [(p, True) for p in sorted(index_head & index_prev)]
+    unsure += [(p, False) for p in sorted(files_head & files_prev)]
+    unsure = [(p, side) for p, side in unsure if p not in reverted]
+    with tempfile.TemporaryDirectory(prefix="hygiene-") as tmp:
+        for p, side in unsure[:UNSURE_CAP]:
+            if p not in reverted and _lacks_move(wpath, prev, head, p, side, tmp):
+                reverted.add(p)
+    reverted.update(p for p, _ in unsure[UNSURE_CAP:])
     if not reverted:
         return ""
     tag = shlex.quote(f"stale-{branch}-{prev[:12]}")
