@@ -1677,7 +1677,7 @@ def test_following_the_stale_index_advice_loses_nothing(fleet, hy):
     reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
     assert hy.STALE_INDEX in reason
     tag_match = re.search(r"git stash push -u -m (\S+?)`", reason)
-    prev_match = re.search(r"git diff (\w+) <sha>", reason)
+    prev_match = re.search(r"git diff-tree -p -M --binary (\w+) <sha>", reason)
     assert tag_match and prev_match, reason
     tag, prev = tag_match.group(1), prev_match.group(1)
     sh(wt, "stash", "push", "-u", "-m", tag)  # the advised step
@@ -1688,7 +1688,7 @@ def test_following_the_stale_index_advice_loses_nothing(fleet, hy):
         if line.endswith(tag)
     )
     replay = subprocess.run(  # the advised replay
-        f"git diff {prev} {sha} | git apply -3",
+        f"git diff-tree -p -M --binary {prev} {sha} | git apply -3",
         shell=True,
         cwd=wt,
         capture_output=True,

@@ -486,9 +486,10 @@ def stale_index(wpath: str, branch: str | None, changes: list[str]) -> str:
         f"branch moved; do not run `git add -A`. Run `git stash push -u -m {tag}`: it keeps "
         "every local change and leaves the files at HEAD. Its SHA is on the line "
         f"`git stash list --format='%H %gs'` prints for {tag}. Replay your own changes with "
-        f"`git diff {prev[:12]} <sha> | git apply -3`, and untracked files with "
-        "`git checkout <sha>^3 -- <path>`; never `git stash pop` or `git checkout <sha> -- "
-        "<path>`, which restore the old versions)"
+        f'`git diff-tree -p -M --binary {prev[:12]} <sha> | git -C "$(git rev-parse '
+        '--show-toplevel)" apply -3`, and compare untracked files with `git show <sha>^3:<path>` '
+        "before copying any back; never `git stash pop` or `git checkout <sha> -- <path>`, "
+        "which restore the old versions)"
     )
 
 
