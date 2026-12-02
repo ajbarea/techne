@@ -8,13 +8,13 @@ import json
 import os
 import sys
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from schole import config, d2l, fetch
+from schole import config, d2l, fetch, ledger, state
 
 LOGIN_WAIT = 600  # seconds the login window waits for the user to finish signing in
 POLL = 3
@@ -49,6 +49,16 @@ FETCH_EPILOG = f"""examples:
 
 output lines: COURSE, MODULE, APIFAIL. Reads each course's content tree only: nothing is
 opened or downloaded, so nothing is marked read.
+
+{EXIT_CODES}"""
+LEDGER_EPILOG = f"""examples:
+  schole-ledger                 every item in every current course, soonest first
+  schole-ledger --open          only items not known to be done
+  schole-ledger --record        the same, then save it as seen, so NEW marks start over
+
+output lines: OK, APIFAIL, ITEM (see /schole:courses). NEW marks an item that is new or changed
+since the last --record; the first recorded run marks nothing. Reads lists only: nothing is
+opened, so nothing is marked read.
 
 {EXIT_CODES}"""
 CHROMIUM = "uv run --no-project --with playwright==1.63.0 playwright install chromium"
@@ -138,17 +148,35 @@ def keep_session(ctx: Any, path: Path, site: str) -> None:
         print(f"schole: could not save the sign-in to {path}: {exc}", file=sys.stderr)
 
 
-def getter(ctx: Any, site: str) -> d2l.Get:
+def answered(path: str, call: Callable[[], tuple[int, Any]], empty: Any) -> tuple[int, Any]:
+    """One GET; a browser error (a timeout, a reset, a closed browser) is status 0, said on
+    stderr, so it fails that one list or file the way an HTTP error does, not the whole run."""
+    try:
+        return call()
+    except Exception as exc:
+        if not is_browser_error(exc):
+            raise
+        print(f"schole: {path}: {browser_failure(exc)}", file=sys.stderr)
+        return 0, empty
+
+
+def getter(ctx: Any, site: str, soft: bool = True) -> d2l.Get:
+    """GETs on the allowlist. `soft=False` lets a browser error raise: a sign-in check must
+    see a closed window at once, not poll it as a site that does not answer."""
+
     def get(path: str) -> tuple[int, str]:
-        r = ctx.request.get(site + path, max_redirects=0, timeout=30_000)
-        return r.status, r.text()
+        def call() -> tuple[int, str]:
+            r = ctx.request.get(site + path, max_redirects=0, timeout=30_000)
+            return r.status, r.text()
+
+        return answered(path, call, "") if soft else call()
 
     return d2l.guarded(get)
 
 
 def signed_in(ctx: Any, site: str) -> bool:
     try:
-        d2l.courses(getter(ctx, site), "")
+        d2l.courses(getter(ctx, site, soft=False), "")
     except d2l.NoSession:
         return False
     return True
@@ -275,6 +303,36 @@ def fetch_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def ledger_cmd(args: argparse.Namespace) -> int:
+    base = config.home()
+    cfg = config.load(base)
+    tz = config.zone(cfg)
+    now = datetime.now(tz)
+    path = ledger.state_path() if args.state is None else user_path(args.state)
+    seen = ledger.load_state(path)
+    with browser(base, cfg.site, headless=True) as ctx:
+        try:
+            lines, state, ledgers = ledger.run_lines(
+                getter(ctx, cfg.site), cfg.term, now, tz, seen, args.open
+            )
+        except d2l.NoSession:
+            print(NEEDS_LOGIN + last_confirmed(base, cfg), file=sys.stderr)
+            return 3
+    items = sum(len(x.items) for x in ledgers)
+    new = sum(1 for line in lines if line.startswith("ITEM ") and ":: NEW" in line)
+    first = " (first recorded run: nothing is marked NEW)" if seen is None else ""
+    print(f"{cfg.site}: {len(ledgers)} courses, {items} items, {new} NEW{first}")
+    print("\n".join(lines))
+    if args.record:
+        try:
+            ledger.save_state(path, state)
+        except OSError as exc:
+            print(f"schole: could not save {path}: {exc}", file=sys.stderr)
+            return 1
+        print(f"recorded {path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="schole")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -311,12 +369,26 @@ def main(argv: list[str] | None = None) -> int:
     ft.add_argument("--classes", help="folder of class repos to compare file titles against")
     ft.add_argument("--state", help="state file; default under ~/.local/state/schole")
     ft.add_argument("--record", action="store_true", help="save what the list showed as seen")
+    ld = sub.add_parser(
+        "ledger",
+        prog="schole-ledger",
+        help="every assignment, quiz, discussion and event with its due date and state",
+        description="Every dropbox, quiz, discussion topic and calendar event in every current "
+        "course, with its due date (or 'due date missing') and your own state.",
+        epilog=LEDGER_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ld.add_argument("--open", action="store_true", help="only items not known to be done")
+    ld.add_argument("--record", action="store_true", help="save what was listed as seen")
+    ld.add_argument("--state", help="state file; default under ~/.local/state/schole")
     args = parser.parse_args(argv)
     try:
+        if args.cmd == "ledger":
+            return ledger_cmd(args)
         if args.cmd == "fetch":
             return fetch_list(args)
         return login(args) if args.cmd == "login" else sweep(args)
-    except fetch.StateError as exc:
+    except state.StateError as exc:
         print(f"schole: {exc}", file=sys.stderr)
         return 1
     except config.ConfigError as exc:

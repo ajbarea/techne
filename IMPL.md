@@ -4,27 +4,35 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## Branch feat/heavy-pool (klepsydra#423)
+## Branch feat/schole-ledger (techne#479, PR 1 of 3)
 
-**Slice:** `quality/run.py` runs its setup and hidden-test commands in the fleet's heavy
-pool (klepsydra's `fleet/heavy.sh`, found by `FLEET_HEAVY_SH` or beside `fleet` on PATH),
-so the pool's memory check, line and run log cover the harness. The fcntl lock stays as
-the fallback and around the seed-cache copies, on the same first slot (`heavy_lock_path`).
+**Slice:** `schole-ledger`: every dropbox, quiz, discussion topic and calendar event in every
+current course, due date or "due date missing", the student's own state, NEW since the last
+`--record`. Regression: ISTE-782 Assignment 4 (Power BI), posted mid-November, due Dec 07,
+invisible to the 14-day sweep (files downloaded 11-18, first in needs-you 11-30).
 
 **Done:**
-- `heavy_prefix`, `heavy_env`, `heavy_run`, `heavy_lock_path`, `held_by_caller`; both call
-  sites (`workspace` setup, `hidden_tests`) go through `heavy_run`.
-- Refusals and heavy.sh's own errors raise `HarnessError`; a run past `TEST_TIMEOUT`
-  raises `TimeoutExpired` on both paths; waits in line are not run time.
-- Tests in `tests/test_quality_run.py` (every test on a private `FLEET_HEAVY_LOCK`);
-  hand mutation checks on each guard.
-- Review: four rounds; round 4 clean, its Minors fixed (1aab0de).
+- `d2l.LE` 1.30 -> 1.94 (1.74 and older obsolete in the Valence docs; mysubmissions needs 1.82+).
+- Allowlist: mysubmissions, quizzes (+bookmark), forums, topics, calendar myEvents, Quizzes page.
+- `d2l.rows` keeps each row's title (first link or bold in the first cell): fixes group folders
+  (`Group 2: <name>`, was NOROW) and closed folders; loose prefix match dropped.
+- `ledger.py` + `schole-ledger [--open] [--record] [--state]`; skill and docs updated.
+- Fixture recorded live and scrubbed (`tests/fixtures/schole_ledger/`), 46 items, 3 courses.
+- Live run 12-02: 6 courses, 67 items, every state resolved, ~10 s.
 
-**Next:** verify reader clean (round 5); PR linked with klepsydra's #423 PR.
-Merge klepsydra first: the installed `fleet` must have the pool version for the
-"waited W s" line.
+**Review:** `/code-review medium` + an independent Opus reader on the stacked branches;
+fixes landed here: one state loader (`state.py`), the list page's real status, `~` in bookmarks,
+hidden-topic and repeated-bookmark tests. 44 hand mutants killed across the three branches.
 
-**Deferred:** no Python-side time bound when a left-over child holds the pipes; which
-path ran is not in run.json; scoring may now run beside another heavy job.
+**Next:** merge, then PR 2 (`feat/schole-remind`) and PR 3 (`feat/schole-sync`), rebased.
 
-**Verify:** `uv run pytest -q tests/test_quality_run.py`; `make lint`.
+**Deferred:** exact-title row match (verified on all six real list pages; a link with extra text
+would read NOROW); the download size cap is checked after the body is buffered.
+
+**Found live:** quiz attempts API 403 (Quizzes page used); `submissions/` without `my` returns
+only one's own on 1.30 but is undocumented for students; closed folders 403 on mysubmissions;
+every content topic already shows DateCompleted, and 85 of 202 completions come in sub-second
+bursts, so the manual zip download already marks topics viewed.
+
+**Verify:** `uv run pytest -q tests/test_schole_ledger.py tests/test_schole_d2l.py`;
+`make lint`; live: `plugins/schole/bin/schole-ledger --state /tmp/x.json`.

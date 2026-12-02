@@ -18,22 +18,40 @@ from urllib.parse import quote
 Get = Callable[[str], tuple[int, str]]
 
 LP = "/d2l/api/lp/1.30"
-LE = "/d2l/api/le/1.30"
+# research(2026-12): Valence lists LE 1.74 and older as obsolete since Suite 20.26.1, and the
+# student routes mysubmissions, quiz DueDate and topic DueDate need 1.82, 1.82 and 1.90
+# (docs.valence.desire2learn.com/about.html, basic/history.html); 1.94 sits in the supported range.
+LE = "/d2l/api/le/1.94"
 ENROLLMENTS = f"{LP}/enrollments/myenrollments/?orgUnitTypeId=3&pageSize=200"
 DUE_AHEAD = timedelta(days=14)
 TEXT_CAP = 90
 BODY_CAP = 280
 MAX_PAGES = 20
 
-# Every request the sweep may make. A path outside these is refused before it is sent.
+# Every request schole may make. A path outside these is refused before it is sent.
+_LE = re.escape(LE)
+_ISO = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z"
+_MARK = r"bookmark=[A-Za-z0-9_.%~-]+"  # quote(..., safe="") leaves letters, digits, _.-~
+_PAGE = rf"(\?{_MARK})?"
 ALLOWED = (
     re.compile(
-        r"/d2l/api/lp/1\.30/enrollments/myenrollments/\?orgUnitTypeId=3&pageSize=200(&bookmark=[A-Za-z0-9_.%-]+)?"
+        r"/d2l/api/lp/1\.30/enrollments/myenrollments/\?orgUnitTypeId=3&pageSize=200"
+        + rf"(&{_MARK})?"
     ),
-    re.compile(r"/d2l/api/le/1\.30/\d+/news/"),
-    re.compile(r"/d2l/api/le/1\.30/\d+/content/toc"),
-    re.compile(r"/d2l/api/le/1\.30/\d+/dropbox/folders/"),
+    re.compile(_LE + r"/\d+/news/"),
+    re.compile(_LE + r"/\d+/content/toc"),
+    re.compile(_LE + r"/\d+/dropbox/folders/"),
+    re.compile(_LE + r"/\d+/dropbox/folders/\d+/submissions/mysubmissions/"),
+    re.compile(_LE + r"/\d+/quizzes/" + _PAGE),
+    re.compile(_LE + r"/\d+/discussions/forums/"),
+    re.compile(_LE + r"/\d+/discussions/forums/\d+/topics/"),
+    re.compile(
+        _LE
+        + rf"/\d+/calendar/events/myEvents/\?startDateTime={_ISO}&endDateTime={_ISO}"
+        + rf"(&{_MARK})?"
+    ),
     re.compile(r"/d2l/lms/dropbox/user/folders_list\.d2l\?ou=\d+"),
+    re.compile(r"/d2l/lms/quizzing/user/quizzes_list\.d2l\?ou=\d+"),
 )
 
 
@@ -96,35 +114,88 @@ def html_text(html: str) -> str:
     return "".join(parser.out)
 
 
+@dataclass(frozen=True)
+class Row:
+    """One table row of a student list page: the text of its first link (the item's title, or
+    None) and the whole row's text."""
+
+    title: str | None
+    text: str
+
+
 class _Rows(HTMLParser):
-    """The text of each table row in the student Assignments page."""
+    """The rows of a student list page (Assignments, Quizzes). The title is the text of the first
+    link or bold element in the row's first cell: an open folder or a quiz links its name, a
+    closed folder only bolds it, and later cells hold links such as "1 Submission"."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.rows: list[str] = []
+        self.rows: list[Row] = []
         self.cur: list[str] | None = None
+        self.cells = 0
+        self.cap: list[str] | None = None
+        self.cap_tag = ""
+        self.title: str | None = None
 
     def handle_starttag(self, tag, attrs):
         if tag == "tr":
-            self.cur = []
+            self.cur, self.cells, self.cap, self.title = [], 0, None, None
         elif tag in ("td", "th") and self.cur is not None:
+            self.cells += 1
             self.cur.append(" ")
+        elif (
+            tag in ("a", "strong")
+            and self.cur is not None
+            and self.cells == 1
+            and self.title is None
+            and self.cap is None
+        ):
+            self.cap, self.cap_tag = [], tag
 
     def handle_endtag(self, tag):
-        if tag == "tr" and self.cur is not None:
-            self.rows.append(re.sub(r"\s+", " ", "".join(self.cur)).strip())
+        if tag == self.cap_tag and self.cap is not None:
+            self.title = _squash("".join(self.cap)) or None
+            self.cap = None
+        elif tag == "tr" and self.cur is not None:
+            self.rows.append(Row(self.title, _squash("".join(self.cur))))
             self.cur = None
 
     def handle_data(self, data):
         if self.cur is not None:
             self.cur.append(data)
+        if self.cap is not None:
+            self.cap.append(data)
 
 
-def rows(html: str) -> list[str]:
+def _squash(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def rows(html: str) -> list[Row]:
     parser = _Rows()
     parser.feed(html or "")
     parser.close()
     return parser.rows
+
+
+# A group folder's row reads "<group name>: <folder name>".
+_GROUP = r"[^:]{1,80}: "
+
+
+def find_row(listing: list[Row], name: str, group: bool = False) -> Row | None:
+    """The row for item `name`: the one titled exactly `name` (or "<group>: name" for a group
+    folder), else, among rows with no title, the first whose text is `name` then "Due on"."""
+    name = _squash(name)
+    if not name:
+        return None
+    pattern = re.compile((f"(?:{_GROUP})?" if group else "") + re.escape(name))
+    titled = [r for r in listing if r.title is not None and pattern.fullmatch(r.title)]
+    if titled:
+        return titled[0]
+    untitled = [
+        r for r in listing if r.title is None and re.match(pattern.pattern + " ?Due on", r.text)
+    ]
+    return (untitled or [None])[0]
 
 
 def parse_time(value: object) -> datetime | None:
@@ -165,6 +236,8 @@ def courses(get: Get, term: str) -> list[Course]:
         status, body = get(path)
         if 300 <= status < 400 or status in (401, 403):
             raise NoSession(f"enrollments returned HTTP {status}")
+        if status == 0:
+            raise SiteError("enrollments got no answer (a timeout, a reset or a closed browser)")
         if status != 200:
             raise SiteError(f"enrollments returned HTTP {status}")
         data = _json(status, body)
@@ -198,23 +271,16 @@ def _topics(modules: Iterable[dict]) -> list[dict]:
     return out
 
 
-def submission_state(listing: list[str] | None, name: str, status: int) -> str:
+def submission_state(listing: list[Row] | None, name: str, status: int, group: bool = False) -> str:
     """NOT SUBMITTED, '<n> submitted', or why it could not be checked."""
     if listing is None:
         return f"LISTFAIL {status}"
-    name = re.sub(r"\s+", " ", name).strip()
-    if not name:
-        return "NOROW"
-    exact = [r for r in listing if re.match(re.escape(name) + r" ?Due on", r)]
-    loose = [
-        r for r in listing if r.startswith(name) and not r[len(name) : len(name) + 1].isdigit()
-    ]
-    row = (exact or loose or [None])[0]
+    row = find_row(listing, name, group)
     if row is None:
         return "NOROW"
-    if "Not Submitted" in row:
+    if "Not Submitted" in row.text:
         return "NOT SUBMITTED"
-    m = re.search(r"(\d+) Submissions?", row)
+    m = re.search(r"(\d+) Submissions?", row.text)
     return f"{m.group(1)} submitted" if m else "state unknown"
 
 
@@ -263,23 +329,24 @@ def sweep(get: Get, term: str, since: datetime, now: datetime, tz: tzinfo) -> li
             if when and when > since:
                 seen = "UNREAD" if t.get("Unread") else "seen"
                 lines.append(f"CONTENT {name} :: {clean(t.get('Title'))} :: {fmt(when)} :: {seen}")
-        due_items: list[tuple[str, datetime]] = []
-        past: list[tuple[str, datetime]] = []
+        due_items: list[tuple[str, datetime, bool]] = []
+        past: list[tuple[str, datetime, bool]] = []
         for d in dbx or []:
             due = parse_time((d or {}).get("DueDate"))
             if not due:
                 continue
+            entry = (str(d.get("Name") or ""), due, d.get("GroupTypeId") is not None)
             if now < due <= now + DUE_AHEAD:
-                due_items.append((str(d.get("Name") or ""), due))
+                due_items.append(entry)
             elif since < due <= now:
-                past.append((str(d.get("Name") or ""), due))
+                past.append(entry)
         if due_items or past:
             status, body = get(f"/d2l/lms/dropbox/user/folders_list.d2l?ou={c.ou}")
             listing = rows(body) if status == 200 else None
-            for folder, due in due_items:
-                state = submission_state(listing, folder, status)
+            for folder, due, group in due_items:
+                state = submission_state(listing, folder, status, group)
                 lines.append(f"DUE {name} :: {clean(folder)} :: {fmt(due)} :: {state}")
-            for folder, due in past:
-                state = submission_state(listing, folder, status)
+            for folder, due, group in past:
+                state = submission_state(listing, folder, status, group)
                 lines.append(f"PASTDUE {name} :: {clean(folder)} :: {fmt(due)} :: {state}")
     return lines

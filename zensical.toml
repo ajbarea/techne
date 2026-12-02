@@ -202,7 +202,7 @@ markdown_description = """techne is a Claude Code plugin marketplace (ajbarea/te
   { "skills/phylax-budget.md" = "phylax:budget pauses budget mode for opted-in interactive sessions (off, for 4 hours by default), ends the pause (on), or shows any pause and whether this session is routed by budget mode (status)." },
   { "skills/catch-me-up.md" = "epistole:catch-me-up sweeps every Gmail account for mail since the last sweep, plus the course site when schole is installed, and reports what needs a reply or a decision. Read-only." },
   { "skills/epistole-setup.md" = "epistole:setup guides creating the Google OAuth client and signing each Gmail account in, and fixes an epistole server that did not start or an account that needs login." },
-  { "skills/courses.md" = "schole:courses reports a Brightspace (D2L) course site's new announcements and content, what is due in the next two weeks, and what came due without a submission. Read-only, never marks anything read." },
+  { "skills/courses.md" = "schole:courses reports a Brightspace (D2L) course site's new announcements and content, everything still to do in every course with its due date or \"due date missing\", and what came due without a submission. Read-only, never marks anything read." },
   { "skills/schole-setup.md" = "schole:setup installs the browser for schole and signs you in to your Brightspace (D2L) course site once, in a real browser window." },
 ]
 "How-to" = [

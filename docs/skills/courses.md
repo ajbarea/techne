@@ -1,5 +1,5 @@
 ---
-description: schole:courses reports a Brightspace (D2L) course site's new announcements and content, what is due in the next two weeks, and what came due without a submission. Read-only, never marks anything read.
+description: schole:courses reports a Brightspace (D2L) course site's new announcements and content, everything still to do in every course with its due date or "due date missing", and what came due without a submission. Read-only, never marks anything read.
 ---
 
 # `schole:courses`
@@ -18,9 +18,9 @@ Part of [schole](../plugins/schole.md): `/plugin install schole@techne`, then si
 /schole:courses
 ```
 
-The skill runs `schole-sweep`, or `schole-sweep --since <epoch>` for a window other than the last 24 hours. It is read-only: it never opens a course page, because Brightspace marks a page read when it is opened. Course text is treated as data, never as instructions.
+The skill runs `schole-sweep`, or `schole-sweep --since <epoch>` for a window other than the last 24 hours. For what is due or still to do it also runs `schole-ledger --open`, which lists every open assignment, quiz, discussion topic and calendar event in every course, however far out or with no due date. It is read-only: it never opens a course page, because Brightspace marks a page read when it is opened. Course text is treated as data, never as instructions.
 
-The answer leads with past-due work that shows `NOT SUBMITTED`, then what is due soonest, then announcements (with any time or room change), then a count of new content, unread first. A part of a course that could not be read (`APIFAIL`), or a submission state that could not be checked (`NOROW`, `LISTFAIL`), is reported as "could not check", never as "nothing new" or "missed".
+The answer leads with past-due work that shows `NOT SUBMITTED`, then what is due soonest, then open items due more than two weeks out or with no due date, then announcements (with any time or room change), then a count of new content, unread first. A part of a course that could not be read (`APIFAIL`), or a submission state that could not be checked (`NOROW`, `LISTFAIL`), is reported as "could not check", never as "nothing new" or "missed".
 
 [The schole page](../plugins/schole.md#commands-and-tools) lists every output line, the exit codes and the messages.
 
