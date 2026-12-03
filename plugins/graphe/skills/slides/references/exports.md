@@ -82,5 +82,7 @@ taught:
 - python-pptx's default layouts are 4:3: set every title placeholder's position on a 16:9 deck.
 - `createVideo` from Drive needs a `drive`, `drive.readonly` or `drive.file` scope, which the
   connector lacked in that build: put a poster frame linked to the video and insert it by hand.
-- Read every slide back with `read_slide_page_thumbnail`; that is Google's own render. Stitch the
-  2000 px thumbnails into the PDF backup, which then matches the presented deck.
+- Read every slide back with `read_slide_page_thumbnail`; that is Google's own render. Take the
+  PDF backup from Google too (Drive's export of the deck as `application/pdf`), so it matches the
+  presented deck; `slides.py pdf` prints the web deck, which Google lays out differently. Where
+  the export is unavailable, stitch the 2000 px thumbnails into the PDF instead.
