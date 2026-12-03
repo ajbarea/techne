@@ -21,7 +21,11 @@ with surrogateescape.
 
 **Round 8 (12-03):** a file the move deleted, back on disk untracked, is stale; the index-only
 cell is tested across every move x session; with no logs/HEAD (reftable) the tip comes from
-`git reflog`; stale paths count once. 7 of 7 hand mutants killed. Next: round 9 verify
-(code-review medium + independent reader); merge on clean + green.
+`git reflog`; stale paths count once.
+
+**Round 9 (12-03, e3af3b8):** reflog no-op moves passed over; a deleted path counts only when
+untracked and holding the old version; quoted paths unquoted; stale-only is dirty for resume.
+Mutants 8 of 9 killed (the 9th, the equal-bytes fast path, is equivalent). Next: round 10
+verify by an independent Opus reader; merge on clean + green (take main's IMPL.md first).
 
 **Verify:** `uv run pytest tests/test_sisters_hygiene.py tests/test_sisters_hygiene_hook.py`.

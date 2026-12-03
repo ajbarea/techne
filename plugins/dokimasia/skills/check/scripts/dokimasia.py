@@ -565,9 +565,14 @@ def normalise(value: str | None) -> str:
 #: Text LaTeX does not read as markup: comments, `\verb`, and verbatim-like environments.
 #: One alternation, leftmost first, so a `%` inside a listing does not comment out its
 #: `\end` and a commented `\begin{verbatim}` does not open one. `\\` and `\%` are matched
-#: whole so an escaped percent is not a comment.
+#: whole so an escaped percent is not a comment, and so is the address of `\url` and
+#: `\href`, which the url package reads verbatim: a `%` there is part of a URL-encoded
+#: address, not a comment, up to the closing brace even across lines, as LaTeX reads it
+#: (an address holding a brace of its own falls back to comment rules).
+#: (Nested in another command's argument it would be a comment, but such a URL breaks under
+#: LaTeX too.)
 _INERT = re.compile(
-    r"(?P<keep>\\[\\%])"
+    r"(?P<keep>\\[\\%]|\\(?:url|href)\s*\{[^{}]*\})"
     r"|%[^\n]*"
     r"|\\verb\*?(?P<d>[^\sA-Za-z*])(?:(?!(?P=d))[^\n])*(?P=d)"
     r"|\\begin\{(?P<env>verbatim\*?|Verbatim\*?|lstlisting|minted)\}.*?\\end\{(?P=env)\}",
@@ -799,7 +804,9 @@ def inline_ids(text: str) -> tuple[str | None, str | None]:
     """The arXiv id and DOI printed in a hand-written entry, either of which may be absent."""
     arxiv = _INLINE_ARXIV.search(text)
     doi = _INLINE_DOI.search(text.replace("\\_", "_"))
-    found = doi.group(1).rstrip(".;)]") if doi else None
+    # A DOI printed inside a URL is percent-encoded (`%3C` for `<` in a SICI DOI); Crossref
+    # is asked for the DOI itself, which `_crossref_url` encodes once.
+    found = urllib.parse.unquote(doi.group(1).rstrip(".;)]")) if doi else None
     if found and found.lower().startswith(_ARXIV_DOI):
         found = None
     return (arxiv.group(1) if arxiv else None), found
@@ -1359,14 +1366,19 @@ def _loose(title: str | None) -> str:
 def titles_match(claimed: str | None, source: str | None) -> bool:
     """Whether the file's title agrees with the source record's.
 
-    Crossref records routinely drop a subtitle, so a claimed title that merely extends what
-    came back is not drift; a diverging one is. A title with no Latin letters normalises to
+    Crossref records routinely drop a subtitle, so a claimed title that extends what came
+    back by whole words is not drift; a diverging one is, and so is one that runs on inside
+    the last word (`need` against `needed`). A title with no Latin letters normalises to
     nothing, so it is compared as text instead: `startswith("")` would call anything a match.
     """
     got, want = normalise(source), normalise(claimed)
     if not got:
         got, want = _loose(source), _loose(claimed)
-    return got == want or (bool(got) and want.startswith(got))
+    if got == want:
+        return True
+    if not got or not want.startswith(got):
+        return False
+    return not (got[-1].isalnum() and want[len(got)].isalnum())
 
 
 def surname(author_field: str | None) -> str:
@@ -1522,7 +1534,10 @@ def _references(cfg: Config) -> list[_Reference]:
     refs = []
     for _, _, key, body in _all_entries(cfg, any(d.hand_written for d in docs)):
         fields = parse_fields(body)
-        refs.append(_Reference(key, key, fields.get("eprint"), fields.get("doi"), fields=fields))
+        doi = fields.get("doi")
+        # Percent-decoded as a printed DOI is (`inline_ids`): `_crossref_url` encodes once.
+        doi = urllib.parse.unquote(doi) if doi else doi
+        refs.append(_Reference(key, key, fields.get("eprint"), doi, fields=fields))
     for item in _unique_bibitems(docs):
         eprint, doi = inline_ids(item.text)
         label = f"{item.key} ({_name(cfg, item.file)})"
@@ -1541,8 +1556,6 @@ def _bib_findings(
     findings: list[tuple[str, str, str]] = []
     claimed = fields.get("title")
     if key not in cfg.title_exempt:
-        # Crossref records routinely drop a subtitle, so a claimed title that merely
-        # extends what came back is not drift; a diverging one is.
         if not titles_match(claimed, record["title"]):
             findings.append(("title", str(claimed), record["title"]))
     if key not in cfg.record_exempt:
