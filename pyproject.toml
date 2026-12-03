@@ -47,7 +47,7 @@ line-length = 100
 select = ["E", "F", "I", "UP", "B", "RUF", "G", "LOG"]
 
 [tool.ty.environment]
-extra-paths = ["tests", "plugins/epistole", "plugins/heuresis", "plugins/schole"]
+extra-paths = ["tests", "plugins/epistole", "plugins/heuresis", "plugins/schole", "plugins/phylax/hooks"]
 
 # scripts/mutation.py: each module under mutation testing and the test files that exercise it.
 # The latency and bench tests time the hooks rather than check them, so they are left out.
