@@ -50,6 +50,7 @@ authenticated gh.
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -432,14 +433,22 @@ def _head_reflog_tip(wpath: str) -> str:
 REFLOG_READ = 200  # entries `git reflog` is asked for when there is no logs/HEAD file
 
 
+# Entries that leave HEAD where it is: unstaging and the advised stash, `git checkout B`
+# while on B, `git checkout -B B` with no start point.
+_NOOP = re.compile(r"reset: moving to HEAD|checkout: moving from (.+) to \1|branch: Reset to HEAD")
+
+
 def _reflog_tip_from_git(wpath: str) -> str:
     """_head_reflog_tip through `git reflog`, which gives each entry's new commit but not its
-    old one: the newest entry that is not `git reset` to the same commit (unstaging and the
-    advised stash write "reset: moving to HEAD")."""
+    old one: the newest entry that moved HEAD, as the logs/HEAD reader decides. An entry is
+    passed over when it names the same commit as the one before it, or when its subject is one
+    git writes for a move to where HEAD already is (after another checkout moved the branch,
+    that commit differs from the entry before it)."""
     raw = _git_ok(wpath, "reflog", "show", f"-n{REFLOG_READ}", "--format=%H%x00%gs", "HEAD")
-    for line in (raw or "").splitlines():
-        tip, _, subject = line.partition("\0")
-        if subject != "reset: moving to HEAD":
+    entries = [ln.partition("\0")[::2] for ln in (raw or "").splitlines()]
+    for n, (tip, subject) in enumerate(entries):
+        older = entries[n + 1][0] if n + 1 < len(entries) else None
+        if tip != older and not _NOOP.fullmatch(subject):
             return tip if _SHA.fullmatch(tip) else ""
     return ""
 
@@ -528,6 +537,44 @@ def _undated(wpath: str, prev: str, head: str, paths: list[str], index: bool) ->
     return stale
 
 
+BACK_SIMILAR = 0.5  # share of lines a file holds in common with the deleted version
+BACK_TEXT_CAP = 1 << 20  # bytes compared line by line; a larger or binary file counts unless equal
+
+
+def _deleted_back(wpath: str, prev: str, paths: list[str]) -> list[str]:
+    """PATHS (untracked, deleted by the move) whose file is the deleted version, or a change made
+    on top of it: equal to it, or a text file sharing most of its lines. A directory, or a fresh
+    file that only took the name, is the session's own. A binary or large file that differs
+    counts, as _undated counts one. Past UNSURE_CAP paths, every one counts."""
+    if len(paths) > UNSURE_CAP:
+        return paths
+    out = []
+    for p in paths:
+        full = os.path.join(wpath, p)
+        cmd = ["git", "--no-optional-locks", "-C", wpath, "cat-file", "blob", f"{prev}:{p}"]
+        old = sp(cmd, raw=True)
+        if old.returncode != 0:
+            out.append(p)  # git cannot show it: count it, as a path git no longer lists
+            continue
+        try:
+            now = os.readlink(full).encode() if os.path.islink(full) else Path(full).read_bytes()
+        except OSError:  # a directory (or a file gone again) is the session's own
+            continue
+        was = old.stdout
+        if now == was:
+            out.append(p)
+            continue
+        text = b"\0" not in now[:8000] and b"\0" not in was[:8000]
+        if not text or max(len(now), len(was)) > BACK_TEXT_CAP:
+            out.append(p)
+            continue
+        a = [ln.rstrip(b"\r") for ln in was.split(b"\n")]
+        b = [ln.rstrip(b"\r") for ln in now.split(b"\n")]
+        if difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() >= BACK_SIMILAR:
+            out.append(p)
+    return out
+
+
 def stale_index(wpath: str, branch: str | None, changes: list[str]) -> tuple[str, set[str]]:
     """Flag a worktree whose index still holds files its branch has moved past: the warning
     and the stale paths that hold no change of this session's (the old version as it was), or
@@ -560,7 +607,8 @@ def stale_index(wpath: str, branch: str | None, changes: list[str]) -> tuple[str
     if not moved:
         return none
     gone = [p for k, p in zip(tokens[::2], tokens[1::2], strict=False) if k == "D" and p]
-    back = [p for p in gone if os.path.lexists(os.path.join(wpath, p))]
+    untracked = {unquote(ln[3:]) for ln in changes if ln.startswith("?? ")}
+    back = _deleted_back(wpath, prev, [p for p in gone if p in untracked])
 
     # Whole-tree diffs intersected here: a pathspec per moved path can pass ARG_MAX.
     def differs(*args: str) -> set[str]:
@@ -584,7 +632,7 @@ def stale_index(wpath: str, branch: str | None, changes: list[str]) -> tuple[str
         reverted |= _undated(wpath, prev, head, [p for p, s in unsure if s is side], side)
     if not reverted:
         return none
-    tag = shlex.quote(f"stale-{branch}-{prev[:12]}")
+    tag = f"stale-{branch}-{prev[:12]}"
     # One step that loses nothing: the stash keeps staged, unstaged and untracked files, and
     # leaves the worktree at HEAD. The stash stack is shared by every worktree, so the advice
     # names the entry by its message, not stash@{n}. Getting work back replays only this
@@ -592,8 +640,9 @@ def stale_index(wpath: str, branch: str | None, changes: list[str]) -> tuple[str
     # stash would bring back the old versions of the moved files.
     return (
         f"{STALE_INDEX}`{branch}` ({len(reverted)} file(s) still hold the version before the "
-        f"branch moved; do not run `git add -A`. Run `git stash push -u -m {tag}`: it keeps "
-        "every local change and leaves the files at HEAD. Its SHA is on the line "
+        "branch moved; do not run `git add -A`. Run "
+        f"`git stash push -u -m {shlex.quote(tag)}`: it keeps every local change and leaves "
+        "the files at HEAD. Its SHA is on the line "
         f"`git stash list --format='%H %gs'` prints for {tag}. Replay your own changes with "
         f'`git diff-tree -p -M --binary {prev[:12]} <sha> | git -C "$(git rev-parse '
         '--show-toplevel)" apply -3` (that replays the files; what was staged is `<sha>^2`), '
@@ -622,7 +671,7 @@ def worktree_blockers(
     idle = IDLE_SECONDS if last is None else time.time() - last
     stale, counted = stale_index(wpath, branch, changes)
     if stale:  # the stale paths are counted once, in the warning; the rest is this session's
-        changes = [ln for ln in changes if not set(ln[3:].split(" -> ")) & counted]
+        changes = [ln for ln in changes if not {unquote(x) for x in ln[3:].split(" -> ")} & counted]
     blockers = [
         f"{ACTIVITY_UNKNOWN} (over {ACTIVITY_FILE_CAP}) to tell whether it was used recently"
         if last is None
@@ -653,7 +702,7 @@ def resume_gap(wpath: str, branch: str, base: str, blockers: list[str], merged: 
     is or may be at work in it, it is clean, it is detached, its PR merged (the work is
     finished), the repo keeps no IMPL.md, or git cannot tell.
     """
-    dirty = any(b.endswith(UNCOMMITTED) for b in blockers)
+    dirty = any(b.endswith(UNCOMMITTED) or b.startswith(STALE_INDEX) for b in blockers)
     unsure = any(b.startswith(ACTIVITY_UNKNOWN) for b in blockers)
     if not branch or merged or not dirty or unsure or transient(blockers):
         return ""

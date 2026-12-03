@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -2005,6 +2006,101 @@ def test_a_moved_worktree_without_logs_head_is_read_through_git_reflog(
     monkeypatch.setattr(hy, "_git_ok", lambda path, *a: raw if "reflog" in a else real(path, *a))
 
     assert hy.STALE_INDEX in fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+
+
+@pytest.mark.parametrize(
+    "entries, want",
+    [
+        ([("b" * 40, "checkout: moving from feat to feat"), ("a" * 40, "commit: x")], "a" * 40),
+        ([("b" * 40, "branch: Reset to HEAD"), ("a" * 40, "commit: x")], "a" * 40),
+        ([("a" * 40, "checkout: moving from x to y"), ("a" * 40, "commit: x")], "a" * 40),
+        ([("b" * 40, "checkout: moving from feat to main"), ("a" * 40, "commit: x")], "b" * 40),
+        (
+            [
+                ("b" * 40, "checkout: moving from x to y"),
+                ("b" * 40, "reset: moving to HEAD"),
+                ("a" * 40, "commit: x"),
+            ],
+            "a" * 40,
+        ),
+    ],
+)
+def test_git_reflog_passes_over_every_move_to_where_head_is(hy, monkeypatch, entries, want):
+    # The logs/HEAD reader passes over an entry whose old and new commits match; git reflog
+    # shows no old commit, so the same entries are known by their subject or the entry before.
+    raw = "".join(f"{tip}\0{subject}\n" for tip, subject in entries)
+    monkeypatch.setattr(hy, "_git_ok", lambda path, *a: raw)
+    assert hy._reflog_tip_from_git("/nowhere") == want
+
+
+def _deleted_and_repaired(fleet):
+    wt = moved_text_file(fleet, files={}, remove=("m1",))
+    sh(wt, "reset", "-q", "--hard", "HEAD")  # repaired: m1 gone, as on the branch
+    return wt
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(lambda wt: (wt / "m1").write_text("a note of its own\n"), id="fresh file"),
+        pytest.param(lambda wt: ((wt / "m1").mkdir(), (wt / "m1" / "y").write_text("y")), id="dir"),
+        pytest.param(
+            lambda wt: ((wt / ".gitignore").write_text("m1\n"), (wt / "m1").write_text(TEN)),
+            id="ignored rebuild",
+        ),
+    ],
+)
+def test_a_name_the_move_deleted_is_not_stale_unless_it_holds_the_old_version(fleet, hy, make):
+    wt = _deleted_and_repaired(fleet)
+    make(wt)
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert hy.STALE_INDEX not in reason and "uncommitted change(s)" in reason, reason
+
+
+def test_the_deleted_version_back_untracked_is_stale(fleet, hy):
+    wt = _deleted_and_repaired(fleet)
+    (wt / "m1").write_text(edit_line(TEN, 9))  # the old file, edited: git add -A restores it
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert hy.STALE_INDEX in reason and "uncommitted change(s)" not in reason, reason
+
+
+def test_a_changed_binary_back_where_the_move_deleted_it_is_stale(fleet, hy):
+    # Lines mean nothing in a binary file: one that differs counts, as _undated counts one.
+    fleet.branch("feat/moved", "m1")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    (wt / "m1").write_bytes(b"\0old" + bytes(range(256)) * 4)
+    sh(wt, "commit", "-qam", "binary")
+    advance_branch_elsewhere(fleet, "feat/moved", files={}, remove=("m1",))
+    _repaired(wt)
+    (wt / "m1").write_bytes(b"\0new, wholly different")
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert hy.STALE_INDEX in reason, reason
+
+
+def test_a_quoted_stale_path_is_counted_once(fleet, hy):
+    fleet.branch("feat/moved", "a b")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    advance_branch_elsewhere(fleet, "feat/moved", {"a b": "updated"})
+    sh(wt, "reset", "-q")  # the old version shows as an unstaged change, git-quoted
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert "1 file(s) still hold" in reason and "uncommitted change(s)" not in reason, reason
+
+
+def test_a_stale_only_worktree_is_still_dirty_for_resumability(hy, monkeypatch):
+    monkeypatch.setattr(hy, "impl_matches", lambda *a: True)
+    stale = [hy.STALE_INDEX + "`feat` (1 file(s))"]
+    got = hy.resume_gap("/wt", "feat", "origin/main", stale, False)
+    assert got == hy.UNRESUMABLE + "origin/main"
+
+
+def test_the_stash_tag_is_quoted_only_in_the_command(fleet, hy):
+    fleet.branch("feat/it's", "m1")
+    wt = add_worktree(fleet, "moved", "feat/it's")
+    advance_branch_elsewhere(fleet, "feat/it's", {"m1": "updated"})
+    status = sh(wt, "status", "--porcelain").splitlines()
+    reason = hy.stale_index(str(wt), "feat/it's", status)[0]
+    tag = reason.split("prints for ")[1].split(".")[0]
+    assert tag.startswith("stale-feat/it's-") and f"-m {shlex.quote(tag)}" in reason, reason
 
 
 def _reftable() -> bool:
