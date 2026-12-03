@@ -18,9 +18,9 @@ techne #277 #316 #449 (done), #373 (dup #329), #434 (dup #306), #470 (dup #236).
 
 | PR | Closes | Review | Next |
 |---|---|---|---|
-| techne#489 (`bl-dokimasia`) | #118 | r1 clean; verify r2: \url spans lines as LaTeX does (fixed, see HEAD) | one verify pass on HEAD, CI, merge |
-| klepsydra#716 (`bl-stage`) | #576 | r2 Blocking fixed in 90f8399 (git decides checkout) | r3 reader running; CI; merge |
-| klepsydra `bl-retire` (no PR yet) | #715 | not reviewed | resume shard green, PR, reader |
+| techne#489 (`bl-dokimasia`) | #118 | final verify clean; brace pin + main merged (b8a48ca) | CI `validate`, merge |
+| klepsydra#716 (`bl-stage`) | #576 | r3 Blocking (SIGPIPE in a piped check) fixed structurally in b7f3cfe | r4 reader running; CI; merge |
+| klepsydra `bl-retire` (no PR yet) | #715 | shard green; mutants running | PR (body drafted), reader |
 
 **Open notes:** #490's reader found two more git calls that pass the caller's `GIT_*`
 (`catchup/scripts/sweep.py:174`, `dokimasia.py:249`): a repo-wide test that every git
