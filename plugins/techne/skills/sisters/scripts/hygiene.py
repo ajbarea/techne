@@ -19,7 +19,8 @@ the --repo names, and sorts what it finds into three groups per repo:
            locked, busy, recently active or ignored-work-holding worktree, a
            remote branch with no PR or someone else's. A dirty, idle worktree whose
            IMPL.md is unchanged since its branch left the default branch is marked
-           not resumable.
+           not resumable; a worktree whose branch ref another checkout moved while
+           its index or files kept older versions is flagged as a stale index.
   info     branches of open PRs, stashes, uncommitted changes in the main checkout
 
 Squash merges leave a branch's own commits outside main forever, so "ahead of
@@ -49,6 +50,7 @@ authenticated gh.
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import re
@@ -107,9 +109,11 @@ REGENERABLE_SUFFIXES = (
 
 
 def unquote(entry: str) -> str:
-    """A path as `git status` prints it, without git's C quoting of unusual names."""
+    """A path as `git status` prints it, without git's C quoting of unusual names: octal bytes
+    (`caf\\303\\251`) decode as UTF-8, so a name matches the one git's -z output gives."""
     if len(entry) > 1 and entry[0] == entry[-1] == '"':
-        return entry[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
+        raw = entry[1:-1].encode("utf-8", "surrogateescape").decode("unicode_escape")
+        return raw.encode("latin-1").decode("utf-8", "surrogateescape")
     return entry
 
 
@@ -186,8 +190,9 @@ def over_deadline() -> bool:
     return _deadline is not None and time.time() >= _deadline
 
 
-def sp(cmd: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
-    """subprocess.run with captured text; under --auto it times out and obeys the deadline."""
+def sp(cmd: list[str], cwd: str | None = None, raw: bool = False) -> subprocess.CompletedProcess:
+    """subprocess.run with captured text (bytes when RAW); under --auto it times out and obeys
+    the deadline."""
     timeout = None
     if _deadline is not None:
         timeout = min(CALL_TIMEOUT, _deadline - time.time())
@@ -198,7 +203,7 @@ def sp(cmd: list[str], cwd: str | None = None) -> subprocess.CompletedProcess:
             cmd,
             cwd=cwd,
             capture_output=True,
-            text=True,
+            text=not raw,
             timeout=timeout,
             env=without_repo_overrides() if _env is None else _env,
         )
@@ -390,9 +395,269 @@ UNCOMMITTED = " uncommitted change(s)"
 ACTIVITY_UNKNOWN = "too many ignored files"
 BUSY_LIVE = "a live process is using it"
 ACTIVE_PREFIX = "active "
+STALE_INDEX = "stale index on branch "
 
 
-def worktree_blockers(wpath: str, others: list[str], busy: list[str] | None) -> list[str]:
+def _git_ok(path: str, *args: str) -> str | None:
+    """Git's stdout, or None on failure; names that are not UTF-8 survive as the OS's own bytes."""
+    proc = sp(["git", "--no-optional-locks", "-C", path, *args], raw=True)
+    return os.fsdecode(proc.stdout) if proc.returncode == 0 else None
+
+
+_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def _head_reflog_tip(wpath: str) -> str:
+    """The commit this worktree's own HEAD reflog last moved HEAD to, or "" if absent."""
+    gitdir = (_git_ok(wpath, "rev-parse", "--absolute-git-dir") or "").strip()
+    if not gitdir:
+        return ""
+    try:  # only the last line counts; a long-lived reflog can be large
+        fh = Path(gitdir, "logs", "HEAD").open("rb")
+    except FileNotFoundError:  # reftable keeps the reflog inside its tables
+        return _reflog_tip_from_git(wpath)
+    except OSError:
+        return ""
+    try:
+        with fh:
+            size = fh.seek(0, os.SEEK_END)
+            window = 4096
+            while True:
+                fh.seek(max(0, size - window))
+                found = _last_move(fh.read(), whole=window >= size)
+                if found is not None or window >= size:
+                    return found or ""
+                window *= 8  # only no-op entries (or a long line) in the window: look further
+    except OSError:
+        return ""
+
+
+REFLOG_READ = 200  # entries `git reflog` is asked for when there is no logs/HEAD file
+
+
+# Entries that leave HEAD where it is: unstaging and the advised stash, `git checkout B`
+# while on B, `git checkout -B B` with no start point.
+_NOOP = re.compile(r"reset: moving to HEAD|checkout: moving from (.+) to \1|branch: Reset to HEAD")
+
+
+def _reflog_tip_from_git(wpath: str) -> str:
+    """_head_reflog_tip through `git reflog`, which gives each entry's new commit but not its
+    old one: the newest entry that moved HEAD, as the logs/HEAD reader decides. An entry is
+    passed over when it names the same commit as the one before it, or when its subject is one
+    git writes for a move to where HEAD already is (after another checkout moved the branch,
+    that commit differs from the entry before it). A reset to the same commit spelled another
+    way (`git reset @`) is not known without the old commit, so it counts as a move."""
+    raw = _git_ok(wpath, "reflog", "show", f"-n{REFLOG_READ}", "--format=%H%x00%gs", "HEAD")
+    entries = [ln.partition("\0")[::2] for ln in (raw or "").splitlines()]
+    for n, (tip, subject) in enumerate(entries):
+        older = entries[n + 1][0] if n + 1 < len(entries) else None
+        if tip != older and not _NOOP.fullmatch(subject):
+            return tip if _SHA.fullmatch(tip) else ""
+    return ""
+
+
+def _last_move(chunk: bytes, whole: bool) -> str | None:
+    """The newest reflog entry in CHUNK that moved HEAD, "" for a non-SHA, None if none seen.
+
+    `git reset` to the same commit (unstaging, or the advised stash) writes an entry whose old
+    and new commits match, which says nothing about where HEAD came from."""
+    # Split on LF only: git keeps \f, \x1c, U+2028 and the like inside a reflog message.
+    lines = chunk.split(b"\n")
+    if not whole:
+        lines = lines[1:]  # the first line may be cut by the window
+    for line in reversed(lines):
+        parts = line.decode(errors="replace").split()
+        if len(parts) >= 2 and parts[0] != parts[1]:
+            return parts[1] if _SHA.fullmatch(parts[1]) else ""
+    return None
+
+
+def _paths(raw: str | None) -> set[str]:
+    return {p for p in (raw or "").split("\0") if p}
+
+
+UNSURE_CAP = 50  # paths past this many, each changed on top of both versions, count as stale
+_REGULAR = ("100644", "100755")
+
+
+def _versus(wpath: str, rev: str, index: bool, paths: list[str]) -> dict[str, tuple]:
+    """Per path, (REV's mode, REV's blob, this version's mode, changed lines or None when
+    binary) of the index (INDEX) or the files against commit REV; a missing or unmerged version
+    has mode 000000.
+
+    git compares the files after its clean filters and line-ending rules, as `git add` would."""
+    cmd = ["diff-index", "--cached"] if index else ["diff"]
+    raw = _git_ok(
+        wpath, "--literal-pathspecs", *cmd, "--raw", "--numstat", "--no-abbrev",
+        "--no-renames", "--no-ext-diff", "--no-textconv", "-z", rev, "--", *paths,
+    )  # fmt: skip
+    tokens, out, lines = (raw or "").split("\0"), {}, {}
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok.startswith(":") and i + 1 < len(tokens):  # raw: ":old new oldsha newsha S" path
+            meta = tok[1:].split()
+            if len(meta) == 5:
+                out[tokens[i + 1]] = (meta[0], meta[2], meta[1])
+            i += 2
+            continue
+        added, _, rest = tok.partition("\t")
+        removed, _, path = rest.partition("\t")
+        if path:
+            lines[path] = (
+                int(added) + int(removed) if added.isdigit() and removed.isdigit() else None
+            )
+        i += 1
+    return {p: (*v, lines.get(p)) for p, v in out.items()}
+
+
+def _undated(wpath: str, prev: str, head: str, paths: list[str], index: bool) -> set[str]:
+    """PATHS whose version (the index's when INDEX, else the file's) matches neither commit and
+    is not nearer the new one.
+
+    A version holds the move's change when it differs from HEAD by fewer lines than from the old
+    commit, as after a repair and a new edit, wherever that edit sits. A version missing, not a
+    regular file, binary, mid-merge, with the move's mode change undone, or as near one commit as
+    the other cannot be dated, so it counts as stale; the advised stash loses nothing."""
+    if not paths:
+        return set()
+    before, after = _versus(wpath, prev, index, paths), _versus(wpath, head, index, paths)
+    stale = set()
+    for p in paths:
+        if p not in before or p not in after:
+            stale.add(p)  # unmerged, or gone from git's answer: cannot be dated
+            continue
+        old_mode, old_blob, mine, d_old = before[p]
+        new_mode, new_blob, _, d_new = after[p]
+        if mine not in _REGULAR:  # missing, unmerged, a link or a submodule
+            stale.add(p)
+        elif old_mode != new_mode and mine == old_mode:
+            stale.add(p)  # the move's mode change is undone
+        elif old_blob == new_blob:
+            continue  # the move changed only the mode, which this version keeps
+        elif d_old is None or d_new is None or d_new >= d_old:
+            stale.add(p)
+    return stale
+
+
+BACK_SIMILAR = 0.5  # share of lines a file holds in common with the deleted version
+BACK_TEXT_CAP = 1 << 20  # bytes compared line by line; a larger or binary file counts unless equal
+
+
+def _deleted_back(wpath: str, prev: str, paths: list[str]) -> list[str]:
+    """PATHS (untracked, deleted by the move) whose file is the deleted version, or a change made
+    on top of it: equal to it, or a text file sharing most of its lines. A directory, or a fresh
+    file that only took the name, is the session's own. A binary or large file that differs
+    counts, as _undated counts one. Past UNSURE_CAP paths, every one counts."""
+    if len(paths) > UNSURE_CAP:
+        return paths
+    out = []
+    for p in paths:
+        full = os.path.join(wpath, p)
+        cmd = ["git", "--no-optional-locks", "-C", wpath, "cat-file", "blob", f"{prev}:{p}"]
+        old = sp(cmd, raw=True)
+        if old.returncode != 0:
+            out.append(p)  # git cannot show it: count it, as a path git no longer lists
+            continue
+        try:
+            now = (
+                os.fsencode(os.readlink(full)) if os.path.islink(full) else Path(full).read_bytes()
+            )
+        except OSError:  # a directory (or a file gone again) is the session's own
+            continue
+        was = old.stdout
+        if now == was:
+            out.append(p)
+            continue
+        text = b"\0" not in now[:8000] and b"\0" not in was[:8000]
+        if not text or max(len(now), len(was)) > BACK_TEXT_CAP:
+            out.append(p)
+            continue
+        a, b = was.splitlines(), now.splitlines()  # no empty last "line" for both to share
+        if difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() >= BACK_SIMILAR:
+            out.append(p)
+    return out
+
+
+def stale_index(wpath: str, branch: str | None, changes: list[str]) -> tuple[str, set[str]]:
+    """Flag a worktree whose index still holds files its branch has moved past: the warning
+    and the stale paths that hold no change of this session's (the old version as it was), or
+    ("", set()).
+
+    When another checkout updates the shared branch ref, this worktree's HEAD advances while its
+    index and files stay at the old commit, so `git status` shows inverse staged diffs and a later
+    `git add -A` would revert newer work. A path counts when the move changed it and the index
+    or the file still holds the old version, or a change made on top of it (see _undated), or
+    a file the move deleted is back on disk untracked (`git add -A` would restore it); edits
+    elsewhere, staged or not, do not hide it. With no HEAD
+    reflog nothing is flagged (an intended `git revert --no-commit` would look the same). An
+    active worktree is flagged too: its session is the one about to run `git add -A`.
+    """
+    none = ("", set())
+    if not changes:  # an untracked file can be one the move deleted
+        return none
+    if branch is None:
+        branch = (_git_ok(wpath, "branch", "--show-current") or "").strip()
+    if not branch:
+        return none
+    head = (_git_ok(wpath, "rev-parse", "--verify", "--quiet", "HEAD") or "").strip()
+    prev = _head_reflog_tip(wpath)
+    if not head or not prev or prev == head:
+        return none
+    # Read-only throughout: write-tree would take index.lock and touch the index's mtime.
+    status = _git_ok(wpath, "diff", "--name-status", "--no-renames", "-z", prev, head) or ""
+    tokens = status.split("\0")
+    moved = {p for p in tokens[1::2] if p}
+    if not moved:
+        return none
+    gone = [p for k, p in zip(tokens[::2], tokens[1::2], strict=False) if k == "D" and p]
+    untracked = {unquote(ln[3:]) for ln in changes if ln.startswith("?? ")}
+    back = _deleted_back(wpath, prev, [p for p in gone if p in untracked])
+
+    # Whole-tree diffs intersected here: a pathspec per moved path can pass ARG_MAX.
+    def differs(*args: str) -> set[str]:
+        return moved & _paths(_git_ok(wpath, *args, "--name-only", "--no-renames", "-z"))
+
+    # Old versions in the index, or in the files after the session unstaged them.
+    index_head, files_head = differs("diff-index", "--cached", head), differs("diff", head)
+    if not index_head and not files_head and not back:
+        return none  # every moved path at HEAD, as after a repair: two diffs, not four
+    index_prev, files_prev = differs("diff-index", "--cached", prev), differs("diff", prev)
+    reverted = (index_head - index_prev) | (files_head - files_prev)
+    # A file the move deleted, out of the index and back on disk: untracked, so no diff shows it.
+    reverted.update(p for p in back if p in index_prev and p not in index_head)
+    # A version that matches neither commit: the session changed the old one, or a repaired one.
+    in_index = sorted((index_head & index_prev) - reverted)
+    in_files = sorted((files_head & files_prev) - reverted - set(in_index))
+    unsure = [(p, True) for p in in_index] + [(p, False) for p in in_files]
+    reverted.update(p for p, _ in unsure[UNSURE_CAP:])
+    unsure = unsure[:UNSURE_CAP]
+    for side in (True, False):
+        reverted |= _undated(wpath, prev, head, [p for p, s in unsure if s is side], side)
+    if not reverted:
+        return none
+    tag = f"stale-{branch}-{prev[:12]}"
+    # One step that loses nothing: the stash keeps staged, unstaged and untracked files, and
+    # leaves the worktree at HEAD. The stash stack is shared by every worktree, so the advice
+    # names the entry by its message, not stash@{n}. Getting work back replays only this
+    # worktree's own changes (old commit to stash) onto the new files; a checkout from the
+    # stash would bring back the old versions of the moved files.
+    return (
+        f"{STALE_INDEX}`{branch}` ({len(reverted)} file(s) still hold the version before the "
+        "branch moved; do not run `git add -A`. Run "
+        f"`git stash push -u -m {shlex.quote(tag)}`: it keeps every local change and leaves "
+        "the files at HEAD. Its SHA is on the line "
+        f"`git stash list --format='%H %gs'` prints for {tag}. Replay your own changes with "
+        f'`git diff-tree -p -M --binary {prev[:12]} <sha> | git -C "$(git rev-parse '
+        '--show-toplevel)" apply -3` (that replays the files; what was staged is `<sha>^2`), '
+        "and compare untracked files with `git show <sha>^3:<path>` before copying any back; "
+        "never `git stash pop` or `git checkout <sha> -- <path>`, which restore the old versions)"
+    ), reverted - (index_head & index_prev) - (files_head & files_prev)
+
+
+def worktree_blockers(
+    wpath: str, others: list[str], busy: list[str] | None, branch: str | None = None
+) -> list[str]:
     """Why a worktree must not be removed now; empty when nothing holds it."""
     # Explicit flags: a user's status.showUntrackedFiles=no must not hide work.
     lines = git(
@@ -408,10 +673,14 @@ def worktree_blockers(wpath: str, others: list[str], busy: list[str] | None) -> 
     ignored = [ln[3:].strip() for ln in lines if ln.startswith("!!")]
     last = last_activity(wpath, ignored)
     idle = IDLE_SECONDS if last is None else time.time() - last
+    stale, counted = stale_index(wpath, branch, changes)
+    if stale:  # the stale paths are counted once, in the warning; the rest is this session's
+        changes = [ln for ln in changes if not {unquote(x) for x in ln[3:].split(" -> ")} & counted]
     blockers = [
         f"{ACTIVITY_UNKNOWN} (over {ACTIVITY_FILE_CAP}) to tell whether it was used recently"
         if last is None
         else "",
+        stale,
         f"{len(changes)}{UNCOMMITTED}" if changes else "",
         f"ignored files that are not build output: {', '.join(kept[:3])}" if kept else "",
         f"{len(nested)} worktree(s) inside it" if nested else "",
@@ -437,7 +706,7 @@ def resume_gap(wpath: str, branch: str, base: str, blockers: list[str], merged: 
     is or may be at work in it, it is clean, it is detached, its PR merged (the work is
     finished), the repo keeps no IMPL.md, or git cannot tell.
     """
-    dirty = any(b.endswith(UNCOMMITTED) for b in blockers)
+    dirty = any(b.endswith(UNCOMMITTED) or b.startswith(STALE_INDEX) for b in blockers)
     unsure = any(b.startswith(ACTIVITY_UNKNOWN) for b in blockers)
     if not branch or merged or not dirty or unsure or transient(blockers):
         return ""
@@ -501,7 +770,7 @@ def collect(name: str, path: str, slug: str, me: str, prs: dict[str, dict]) -> l
             group, reason = "review", "detached with commits not in " + default
         others = [t["worktree"] for t in trees if t["worktree"] != wpath]
         blockers = ["locked"] if "locked" in wt else []
-        blockers += worktree_blockers(wpath, others, busy)
+        blockers += worktree_blockers(wpath, others, busy, branch)
         merged = bool(prs.get(branch) and prs[branch]["state"] == "MERGED")
         if blockers:
             group, reason = "review", reason + "; " + ", ".join(blockers)
@@ -763,7 +1032,7 @@ def execute(repo: Repo, item: Item) -> str:
         # Checked again at the last moment: a session may have started in it since
         # the survey. No --force, so git refuses on its own if a file lands after this.
         others = [t["worktree"] for t in worktrees(repo.path) if t["worktree"] != item.path]
-        held = worktree_blockers(item.path, others, busy_paths())
+        held = worktree_blockers(item.path, others, busy_paths(), item.branch)
         if held:
             raise RuntimeError("held: " + ", ".join(held))
         git(repo.path, "worktree", "remove", item.path)
