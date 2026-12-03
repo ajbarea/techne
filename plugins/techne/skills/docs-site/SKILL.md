@@ -47,6 +47,7 @@ Run as many in parallel as the scope calls for:
 4. **`zensical.toml` sanity.**
    - `extra_css` and `extra_javascript` paths exist on disk (relative to `docs/`).
    - `site_url` matches the repo's expected GitHub Pages URL (per injected `docs_site.site_url`).
+   - `repo_url` (and `repo_name`) are set so the header links back to the GitHub repository; flag any site whose `zensical.toml` lacks `repo_url`.
    - Palette entries are valid theme colors (warn on typos), and each carries a `media` query (`(prefers-color-scheme: dark)` / `light`); without one the first entry always wins and the reader's system setting is ignored.
    - Agent access (Zensical 0.0.67+, discovery links 0.0.70+): the `llmstxt` plugin is on, so the build writes `llms.txt`, `llms-full.txt` and a `.md` beside each page, and `features` includes `content.action.copy` (a Copy as Markdown button). Each `llms.txt` entry has a one-line description, and the file stays under 50,000 characters. `site_url` is set, which the plugin requires.
    - With the `social` plugin on, it writes the Open Graph and Twitter tags; the shared `overrides/main.html` writes them only when the plugin is off. visual_qa reports a page that carries them twice.
