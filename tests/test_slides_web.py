@@ -147,6 +147,33 @@ def test_a_missing_file_blocks(sl, web, gates):
     assert ("BLOCK", "asset") in gates(found)
 
 
+def _git(deck: pathlib.Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(deck), *args], check=True, capture_output=True)
+
+
+@needs_browser
+def test_a_file_git_does_not_track_warns_with_its_path(sl, web, gates):
+    deck = web.index.parent
+    _git(deck, "init", "-q")
+    (deck / ".gitignore").write_text("data/\n")
+    _git(deck, "add", "-A")
+    _git(deck, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "deck")
+    found = _check(sl, web.index)
+    untracked = [f for f in found if f.gate == "untracked"]
+    assert [(f.severity, f.gate) for f in untracked] == [("WARN", "untracked")]
+    assert "data/deck-data.js" in untracked[0].message
+
+
+@needs_browser
+def test_a_deck_outside_git_or_fully_tracked_has_no_untracked_warning(sl, web):
+    assert "untracked" not in {f.gate for f in _check(sl, web.index)}
+    deck = web.index.parent
+    _git(deck, "init", "-q")
+    _git(deck, "add", "-A")
+    _git(deck, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "deck")
+    assert "untracked" not in {f.gate for f in _check(sl, web.index)}
+
+
 @needs_browser
 def test_a_value_with_no_data_behind_it_blocks(sl, web, gates):
     found = _check(sl, web(CLAIM, CLAIM + '<p data-value="results.nothing"></p>'))

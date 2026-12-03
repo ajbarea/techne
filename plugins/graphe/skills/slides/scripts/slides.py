@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import pathlib
 import posixpath
 import re
@@ -45,6 +46,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 from html.parser import HTMLParser
@@ -1427,6 +1430,7 @@ class _Watch:
         self.errors: list[str] = []
         self.missing: list[str] = []
         self.hosts: set[str] = set()
+        self.local: set[str] = set()
         page.on("console", self._console)
         page.on("pageerror", lambda e: self.errors.append(str(e)))
         page.on("requestfailed", self._failed)
@@ -1445,6 +1449,38 @@ class _Watch:
     def _request(self, request) -> None:
         if request.url.startswith(("http:", "https:")):
             self.hosts.add(request.url.split("/")[2])
+        elif request.url.startswith("file:"):
+            self.local.add(request.url)
+
+
+def _untracked(deck: pathlib.Path, urls: set[str]) -> list[str]:
+    """Files the deck loaded from inside its git work tree that git does not track, as paths
+    relative to the deck. One git call; a deck outside a work tree has nothing to report."""
+    root = subprocess.run(
+        ["git", "-C", str(deck.resolve().parent), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+    )
+    if root.returncode != 0:
+        return []
+    top = pathlib.Path(root.stdout.strip()).resolve()
+    files = set()
+    for url in urls:
+        local = pathlib.Path(urllib.request.url2pathname(urllib.parse.urlsplit(url).path)).resolve()
+        if local.is_file() and local.is_relative_to(top):
+            files.add(local.relative_to(top).as_posix())
+    if not files:
+        return []
+    tracked = subprocess.run(
+        ["git", "-C", str(top), "ls-files", "-z", "--", *sorted(files)],
+        capture_output=True,
+        text=True,
+    )
+    if tracked.returncode != 0:
+        return []
+    known = set(filter(None, tracked.stdout.split("\0")))
+    base = deck.resolve().parent
+    return [os.path.relpath(top / f, base) for f in sorted(files - known)]
 
 
 def _open(
@@ -1754,6 +1790,19 @@ def _check_in(
     hosts = {h for w in watches for h in w.hosts}
     for url in sorted(missing):
         found.append(Finding(BLOCK, "asset", f"failed to load: {url}"))
+    local = {u for w in watches for u in w.local} - missing
+    untracked = _untracked(path, local)
+    if untracked:
+        more = f" and {len(untracked) - 5} more" if len(untracked) > 5 else ""
+        shown = ", ".join(untracked[:5]) + more
+        found.append(
+            Finding(
+                WARN,
+                "untracked",
+                f"loads files git does not track, so a fresh clone opens without them: {shown}; "
+                "commit them, or check a .gitignore rule that catches them",
+            )
+        )
     for message in dict.fromkeys(errors):
         found.append(Finding(BLOCK, "script", f"console error: {message[:160]}"))
     if hosts:
