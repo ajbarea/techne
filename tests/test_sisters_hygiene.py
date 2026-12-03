@@ -301,10 +301,15 @@ def test_a_worktree_whose_directory_is_gone_is_pruned(fleet):
 # ---------------------------------------------------------- stale index --
 
 
-def advance_branch_elsewhere(fleet, branch: str, files: dict[str, str], chmod=(), binary=None):
-    """Commit FILES, BINARY and +x on CHMOD onto BRANCH from a detached main checkout."""
+def advance_branch_elsewhere(
+    fleet, branch: str, files: dict[str, str], chmod=(), binary=None, remove=()
+):
+    """Commit FILES, BINARY, +x on CHMOD and the removal of REMOVE onto BRANCH from a detached
+    main checkout."""
     old = sh(fleet.path, "rev-parse", branch)
     sh(fleet.path, "checkout", "-q", "--detach", old)
+    for name in remove:
+        sh(fleet.path, "rm", "-q", name)
     for name, data in (binary or {}).items():
         (fleet.path / name).write_bytes(data)
         sh(fleet.path, "add", name)
@@ -1743,6 +1748,71 @@ def test_a_repaired_worktree_editing_a_moved_file_is_not_flagged(fleet, hy, stag
     assert hy.STALE_INDEX not in fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
 
 
+def _repaired(wt):
+    sh(wt, "reset", "-q", "--hard", "HEAD")  # repaired; the reflog's last move is still old
+
+
+ADDED = "".join(f"added {i}\n" for i in range(1, 11))
+
+# After a repair, this session's edit sits next to the move's line, or in a file the move added.
+REPAIRED_CELLS = {
+    "edit next to the moved line": (lambda wt: edit_line(edit_line(TEN, 1), 2), "m1", {}),
+    "edit in a file the move added": (
+        lambda wt: ADDED.replace("added 5\n", "added 5 edited\n"),
+        "n1",
+        {"files": {"m1": edit_line(TEN, 1), "n1": ADDED}},
+    ),
+}
+
+
+@pytest.mark.parametrize("stage", [True, False])
+@pytest.mark.parametrize("cell", REPAIRED_CELLS)
+def test_a_repaired_worktree_editing_near_or_beside_the_move_is_not_flagged(fleet, hy, cell, stage):
+    text, name, advance = REPAIRED_CELLS[cell]
+    wt = moved_text_file(fleet, **advance)
+    _repaired(wt)
+    (wt / name).write_text(text(wt))
+    if stage:
+        sh(wt, "add", name)
+
+    assert hy.STALE_INDEX not in fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+
+
+@pytest.mark.parametrize("repaired", [True, False])
+def test_line_ending_rules_do_not_make_a_repaired_edit_look_stale(fleet, hy, repaired):
+    fleet.branch("feat/moved", "m1")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    (wt / ".gitattributes").write_text("m1 text eol=crlf\n")
+    (wt / "m1").write_text(TEN)
+    sh(wt, "add", ".gitattributes", "m1")
+    sh(wt, "commit", "-qm", "ten lines, CRLF in the files")
+    advance_branch_elsewhere(fleet, "feat/moved", {"m1": edit_line(TEN, 1)})
+    if repaired:
+        _repaired(wt)
+        assert b"\r\n" in (wt / "m1").read_bytes()
+    else:
+        sh(wt, "reset", "-q")  # the index matches HEAD; the file is the old one
+    (wt / "m1").write_bytes((wt / "m1").read_bytes().replace(b"line 9", b"line 9 edited"))
+
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert (hy.STALE_INDEX in reason) is not repaired, reason
+
+
+def test_a_moved_path_that_is_not_utf8_is_flagged_not_a_crash(fleet, hy):
+    name = os.fsdecode(b"m\xff")
+    fleet.branch("feat/moved", "m1")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    (wt / name).write_text(TEN)
+    sh(wt, "add", name)
+    sh(wt, "commit", "-qm", "a name that is not UTF-8")
+    advance_branch_elsewhere(fleet, "feat/moved", {name: edit_line(TEN, 1)})
+    (wt / name).write_text(edit_line(TEN, 9))  # the old file with this session's edit
+    sh(wt, "add", name)
+
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert hy.STALE_INDEX in reason and "1 file(s) still hold" in reason, reason
+
+
 def _staged_edit(wt):
     (wt / "m1").write_text(edit_line(TEN, 9))
     sh(wt, "add", "m1")
@@ -1765,7 +1835,7 @@ def _both_added(wt):
 
 def _staged_then_replaced(wt):
     _staged_edit(wt)  # only the index holds the session's version; a commit reverts the move
-    (wt / "m1").write_text(sh(wt, "show", "HEAD:m1") + "\n")
+    (wt / "m1").write_text(edit_line(sh(wt, "show", "HEAD:m1") + "\n", 5))  # the file: HEAD's
 
 
 def _emptied(wt):
@@ -1782,11 +1852,16 @@ STALE_CELLS = {
     "unstaged edit after unstaging": (_unstaged_edit, {}),
     "edit on the lines the move changed": (_overlap, {}),
     "staged delete": (lambda wt: sh(wt, "rm", "-qf", "m1"), {}),
+    "staged delete after the move shrank the file": (
+        lambda wt: sh(wt, "rm", "-qf", "m1"),
+        {"files": {"m1": "".join(TEN.splitlines(True)[:5])}},
+    ),
     "rename": (lambda wt: sh(wt, "mv", "m1", "m9"), {}),
     "both added": (_both_added, {"files": {"n1": "the other checkout's n1"}}),
     "edit under a mode change": (_staged_edit, {"files": {}, "chmod": ("m1",)}),
     "staged edit, file since replaced": (_staged_then_replaced, {}),
     "binary file emptied": (_emptied, BINARY),
+    "edit in a file the move deleted": (_staged_edit, {"files": {}, "remove": ("m1",)}),
 }
 
 
@@ -1798,6 +1873,12 @@ def test_stale_index_is_flagged_when_the_session_changed_every_moved_file(fleet,
 
     reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
     assert hy.STALE_INDEX in reason and "1 file(s) still hold" in reason, reason
+
+
+def test_a_path_git_no_longer_lists_counts_as_stale(fleet, hy, monkeypatch):
+    # The files can change between git's calls; a path missing from the answer is not dated.
+    monkeypatch.setattr(hy, "_versus", lambda *a: {})
+    assert hy._undated("/nowhere", "a" * 40, "b" * 40, ["m1"], True) == {"m1"}
 
 
 def test_paths_past_the_unsure_cap_count_as_stale(fleet, hy, monkeypatch):

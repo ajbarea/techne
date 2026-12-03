@@ -13,8 +13,13 @@ old) and advises a lossless stash plus a 3-way replay.
 `git stash push -u` step; replay via `git diff-tree -p -M --binary | git apply -3`; e2e test.
 
 **Round 6 (Opus, sole author):** a path whose index or file matches neither commit (the
-session changed every moved file) is judged by a read-only 3-way merge; conflict, binary,
-delete, add or rename count as stale. Mutation: 12 hand mutants, all killed. Live: same flags
-as before on techne, klepsydra, keryx. Next: fresh elenchus verify; merge on clean + green.
+session changed every moved file) is judged, not skipped.
+
+**Round 7:** the r6 3-way merge flagged repaired edits next to the move and in files it added,
+and misread CRLF/filtered files; replaced by a nearest-version test from git's own
+`diff --raw --numstat` (normalized as `git add` would): a version as near the old commit as
+HEAD, missing, binary, mid-merge or with the mode change undone counts as stale. Names that
+are not UTF-8 decode with surrogateescape. Two git calls per side, not per path. Next: fresh
+verify (code-review medium + reader); merge on clean + green.
 
 **Verify:** `uv run pytest tests/test_sisters_hygiene.py tests/test_sisters_hygiene_hook.py`.
