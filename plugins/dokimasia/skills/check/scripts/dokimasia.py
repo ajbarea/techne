@@ -1532,7 +1532,10 @@ def _references(cfg: Config) -> list[_Reference]:
     refs = []
     for _, _, key, body in _all_entries(cfg, any(d.hand_written for d in docs)):
         fields = parse_fields(body)
-        refs.append(_Reference(key, key, fields.get("eprint"), fields.get("doi"), fields=fields))
+        doi = fields.get("doi")
+        # Percent-decoded as a printed DOI is (`inline_ids`): `_crossref_url` encodes once.
+        doi = urllib.parse.unquote(doi) if doi else doi
+        refs.append(_Reference(key, key, fields.get("eprint"), doi, fields=fields))
     for item in _unique_bibitems(docs):
         eprint, doi = inline_ids(item.text)
         label = f"{item.key} ({_name(cfg, item.file)})"
@@ -1551,8 +1554,6 @@ def _bib_findings(
     findings: list[tuple[str, str, str]] = []
     claimed = fields.get("title")
     if key not in cfg.title_exempt:
-        # Crossref records routinely drop a subtitle, so a claimed title that merely
-        # extends what came back is not drift; a diverging one is.
         if not titles_match(claimed, record["title"]):
             findings.append(("title", str(claimed), record["title"]))
     if key not in cfg.record_exempt:

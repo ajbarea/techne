@@ -2067,6 +2067,8 @@ def test_a_percent_inside_url_is_not_a_comment(dk):
 def test_a_comment_that_holds_a_url_is_still_a_comment(dk):
     assert dk.strip_comments("kept % \\url{https://x.org/a%20b}\nnext") == "kept \nnext"
     assert dk.strip_comments("\\urlstyle{same}% note") == "\\urlstyle{same}"
+    # An address never runs past its line, so an unclosed one cannot hide the next comment.
+    assert dk.strip_comments("\\url{a\n% note}") == "\\url{a\n"
 
 
 def test_a_url_encoded_doi_in_a_bibitem_is_read_whole_and_decoded(dk, tmp_path):
@@ -3124,3 +3126,11 @@ def test_a_source_author_with_no_name_is_not_a_crash(dk):
 def test_more_name_markup_and_short_surnames_compare_clean(dk, printed_author, source):
     record = {"title": "Four ways", "authors": [source], "source": "arxiv"}
     assert _compare(dk, f"{printed_author}, ``Four ways,'' 2026.", record) == []
+
+
+def test_a_url_encoded_doi_in_a_bib_field_is_decoded(dk, tmp_path):
+    entry = "@article{sici,\n  title = {A title},\n  doi = {%s}\n}\n"
+    encoded = SICI_DOI.replace("<", "%3C").replace(">", "%3E")
+    (tmp_path / "references.bib").write_text(entry % encoded)
+    (ref,) = dk._references(dk.load_config(tmp_path))
+    assert ref.doi == SICI_DOI
