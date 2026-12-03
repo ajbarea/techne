@@ -166,3 +166,112 @@ def test_this_repos_own_site_matches_the_shared_files() -> None:
     """techne's docs site is a sister too: an edit to the canonical copy needs a sync here."""
     result = run("--check", SKILL.parents[3])
     assert result.returncode == 0, result.stdout
+
+
+HOOK_FILES = (
+    "docs_hooks/mermaid_svg.py",
+    "docs_hooks/mermaid.css",
+    "docs_hooks/package.json",
+    "docs_hooks/package-lock.json",
+)
+FORMAT_LINE = (
+    '[project.markdown_extensions.pymdownx.superfences]\ncustom_fences = [{ name = "mermaid",'
+    ' class = "mermaid", format = "docs_hooks.mermaid_svg.fence" }]\n'
+)
+
+
+def test_the_mermaid_renderer_goes_only_to_a_site_with_a_diagram(tmp_path: Path) -> None:
+    repo = site(tmp_path)
+    assert run(repo).returncode == 0
+    assert not (repo / "docs_hooks").exists()
+    (repo / "docs" / "flow.md").write_text("# Flow\n\n```mermaid\ngraph LR\n  A --> B\n```\n")
+    result = run(repo)
+    for rel in HOOK_FILES:
+        assert (repo / rel).read_bytes() == (SHARED / rel).read_bytes()
+    # Synced, but zensical.toml still leaves the fence to the browser.
+    assert result.returncode == 1
+    assert "does not point the mermaid fence" in result.stdout
+    with (repo / "zensical.toml").open("a") as toml:
+        toml.write(FORMAT_LINE)
+    assert run("--check", repo).returncode == 0
+
+
+def test_a_tilde_fence_counts_as_a_diagram(tmp_path: Path) -> None:
+    repo = site(tmp_path)
+    (repo / "docs" / "flow.md").write_text("~~~ mermaid\ngraph LR\n  A --> B\n~~~\n")
+    run(repo)
+    assert (repo / "docs_hooks" / "mermaid_svg.py").is_file()
+
+
+def test_an_older_synced_lockfile_is_updated_but_a_sites_own_is_refused(tmp_path: Path) -> None:
+    repo = site(tmp_path)
+    (repo / "zensical.toml").write_text("[project]\nnav = []\n" + FORMAT_LINE)
+    run(repo)
+    lock = repo / "docs_hooks" / "package-lock.json"
+    lock.write_text('{"name": "docs-hooks", "lockfileVersion": 3}\n')
+    assert run(repo).returncode == 0
+    assert lock.read_bytes() == (SHARED / "docs_hooks/package-lock.json").read_bytes()
+    lock.write_text('{"name": "my-site", "lockfileVersion": 3}\n')
+    result = run(repo)
+    assert result.returncode == 1
+    assert "package-lock.json is the site's own version, refused" in result.stdout
+
+
+def test_the_markdown_extensions_template_is_zensicals_defaults_plus_the_renderer() -> None:
+    """Naming one extension replaces Zensical's list, so the template restates it exactly."""
+    import tomllib
+
+    from zensical.config import DEFAULT_MARKDOWN_EXTENSIONS
+
+    template = tomllib.loads((SKILL / "templates" / "markdown_extensions.toml").read_text())
+    restated = template["project"]["markdown_extensions"]
+    flat = {k: v for k, v in restated.items() if k != "pymdownx"}
+    flat |= {f"pymdownx.{k}": v for k, v in restated["pymdownx"].items()}
+    assert list(flat) == list(DEFAULT_MARKDOWN_EXTENSIONS)
+    for name, config in DEFAULT_MARKDOWN_EXTENSIONS.items():
+        if name == "pymdownx.emoji":
+            assert flat[name] == {
+                "emoji_generator": "zensical.extensions.emoji.to_svg",
+                "emoji_index": "zensical.extensions.emoji.twemoji",
+            }
+            assert config["emoji_generator"].__module__ == "zensical.extensions.emoji"
+        elif name == "pymdownx.superfences":
+            assert flat[name] == {
+                "custom_fences": [
+                    {
+                        "name": "mermaid",
+                        "class": "mermaid",
+                        "format": "docs_hooks.mermaid_svg.fence",
+                    }
+                ]
+            }
+            assert config == {"custom_fences": [{"name": "mermaid", "class": "mermaid"}]}
+        else:
+            assert flat[name] == config, name
+
+
+def test_the_shared_site_test_requires_build_time_mermaid(tmp_path: Path) -> None:
+    repo = tmp_path / "site"
+    (repo / "docs").mkdir(parents=True)
+    (repo / "docs" / "index.md").write_text("# Home\n\n```mermaid\ngraph LR\n  A --> B\n```\n")
+    (repo / "zensical.toml").write_text('[project]\nnav = [{ "Home" = "index.md" }]\n')
+    (repo / "tests").mkdir()
+    shutil.copyfile(SHARED / "tests/test_docs_nav.py", repo / "tests/test_docs_nav.py")
+
+    def pytest_run() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", repo / "tests"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    failed = pytest_run()
+    assert failed.returncode == 1
+    assert "does not draw it with docs_hooks.mermaid_svg.fence" in failed.stdout
+    (repo / "zensical.toml").write_text(
+        '[project]\nnav = [{ "Home" = "index.md" }]\n' + FORMAT_LINE
+    )
+    (repo / "docs_hooks").mkdir()
+    (repo / "docs_hooks" / "mermaid_svg.py").write_text("")
+    assert pytest_run().returncode == 0

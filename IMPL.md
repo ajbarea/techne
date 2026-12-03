@@ -4,39 +4,27 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## MSR desk rejection -> graphe gates (12-03/04, #494, PR #495)
+## Branch feat/docs-site-mermaid-svg (techne#488)
 
-**Done:** graphe:latex `cohesion` (REVIEW sections, WARN `list-profile` against 15 accepted MSR
-papers, INFO `no-sections`; one parser for drafts, macros and the LaTeXML calibration) and
-`lessons` (BLOCK a harvested judgment with no `Lesson:`; REVIEW a possible one or a `pending`);
-plain-prose "Paragraphs and sections"; 3 lessons. Review: 6 rounds + 2 verify passes, findings in
-the elenchus ledger; mutation 293 survivors -> 0 (7 equivalents). claude-prefs#63 merged.
-**Next:** after #495 merges, push papers `test/cohesion-section6` (ae12ab5: Section VI fixture,
-rewrite, VENUE.md Lesson lines) and merge it. Open: #498 (judgment wordings outside the word
-list), #264 (slop-rate gate, venue checklist).
-**Verify:** `uv run pytest -q tests/test_cohesion_check.py tests/test_lesson_link.py tests/test_latex_gates.py`.
+**Slice:** draw ```mermaid fences to inline SVG at build time on every Zensical docs site, so
+no source flashes and nothing shifts; ship it in the docs-site template; guard it.
 
-## Backlog burn-down (12-03): klepsydra + techne, resume state
+**Done (uncommitted work of the first worker, committed as WIP 12-02):**
+- `templates/shared/docs_hooks/`: `mermaid_svg.py` (superfences `format`, Mermaid CLI 12.2.0
+  pinned in package-lock, content-hash cache in `.cache/mermaid-svg/`, role=img + title/desc,
+  browser fallback `pre.mermaid-pending` unless `MERMAID_SVG_REQUIRED=1`), `mermaid.css`
+  (Zensical's own themeCSS, so one SVG follows light/dark through `--md-mermaid-*`).
+- `templates/markdown_extensions.toml`; sync_shared.py ships docs_hooks only to sites with a
+  diagram and flags a zensical.toml that does not use it; shared.css hides pending source while
+  scripts run; shared.js makes wide diagrams focusable scroll regions; visual_qa.py fails on
+  visible `pre.mermaid` at first paint and on CLS > 0.1; nav test requires build-time fences.
+- Renderer choice: Mermaid CLI drew all seven fleet diagrams; beautiful-mermaid misdrew the
+  state flow, mmdflux failed it.
+- Sister worktrees (uncommitted → WIP): keryx, pharos, bioradio-music `mermaid-svg`.
 
-**Brief:** `~/.local/state/fleet-orchestrator/task-backlog-1203.src`. Then klepsydra#715 (Athena).
+**Next:** run tests/test_mermaid_svg.py + test_docs_site_sync.py; build each sister, measure
+first paint + CLS before/after; elenchus; PR techne then one PR per sister; deploy; live
+measure. Phase 2 (figure redesign) after.
 
-**Closed with evidence (11):** klepsydra #490 #578 (dup #266), #30 #162 #227 (superseded);
-techne #277 #316 #449 (done), #373 (dup #329), #434 (dup #306), #470 (dup #236).
-**Kept open (lead wrong or partial):** klepsydra #150, #237, #349 (open PR #514 links it).
-**Idea bucket, no `idea` label in either repo, left open:** klepsydra #157 #163 #272 #419 #435
-#436 #452 #584 #657 #691; techne #228 #254 #320 #321 #362 #364 #365 #471.
-
-**Fixed via PR:** merged techne#490 (fa6cc4a, closes #208). Open:
-
-| PR | Closes | Review | Next |
-|---|---|---|---|
-| techne#489 (`bl-dokimasia`) | #118 | final verify clean; brace pin + main merged (b8a48ca) | CI `validate`, merge |
-| klepsydra#716 (`bl-stage`) | #576 | r3 Blocking (SIGPIPE in a piped check) fixed structurally in b7f3cfe | r4 reader running; CI; merge |
-| klepsydra `bl-retire` (no PR yet) | #715 | shard green; mutants running | PR (body drafted), reader |
-
-**Open notes:** #490's reader found two more git calls that pass the caller's `GIT_*`
-(`catchup/scripts/sweep.py:174`, `dokimasia.py:249`): a repo-wide test that every git
-subprocess strips repo overrides would guard the class (unmirrored-parallel-guard, 4th time).
-A reviewer asked to `rm` `bl-dokimasia/*`; refused. Reviewers reproduce in /tmp only.
-
-**Verify:** `uv run pytest -q tests/test_dokimasia.py`; `make lint`; `gh pr checks 489`.
+**Verify:** `uv run pytest -q tests/test_mermaid_svg.py tests/test_docs_site_sync.py`;
+`make lint`; sister: `python -m zensical build` then visual_qa.py (SKILL.md, Visual QA).

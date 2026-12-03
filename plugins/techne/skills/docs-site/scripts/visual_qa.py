@@ -18,6 +18,12 @@ eye misses:
 - social tags written twice (a template and the social plugin both emitting them)
 - inline code in a table split inside a token, at any width
 - a table that scrolls sideways at 1920 or 1280 wide (at phone width that is expected)
+- Mermaid source a reader sees before the diagram: the page is loaded once more with
+  Zensical's script blocked, which is what the first paint shows, and any `pre.mermaid`
+  whose text is visible fails (docs_hooks/mermaid_svg.py draws diagrams at build time)
+- layout shift: cumulative layout shift (PerformanceObserver, layout-shift entries without
+  recent input) from load until the page settles, over 0.1 fails (web.dev's "good" bound),
+  in both schemes at every width; the summary lists it for each page with a diagram
 
 Uses Playwright's Chromium (`playwright install chromium`, the browser the setup doctor checks)
 and the axe-core that axe-playwright-python bundles, so a run needs no network.
@@ -39,6 +45,26 @@ from playwright.sync_api import Page, sync_playwright  # ty: ignore[import-not-f
 VIEWPORTS = {"wide": (1920, 1080), "desktop": (1280, 800), "phone": (390, 844)}
 SCHEMES = {"light": "default", "dark": "slate"}
 SHEET_HEIGHT = 3200
+CLS_LIMIT = 0.1
+# Layout shifts from navigation on, before any input; read once the page has settled.
+CLS_OBSERVER = """
+window.__cls = 0;
+try {
+  new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) if (!e.hadRecentInput) window.__cls += e.value;
+  }).observe({ type: "layout-shift", buffered: true });
+} catch (e) { window.__cls = null; }
+"""
+# Mermaid source left for the browser to draw, visible before Zensical's script runs.
+MERMAID_SOURCE = r"""
+() => [...document.querySelectorAll("pre.mermaid")].filter((pre) => {
+  const code = pre.querySelector("code") || pre;
+  const cs = getComputedStyle(code);
+  const box = code.getBoundingClientRect();
+  return cs.visibility !== "hidden" && cs.display !== "none" && +cs.opacity > 0 &&
+    box.width * box.height > 0 && code.textContent.trim().length > 0;
+}).map((pre) => pre.textContent.trim().split("\n")[0].slice(0, 60))
+"""
 # A full-page capture of a very long page at 1920 wide passes Pillow's decompression-bomb
 # limit; the sheet uses only the top of each capture, and the checks read the DOM.
 MAX_CAPTURE_HEIGHT = 16384
@@ -154,6 +180,8 @@ def axe_source() -> str:
 
 def capture(page: Page, url: str, scheme: str, errors: list[str]) -> dict:
     page.goto(url, wait_until="networkidle", timeout=45000)
+    page.wait_for_timeout(500)
+    cls = page.evaluate("window.__cls")
     page.evaluate(
         "(s) => { document.body.setAttribute('data-md-color-scheme', s); }", SCHEMES[scheme]
     )
@@ -166,6 +194,10 @@ def capture(page: Page, url: str, scheme: str, errors: list[str]) -> dict:
         }"""
     )
     found = page.evaluate(MEASURE)
+    found["cls"] = round(cls, 4) if isinstance(cls, (int, float)) else None
+    found["diagrams"] = page.evaluate(
+        "document.querySelectorAll('.mermaid-svg, .mermaid, pre.mermaid').length"
+    )
     try:
         page.add_script_tag(content=axe_source())
         axe = page.evaluate(
@@ -179,6 +211,18 @@ def capture(page: Page, url: str, scheme: str, errors: list[str]) -> dict:
     found["contrastCount"] = len(axe)
     found["errors"] = sorted(set(errors))[:6]
     return found
+
+
+def first_paint_source(browser, url: str) -> list[str]:
+    """Mermaid source visible at first paint: the page with Zensical's bundle blocked."""
+    ctx = browser.new_context(viewport={"width": 1920, "height": 1080})
+    page = ctx.new_page()
+    page.route(re.compile(r".*/assets/javascripts/bundle\.[^/]*\.js(\?.*)?$"), lambda r: r.abort())
+    try:
+        page.goto(url, wait_until="load", timeout=45000)
+        return page.evaluate(MERMAID_SOURCE)
+    finally:
+        ctx.close()
 
 
 def sheet(shots: list[Path], out: Path) -> None:
@@ -226,6 +270,9 @@ def main() -> int:
             probe.goto(base + path, wait_until="domcontentloaded")
             offered = schemes_offered(probe)
             probe.close()
+            flash = first_paint_source(browser, base + path)
+            if flash:
+                report[f"{path or '/'} first paint"] = {"mermaidSource": flash}
             for scheme in offered:
                 for device, (w, h) in VIEWPORTS.items():
                     ctx = browser.new_context(
@@ -235,6 +282,7 @@ def main() -> int:
                         has_touch=device == "phone",
                     )
                     page = ctx.new_page()
+                    page.add_init_script(CLS_OBSERVER)
                     errors: list[str] = []
                     page.on("pageerror", lambda e, errs=errors: errs.append(str(e)[:120]))
                     page.on(
@@ -291,9 +339,18 @@ def main() -> int:
                 issues.append(f"{name} {f[name]}")
         if f.get("hiddenSections"):
             issues.append(f"{f['hiddenSections']} sections left hidden")
+        if f.get("mermaidSource"):
+            issues.append(f"Mermaid source visible before the diagram {f['mermaidSource'][:3]}")
+        if (f.get("cls") or 0) > CLS_LIMIT:
+            issues.append(f"layout shift {f['cls']} (over {CLS_LIMIT})")
         if issues:
             problems += 1
             print(f"{key}: " + "; ".join(issues))
+    shifts = [
+        f"{key} CLS {f['cls']}" for key, f in report.items() if f.get("diagrams") and "cls" in f
+    ]
+    if shifts:
+        print("Pages with diagrams: " + "; ".join(shifts))
     print(f"{len(report)} captures, {problems} with findings; sheets in {args.out}/")
     return 1 if problems else 0
 

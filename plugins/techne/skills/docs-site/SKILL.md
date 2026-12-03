@@ -86,7 +86,10 @@ These files are the same on every sister docs site, and techne holds the canonic
 - `docs/javascripts/reveal.js`: the `hero-page` class and reveal-on-scroll for
   `.landing-section`. A site's own effects (particles, hero art) go in their own file.
 - `tests/test_docs_nav.py`: fails when a `docs/` page is missing from the nav (skipped where
-  the build prunes unlisted pages, or there is no pytest suite).
+  the build prunes unlisted pages, or there is no pytest suite), and when a ```mermaid
+  block is not drawn at build time.
+- `docs_hooks/` (only on a site with a ```mermaid block): the build-time Mermaid renderer,
+  below.
 
 Change them here, never in a site, then sync each site and open its PR:
 
@@ -101,6 +104,39 @@ research(2026-09): Zensical cannot install a shared theme or module yet (both ar
 roadmap, undated), and `custom_dir` takes a local path, so the copies are vendored and kept
 identical by the sync rather than referenced.
 
+## Mermaid diagrams
+
+Zensical draws a ```mermaid block in the browser: the reader sees its source until Mermaid
+(about 3 MB, from unpkg) loads, then the page jumps. `docs_hooks/mermaid_svg.py` draws it
+while the site builds instead, as inline SVG with a title and a text description, with the
+Mermaid release and diagram styles Zensical uses in the browser, so it looks the same and
+follows the reader's light or dark scheme. Authors keep writing ```mermaid blocks; an
+`accTitle:` and `accDescr:` line name a diagram better than the generated text.
+
+A site with a diagram needs, beyond the sync:
+
+- `zensical.toml`: the full default `[project.markdown_extensions]` list, since naming one
+  extension replaces them all, with the mermaid fence pointed at the renderer. Copy
+  [templates/markdown_extensions.toml](templates/markdown_extensions.toml) whole.
+- The build runs as `python -m zensical build` (and `python -m zensical serve`), which puts
+  the repo root on the import path; plain `zensical build` cannot import `docs_hooks`.
+- `docs.yml`: `actions/setup-node` (Node 22.13+), an `actions/cache` step for
+  `.cache/mermaid-svg` and `docs_hooks/node_modules`, and `MERMAID_SVG_REQUIRED: "1"` on the
+  build step, so a diagram the runner cannot draw fails the build rather than shipping the
+  browser fallback. The runner's own Chrome draws it. keryx's workflow is the reference.
+- `.gitignore`: `docs_hooks/node_modules/` and `.cache/mermaid-svg/`.
+
+Without Node or Chrome, a local build warns and leaves the diagram to the browser
+(`pre.mermaid-pending`, whose source `shared.css` keeps hidden while scripts run). A diagram
+Mermaid cannot parse fails the build. Dependabot watches techne's `docs_hooks/package.json`;
+sites take the update through the sync.
+
+research(2026-12): build-time SVG removes the runtime library, the flash and the layout
+shift, and makes diagram text searchable ([rehype-mermaid](https://github.com/remcohaszing/rehype-mermaid),
+[Mermaid accessibility](https://mermaid.js.org/config/accessibility.html)). Of the
+browserless renderers tried on the fleet's seven diagrams, beautiful-mermaid misdrew the
+state flow and mmdflux failed it; the Mermaid CLI drew all seven as Zensical does.
+
 ## Visual QA
 
 A site is done when it looks right, not when it builds. Hold it to
@@ -114,7 +150,9 @@ uv run --quiet --no-project --with playwright==1.63.0 --with axe-playwright-pyth
 Serve the build under its repo path (`/<repo>/`, as on GitHub Pages; see the checklist). It
 captures every sitemap page in light and dark at 1920, 1280 and 390 wide (system Chrome), writes
 one contact sheet per page, and reports wrong-scheme surfaces, sideways scroll, AA contrast
-failures (axe-core), broken images, page errors, unrendered markup and hidden sections. Then
+failures (axe-core), broken images, page errors, unrendered markup, hidden sections, Mermaid
+source visible at first paint, and layout shift (CLS over 0.1; listed for every page with a
+diagram). Then
 open the home sheet and at least two inner sheets and look: the script cannot see a cramped
 hero or a page that does not say what the project is.
 
