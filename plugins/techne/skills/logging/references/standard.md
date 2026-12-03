@@ -39,7 +39,8 @@ no input, CI logs that vanish with the runner, and committed log files.
   `event=fleet.pane.claim_refused pane=%1 owner=%7 test=pane_owner_matches`, with the same field
   names in every process the request crosses. OWASP lists authorization and validation failures
   as events to log; warning, since a refusal is the guard working. "Both sides" comes from
-  klepsydra#641, whose refusal named neither pane; no source covers it.
+  klepsydra#641, whose refusal named neither pane; no source covers it. A secret, or a digest
+  or signature made from one, is named and never shown: log its name and whether it matched.
   → `refusal-without-inputs`; same names across processes is a review item.
   `# research(2026-12)`
 - **Levels:**
@@ -99,7 +100,7 @@ days by `make clean`.
   a structured handler keeps the fields apart. Use `logger.exception` inside `except`.
 - ruff selects `G` and `LOG`: they reject f-strings and `.format` in log calls (G001 to G004),
   `warn` (G010), root-logger calls (LOG015), `exception` outside a handler (LOG004) or
-  with `exc_info=False` (LOG007), and `exc_info=True` outside a handler (LOG014, ruff 0.17).
+  with `exc_info=False` (LOG007), and `exc_info=True` outside a handler (LOG014, ruff 0.12).
   → `lint-python`.
 - A file handler is `RotatingFileHandler(maxBytes=..., backupCount=...)`, with both set: if
   either is 0, it never rotates. `TimedRotatingFileHandler` needs `backupCount`. A plain
