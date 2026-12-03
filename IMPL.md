@@ -4,31 +4,27 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## Backlog burn-down (12-03): klepsydra + techne
+## Backlog burn-down (12-03): klepsydra + techne, resume state
 
-**Brief:** `~/.local/state/fleet-orchestrator/task-backlog-1203.src`. Closes first (verified
-against origin/main), then small fixes in batches, each a reviewed, merged PR.
+**Brief:** `~/.local/state/fleet-orchestrator/task-backlog-1203.src`. Then klepsydra#715 (Athena).
 
 **Closed with evidence (11):** klepsydra #490 #578 (dup #266), #30 #162 #227 (superseded);
 techne #277 #316 #449 (done), #373 (dup #329), #434 (dup #306), #470 (dup #236).
-
-**Kept open (lead was wrong or partial):** klepsydra #150 (#339 is unsent text, not read-only
-workers), #237 (Split / Full screen unbuilt), #349 (open PR #514 links it).
-
+**Kept open (lead wrong or partial):** klepsydra #150, #237, #349 (open PR #514 links it).
 **Idea bucket, no `idea` label in either repo, left open:** klepsydra #157 #163 #272 #419 #435
 #436 #452 #584 #657 #691; techne #228 #254 #320 #321 #362 #364 #365 #471.
 
-**Fixed via PR:** (none merged yet; open: techne#489 for #118)
+**Fixed via PR:** merged techne#490 (fa6cc4a, closes #208). Open:
 
-## Branch fix/sisters-agents-md-git-env-208 (techne#208)
+| PR | Closes | Review | Next |
+|---|---|---|---|
+| techne#489 (`bl-dokimasia`) | #118 | final verify clean; brace pin + main merged (b8a48ca) | CI `validate`, merge |
+| klepsydra#716 (`bl-stage`) | #576 | r3 Blocking (SIGPIPE in a piped check) fixed structurally in b7f3cfe | r4 reader running; CI; merge |
+| klepsydra `bl-retire` (no PR yet) | #715 | shard green; mutants running | PR (body drafted), reader |
 
-**Slice:** every sisters script that runs git strips inherited `GIT_DIR`/`GIT_INDEX_FILE` with
-`git_env.without_repo_overrides`: `agents_md.git_files` (#208) and the same gap in
-`citation.slug` and `security_floor.slug`.
+**Open notes:** #490's reader found two more git calls that pass the caller's `GIT_*`
+(`catchup/scripts/sweep.py:174`, `dokimasia.py:249`): a repo-wide test that every git
+subprocess strips repo overrides would guard the class (unmirrored-parallel-guard, 4th time).
+A reviewer asked to `rm` `bl-dokimasia/*`; refused. Reviewers reproduce in /tmp only.
 
-**Done:** code + a decoy-repo test per path; hand mutants of all three killed.
-
-**Next:** independent review, CI, merge. Open: #489 (techne#118) in review.
-
-**Verify:** `uv run pytest -q tests/test_sisters_agents_md.py tests/test_sisters_citation.py
-tests/test_sisters_security_floor.py`; `make lint`.
+**Verify:** `uv run pytest -q tests/test_dokimasia.py`; `make lint`; `gh pr checks 489`.

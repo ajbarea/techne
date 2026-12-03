@@ -1835,6 +1835,28 @@ def test_an_empty_source_title_never_matches_by_prefix(dk):
     assert not dk.titles_match("Any claimed title", "")
 
 
+@pytest.mark.parametrize(
+    ("claimed", "source", "match"),
+    [
+        # Crossref dropped a subtitle: the claim extends the source by whole words.
+        ("Attention is all you need: a subtitle", "Attention is all you need", True),
+        ("Attention is all you need", "Attention is all you need", True),
+        # The claim runs on inside the source's last word.
+        ("Attention is all you needed", "Attention is all you need", False),
+        ("Attention is all you needs", "Attention is all you need", False),
+        # The same rule for titles compared as text.
+        ("联邦学习综述\uff1a方法与挑战", "联邦学习综述", True),
+        ("联邦学习综述研究", "联邦学习综述", False),
+        # A source that ends at a punctuation mark is a whole-word prefix.
+        ("联邦学习综述\uff1a方法与挑战", "联邦学习综述\uff1a", True),
+        ("Δοκιμασία και φύλαξ", "Δοκιμασία", True),
+        ("Δοκιμασίαι", "Δοκιμασία", False),
+    ],
+)
+def test_a_title_extends_the_source_only_by_whole_words(dk, claimed, source, match):
+    assert dk.titles_match(claimed, source) is match
+
+
 def test_a_cjk_title_that_differs_reports_drift_in_verify(dk, tmp_path, monkeypatch, capsys):
     bib = CLEAN.replace("A Perfectly Ordinary Title", "联邦学习综述")
     (tmp_path / "references.bib").write_text(bib)
@@ -2030,6 +2052,37 @@ def test_an_exemption_may_name_a_hand_written_entry(dk, tmp_path):
 )
 def test_inline_ids_finds_printed_identifiers(dk, text, eprint, doi):
     assert dk.inline_ids(text) == (eprint, doi)
+
+
+SICI_URL = "\\url{https://doi.org/10.1002/(SICI)1097-4571(199806)49:8%3C693::AID-ASI4%3E3.0.CO;2-O}"
+SICI_DOI = "10.1002/(SICI)1097-4571(199806)49:8<693::AID-ASI4>3.0.CO;2-O"
+
+
+def test_a_percent_inside_url_is_not_a_comment(dk):
+    assert dk.strip_comments(SICI_URL) == SICI_URL
+    href = "\\href{https://x.org/a%20b}{text} "
+    assert dk.strip_comments(href + "% note") == href
+
+
+def test_a_comment_that_holds_a_url_is_still_a_comment(dk):
+    assert dk.strip_comments("kept % \\url{https://x.org/a%20b}\nnext") == "kept \nnext"
+    assert dk.strip_comments("\\urlstyle{same}% note") == "\\urlstyle{same}"
+    # LaTeX reads an address to its closing brace, across lines, its % kept (pdflatex: a%note).
+    assert dk.strip_comments("\\url{a\n% note}") == "\\url{a\n% note}"
+    # An address never spans a brace, so an unclosed one cannot hide a later comment's key.
+    assert dk.cite_keys(dk.strip_comments("\\url{x\n% \\cite{old}\ny} \\cite{live}")) == {"live"}
+
+
+def test_a_wrapped_url_keeps_the_encoded_doi_on_its_next_line(dk):
+    wrapped = "\\url{https://example.org/resolve?\ndoi=10.1002/(SICI)1097-4571(199806)49:8%3C693}"
+    assert dk.inline_ids(dk.strip_comments(wrapped))[1] == "10.1002/(SICI)1097-4571(199806)49:8<693"
+
+
+def test_a_url_encoded_doi_in_a_bibitem_is_read_whole_and_decoded(dk, tmp_path):
+    line = "\\bibitem{sici} A. Author, ``A title,'' " + SICI_URL + ".\n"
+    text = "\\begin{thebibliography}{1}\n" + line + "\\end{thebibliography}\n"
+    (item,) = dk.bibitems(dk.strip_comments(text), tmp_path / "paper.tex")
+    assert dk.inline_ids(item.text) == (None, SICI_DOI)
 
 
 def test_rendered_checks_a_hand_written_document_instead_of_calling_it_unbuilt(
@@ -3080,3 +3133,11 @@ def test_a_source_author_with_no_name_is_not_a_crash(dk):
 def test_more_name_markup_and_short_surnames_compare_clean(dk, printed_author, source):
     record = {"title": "Four ways", "authors": [source], "source": "arxiv"}
     assert _compare(dk, f"{printed_author}, ``Four ways,'' 2026.", record) == []
+
+
+def test_a_url_encoded_doi_in_a_bib_field_is_decoded(dk, tmp_path):
+    entry = "@article{sici,\n  title = {A title},\n  doi = {%s}\n}\n"
+    encoded = SICI_DOI.replace("<", "%3C").replace(">", "%3E")
+    (tmp_path / "references.bib").write_text(entry % encoded)
+    (ref,) = dk._references(dk.load_config(tmp_path))
+    assert ref.doi == SICI_DOI
