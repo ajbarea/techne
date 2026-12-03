@@ -56,7 +56,7 @@ def pending(state: pathlib.Path) -> pathlib.Path:
     return state / "phylax" / "pending-denials"
 
 
-def bash(state, cwd, command, *, on, session=SESSION, agent_id=None, **tool_input):
+def bash(state, cwd, command, *, on, session=SESSION, agent_id=None, env_extra=None, **tool_input):
     handler = hook_handlers("phylax", "PreToolUse", "Bash")[0]
     payload = {
         **({"agent_id": agent_id} if agent_id else {}),
@@ -65,7 +65,9 @@ def bash(state, cwd, command, *, on, session=SESSION, agent_id=None, **tool_inpu
         "tool_name": "Bash",
         "tool_input": {"command": command, **tool_input},
     }
-    env = hook_env(on, drop=("PHYLAX_",), XDG_STATE_HOME=str(state))
+    env = hook_env(
+        on, drop=("PHYLAX_", "TRACEPARENT"), XDG_STATE_HOME=str(state), **(env_extra or {})
+    )
     proc = run_hook_handler("phylax", handler, json.dumps(payload), env)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout) if proc.stdout.strip() else None
@@ -1047,7 +1049,7 @@ def test_next_call_rows_carry_every_field(dl, state, monkeypatch):
         "seconds_after": 2.123,
     }
     assert re.fullmatch(r"1000-[0-9a-f]{8}", call_id)
-    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4}", deny["ts"])
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", deny["ts"])
 
 
 def test_the_default_command_is_read_from_the_hook_input(dl, state):
@@ -1508,3 +1510,41 @@ def test_the_closed_list_sweep_is_redacted(dl, template):
 )
 def test_the_sweep_leaves_its_tools_plain_lines_alone(dl, text):
     assert dl.redact(text) == text
+
+
+# --- the trace context: a denial joins the unit of work that made the call ----------------
+
+TRACE, SPAN = "4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7"
+
+
+def test_a_denial_carries_the_sessions_trace_and_a_utc_time(state, repo):
+    command = f"git commit -m 'feat: x' -m '{TRAILER}'"
+    tp = f"00-{TRACE}-{SPAN}-01"
+    assert denied(
+        bash(state, repo, command, on=["block_attribution_trailers"], env_extra={"TRACEPARENT": tp})
+    )
+    (deny,) = rows(state)
+    assert (deny["trace_id"], deny["span_id"]) == (TRACE, SPAN)
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", deny["ts"])
+    stamp = datetime.datetime.fromisoformat(deny["ts"].replace("Z", "+00:00")).timestamp()
+    assert abs(stamp - deny["epoch"]) < 2  # UTC, not local time marked Z
+
+
+@pytest.mark.parametrize(
+    "tp",
+    [
+        "",
+        "garbage",
+        f"00-{'0' * 32}-{SPAN}-01",
+        f"00-{TRACE}-{'0' * 16}-01",
+        f"00-{TRACE.upper()}-{SPAN}-01",
+        f"00-{TRACE}-{SPAN}-01-extra",
+    ],
+)
+def test_no_valid_trace_context_writes_no_trace_fields(state, repo, tp):
+    command = f"git commit -m 'feat: x' -m '{TRAILER}'"
+    assert denied(
+        bash(state, repo, command, on=["block_attribution_trailers"], env_extra={"TRACEPARENT": tp})
+    )
+    (deny,) = rows(state)
+    assert "trace_id" not in deny and "span_id" not in deny
