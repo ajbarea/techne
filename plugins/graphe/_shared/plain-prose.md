@@ -9,11 +9,17 @@ Write the plain version the first time. A draft that needs a separate
 "concise pass" was written in the wrong register.
 
 The test for every sentence: does a reader learn something from it that no
-other sentence tells them? If not, cut it.
+other sentence tells them? If not, cut it. Why a step is there, and how it
+follows from the last one, is something the reader learns: a clause that says
+so passes the test.
 
 ## Sentences
 
-- **One claim per sentence.** Split a sentence that carries two.
+- **One claim per sentence, inside a paragraph.** Split a sentence that carries
+  two, then check that the pieces still read as one argument: each sentence
+  opens with something the reader already has (the last sentence's subject,
+  *this*, *so*, *because*). Short claims with nothing linking them read as a
+  list of statements, not as prose.
 - **Plain verbs.** "describes" not "characterises", "use" not "leverage" or
   "utilize", "helps" not "facilitates".
 - **Lead with the fact.** No throat-clearing ("It is worth noting that", "It
@@ -34,6 +40,34 @@ other sentence tells them? If not, cut it.
 | The correction was applied everywhere except where the cache was covering, which is to say everywhere it was needed. A cache asserts that an old answer is still valid, and changing the question invalidates it silently. | The fix applied everywhere except where the cache covered, which was exactly where it was needed. |
 | The middle group yields to the obvious discipline. | The middle group yields to a simple practice. |
 | At equal parameter count, the more expressive encoding resisted the attack more often than the deeper trainable block. | At 28 parameters, more encoding layers stopped the attack 2 of 5 times; more trainable layers, 0 of 5. |
+
+## Paragraphs and sections
+
+Short sentences live inside connected paragraphs, and paragraphs inside
+sections that say where they are going. Write these first; the sentence
+rules then tighten them.
+
+- **A section opens with what it is for and how its parts connect**, in at
+  least two sentences, before its first subsection, run-in head or list.
+- **A paragraph opens with what it is for.** Its first sentence tells the
+  reader why the rest follows.
+- **In a run of checks, steps or threats, each item says why before what.**
+  "A model that cannot learn its own data cannot show transfer, so each model
+  must beat the base model" is an item; "Each model must beat the base model"
+  is a statement with no context.
+- **A list holds short parallel items.** An item that needs two sentences is a
+  paragraph; write it as one.
+- **Tightening keeps the reason and the link.** A clause that says why or ties
+  two sentences together is not padding. When a page limit forces a cut, cut a
+  claim, not its reason.
+
+`/graphe:latex` reports sections with no opening and runs of headed blocks
+that give no reason (`REVIEW cohesion`), and warns when a whole document reads
+as lists compared with accepted papers (`WARN cohesion`, `list-profile`).
+
+| Before | After |
+| --- | --- |
+| These checks run before the comparison is read. *Positive control:* each model must beat the base model on its own data. *Leakage check:* the near-duplicate rate must lie below 2%. | Before the comparison is read, two checks test the apparatus, so that a result cannot come from a broken pipeline. *Positive control:* a model that cannot learn its own data cannot show transfer, so each must beat the base model on that data. *Leakage check:* a test item that nearly copies a training item rewards memorization, so the near-duplicate rate must lie below 2%. |
 
 ## Claims
 
@@ -85,7 +119,8 @@ The sentence rules cannot see a document that says each thing three times.
   reasons only where nothing changed. A point several reviewers raise is
   answered once; the other answers point to it.
 - **Every review of a document also lists cuts**: the sentences that repeat
-  another or that nothing requires. A reviewer that only asks for caveats
+  another or that nothing requires, never the clause that says why or links a
+  sentence to the one before. A reviewer that only asks for caveats
   grows the document every round, so a reviewer's brief includes this section.
 
 ## Mechanical patterns

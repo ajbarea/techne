@@ -34,6 +34,16 @@ except ImportError:  # an install without prose_check.py
     prose_check = None
 
 try:
+    import cohesion_check  # ty: ignore[import-not-found]
+except ImportError:  # an install without cohesion_check.py
+    cohesion_check = None
+
+try:
+    import lesson_link  # ty: ignore[import-not-found]
+except ImportError:  # an install without lesson_link.py
+    lesson_link = None
+
+try:
     import length_budget  # ty: ignore[import-not-found]
 except ImportError:  # an install without length_budget.py
     length_budget = None
@@ -334,6 +344,42 @@ def prose_findings(pdf: pathlib.Path, reading: str | None = None) -> list[Findin
     ]
 
 
+def cohesion_findings(tex: pathlib.Path) -> list[Finding]:
+    """Read from the source. A section with no opening or a bare run of heads is REVIEW,
+    since accepted papers have them too; a document whose profile sits outside every
+    accepted paper's on two measures is WARN. Neither decides the exit code."""
+    if cohesion_check is None:
+        return [Finding(INFO, "cohesion", "cohesion check not installed (no cohesion_check.py)")]
+    try:
+        hits = cohesion_check.check_file(tex)
+    except (OSError, ValueError, KeyError) as exc:
+        return [Finding(INFO, "cohesion", f"cohesion check skipped: {exc}")]
+    return [
+        Finding(
+            WARN if hit.kind == "list-profile" else REVIEW,
+            "cohesion",
+            f"{hit.kind}: [{hit.section}] {hit.message}",
+            hit.where,
+        )
+        for hit in hits
+    ]
+
+
+def lesson_findings(tex: pathlib.Path) -> list[Finding]:
+    """BLOCK a decision, review or grade harvested beside the source (VENUE.md, FEEDBACK.md)
+    that names no lesson, so the next document does not repeat it."""
+    if lesson_link is None:
+        return [Finding(INFO, "lessons", "lesson check not installed (no lesson_link.py)")]
+    try:
+        hits = lesson_link.check_dir(tex.parent)
+    except OSError as exc:
+        return [Finding(INFO, "lessons", f"lesson check skipped: {exc}")]
+    return [
+        Finding(BLOCK if hit.severity == "BLOCK" else INFO, "lessons", hit.message, hit.where)
+        for hit in hits
+    ]
+
+
 def budget_findings(
     tex: pathlib.Path, pdf: pathlib.Path, reading: str | None = None
 ) -> list[Finding]:
@@ -383,12 +429,15 @@ def verdict(found: list[Finding], pdf: pathlib.Path, log: pathlib.Path) -> tuple
     """Exit code and the one line that explains it."""
     errors = sum(f.severity == ERROR for f in found)
     blocks = sum(f.severity == BLOCK for f in found)
+    warns = sum(f.severity == WARN for f in found)
     reviews = sum(f.severity == REVIEW for f in found)
     if errors:
         return 1, f"FAILED to build: {errors} error(s). Log: {log}"
     if blocks:
         return 2, f"BUILT but not submittable: {blocks} blocker(s). Log: {log}"
     line = f"CLEAN: {pdf}"
+    if warns:
+        line += f" -- {warns} warning(s)"
     if reviews:
         line += f" -- {reviews} item(s) to confirm by eye"
     return 0, line
@@ -406,7 +455,9 @@ def main() -> int:
         "(default: the lone *.extracted.md beside the source)",
     )
     ap.add_argument("--no-prompt", action="store_true", help="skip the coverage check entirely")
-    ap.add_argument("--no-prose", action="store_true", help="skip the plain-prose pattern check")
+    ap.add_argument(
+        "--no-prose", action="store_true", help="skip the plain-prose and cohesion checks"
+    )
     ap.add_argument(
         "--markers",
         default=",".join(DEFAULT_MARKERS),
@@ -451,9 +502,11 @@ def main() -> int:
     reading = (prose_check.reading_text(pdf) or "") if prose_check is not None and text else None
     if not args.no_prose and text:
         found += prose_findings(pdf, reading or "")
+        found += cohesion_findings(tex)
 
     if fresh:
         found += budget_findings(tex, pdf, reading)
+    found += lesson_findings(tex)
 
     if code != 0 and not any(f.severity == ERROR for f in found):
         found.append(Finding(ERROR, "build", f"latexmk exited {code}, log says nothing"))

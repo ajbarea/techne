@@ -118,3 +118,5 @@ extra-paths = ["tests", "plugins/epistole", "plugins/heuresis", "plugins/schole"
     "tests/test_cleanup_markdown.py",
     "tests/test_cleanup_section_differential.py",
 ]
+"plugins/graphe/_shared/cohesion_check.py" = ["tests/test_cohesion_check.py"]
+"plugins/graphe/_shared/lesson_link.py" = ["tests/test_lesson_link.py"]
