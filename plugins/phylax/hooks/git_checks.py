@@ -1976,7 +1976,7 @@ class Guards:
         are read as gh reads them once cobra drops the subcommand words, so another option's
         value (`-b "-R me/tool"`, `-fd -Rme/tool`) is never a -R."""
         repo = None
-        values = set(GH_TEXT) | set(GH_FILE) | GH_VALUE_FLAGS.get(tuple(words[:2]), set())
+        values = set(GH_TEXT) | set(GH_FILE) | GH_VALUE_FLAGS.get(tuple(words), set())
         # A subcommand given as a variable or by an alias could be any: read every table.
         known = len(words) == 2 and words[1].replace("-", "").isalpha()
         values |= GH_REPO_VALUE_FLAGS.get(tuple(words), set()) if known else GH_ANY_VALUES
@@ -2001,7 +2001,7 @@ class Guards:
                 repo = value
         if repo is not None:  # its words are expanded already
             return bool(GH_REPO_RE.match(repo))
-        value = self.gh_repo_value("GH_REPO") if tuple(words[:2]) not in GH_NO_R else None
+        value = self.gh_repo_value("GH_REPO") if tuple(words) not in GH_NO_R else None
         if value and GH_REPO_RE.match(expand(value, known_env)):
             return True
         first = argv[at[1] + 1] if len(at) == 2 and at[1] + 1 < len(argv) else ""
@@ -2024,9 +2024,9 @@ class Guards:
             return
         meant = repo_flag(home) if home else "HOST/OWNER/NAME"
         cmd = " ".join(words)
-        if tuple(words[:2]) == ("skill", "publish"):
+        if tuple(words) == ("skill", "publish"):
             fix = "It reads its repo from the remotes alone: run it in a clone of that one repo."
-        elif tuple(words[:2]) in GH_NO_R:
+        elif tuple(words) in GH_NO_R:
             fix = f"It takes no -R: name the repo as its argument, `gh {cmd} {meant}`."
         else:
             fix = f"Name it: add `-R {meant}`."

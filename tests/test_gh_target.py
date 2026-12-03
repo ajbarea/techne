@@ -602,6 +602,11 @@ def test_the_denial_log_names_this_guard(tmp_path):
         ("R=me/tool; GH_REPO=$R gh pr create -t T -b B", False, {}),
         ("gh issue create -t GH_REPO=me/tool -b B", True, {}),  # an argument, not its env
         ("gh pr update-branch -c -R me/tool", False, {}),  # -c takes a value only in close
+        # A -R or GH_REPO before a word whose value is unknown still names the repo.
+        ('gh pr create -R me/tool -t T -b "$UNKNOWN"', False, {}),
+        ('GH_REPO=me/tool gh pr create -t T -b "$UNKNOWN"', False, {}),
+        # A word with a space is an argument, even after an option no table lists.
+        ('gh pr create -t T -b B -R me/tool --no-such-option "-R x y"', False, {}),
     ],
 )
 def test_how_a_command_names_its_repo_or_acts_on_none(tmp_path, command, refused, env):

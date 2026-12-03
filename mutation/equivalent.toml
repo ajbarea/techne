@@ -536,3 +536,19 @@ why = "lesson_link.known_slugs: codec names are case-insensitive"
 [[mutant]]
 hash = "8c93dd1383741660e4e918175b620fdf6b5aa4e7f7b9e27d59dae9c2740c806c"
 why = "lesson_link._prose_lines: str.count with start None counts from 0"
+
+[[mutant]]
+hash = "4d047b48f80aff0bbd46051a7943380ff15baad79e5224631ec429d3fc4cee08"
+why = "Guards.names_repo: with no first argument, \"\" and \"XXXX\" both fail GH_ITEM_URL_RE (a scheme) and GH_REPO_RE (a slash)"
+
+[[mutant]]
+hash = "bad99039a6ccd0268de243e23d19afc38202229832b1869d46eef3bc9635e468"
+why = "Guards.names_repo: words[1] is a cobra word (never starts with -) or holds $ or a backquote, so its hyphens stripped or made letters give the same isalpha"
+
+[[mutant]]
+hash = "4a48bf61f0982a45656ac22f3a82ba7c398c7d62ba9d595ba4ac88d25b899de9"
+why = "Guards.names_repo: the unknown-word stand-in is never an option and, as a -R value, matches no repo with or without the XX"
+
+[[mutant]]
+hash = "33b5b8e062df773038814ce1ff2d3f964c45006544f41243e7c978f8837aca58"
+why = "Guards.names_repo: the spaced-word stand-in is never an option and, as a -R value, matches no repo with or without the XX"
