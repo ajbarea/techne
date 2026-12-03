@@ -2077,6 +2077,60 @@ def test_a_changed_binary_back_where_the_move_deleted_it_is_stale(fleet, hy):
     assert hy.STALE_INDEX in reason, reason
 
 
+def _moved_away(fleet, name: str, old: bytes) -> Path:
+    """A worktree on feat/moved holding NAME with OLD, which another checkout then deleted;
+    repaired, so NAME is gone, as on the branch."""
+    fleet.branch("feat/moved", "m1")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    (wt / name).write_bytes(old)
+    sh(wt, "add", "-A")
+    sh(wt, "commit", "-qm", "add")
+    advance_branch_elsewhere(fleet, "feat/moved", files={}, remove=(name,))
+    _repaired(wt)
+    return wt
+
+
+def test_a_non_ascii_name_the_move_deleted_back_is_stale(fleet, hy):
+    wt = _moved_away(fleet, "café", TEN.encode())
+    (wt / "café").write_text(TEN)  # git status quotes it in octal: "caf\303\251"
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert hy.STALE_INDEX in reason, reason
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [(b"hello\n", b"world\n"), (b"", b"my own fresh notes\n"), (b"import a\n", b"print(1)\n")],
+    ids=["one line for another", "empty for content", "one statement for another"],
+)
+def test_a_short_fresh_file_where_the_move_deleted_one_is_the_sessions(fleet, hy, old, new):
+    wt = _moved_away(fleet, "short.py", old)
+    (wt / "short.py").write_bytes(new)
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert hy.STALE_INDEX not in reason and "uncommitted change(s)" in reason, reason
+
+
+def test_a_symlink_to_a_non_utf8_target_does_not_stop_the_survey(fleet, hy):
+    fleet.branch("feat/moved", "m1")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    os.symlink(b"tgt\xff", os.fsencode(wt / "lnk"))
+    sh(wt, "add", "-A")
+    sh(wt, "commit", "-qm", "link")
+    advance_branch_elsewhere(fleet, "feat/moved", files={}, remove=("lnk",))
+    _repaired(wt)
+    os.symlink(b"tgt\xff", os.fsencode(wt / "lnk"))  # the deleted link, back as it was
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert hy.STALE_INDEX in reason, reason
+
+
+def test_a_quoted_non_ascii_stale_path_is_counted_once(fleet, hy):
+    fleet.branch("feat/moved", "café")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    advance_branch_elsewhere(fleet, "feat/moved", {"café": "updated"})
+    sh(wt, "reset", "-q")
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert "1 file(s) still hold" in reason and "uncommitted change(s)" not in reason, reason
+
+
 def test_a_quoted_stale_path_is_counted_once(fleet, hy):
     fleet.branch("feat/moved", "a b")
     wt = add_worktree(fleet, "moved", "feat/moved")

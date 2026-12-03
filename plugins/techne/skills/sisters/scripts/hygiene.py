@@ -109,9 +109,11 @@ REGENERABLE_SUFFIXES = (
 
 
 def unquote(entry: str) -> str:
-    """A path as `git status` prints it, without git's C quoting of unusual names."""
+    """A path as `git status` prints it, without git's C quoting of unusual names: octal bytes
+    (`caf\\303\\251`) decode as UTF-8, so a name matches the one git's -z output gives."""
     if len(entry) > 1 and entry[0] == entry[-1] == '"':
-        return entry[1:-1].encode("latin-1", "backslashreplace").decode("unicode_escape")
+        raw = entry[1:-1].encode("utf-8", "surrogateescape").decode("unicode_escape")
+        return raw.encode("latin-1").decode("utf-8", "surrogateescape")
     return entry
 
 
@@ -443,7 +445,8 @@ def _reflog_tip_from_git(wpath: str) -> str:
     old one: the newest entry that moved HEAD, as the logs/HEAD reader decides. An entry is
     passed over when it names the same commit as the one before it, or when its subject is one
     git writes for a move to where HEAD already is (after another checkout moved the branch,
-    that commit differs from the entry before it)."""
+    that commit differs from the entry before it). A reset to the same commit spelled another
+    way (`git reset @`) is not known without the old commit, so it counts as a move."""
     raw = _git_ok(wpath, "reflog", "show", f"-n{REFLOG_READ}", "--format=%H%x00%gs", "HEAD")
     entries = [ln.partition("\0")[::2] for ln in (raw or "").splitlines()]
     for n, (tip, subject) in enumerate(entries):
@@ -557,7 +560,9 @@ def _deleted_back(wpath: str, prev: str, paths: list[str]) -> list[str]:
             out.append(p)  # git cannot show it: count it, as a path git no longer lists
             continue
         try:
-            now = os.readlink(full).encode() if os.path.islink(full) else Path(full).read_bytes()
+            now = (
+                os.fsencode(os.readlink(full)) if os.path.islink(full) else Path(full).read_bytes()
+            )
         except OSError:  # a directory (or a file gone again) is the session's own
             continue
         was = old.stdout
@@ -568,8 +573,7 @@ def _deleted_back(wpath: str, prev: str, paths: list[str]) -> list[str]:
         if not text or max(len(now), len(was)) > BACK_TEXT_CAP:
             out.append(p)
             continue
-        a = [ln.rstrip(b"\r") for ln in was.split(b"\n")]
-        b = [ln.rstrip(b"\r") for ln in now.split(b"\n")]
+        a, b = was.splitlines(), now.splitlines()  # no empty last "line" for both to share
         if difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() >= BACK_SIMILAR:
             out.append(p)
     return out

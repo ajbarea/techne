@@ -25,7 +25,11 @@ cell is tested across every move x session; with no logs/HEAD (reftable) the tip
 
 **Round 9 (12-03, e3af3b8):** reflog no-op moves passed over; a deleted path counts only when
 untracked and holding the old version; quoted paths unquoted; stale-only is dirty for resume.
-Mutants 8 of 9 killed (the 9th, the equal-bytes fast path, is equivalent). Next: round 10
-verify by an independent Opus reader; merge on clean + green (take main's IMPL.md first).
+
+**Round 10 (12-03):** r9 verify found 1 Blocking + 2 Should-fix: octal-quoted non-ASCII names
+now decode as UTF-8 (deleted-back missed, stale counted twice); line similarity uses
+splitlines (a short fresh file no longer matches on the empty last line); a non-UTF-8 symlink
+target no longer stops the survey. 3 of 3 mutants killed. Next: round 11 verify (fresh
+independent Opus reader); merge on clean + green (take main's IMPL.md first).
 
 **Verify:** `uv run pytest tests/test_sisters_hygiene.py tests/test_sisters_hygiene_hook.py`.
