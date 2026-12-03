@@ -48,6 +48,9 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "_shared"))
+from git_env import without_repo_overrides  # ty: ignore[import-not-found]
+
 GH = os.environ.get("TECHNE_GH", "gh")
 ZENODO_API = os.environ.get("TECHNE_ZENODO_API", "https://zenodo.org/api").rstrip("/")
 ZENODO_DOI = re.compile(r"10\.5281/zenodo\.(\d+)", re.IGNORECASE)
@@ -69,6 +72,7 @@ def slug(root: Path) -> str | None:
             capture_output=True,
             text=True,
             timeout=10,
+            env=without_repo_overrides(),
         ).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return None
