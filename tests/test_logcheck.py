@@ -1051,3 +1051,143 @@ def test_rust_comparison_is_not_logged(tmp_path: Path) -> None:
 def test_an_escaped_quote_does_not_hide_a_heredoc(tmp_path: Path) -> None:
     src = '#!/bin/bash\necho don\\\'t && cat <<EOF\necho "error: body"\nEOF\n'
     assert rules(tmp_path, {"run.sh": src}) == []
+
+
+# --- refusal-without-inputs: a refusal names what it compared -------------------------------
+
+BARE = "refusal-without-inputs"
+
+
+def refusal_hits(tmp_path: Path, files: dict[str, str], path: str) -> list[int]:
+    return [line for p, line, rule in findings(tmp_path, files) if p == path and rule == BARE]
+
+
+@pytest.mark.parametrize(
+    ("line", "hit"),
+    [
+        ('log.warning("refused: pane belongs to another session")', True),
+        ('log.warning("pane %s != %s: refused", want, got)', False),
+        ('log.warning("refused", extra={"want": want, "got": got})', False),
+        ('log.warning("refused", want=want, got=got)', False),
+        ('log.info("refused", extra={"want": want})', True),
+        ('log.debug("request denied: %s", reason)', True),
+        ('log.log(logging.WARNING, "access denied")', True),
+        ('log.exception("rejected")', False),
+        ('print("refusing to export: gate failed", file=sys.stderr)', True),
+        ('print(f"refusing to export: {gate} failed", file=sys.stderr)', False),
+        ('print(f"refusing to export", file=sys.stderr)', True),
+        ('sys.stderr.write("checksum mismatch\\n")', True),
+        ('print("non-blocking read")', False),
+        ('print("well-formed input")', False),
+        ('print("job un-blocked")', False),
+        ('print("blocked-list reloaded")', False),
+        ("log.warning(message)", False),
+        ('log.warning("refused")  # logcheck: ignore[refusal-without-inputs]', False),
+        ('log.info("%d sent, %d blocked", sent, blocked)', False),
+        ('log.info("rejected %d duplicate rows", n)', False),
+        ('log.info(f"{n} rejected")', False),
+        ('print("NOT blocked (unexpected)")', False),
+        ('log.warning("signature mismatch: %s", name)', False),
+        ('print(f"refused {path}")', False),
+    ],
+)
+def test_refusal_without_inputs_python(tmp_path: Path, line: str, hit: bool) -> None:
+    files = {**PY_OK, "app.py": f"import logging, sys\n{line}\n"}
+    assert refusal_hits(tmp_path, files, "app.py") == ([2] if hit else [])
+
+
+@pytest.mark.parametrize(
+    ("line", "hit"),
+    [
+        ('tracing::warn!("refused: pane taken");', True),
+        ('warn!(pane = %pane, owner = %owner, "refused: pane taken");', False),
+        ('warn!("refused: pane {pane} taken by {owner}");', False),
+        ('warn!("refused: {} != {}", a, b);', False),
+        ('info!(pane = %pane, "refused");', True),
+        ('eprintln!(r#"permission denied"#);', True),
+        ('eprintln!("{{literal}} denied");', True),
+        ('eprintln!("unblocked");', False),
+        ('dbg!("refused");', False),
+        ('info!("{n} rejected");', False),
+    ],
+)
+def test_refusal_without_inputs_rust(tmp_path: Path, line: str, hit: bool) -> None:
+    files = {**RS_OK, "src/lib.rs": f"pub fn f() {{\n    {line}\n}}\n"}
+    assert refusal_hits(tmp_path, files, "src/lib.rs") == ([2] if hit else [])
+
+
+@pytest.mark.parametrize(
+    ("line", "hit"),
+    [
+        ('console.warn("request rejected");', True),
+        ("console.warn(`request rejected: ${reason}`);", False),
+        ('console.error("request rejected:", reason);', False),
+        ('logger.info("request rejected", { reason });', True),
+        ('console.log("request rejected", reason);', True),
+        ('console.warn("request " + "rejected");', True),
+        ('console.warn("request accepted");', False),
+        ("console.log(`mismatch=${n}`);", False),
+    ],
+)
+def test_refusal_without_inputs_js(tmp_path: Path, line: str, hit: bool) -> None:
+    files = {**JS_OK, "src/app.ts": f"export {{}};\n{line}\n"}
+    assert refusal_hits(tmp_path, files, "src/app.ts") == ([2] if hit else [])
+
+
+@pytest.mark.parametrize(
+    ("line", "hit"),
+    [
+        ('echo "launch refused: --settings sets a credential" >&2', True),
+        ('echo "launch refused: $KEY is set" >&2', False),
+        ("printf 'refused %s\\n' \"$1\" >&2", False),
+        ('echo "refused: $(id -u) is root" >&2', False),
+        ("echo 'refused: $X is literal' >&2", True),
+        ('echo "::error::refused, pane taken"', True),
+        ('echo "unblocked" >&2', False),
+        ("echo denied; return", False),
+        ('echo "denied" >&2', True),
+        ("{ echo denied; } >&2", True),
+        ('echo "  -d   deny all requests"', False),
+        ('msg=$(echo "access denied")', False),
+        ('echo "blocked=$n"', False),
+    ],
+)
+def test_refusal_without_inputs_shell(tmp_path: Path, line: str, hit: bool) -> None:
+    files = {"run.sh": f"#!/bin/sh\n{line}\n"}
+    assert refusal_hits(tmp_path, files, "run.sh") == ([2] if hit else [])
+
+
+def test_a_refusal_in_a_test_file_is_not_read(tmp_path: Path) -> None:
+    files = {**PY_OK, "tests/test_app.py": 'print("refused")\n'}
+    assert refusal_hits(tmp_path, files, "tests/test_app.py") == []
+
+
+@pytest.mark.parametrize("name", ["test_push.sh", "fleet/test_ci.bash", "run_test.sh", "x.bats"])
+def test_a_shell_test_file_is_not_read(tmp_path: Path, name: str) -> None:
+    files = {name: '#!/bin/sh\necho "the push is refused"\n'}
+    assert refusal_hits(tmp_path, files, name) == []
+
+
+def test_a_shell_test_file_is_still_checked_for_secrets(tmp_path: Path) -> None:
+    files = {"test_deploy.sh": '#!/bin/sh\necho "token is $API_TOKEN"\necho "refused"\n'}
+    assert findings(tmp_path, files) == [("test_deploy.sh", 2, "secret-in-log")]
+
+
+def test_a_workflow_one_word_refusal_is_a_message(tmp_path: Path) -> None:
+    wf = (
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"
+        '      - run: echo "denied"\n'
+    )
+    assert refusal_hits(tmp_path, {".github/workflows/ci.yml": wf}, ".github/workflows/ci.yml") == [
+        6
+    ]
+
+
+def test_the_refusal_fix_never_asks_for_a_secret(tmp_path: Path) -> None:
+    root = make_repo(tmp_path, {"run.sh": '#!/bin/sh\necho "hmac mismatch" >&2\n'})
+    (finding,) = json.loads(run(root, "--format", "json").stdout)
+    assert finding["rule"] == BARE
+    assert (
+        "secret, or a digest or signature made from one, is named, never shown"
+        in finding["message"]
+    )

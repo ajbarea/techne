@@ -4,24 +4,23 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## Branch feat/schole-sync (techne#479, PR 3 of 3, on PR 2)
+## Branch logging/sota-2612 — PR #487 (issue #486), paused 12-02 for the IAAI-27 deck
 
-**Slice:** `schole-fetch --download --classes DIR`: new and changed content files, and every
-announcement in full, into each class repo's `mycourses/` (uncommitted, kebab-case). Dedupe by
-content against every file in the repo; delivered once per version; never written over an edited
-file (lands beside it, dated); refuses `..`, absolute paths and symlinks; 200 MB cap.
+**Slice:** logging standard refreshed to 2026-12 practice, plus logcheck's `refusal-without-inputs`
+rule (a refusal logs the values it compared and the failed test, at warning).
 
-**Done:** sync.py + CLI + tests. A course's first read records its current files as delivered
-(the repos were filled by hand; ISTE-782 deliberately drops its VAST zips) and files only the
-announcements; `--all` downloads them too. Live `--all --dry-run` 12-02: 172 of 212 already in
-the repos by content. Review fixes: one StateError for every state file, per-course baseline,
-digest cache, the download exception named wherever "never opens content" is claimed.
-Round 2: a course is baselined once its tree has read (an empty first read no longer swallows
-its first file); updates replace through a hidden temp file. 59 hand mutants killed.
+**Done:** standard + SKILL + docs; logcheck rule for Python, Rust, JS, shell. Elenchus round 1
+(Opus reader) found 4 Should-fix, all fixed in 0271f3f: counts, labels, negations, usage text and
+`$(echo ..)` are no refusal (`refusal_in`); shell test files keep `secret-in-log`
+(`Report.limited_to`); the fix message says a secret or digest is named, never shown; LOG014 is
+ruff 0.12; PR body corrected (2 of 4 sister hits real). 282 tests pass; each new guard mutated
+by hand, all caught. Residual false positive ("a forbidden word") is in the PR's deferred ledger.
 
-**Next:** verify reader; PR; live run into the class repos; one file landing in a repo.
+**Next:** round 2 reader died on the 5-hour limit before reporting: re-dispatch a FRESH Opus
+reader (elenchus, light tier) with round-1 classes (over-broad-trigger,
+remedy-conflicts-with-security-floor, unmirrored-parallel-guard, claim-code-drift) to verify
+0271f3f. Clean → check CI green → squash-merge. Then the sister branch feat/workflow-trace
+(worktree trace-1202: phylax denials carry trace_id/span_id and UTC ts) rebases on main → PR.
 
-**Deferred:** the size cap is checked after Playwright buffers the body (no streaming API).
-
-**Verify:** `uv run pytest -q tests/test_schole_sync.py`; `make lint`; live:
-`plugins/schole/bin/schole-fetch --download --dry-run --all --classes ~/ajsoftworks/classes`.
+**Verify:** `uv run pytest -q tests/test_logcheck.py`; `make lint`;
+`python3 -I plugins/techne/skills/logging/scripts/logcheck.py --summary techne klepsydra pharos sphragis`.
