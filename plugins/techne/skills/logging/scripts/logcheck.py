@@ -72,6 +72,8 @@ VENDORED = {
     "__pycache__", "coverage", ".next", ".nuxt", ".astro", ".output", "_build",
 }  # fmt: skip
 TEST_DIRS = {"tests", "test", "__tests__", "spec", "e2e", "fixtures", "fixture", "testdata"}
+# What a shell test file is still checked for.
+TEST_FILE_RULES = frozenset({"secret-in-log"})
 MAX_BYTES = 1_000_000
 
 # --- secret-looking names --------------------------------------------------------------------
@@ -146,12 +148,19 @@ def suppressed(lines: list[str], first: int, last: int, rule: str) -> bool:
 
 
 class Report:
-    def __init__(self, ignored: set[str]) -> None:
+    def __init__(self, ignored: set[str], only: frozenset[str] | None = None) -> None:
         self.ignored = ignored
+        self.only = only
         self.items: set[Finding] = set()
 
+    def limited_to(self, rules: frozenset[str]) -> Report:
+        """A view that keeps only RULES and adds to the same findings."""
+        view = Report(self.ignored, rules)
+        view.items = self.items
+        return view
+
     def add(self, path: str, line: int, rule: str, message: str) -> None:
-        if rule not in self.ignored:
+        if rule not in self.ignored and (self.only is None or rule in self.only):
             self.items.add(Finding(path, line, rule, message))
 
     def add_line(
@@ -661,10 +670,30 @@ REFUSAL = re.compile(
     r"|does(?: not|n't) match)(?![\w-])",
     re.I,
 )
+# A refusal word that counts or labels (`%d blocked`, `{n} rejected`, `mismatch=3`), is
+# negated (`not blocked`), or describes an option in usage text (`-d  deny all`) reports none.
+COUNTED_BEFORE = re.compile(r"(?:\d|%[-+ #0]*\d*[di]|(?<!\})\}|\$\w+|\bnot|n't)\s*$", re.I)
+COUNTED_AFTER = re.compile(r"\s*(?:=|%[-+ #0]*\d*[di]\b|\d)")
+USAGE_LINE = re.compile(r"\s*-{1,2}\w[\w-]*\b")
 REFUSAL_BARE = (
     "a refusal names no input → log the values it compared (both sides) and the test that "
-    "failed, as fields or in the message"
+    "failed, as fields or in the message; a secret, or a digest or signature made from one, "
+    "is named, never shown"
 )
+
+
+def refusal_in(message: str) -> bool:
+    """MESSAGE reports a refusal: it holds a refusal word that is not a count, a label, a
+    negation or an option's usage text."""
+    if USAGE_LINE.match(message):
+        return False
+    return any(
+        not COUNTED_BEFORE.search(message[: m.start()])
+        and not COUNTED_AFTER.match(message[m.end() :])
+        for m in REFUSAL.finditer(message)
+    )
+
+
 REFUSAL_LEVEL = "a refusal is logged below warning → log it at warning, with its inputs"
 QUIET_LEVELS = {"trace", "debug", "info"}
 # What is left of a string literal once its contents are blanked: quotes, a raw prefix, the
@@ -725,7 +754,7 @@ def scan_rust(path: str, text: str, report: Report) -> None:
         if secret_names(code, (open_at + 1, end), pairs, raw, RS_INLINE):
             report.add_line(path, lines, span, "secret-in-log", SECRET_MSG)
         message = "".join(raw)
-        if m.group(1) != "dbg" and REFUSAL.search(message):
+        if m.group(1) != "dbg" and refusal_in(message):
             if "{" in message.replace("{{", "") or not no_values_between(code, open_at + 1, end):
                 if m.group(1) in QUIET_LEVELS:
                     report.add_line(path, lines, span, "refusal-without-inputs", REFUSAL_LEVEL)
@@ -788,7 +817,7 @@ def scan_js(path: str, text: str, report: Report) -> None:
         if secret_names(code, (open_at + 1, end), pairs, [], RS_INLINE, "js"):
             report.add_line(path, lines, span, "secret-in-log", SECRET_MSG)
         inside = strings[bisect_right(starts, open_at) : bisect_left(starts, end)]
-        if REFUSAL.search("".join(text[a:b] for a, b in inside)):
+        if refusal_in("".join(text[a:b] for a, b in inside)):
             if not no_values_between(code, open_at + 1, end):
                 if m.group(2) in QUIET_LEVELS or m.group(2) == "log":
                     report.add_line(path, lines, span, "refusal-without-inputs", REFUSAL_LEVEL)
@@ -1006,12 +1035,13 @@ def py_refusal(call: ast.Call) -> str | None:
     if isinstance(first, ast.Constant) and isinstance(first.value, str):
         literal, interpolated = first.value, False
     elif isinstance(first, ast.JoinedStr):
-        parts = [v.value for v in first.values if isinstance(v, ast.Constant)]
-        literal = "".join(str(p) for p in parts)
+        literal = "".join(
+            str(v.value) if isinstance(v, ast.Constant) else "{}" for v in first.values
+        )
         interpolated = any(isinstance(v, ast.FormattedValue) for v in first.values)
     else:
         return None  # a variable or a built message: its values cannot be judged
-    if not REFUSAL.search(literal):
+    if not refusal_in(literal):
         return None
     carries = (
         interpolated
@@ -1227,8 +1257,9 @@ def scan_shell_line(
         # One word on stdout (`echo denied; return`) is a function's result, not a message.
         returned = not to_stderr and not workflow and len(text.split()) == 1
         if (
-            REFUSAL.search(text)
+            refusal_in(text)
             and not returned
+            and not captured
             and not SH_VALUE.search(outside_quotes(rest, True))
         ):
             report.add_line(path, lines, span, "refusal-without-inputs", REFUSAL_BARE)
@@ -1439,8 +1470,13 @@ def check(root: Path) -> list[Finding]:
         if f.endswith(".log"):
             continue
         workflow = f.startswith(".github/workflows/") and f.endswith((".yml", ".yaml"))
+        target = report
         if is_test(f) and not workflow:
-            continue
+            # A shell test runs in CI with the job's real environment, so a secret it echoes
+            # is a real one; its wording (a case named "refused") is not a message.
+            if not f.endswith((".sh", ".bash")):
+                continue
+            target = report.limited_to(TEST_FILE_RULES)
         if not (workflow or f.endswith((".py", ".rs", ".sh", ".bash", *JS_EXT)) or "." not in name):
             continue
         text = read(root, f)
@@ -1448,15 +1484,15 @@ def check(root: Path) -> list[Finding]:
             continue
         try:
             if workflow:
-                scan_workflow(f, text, report)
+                scan_workflow(f, text, target)
             elif f.endswith(".py"):
-                scan_python(f, text, report)
+                scan_python(f, text, target)
             elif f.endswith(".rs"):
-                scan_rust(f, text, report)
+                scan_rust(f, text, target)
             elif is_js_source(f):
-                scan_js(f, text, report)
+                scan_js(f, text, target)
             elif is_shell(f, text):
-                scan_shell(f, text, report)
+                scan_shell(f, text, target)
         except (RecursionError, ValueError, IndexError) as e:
             warn(f"{f}: not checked ({type(e).__name__}: {e})")
     return sorted(report.items)

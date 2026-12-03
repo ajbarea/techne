@@ -1083,6 +1083,12 @@ def refusal_hits(tmp_path: Path, files: dict[str, str], path: str) -> list[int]:
         ('print("blocked-list reloaded")', False),
         ("log.warning(message)", False),
         ('log.warning("refused")  # logcheck: ignore[refusal-without-inputs]', False),
+        ('log.info("%d sent, %d blocked", sent, blocked)', False),
+        ('log.info("rejected %d duplicate rows", n)', False),
+        ('log.info(f"{n} rejected")', False),
+        ('print("NOT blocked (unexpected)")', False),
+        ('log.warning("signature mismatch: %s", name)', False),
+        ('print(f"refused {path}")', False),
     ],
 )
 def test_refusal_without_inputs_python(tmp_path: Path, line: str, hit: bool) -> None:
@@ -1102,6 +1108,7 @@ def test_refusal_without_inputs_python(tmp_path: Path, line: str, hit: bool) -> 
         ('eprintln!("{{literal}} denied");', True),
         ('eprintln!("unblocked");', False),
         ('dbg!("refused");', False),
+        ('info!("{n} rejected");', False),
     ],
 )
 def test_refusal_without_inputs_rust(tmp_path: Path, line: str, hit: bool) -> None:
@@ -1119,6 +1126,7 @@ def test_refusal_without_inputs_rust(tmp_path: Path, line: str, hit: bool) -> No
         ('console.log("request rejected", reason);', True),
         ('console.warn("request " + "rejected");', True),
         ('console.warn("request accepted");', False),
+        ("console.log(`mismatch=${n}`);", False),
     ],
 )
 def test_refusal_without_inputs_js(tmp_path: Path, line: str, hit: bool) -> None:
@@ -1138,6 +1146,10 @@ def test_refusal_without_inputs_js(tmp_path: Path, line: str, hit: bool) -> None
         ('echo "unblocked" >&2', False),
         ("echo denied; return", False),
         ('echo "denied" >&2', True),
+        ("{ echo denied; } >&2", True),
+        ('echo "  -d   deny all requests"', False),
+        ('msg=$(echo "access denied")', False),
+        ('echo "blocked=$n"', False),
     ],
 )
 def test_refusal_without_inputs_shell(tmp_path: Path, line: str, hit: bool) -> None:
@@ -1154,3 +1166,28 @@ def test_a_refusal_in_a_test_file_is_not_read(tmp_path: Path) -> None:
 def test_a_shell_test_file_is_not_read(tmp_path: Path, name: str) -> None:
     files = {name: '#!/bin/sh\necho "the push is refused"\n'}
     assert refusal_hits(tmp_path, files, name) == []
+
+
+def test_a_shell_test_file_is_still_checked_for_secrets(tmp_path: Path) -> None:
+    files = {"test_deploy.sh": '#!/bin/sh\necho "token is $API_TOKEN"\necho "refused"\n'}
+    assert findings(tmp_path, files) == [("test_deploy.sh", 2, "secret-in-log")]
+
+
+def test_a_workflow_one_word_refusal_is_a_message(tmp_path: Path) -> None:
+    wf = (
+        "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n"
+        '      - run: echo "denied"\n'
+    )
+    assert refusal_hits(tmp_path, {".github/workflows/ci.yml": wf}, ".github/workflows/ci.yml") == [
+        6
+    ]
+
+
+def test_the_refusal_fix_never_asks_for_a_secret(tmp_path: Path) -> None:
+    root = make_repo(tmp_path, {"run.sh": '#!/bin/sh\necho "hmac mismatch" >&2\n'})
+    (finding,) = json.loads(run(root, "--format", "json").stdout)
+    assert finding["rule"] == BARE
+    assert (
+        "secret, or a digest or signature made from one, is named, never shown"
+        in finding["message"]
+    )
