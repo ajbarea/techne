@@ -1875,6 +1875,165 @@ def test_stale_index_is_flagged_when_the_session_changed_every_moved_file(fleet,
     assert hy.STALE_INDEX in reason and "1 file(s) still hold" in reason, reason
 
 
+# Every move another checkout can make, by kind: (advance kwargs, the paths it touched).
+MOVES = {
+    "edit": ({}, ("m1",)),
+    "add": ({"files": {"n1": ADDED}}, ("n1",)),
+    "delete": ({"files": {}, "remove": ("m1",)}, ("m1",)),
+    "rename": ({"files": {"m9": TEN}, "remove": ("m1",)}, ("m1", "m9")),
+    "mode": ({"files": {}, "chmod": ("m1",)}, ("m1",)),
+    "binary": (BINARY, ("m1",)),
+}
+
+
+def _at_head(wt, path):
+    got = subprocess.run(["git", "-C", str(wt), "show", f"HEAD:{path}"], capture_output=True)
+    return got.stdout if got.returncode == 0 else None
+
+
+def _edited(data: bytes) -> bytes:
+    text = data.decode(errors="surrogateescape")
+    if "line 9\n" in text or "added 5\n" in text:
+        text = text.replace("line 9\n", "line 9 edited\n").replace("added 5\n", "added 5 edited\n")
+        return text.encode(errors="surrogateescape")
+    return data + b"\0this session"
+
+
+def _edit_on_disk(wt, paths, stage):
+    for p in paths:
+        f = wt / p
+        f.write_bytes(_edited(f.read_bytes()) if f.exists() else b"this session's own file\n")
+        if stage:
+            sh(wt, "add", "--", p)
+
+
+def _files_at_head(wt, paths):
+    for p in paths:
+        data = _at_head(wt, p)
+        if data is None:
+            (wt / p).unlink(missing_ok=True)
+        else:
+            (wt / p).write_bytes(data)
+            mode = sh(wt, "ls-tree", "HEAD", "--", p).split()[0]
+            (wt / p).chmod(0o755 if mode == "100755" else 0o644)
+
+
+# What the session did after the move, while its index and files stayed on the old commit.
+SESSIONS = {
+    "untouched": lambda wt, paths: None,
+    "unstaged": lambda wt, paths: sh(wt, "reset", "-q"),
+    "index old, files at HEAD": _files_at_head,
+    "staged edit": lambda wt, paths: _edit_on_disk(wt, paths, True),
+    "unstaged edit": lambda wt, paths: (sh(wt, "reset", "-q"), _edit_on_disk(wt, paths, False)),
+    "repaired": lambda wt, paths: sh(wt, "reset", "-q", "--hard", "HEAD"),
+    "repaired, then an edit away from the move": lambda wt, paths: (
+        sh(wt, "reset", "-q", "--hard", "HEAD"),
+        _edit_on_disk(wt, [p for p in paths if (wt / p).exists()], False),
+    ),
+}
+# Cells git's content cannot date: a binary file has no lines to compare, and a deleted file
+# leaves nothing at HEAD to edit.
+UNDATABLE = {("binary", "repaired, then an edit away from the move")}
+
+
+@pytest.mark.parametrize("session", SESSIONS)
+@pytest.mark.parametrize("move", MOVES)
+def test_every_move_and_session_is_flagged_until_repaired(fleet, hy, move, session):
+    if (move, session) in UNDATABLE:
+        pytest.skip("git's content cannot tell this cell apart")
+    advance, paths = MOVES[move]
+    wt = moved_text_file(fleet, **advance)
+    SESSIONS[session](wt, paths)
+
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert (hy.STALE_INDEX in reason) is not session.startswith("repaired"), reason
+
+
+def test_staged_work_beside_a_stale_path_is_still_counted(fleet, hy):
+    wt = moved_text_file(fleet)
+    (wt / "g").write_text("this session's new file")
+    sh(wt, "add", "g")
+
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert hy.STALE_INDEX in reason and "1 uncommitted change(s)" in reason, reason
+
+
+def test_an_unstaged_old_version_is_counted_once_as_stale(fleet, hy):
+    fleet.branch("feat/moved", "m1", "m2")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    advance_branch_elsewhere(fleet, "feat/moved", {"m1": "updated", "m2": "updated"})
+    sh(wt, "reset", "-q")  # both old versions now show as unstaged changes
+
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert "2 file(s) still hold" in reason and "uncommitted change(s)" not in reason, reason
+
+
+NOOP = "reset: moving to HEAD"
+
+
+@pytest.mark.parametrize(
+    "entries, want",
+    [
+        ([("a" * 40, "commit: x")], "a" * 40),
+        ([("b" * 40, NOOP), ("a" * 40, "commit: x")], "a" * 40),  # unstaged after the move
+        ([("b" * 40, "reset: moving to HEAD~1"), ("a" * 40, "commit: x")], "b" * 40),
+        ([("main", "commit: x")], ""),
+        ([("b" * 40, NOOP)], ""),
+        ([], ""),
+    ],
+)
+def test_without_a_reflog_file_git_reflog_gives_the_last_move(hy, monkeypatch, entries, want):
+    raw = "".join(f"{tip}\0{subject}\n" for tip, subject in entries)
+    monkeypatch.setattr(hy, "_git_ok", lambda path, *a: raw)
+    assert hy._reflog_tip_from_git("/nowhere") == want
+
+
+@pytest.mark.parametrize("unstage", [False, True])
+def test_a_moved_worktree_without_logs_head_is_read_through_git_reflog(
+    fleet, hy, monkeypatch, unstage
+):
+    wt = moved_text_file(fleet)
+    if unstage:
+        sh(wt, "reset", "-q")  # writes a no-op entry that names the new commit
+    gitdir = Path(sh(wt, "rev-parse", "--absolute-git-dir"))
+    raw = subprocess.run(
+        ["git", "-C", str(wt), "reflog", "show", "--format=%H%x00%gs", "HEAD"],
+        capture_output=True, text=True, check=True,
+    ).stdout  # fmt: skip
+    (gitdir / "logs" / "HEAD").unlink()  # as under reftable, which keeps no logs/HEAD
+    real = hy._git_ok
+    monkeypatch.setattr(hy, "_git_ok", lambda path, *a: raw if "reflog" in a else real(path, *a))
+
+    assert hy.STALE_INDEX in fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+
+
+def _reftable() -> bool:
+    with __import__("tempfile").TemporaryDirectory() as d:
+        got = subprocess.run(["git", "init", "-q", "--ref-format=reftable", d], capture_output=True)
+        return got.returncode == 0
+
+
+@pytest.mark.skipif(not _reftable(), reason="this git has no reftable (2.45+)")
+def test_a_reftable_worktree_is_flagged(hy, tmp_path):
+    repo, wt = tmp_path / "repo", tmp_path / "wt"
+    subprocess.run(
+        ["git", "init", "-q", "-b", "main", "--ref-format=reftable", str(repo)], check=True
+    )
+    for k, v in (("user.name", "t"), ("user.email", "t@t")):
+        sh(repo, "config", k, v)
+    (repo / "m1").write_text(TEN)
+    sh(repo, "add", "m1")
+    sh(repo, "commit", "-qm", "ten lines")
+    sh(repo, "worktree", "add", "-q", "-b", "feat", str(wt))
+    sh(repo, "checkout", "-q", "--detach", "feat")
+    (repo / "m1").write_text(edit_line(TEN, 1))
+    sh(repo, "commit", "-qam", "moved")
+    sh(repo, "update-ref", "refs/heads/feat", sh(repo, "rev-parse", "HEAD"))
+
+    status = sh(wt, "status", "--porcelain").splitlines()
+    assert hy.stale_index(str(wt), "feat", status)[0].startswith(hy.STALE_INDEX)
+
+
 def test_a_path_git_no_longer_lists_counts_as_stale(fleet, hy, monkeypatch):
     # The files can change between git's calls; a path missing from the answer is not dated.
     monkeypatch.setattr(hy, "_versus", lambda *a: {})
@@ -1943,7 +2102,7 @@ def test_the_reflog_tip_is_a_sha_or_nothing(fleet, hy, subject):
     log = gitdir / "logs" / "HEAD"
     log.write_text(log.read_text() + f"{head} {head} A <a@b> 0 +0000\tcommit: {subject}\n")
     assert hy._head_reflog_tip(str(wt)) == head
-    log.write_text(f"{subject} {subject} A <a@b> 0 +0000\tgarbled\n")
+    log.write_text(f"{'0' * 40} {subject} A <a@b> 0 +0000\tgarbled\n")
     assert hy._head_reflog_tip(str(wt)) == ""
 
 

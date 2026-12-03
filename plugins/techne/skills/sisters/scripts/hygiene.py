@@ -19,8 +19,8 @@ the --repo names, and sorts what it finds into three groups per repo:
            locked, busy, recently active or ignored-work-holding worktree, a
            remote branch with no PR or someone else's. A dirty, idle worktree whose
            IMPL.md is unchanged since its branch left the default branch is marked
-           not resumable; a worktree whose index still matches an earlier
-           commit after its branch ref moved elsewhere is flagged as a stale index.
+           not resumable; a worktree whose branch ref another checkout moved while
+           its index or files kept older versions is flagged as a stale index.
   info     branches of open PRs, stashes, uncommitted changes in the main checkout
 
 Squash merges leave a branch's own commits outside main forever, so "ahead of
@@ -410,7 +410,13 @@ def _head_reflog_tip(wpath: str) -> str:
     if not gitdir:
         return ""
     try:  # only the last line counts; a long-lived reflog can be large
-        with Path(gitdir, "logs", "HEAD").open("rb") as fh:
+        fh = Path(gitdir, "logs", "HEAD").open("rb")
+    except FileNotFoundError:  # reftable keeps the reflog inside its tables
+        return _reflog_tip_from_git(wpath)
+    except OSError:
+        return ""
+    try:
+        with fh:
             size = fh.seek(0, os.SEEK_END)
             window = 4096
             while True:
@@ -421,6 +427,21 @@ def _head_reflog_tip(wpath: str) -> str:
                 window *= 8  # only no-op entries (or a long line) in the window: look further
     except OSError:
         return ""
+
+
+REFLOG_READ = 200  # entries `git reflog` is asked for when there is no logs/HEAD file
+
+
+def _reflog_tip_from_git(wpath: str) -> str:
+    """_head_reflog_tip through `git reflog`, which gives each entry's new commit but not its
+    old one: the newest entry that is not `git reset` to the same commit (unstaging and the
+    advised stash write "reset: moving to HEAD")."""
+    raw = _git_ok(wpath, "reflog", "show", f"-n{REFLOG_READ}", "--format=%H%x00%gs", "HEAD")
+    for line in (raw or "").splitlines():
+        tip, _, subject = line.partition("\0")
+        if subject != "reset: moving to HEAD":
+            return tip if _SHA.fullmatch(tip) else ""
+    return ""
 
 
 def _last_move(chunk: bytes, whole: bool) -> str | None:
@@ -455,7 +476,7 @@ def _versus(wpath: str, rev: str, index: bool, paths: list[str]) -> dict[str, tu
     git compares the files after its clean filters and line-ending rules, as `git add` would."""
     cmd = ["diff-index", "--cached"] if index else ["diff"]
     raw = _git_ok(
-        wpath, "--literal-pathspecs", *cmd, "--raw", "--numstat", "--full-index",
+        wpath, "--literal-pathspecs", *cmd, "--raw", "--numstat", "--no-abbrev",
         "--no-renames", "--no-ext-diff", "--no-textconv", "-z", rev, "--", *paths,
     )  # fmt: skip
     tokens, out, lines = (raw or "").split("\0"), {}, {}
@@ -507,41 +528,52 @@ def _undated(wpath: str, prev: str, head: str, paths: list[str], index: bool) ->
     return stale
 
 
-def stale_index(wpath: str, branch: str | None, changes: list[str]) -> str:
-    """Flag a worktree whose index still holds files its branch has moved past.
+def stale_index(wpath: str, branch: str | None, changes: list[str]) -> tuple[str, set[str]]:
+    """Flag a worktree whose index still holds files its branch has moved past: the warning
+    and the stale paths that hold no change of this session's (the old version as it was), or
+    ("", set()).
 
     When another checkout updates the shared branch ref, this worktree's HEAD advances while its
     index and files stay at the old commit, so `git status` shows inverse staged diffs and a later
     `git add -A` would revert newer work. A path counts when the move changed it and the index
-    or the file still holds the old version, or a change made on top of it (see _undated);
-    edits elsewhere, staged or not, do not hide it. With no HEAD
+    or the file still holds the old version, or a change made on top of it (see _undated), or
+    a file the move deleted is back on disk untracked (`git add -A` would restore it); edits
+    elsewhere, staged or not, do not hide it. With no HEAD
     reflog nothing is flagged (an intended `git revert --no-commit` would look the same). An
     active worktree is flagged too: its session is the one about to run `git add -A`.
     """
-    if not any(len(ln) >= 2 and not ln.startswith("??") for ln in changes):
-        return ""
+    none = ("", set())
+    if not changes:  # an untracked file can be one the move deleted
+        return none
     if branch is None:
         branch = (_git_ok(wpath, "branch", "--show-current") or "").strip()
     if not branch:
-        return ""
+        return none
     head = (_git_ok(wpath, "rev-parse", "--verify", "--quiet", "HEAD") or "").strip()
     prev = _head_reflog_tip(wpath)
     if not head or not prev or prev == head:
-        return ""
+        return none
     # Read-only throughout: write-tree would take index.lock and touch the index's mtime.
-    moved = _paths(_git_ok(wpath, "diff", "--name-only", "--no-renames", "-z", prev, head))
+    status = _git_ok(wpath, "diff", "--name-status", "--no-renames", "-z", prev, head) or ""
+    tokens = status.split("\0")
+    moved = {p for p in tokens[1::2] if p}
     if not moved:
-        return ""
+        return none
+    gone = [p for k, p in zip(tokens[::2], tokens[1::2], strict=False) if k == "D" and p]
+    back = [p for p in gone if os.path.lexists(os.path.join(wpath, p))]
 
     # Whole-tree diffs intersected here: a pathspec per moved path can pass ARG_MAX.
     def differs(*args: str) -> set[str]:
         return moved & _paths(_git_ok(wpath, *args, "--name-only", "--no-renames", "-z"))
 
     # Old versions in the index, or in the files after the session unstaged them.
-    index_head = differs("diff-index", "--cached", head)
-    index_prev = differs("diff-index", "--cached", prev)
-    files_head, files_prev = differs("diff", head), differs("diff", prev)
+    index_head, files_head = differs("diff-index", "--cached", head), differs("diff", head)
+    if not index_head and not files_head and not back:
+        return none  # every moved path at HEAD, as after a repair: two diffs, not four
+    index_prev, files_prev = differs("diff-index", "--cached", prev), differs("diff", prev)
     reverted = (index_head - index_prev) | (files_head - files_prev)
+    # A file the move deleted, out of the index and back on disk: untracked, so no diff shows it.
+    reverted.update(p for p in back if p in index_prev and p not in index_head)
     # A version that matches neither commit: the session changed the old one, or a repaired one.
     in_index = sorted((index_head & index_prev) - reverted)
     in_files = sorted((files_head & files_prev) - reverted - set(in_index))
@@ -551,7 +583,7 @@ def stale_index(wpath: str, branch: str | None, changes: list[str]) -> str:
     for side in (True, False):
         reverted |= _undated(wpath, prev, head, [p for p, s in unsure if s is side], side)
     if not reverted:
-        return ""
+        return none
     tag = shlex.quote(f"stale-{branch}-{prev[:12]}")
     # One step that loses nothing: the stash keeps staged, unstaged and untracked files, and
     # leaves the worktree at HEAD. The stash stack is shared by every worktree, so the advice
@@ -564,10 +596,10 @@ def stale_index(wpath: str, branch: str | None, changes: list[str]) -> str:
         "every local change and leaves the files at HEAD. Its SHA is on the line "
         f"`git stash list --format='%H %gs'` prints for {tag}. Replay your own changes with "
         f'`git diff-tree -p -M --binary {prev[:12]} <sha> | git -C "$(git rev-parse '
-        '--show-toplevel)" apply -3`, and compare untracked files with `git show <sha>^3:<path>` '
-        "before copying any back; never `git stash pop` or `git checkout <sha> -- <path>`, "
-        "which restore the old versions)"
-    )
+        '--show-toplevel)" apply -3` (that replays the files; what was staged is `<sha>^2`), '
+        "and compare untracked files with `git show <sha>^3:<path>` before copying any back; "
+        "never `git stash pop` or `git checkout <sha> -- <path>`, which restore the old versions)"
+    ), reverted - (index_head & index_prev) - (files_head & files_prev)
 
 
 def worktree_blockers(
@@ -588,9 +620,9 @@ def worktree_blockers(
     ignored = [ln[3:].strip() for ln in lines if ln.startswith("!!")]
     last = last_activity(wpath, ignored)
     idle = IDLE_SECONDS if last is None else time.time() - last
-    stale = stale_index(wpath, branch, changes)
-    if stale:
-        changes = [ln for ln in changes if len(ln) >= 2 and ln[1] != " "]
+    stale, counted = stale_index(wpath, branch, changes)
+    if stale:  # the stale paths are counted once, in the warning; the rest is this session's
+        changes = [ln for ln in changes if not set(ln[3:].split(" -> ")) & counted]
     blockers = [
         f"{ACTIVITY_UNKNOWN} (over {ACTIVITY_FILE_CAP}) to tell whether it was used recently"
         if last is None
