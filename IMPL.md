@@ -4,24 +4,29 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## Branch feat/schole-sync (techne#479, PR 3 of 3, on PR 2)
+## Backlog burn-down (12-03): klepsydra + techne
 
-**Slice:** `schole-fetch --download --classes DIR`: new and changed content files, and every
-announcement in full, into each class repo's `mycourses/` (uncommitted, kebab-case). Dedupe by
-content against every file in the repo; delivered once per version; never written over an edited
-file (lands beside it, dated); refuses `..`, absolute paths and symlinks; 200 MB cap.
+**Brief:** `~/.local/state/fleet-orchestrator/task-backlog-1203.src`. Closes first (verified
+against origin/main), then small fixes in batches, each a reviewed, merged PR.
 
-**Done:** sync.py + CLI + tests. A course's first read records its current files as delivered
-(the repos were filled by hand; ISTE-782 deliberately drops its VAST zips) and files only the
-announcements; `--all` downloads them too. Live `--all --dry-run` 12-02: 172 of 212 already in
-the repos by content. Review fixes: one StateError for every state file, per-course baseline,
-digest cache, the download exception named wherever "never opens content" is claimed.
-Round 2: a course is baselined once its tree has read (an empty first read no longer swallows
-its first file); updates replace through a hidden temp file. 59 hand mutants killed.
+**Closed with evidence (11):** klepsydra #490 #578 (dup #266), #30 #162 #227 (superseded);
+techne #277 #316 #449 (done), #373 (dup #329), #434 (dup #306), #470 (dup #236).
 
-**Next:** verify reader; PR; live run into the class repos; one file landing in a repo.
+**Kept open (lead was wrong or partial):** klepsydra #150 (#339 is unsent text, not read-only
+workers), #237 (Split / Full screen unbuilt), #349 (open PR #514 links it).
 
-**Deferred:** the size cap is checked after Playwright buffers the body (no streaming API).
+**Idea bucket, no `idea` label in either repo, left open:** klepsydra #157 #163 #272 #419 #435
+#436 #452 #584 #657 #691; techne #228 #254 #320 #321 #362 #364 #365 #471.
 
-**Verify:** `uv run pytest -q tests/test_schole_sync.py`; `make lint`; live:
-`plugins/schole/bin/schole-fetch --download --dry-run --all --classes ~/ajsoftworks/classes`.
+**Fixed via PR:** (none merged yet)
+
+## Branch fix/dokimasia-title-boundary-118 (techne#118)
+
+**Slice:** `titles_match` takes an extension only at a word boundary; `\url`/`\href` addresses
+are not comments to `strip_comments`; a DOI read from a URL is percent-decoded.
+
+**Done:** code + tests; hand mutants of all three changes killed.
+
+**Next:** independent review, CI, merge; then sisters #208.
+
+**Verify:** `uv run pytest -q tests/test_dokimasia.py`; `make lint`.
