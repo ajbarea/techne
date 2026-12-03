@@ -567,10 +567,11 @@ def normalise(value: str | None) -> str:
 #: `\end` and a commented `\begin{verbatim}` does not open one. `\\` and `\%` are matched
 #: whole so an escaped percent is not a comment, and so is the address of `\url` and
 #: `\href`, which the url package reads verbatim: a `%` there is part of a URL-encoded
-#: address, not a comment. (Nested in another command's argument it would be a comment, but
-#: such a URL breaks under LaTeX too.)
+#: address, not a comment, up to the closing brace even across lines, as LaTeX reads it.
+#: (Nested in another command's argument it would be a comment, but such a URL breaks under
+#: LaTeX too.)
 _INERT = re.compile(
-    r"(?P<keep>\\[\\%]|\\(?:url|href)\s*\{[^{}\n]*\})"
+    r"(?P<keep>\\[\\%]|\\(?:url|href)\s*\{[^{}]*\})"
     r"|%[^\n]*"
     r"|\\verb\*?(?P<d>[^\sA-Za-z*])(?:(?!(?P=d))[^\n])*(?P=d)"
     r"|\\begin\{(?P<env>verbatim\*?|Verbatim\*?|lstlisting|minted)\}.*?\\end\{(?P=env)\}",

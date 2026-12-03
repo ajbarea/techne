@@ -2067,8 +2067,13 @@ def test_a_percent_inside_url_is_not_a_comment(dk):
 def test_a_comment_that_holds_a_url_is_still_a_comment(dk):
     assert dk.strip_comments("kept % \\url{https://x.org/a%20b}\nnext") == "kept \nnext"
     assert dk.strip_comments("\\urlstyle{same}% note") == "\\urlstyle{same}"
-    # An address never runs past its line, so an unclosed one cannot hide the next comment.
-    assert dk.strip_comments("\\url{a\n% note}") == "\\url{a\n"
+    # LaTeX reads an address to its closing brace, across lines, its % kept (pdflatex: a%note).
+    assert dk.strip_comments("\\url{a\n% note}") == "\\url{a\n% note}"
+
+
+def test_a_wrapped_url_keeps_the_encoded_doi_on_its_next_line(dk):
+    wrapped = "\\url{https://example.org/resolve?\ndoi=10.1002/(SICI)1097-4571(199806)49:8%3C693}"
+    assert dk.inline_ids(dk.strip_comments(wrapped))[1] == "10.1002/(SICI)1097-4571(199806)49:8<693"
 
 
 def test_a_url_encoded_doi_in_a_bibitem_is_read_whole_and_decoded(dk, tmp_path):

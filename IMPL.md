@@ -18,7 +18,7 @@ techne #277 #316 #449 (done), #373 (dup #329), #434 (dup #306), #470 (dup #236).
 
 | PR | Closes | Review | Next |
 |---|---|---|---|
-| techne#489 (`bl-dokimasia`) | #118 | r1 clean (3 Minor fixed in c069b1c) | verify pass on c069b1c, CI, merge |
+| techne#489 (`bl-dokimasia`) | #118 | r1 clean; verify r2: \url spans lines as LaTeX does (fixed, see HEAD) | one verify pass on HEAD, CI, merge |
 | techne#490 (`bl-sisters`) | #208 | r1 clean | CI `validate`, merge |
 | klepsydra#716 (`bl-stage`) | #576 | r1 + /code-review medium fixed in 04af0e1 | r2 reader (high tier, to clean), CI, merge |
 | klepsydra `bl-retire` (no PR yet) | #715 | not reviewed | resume shard green, PR, reader |
