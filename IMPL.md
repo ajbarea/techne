@@ -15,11 +15,13 @@ old) and advises a lossless stash plus a 3-way replay.
 **Round 6 (Opus, sole author):** a path whose index or file matches neither commit (the
 session changed every moved file) is judged, not skipped.
 
-**Round 7:** the r6 3-way merge flagged repaired edits next to the move and in files it added,
-and misread CRLF/filtered files; replaced by a nearest-version test from git's own
-`diff --raw --numstat` (normalized as `git add` would): a version as near the old commit as
-HEAD, missing, binary, mid-merge or with the mode change undone counts as stale. Names that
-are not UTF-8 decode with surrogateescape. Two git calls per side, not per path. Next: fresh
-verify (code-review medium + reader); merge on clean + green.
+**Round 7:** the r6 3-way merge was replaced by a nearest-version test from git's own
+`diff --raw --numstat` (normalized as `git add` would). Names that are not UTF-8 decode
+with surrogateescape.
+
+**Round 8 (12-03):** a file the move deleted, back on disk untracked, is stale; the index-only
+cell is tested across every move x session; with no logs/HEAD (reftable) the tip comes from
+`git reflog`; stale paths count once. 7 of 7 hand mutants killed. Next: round 9 verify
+(code-review medium + independent reader); merge on clean + green.
 
 **Verify:** `uv run pytest tests/test_sisters_hygiene.py tests/test_sisters_hygiene_hook.py`.
