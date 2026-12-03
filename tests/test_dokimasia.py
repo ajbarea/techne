@@ -2069,6 +2069,8 @@ def test_a_comment_that_holds_a_url_is_still_a_comment(dk):
     assert dk.strip_comments("\\urlstyle{same}% note") == "\\urlstyle{same}"
     # LaTeX reads an address to its closing brace, across lines, its % kept (pdflatex: a%note).
     assert dk.strip_comments("\\url{a\n% note}") == "\\url{a\n% note}"
+    # An address never spans a brace, so an unclosed one cannot hide a later comment's key.
+    assert dk.cite_keys(dk.strip_comments("\\url{x\n% \\cite{old}\ny} \\cite{live}")) == {"live"}
 
 
 def test_a_wrapped_url_keeps_the_encoded_doi_on_its_next_line(dk):

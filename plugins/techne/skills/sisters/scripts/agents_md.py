@@ -27,6 +27,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "_shared"))
+from git_env import without_repo_overrides  # ty: ignore[import-not-found]
+
 ROOT_FILES = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
 NAMES = {"CLAUDE.md", "CLAUDE.local.md"}
 GLOBS = (":(glob)**/CLAUDE.md", ":(glob)**/CLAUDE.local.md")
@@ -53,7 +56,7 @@ def git_files(root: Path, *args: str) -> list[str]:
         ["git", "-C", str(root), "ls-files", "-z", *args],
         capture_output=True,
         check=False,
-        env={**os.environ, "GIT_LITERAL_PATHSPECS": "0"},
+        env={**without_repo_overrides(), "GIT_LITERAL_PATHSPECS": "0"},
     )
     if out.returncode != 0:
         lines = os.fsdecode(out.stderr).strip().splitlines()

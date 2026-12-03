@@ -37,6 +37,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "_shared"))
+from git_env import without_repo_overrides  # ty: ignore[import-not-found]
+
 GH = os.environ.get("TECHNE_GH", "gh")
 SHA = re.compile(r"@[0-9a-f]{40}$")
 USES = re.compile(r"^\s*(?:-\s+)?uses:\s*['\"]?([^'\"\s#]+)")
@@ -55,6 +58,7 @@ def slug(root: Path) -> str | None:
             capture_output=True,
             text=True,
             timeout=10,
+            env=without_repo_overrides(),
         ).stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         return None
