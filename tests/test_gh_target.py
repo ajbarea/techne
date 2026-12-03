@@ -110,6 +110,7 @@ POSTS = [
     "gh api -X GET -X DELETE repos/{owner}/{repo}/labels/x",  # gh takes the last -X
     "gh pr $ACTION 3 -c -Rme/tool",  # with ACTION=close, -Rme/tool is the comment
     "gh prc -c -Rme/tool",
+    "gh pr $ACTION 3 -R me/tool",  # an unknown command: whether it takes -R is unknown
     "gh repo rename new-name",
     "gh repo archive --yes",
     "gh repo deploy-key add key.pub",
@@ -128,8 +129,19 @@ def test_a_fork_clone_with_an_upstream_remote_refuses_a_post_with_no_repo(tmp_pa
     repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
     why = refusal(command, repo)
     assert why and "name github.com/me/tool, github.com/org/tool" in why
-    no_r = command.split()[1:3] in (["repo", "edit"], ["repo", "delete"], ["repo", "archive"])
-    assert ("as its argument" in why) if no_r else ("add `-R github.com/me/tool`" in why)
+    assert fix_for(command) in why
+
+
+def fix_for(command: str) -> str:
+    """The fix a refusal of COMMAND offers, by what gh_commands.json says of the command."""
+    words = command.split()
+    if words[1] == "api":
+        return "prefix it with `GH_REPO=github.com/me/tool`"
+    if "$" in words[2] or words[1] in ("prc", "some-extension"):
+        return "write the gh command out in full, with `-R github.com/me/tool`"
+    if words[1:3] in (["repo", "edit"], ["repo", "delete"], ["repo", "archive"]):
+        return "as its argument"
+    return "add `-R github.com/me/tool`"
 
 
 def test_a_subcommand_this_check_cannot_know_is_refused(tmp_path):
@@ -154,7 +166,6 @@ def test_a_subcommand_this_check_cannot_know_is_refused(tmp_path):
         "gh pr create -R https://github.com/me/tool -t T -b B",
         'gh pr create -R "" -R me/tool -t T -b B',
         "FORK=me/tool; gh pr create -R $FORK -t T -b B",
-        "gh pr $ACTION 3 -R me/tool",
         "gh pr comment https://github.com/org/tool/pull/3/files -b B",
         # a value with a space is never an option, though its option is not in any table
         'gh workflow run ci.yml -R me/tool -f "-R x y"',
@@ -509,7 +520,10 @@ def test_the_refusal_says_what_gh_would_weigh_and_never_suggests_an_unreadable_o
     [
         ("gh repo archive --yes", "gh repo archive github.com/me/tool"),
         ("gh repo edit --description x", "gh repo edit github.com/me/tool"),
-        ("gh skill publish", "to. It reads its repo from the remotes alone: run it in a clone"),
+        (
+            "gh skill publish",
+            "to. It reads its repo from that folder's remotes: publish from a clone of one repo",
+        ),
     ],
 )
 def test_a_write_with_no_r_reads_no_gh_repo_and_the_refusal_says_how(tmp_path, command, says):
@@ -607,8 +621,48 @@ def test_the_denial_log_names_this_guard(tmp_path):
         ('GH_REPO=me/tool gh pr create -t T -b "$UNKNOWN"', False, {}),
         # A word with a space is an argument, even after an option no table lists.
         ('gh pr create -t T -b B -R me/tool --no-such-option "-R x y"', False, {}),
+        # Per-command facts come from gh's own help (gh_commands.json).
+        ("gh repo edit -h https://x.dev", True, {}),  # -h is --homepage in repo edit
+        ("gh repo edit --add-topic -Rme/tool", True, {}),  # -Rme/tool is the topic
+        ("gh repo edit -R me/tool --description x", True, {}),  # repo edit takes no -R
+        ("A=archive; GH_REPO=me/tool gh repo $A --yes", True, {}),  # unknown: GH_REPO unread
+        ("gh prc -R me/tool", True, {}),  # an alias: whether it takes -R is unknown
+        ("GH_REPO=me/tool gh api -X POST repos/{owner}/{repo}/issues", False, {}),
+        ("gh pr create -h", False, {}),
+        ("gh pr create -h=false -t T -b B", True, {}),  # a switch set off is no help
+        ("gh issue develop 3 --list=false", True, {}),
+        ("gh repo deploy-key add key.pub -R me/tool", False, {}),
+        ("gh repo deploy-key", False, {}),  # a group alone prints its help
     ],
 )
 def test_how_a_command_names_its_repo_or_acts_on_none(tmp_path, command, refused, env):
     repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
     assert bool(refusal(command, repo, **env)) is refused
+
+
+def test_skill_publish_reads_the_remotes_of_the_folder_it_is_given(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    assert refusal(f"gh skill publish {fork} --tag v1", one)
+    assert refusal(f"gh skill publish {os.path.relpath(fork, one)}", one)
+    assert refusal(f"gh skill publish {one} --tag v1", fork) is None
+    assert refusal("gh skill publish --tag v1", one) is None
+    assert "a folder this check cannot know" in (refusal('gh skill publish "$DIR"', one) or "")
+
+
+@pytest.mark.skipif(shutil.which("gh") is None, reason="gh is not installed")
+def test_the_command_table_is_what_the_installed_gh_says():
+    """gh_commands.json is built from `gh --help`; rebuild it when gh changes."""
+    table = json.loads((GUARDS.parent / "gh_commands.json").read_text())
+    have = subprocess.run(["gh", "--version"], capture_output=True, text=True, check=True)
+    if have.stdout.split()[2] != table["gh"]:
+        pytest.skip(f"the table is from gh {table['gh']}; rebuild it with scripts/gh_commands.py")
+    proc = subprocess.run(
+        ["uv", "run", "python", str(ROOT / "scripts" / "gh_commands.py"), "--check"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
