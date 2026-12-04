@@ -22,9 +22,15 @@ mixed export, declare -x, read, printf -v, source/eval read as unknown, ✅ empt
 GH_REPO, ✅ first argument from the pflag pass, ✅ gh parse only while the guard is on, ✅ table
 check compares content, not version. Rebased on be7212a (main had conflicted: no CI ran).
 
-**Next:** round-10 Opus reader (on 5bedb85) to fold in; changed-lines mutation on
-git_checks.py (stale equivalent.toml hashes for changed functions); verify pass, merge on
-clean + green. Before merge: `git checkout origin/main -- IMPL.md` so the squash keeps main's.
+Round 11 (12-04 pm, new Opus author): ✅ bench reads commands past the marker groups, ✅ a cd
+bash may skip (after `||`, a broken `&&` list, an if/`{ }` body) leaves gh checked in the old
+folder too (`alt_cwds`), ✅ `( )` restores the and-list's cd state, ✅ ~60 tests for the CI
+survivors (run 47331731492). Local targeted mutation: `scripts/mutation.py` via a driver that
+limits `changed_functions` to the survivor functions; equivalents go to mutation/equivalent.toml.
+
+**Next:** finish survivors (local run), fold in round-11 code-review medium + Opus reader, push
+`HEAD:fix/phylax-fork-guard`, CI green, verify pass, merge. Before merge: `git checkout
+origin/main -- IMPL.md` so the squash keeps main's.
 
 **Deferred (#306, safe side: refuses a valid command):** `declare -x GH_REPO=...`, `-R "$(...)"`,
 `-R git@...` URL, a first-ranked remote gh drops, an unquoted unknown word before -R (it may
