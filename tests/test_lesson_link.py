@@ -665,3 +665,8 @@ def test_a_whole_feedback_file_is_named_by_its_file(ll):
 def test_each_aside_is_read_on_its_own(ll):
     assert ll.is_process("Decision dates (AoE) (UTC-12)")
     assert not ll.is_process("Decision dates (AoE) (rejected)")
+
+
+def test_a_crlf_lesson_line_names_its_slug(ll):
+    text = "## Decision\r\n\r\nLesson: connected-paragraphs\r\n\r\n## Reviews\r\n\r\nTwo.\r\n"
+    assert [f.where for f in ll.check_text(text, "VENUE.md", SLUGS)] == ["VENUE.md:5"]
