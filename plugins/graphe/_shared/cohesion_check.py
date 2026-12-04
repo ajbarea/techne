@@ -284,7 +284,7 @@ def parse(source: str) -> list[Section]:
         nonlocal kind, heading, paras
         if paras:
             blocks.append(Block(kind, heading, paras))
-        kind, heading, paras = ("prose" if list_depth == 0 else "item"), "", []
+        kind, heading, paras = "prose", "", []  # an \item or a list's start sets "item"
 
     def close_section() -> None:
         nonlocal blocks
@@ -437,8 +437,8 @@ def profile(sections: list[Section]) -> Profile:
 def envelope(path: pathlib.Path = CALIBRATION) -> dict[str, float]:
     """The largest value each measure takes in an accepted paper. Raises OSError or
     ValueError on a missing or malformed file; callers stay advisory."""
-    with path.open(encoding="utf-8", newline="") as handle:
-        rows = list(csv.DictReader(line for line in handle if not line.startswith("#")))
+    lines = path.read_text(encoding="utf-8").splitlines()
+    rows = list(csv.DictReader(line for line in lines if not line.startswith("#")))
     if not rows:
         raise ValueError(f"no rows in {path}")
     return {m: max(float(row[m]) for row in rows) for m in MEASURES}

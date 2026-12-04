@@ -48,11 +48,11 @@ def harvested_sections(text: str) -> list[tuple[str, int, list[str]]]:
     A section runs to the next heading of its level or above; fenced code is not a heading."""
     lines = text.splitlines()
     heads: list[tuple[int, int, str]] = []
-    fences = 0  # odd inside a fenced block
+    fences = 0  # 1 inside a fenced block
     for i, line in enumerate(lines):
         if _FENCE.match(line):
-            fences += 1
-        elif fences % 2 == 0 and (m := _HEADING.match(line)):
+            fences ^= 1
+        elif not fences and (m := _HEADING.match(line)):
             heads.append((i, len(m["hashes"]), m["title"]))
     found = []
     for k, (i, level, title) in enumerate(heads):

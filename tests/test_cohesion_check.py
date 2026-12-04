@@ -451,6 +451,18 @@ def test_expand_follows_ten_levels_of_inputs(cc, tmp_path):
     assert titles == [f"L{i}" for i in range(11)]
 
 
+def test_expand_cuts_a_cycle_without_a_trace(cc, tmp_path):
+    (tmp_path / "a.tex").write_text("A\\input{b}")
+    (tmp_path / "b.tex").write_text("B\\input{a}")
+    assert cc.expand(tmp_path / "a.tex") == "A\nB\n\n\n"
+
+
+def test_short_marks_only_a_cut(cc):
+    assert cc._short("a b c d e f g h") == "a b c d e f g h"
+    assert cc._short("a b c d e f g h i") == "a b c d e f g h ..."
+    assert cc._short("a b c d e", 4) == "a b c d ..."
+
+
 def test_expand_of_an_unreadable_path_is_empty(cc, tmp_path):
     assert cc.expand(tmp_path / "absent.tex") == ""
     assert cc.expand(tmp_path) == ""
@@ -541,6 +553,7 @@ def test_parse_paragraph_and_subsection_heads(cc):
 def test_braced_skips_escaped_braces_and_line_breaks(cc):
     assert cc._braced(r"a \{ b \} c} d", 0) == 12
     assert cc._braced(r"x \\} y", 0) == 5
+    assert cc._braced(r"a \{ b} c}", 0) == 7
     assert cc._braced("{a} b}", 0) == 6
     assert cc._braced("{a} b", 0) == 5
 
