@@ -17,12 +17,18 @@ reads, ✅ raw-argv help/--org/--list, ✅ GIT_DIR/GIT_* to the remote read, ✅
 ✅ quoted `$` body before -R, ✅ pipeline/&/&&/|| exports, export -n, env -u/-i/-, sudo,
 doubtful variables, ✅ implicit_repo cached per folder.
 
-**Next:** round 10 (fresh code-review medium + Opus reader) on 5bedb85; changed-lines mutation
-on git_checks.py (stale equivalent.toml hashes for changed functions); fix, verify pass, merge
-on clean + green. Before merge: `git checkout origin/main -- IMPL.md` so the squash keeps main's.
+Round 10 code-review medium (64f4672): ✅ unset drops the variable, ✅ if/while/case bodies,
+mixed export, declare -x, read, printf -v, source/eval read as unknown, ✅ empty -R defers to
+GH_REPO, ✅ first argument from the pflag pass, ✅ gh parse only while the guard is on, ✅ table
+check compares content, not version. Rebased on be7212a (main had conflicted: no CI ran).
 
-**Deferred (#306, safe side: refuses a valid command):** `declare -x`, `-R "$(...)"`, item URL
-after other args, `-R ''` with GH_REPO, `-R git@...` URL, a first-ranked remote gh drops.
+**Next:** round-10 Opus reader (on 5bedb85) to fold in; changed-lines mutation on
+git_checks.py (stale equivalent.toml hashes for changed functions); verify pass, merge on
+clean + green. Before merge: `git checkout origin/main -- IMPL.md` so the squash keeps main's.
+
+**Deferred (#306, safe side: refuses a valid command):** `declare -x GH_REPO=...`, `-R "$(...)"`,
+`-R git@...` URL, a first-ranked remote gh drops, an unquoted unknown word before -R (it may
+vanish, so reading stops there).
 
 **Verify:** `uv run pytest -q tests/test_gh_target.py tests/test_body_gate.py`; `make lint`;
 `uv run python scripts/gh_commands.py --check`; mutation in CI (`changed` shards).
