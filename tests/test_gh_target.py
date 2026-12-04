@@ -840,7 +840,24 @@ def test_the_command_table_is_what_the_installed_gh_says():
         ("cd . && false && cd ../one; gh pr create -t T -b B", True),
         ("cd ../one && cd . ; gh pr create -t T -b B", False),
         ("if true; then cd ../one; fi; gh pr create -t T -b B", True),
-        ("{ cd ../one; }; gh pr create -t T -b B", True),
+        ("{ cd ../one; }; gh pr create -t T -b B", False),  # a brace group always runs
+        ("f() { cd ../one; }; gh pr create -t T -b B", True),  # a function body may not
+        ("function f { cd ../one; }; gh pr create -t T -b B", True),  # never called
+        ("(case x in y) cd ../one;; esac; gh pr create -t T -b B)", True),
+        ("case x in y|(z)) cd ../one;; esac; gh pr create -t T -b B", True),
+        ("cd ../one; true || cd .; cd -; gh pr create -t T -b B", True),
+        ("pushd ../one; true || pushd .; popd; gh pr create -t T -b B", True),
+        ("pushd ../one; pushd; gh pr create -t T -b B", True),  # pushd swaps back
+        ("cd ../one extra; gh pr create -t T -b B", True),  # bash refuses extra words
+        ("true || cd ../one; cd sub; gh pr create -t T -b B", True),
+        ('for r in a b; do (cd "$r" && gh issue create -t T -b B); done', True),
+        ('cd "$(git rev-parse --show-toplevel)" && gh pr create -t T -b B', True),
+        ("HOME=../one; cd; gh pr create -t T -b B", False),
+        ("eval 'cd ../one'; gh pr create -t T -b B", False),
+        ("cd ../one; eval 'cd -'; gh pr create -t T -b B", True),
+        ("false && eval 'cd ../one; gh pr create -t T -b B'", True),
+        ("source x.sh; cd ../one; gh pr create -t T -b B", True),
+        ("source .venv/bin/activate && cd ../one && gh pr create -t T -b B", False),
         ("cd ../one || exit; cd ../one && gh pr create -t T -b B", False),
         ("cd ../one && (gh pr create -t T -b B)", False),
         ("false && cd ../one && (:); gh pr create -t T -b B", True),
@@ -900,8 +917,9 @@ def test_a_switch_is_on_as_go_reads_a_bool(monkeypatch, value, on):
         (["fi"], 2, 1),
         (["fi", "done"], 2, 0),
         (["fi"], 0, 0),
-        (["{"], 0, 1),
-        (["}"], 1, 0),
+        (["{"], 0, 0),  # a brace group: run reads a function's body itself
+        (["case", "x", "in"], 0, 1),
+        (["esac"], 1, 0),
         (["x", "if"], 0, 0),
     ],
 )
@@ -913,9 +931,9 @@ def test_compound_depth_counts_the_bodies_a_command_sits_in(monkeypatch, group, 
     ("argv", "names"),
     [
         ([], set()),
-        (["source", "f"], {"GH_REPO"}),
-        ([".", "f"], {"GH_REPO"}),
-        (["eval", "x"], {"GH_REPO"}),
+        (["source", "f"], {"GH_REPO", "\0*"}),
+        ([".", "f"], {"GH_REPO", "\0*"}),
+        (["eval", "x"], {"GH_REPO", "\0*"}),
         (["read", "A"], {"A"}),
         (["read", "-r", "A", "B"], {"A", "B"}),
         (["read", "-p", "P", "A"], {"A"}),
@@ -924,6 +942,14 @@ def test_compound_depth_counts_the_bodies_a_command_sits_in(monkeypatch, group, 
         (["printf", "-v", "V"], {"V"}),
         (["printf", "%s", "x"], set()),
         (["echo", "-v", "X"], set()),
+        (["source", ".venv/bin/activate"], set()),
+        ([".", "venv/bin/activate"], set()),
+        (["source"], {"GH_REPO", "\0*"}),
+        (["mapfile", "-t", "-n", "3", "A"], {"A"}),
+        (["readarray", "B"], {"B"}),
+        (["getopts", "ab:", "OPT", "x"], {"OPT"}),
+        (["getopts", "ab:"], set()),
+        (["let", "A=1", "B+=C"], {"A", "B", "C"}),
     ],
 )
 def test_set_names_lists_what_a_command_sets_unfollowed(monkeypatch, argv, names):
@@ -947,6 +973,8 @@ def test_set_names_lists_what_a_command_sets_unfollowed(monkeypatch, argv, names
         ([("sudo", ["-u", "root"])], {}, frozenset()),
         ([("sudo", ["-E"])], {"A": "x"}, None),
         ([("sudo", ["--preserve-env=A,B"])], {}, frozenset({"A", "B"})),
+        ([("exec", ["-c"])], {}, frozenset()),
+        ([("exec", ["-a", "-c"])], {}, None),  # -c is -a's value
     ],
 )
 def test_prefix_env_reads_what_the_words_before_a_command_give_it(
@@ -1100,6 +1128,32 @@ def test_a_command_the_table_lacks_is_read_by_its_words(monkeypatch, words, refu
         ("GH_REPO=me/tool; export NOPE GH_REPO; gh pr create -t T -b B", False),
         ("GH_REPO=me/tool; true && export GH_REPO; gh pr create -t T -b B", True),
         ("GH_REPO=me/tool; export GH_REPO && gh pr create -t T -b B", False),
+        # secret and variable act on an org only with one named, on the user only when on
+        ('gh secret set X --body y --org ""', True),
+        ("gh secret set X --body y --user=false", True),
+        ("gh variable set X --body y --org=", True),
+        ('gh secret set X --body y -o "$NOPE"', True),
+        ("gh secret set X --body y --org myorg", False),
+        ("gh secret set X --body y --user", False),
+        ("gh secret set X --body y -u", False),
+        # exec -c runs the command with an empty environment
+        ("export GH_REPO=me/tool; exec -c gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; exec -cl gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; exec -a x gh pr create -t T -b B", False),
+        # -f acts on functions, not variables
+        ("GH_REPO=me/tool; export -f GH_REPO; gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; unset -f GH_REPO; gh pr create -t T -b B", False),
+        ("export GH_REPO=me/tool; unset -fv GH_REPO; gh pr create -t T -b B", False),
+        # builtins that assign a named variable
+        ("export GH_REPO=me/tool; mapfile GH_REPO < /dev/null; gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; readarray -t GH_REPO < f; gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; getopts a GH_REPO; gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; let GH_REPO=1; gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; let n=1; gh pr create -t T -b B", False),
+        ("export GH_REPO=me/tool; eval 'GH_REPO=x'; gh pr create -t T -b B", True),
+        ("eval 'export GH_REPO=me/tool'; gh pr create -t T -b B", False),
+        ('export GH_REPO=me/tool; eval "$CMD"; gh pr create -t T -b B', True),
+        ("export GH_REPO=me/tool; source x.sh; gh pr create -t T -b B", True),
     ],
 )
 def test_more_ways_a_command_names_its_repo_or_acts_on_none(tmp_path, command, refused):
@@ -1194,3 +1248,33 @@ def test_an_unknown_subcommand_word_reads_no_table_while_the_guard_is_off(monkey
     tokens = git_checks.tokenize('gh pr "$X" 3')
     guards.run(git_checks.split_subcommands(tokens), clone(tmp_path, {"origin": FORK}))
     assert not guards.errors and not guards.verdict.denies
+
+
+def test_the_body_check_reads_a_word_r_takes_as_the_repo(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK})
+    on = ("block_long_bodies",)
+    marked = "gh issue comment 3 --body '<!-- budget: 5 -->'"
+    assert refusal(marked, repo, on=on)
+    assert refusal("gh issue comment 3 -R --body '<!-- budget: 5 -->'", repo, on=on) is None
+
+
+def test_eval_sets_the_git_dir_it_spells_out(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    assert refusal(f"eval 'export GIT_DIR={fork}/.git'; gh pr create -t T -b B", one)
+    assert refusal(f"eval 'cd {fork}'; gh pr create -t T -b B", one)
+    assert refusal(f"eval 'cd {one}'; gh pr create -t T -b B", fork) is None
+
+
+def test_the_refusal_names_the_folder_a_skipped_cd_left(tmp_path):
+    fork = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    one = tmp_path / "one"
+    one.mkdir()
+    _git(one, "init", "-q")
+    _git(one, "remote", "add", "origin", FORK)
+    why = refusal(f"cd {fork} && [ -d x ] && cd {one}; gh pr create -t T -b B", tmp_path) or ""
+    assert f"a cd before it may not have run, leaving the shell in {fork}" in why
+    unknown = refusal('cd "$D" && gh pr create -t T -b B', one) or ""
+    assert "a folder this check cannot know" in unknown

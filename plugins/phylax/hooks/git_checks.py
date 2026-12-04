@@ -164,8 +164,10 @@ GH_REPO_READS = {
 }  # fmt: skip
 # The nested subcommands that only read (`gh repo deploy-key list`); the group alone prints help.
 GH_NESTED_READS = {"list", "ls", "view", "download"}
-# `gh secret` and `gh variable` act on an organization or the user with these, not on a repo.
-GH_NOT_REPO_FLAGS = {"-o", "--org", "-u", "--user"}
+# `gh secret` and `gh variable` act on an organization with a non-empty one of these, or on
+# the user with one of these on, not on a repo.
+GH_ORG_FLAGS = {"-o", "--org"}
+GH_USER_FLAGS = {"-u", "--user"}
 # A repo as -R or GH_REPO names it: [HOST/]OWNER/NAME, or its URL.
 GH_REPO_RE = re.compile(r"^(?:https?://)?(?:[\w.-]+/)?[\w.-]+/[\w.-]+?(?:\.git)?/?$")
 OWNER_NAME_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
@@ -619,12 +621,15 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
     """Split at control operators. Each `(` and `)` becomes a PUSH or POP marker group, and so
     does each stage of a pipeline and each list a lone `&` sends to the background, since bash
     runs those in subshells too. `&&` and `||` become AND and OR marker groups, and the end of
-    a list (`;`, a newline, `&`) a SEP group."""
+    a list (`;`, a newline, `&`) a SEP group. A `case` pattern (`a|b)`) is dropped: its `)`
+    and `|` are no operators."""
     out: list[list[str]] = []
     cur: list[str] = []
     stage = start = 0  # where the current pipeline stage and and-or list begin in out
     piped = False  # the current stage follows a pipe
     stack: list[tuple[int, int, bool]] = []
+    # One entry per open `case`: whether a pattern comes next (after `in`, `;;`, `;&`, `;;&`).
+    cases: list[bool] = []
 
     def flush() -> None:
         if cur:
@@ -638,9 +643,22 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
 
     for tok in tokens:
         if not SEPARATOR_RE.match(tok):
+            if tok == "esac" and cases and not cur:
+                cases.pop()
+            elif cases and cases[-1]:
+                continue  # a pattern word
+            elif tok == "in" and cur[-2:-1] == ["case"]:
+                cases.append(True)
             cur.append(tok)
             continue
         for op in OPERATOR_RE.findall(tok):
+            if cases and cases[-1] and op in ("(", "|", "\n", ")"):
+                if op == ")":  # the pattern ends; its commands follow
+                    cases[-1] = False
+                    flush()
+                continue
+            if cases and op in (";;", ";&", ";;&"):
+                cases[-1] = True
             if op == "(":
                 stack.append((stage, start, piped))
                 flush()
@@ -674,6 +692,26 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
     flush()
     if piped:
         subshell(stage)
+    return out
+
+
+def splice_evals(groups: list[list[str]]) -> list[list[str]]:
+    """GROUPS with each `eval WORDS...` that opens its group replaced by the subcommands of its
+    words joined, as bash runs them in this shell; an eval with a `$` or backtick in it, or
+    one that does not parse, stays (set_names reads it as setting anything)."""
+    if not any(g[:1] == ["eval"] for g in groups):
+        return groups
+    out: list[list[str]] = []
+    for g in groups:
+        argv = drop_redirections(g)
+        text = " ".join(argv[1:])
+        tokens = None
+        if argv[:1] == ["eval"] and text and "$" not in text and "`" not in text:
+            tokens = tokenize(text)
+        if tokens is None:
+            out.append(g)
+        else:
+            out.extend(splice_evals(split_subcommands(tokens)))
     return out
 
 
@@ -762,7 +800,7 @@ def prefix_env(
 ) -> tuple[dict[str, str | None], frozenset[str] | None]:
     """The environment the words before a command give it, from unwrap_wrappers' list: the
     variables they set (None for one `env -u` removes, UNKNOWN for a `NAME+=value`), and,
-    when they clear the rest (`env -i`, `env -`, or `sudo` and `doas`, which start from a
+    when they clear the rest (`env -i`, `env -`, `exec -c`, or `sudo` and `doas`, which start from a
     reset environment unless sudo's -E or --preserve-env keeps it), the names still passed
     on (none, or those `--preserve-env=LIST` lists); None when nothing is cleared."""
     changes: dict[str, str | None] = {}
@@ -778,6 +816,9 @@ def prefix_env(
                     changes, kept = {}, frozenset()
                 elif flag in ("-u", "--unset") and value:
                     changes[value] = None
+        elif name == "exec":
+            if any(f == "-c" for f, _ in pflag_options(took, WRAPPERS["exec"][0])):
+                changes, kept = {}, frozenset()
         elif name in ("sudo", "doas"):
             options = list(pflag_options(took, WRAPPERS[name][0] | WRAPPERS[name][1]))
             lists = [v for f, v in options if f == "--preserve-env" and v]
@@ -789,9 +830,13 @@ def prefix_env(
 
 
 # The words that open and close a compound command's body, as the first words of a command.
-COMPOUND_OPEN = {"if", "while", "until", "for", "case", "select", "{"}
-COMPOUND_CLOSE = {"fi", "done", "esac", "}"}
+COMPOUND_OPEN = {"if", "while", "until", "for", "case", "select"}
+COMPOUND_CLOSE = {"fi", "done", "esac"}
 READ_VALUES = {"-a", "-d", "-i", "-n", "-N", "-p", "-t", "-u"}
+MAPFILE_VALUES = {"-d", "-n", "-O", "-s", "-u", "-C", "-c"}
+# A name `set_names` gives for `source`, `.` and `eval`: any variable may be set or unset.
+ANY_NAME = "\0*"
+ACTIVATE = {"activate", "activate.sh", "activate.bash", "activate.zsh"}
 
 
 def compound_depth(group: list[str], depth: int) -> int:
@@ -807,13 +852,22 @@ def compound_depth(group: list[str], depth: int) -> int:
 
 
 def set_names(argv: list[str]) -> set[str]:
-    """The variables a command sets in a way `Guards.run` does not follow: `read`'s names,
-    `printf -v NAME`, and GH_REPO for `source`, `.` and `eval`, which may set or unset any."""
+    """The variables a command sets in a way `Guards.run` does not follow: the names `read`,
+    `mapfile` (`readarray`), `getopts`, `let` and `printf -v` assign, and for `source`, `.` and
+    `eval`, which may set or unset any, GH_REPO and ANY_NAME."""
     name = argv[0] if argv else ""
+    if name in ("source", ".") and Path(argv[1:2][0] if argv[1:2] else "").name in ACTIVATE:
+        return set()  # a virtualenv's activate script sets VIRTUAL_ENV, PATH and the prompt
     if name in ("source", ".", "eval"):
-        return {"GH_REPO"}
+        return {"GH_REPO", ANY_NAME}
     if name == "read":
         return {v for f, v in pflag_options(argv[1:], READ_VALUES) if v and f in (None, "-a")}
+    if name in ("mapfile", "readarray"):
+        return {v for f, v in pflag_options(argv[1:], MAPFILE_VALUES) if f is None and v}
+    if name == "getopts":
+        return set([v for f, v in pflag_options(argv[1:], set()) if f is None][1:2])
+    if name == "let":
+        return {n for a in argv[1:] for n in re.findall(r"[A-Za-z_]\w*", a)}
     if name == "printf":
         return {v for f, v in pflag_options(argv[1:], {"-v"}) if f == "-v" and v}
     return set()
@@ -833,11 +887,41 @@ def resolve_dir(cwd: Path, target: str, env: dict[str, str]) -> Path:
     A target that still holds `$` or a backtick (an unknown variable, `$(...)`)
     stays in cwd: the same repo is the likeliest guess.
     """
-    expanded = os.path.expanduser(expand(target, env, unknown=None))
+    expanded = expand(target, env, unknown=None)
+    if expanded == "~" or expanded.startswith("~/"):
+        expanded = env.get("HOME", "~") + expanded[1:]
+    expanded = os.path.expanduser(expanded)
     if "$" in expanded or "`" in expanded:
         return cwd
     # Logical, as bash's cd: `cd ..` out of a removed folder still lands in its parent.
     return Path(os.path.normpath(cwd / expanded))
+
+
+# A folder the shell may be in that this check cannot know: a cd to an unknown target, a `cd -`
+# or `popd` after a cd bash may have skipped, a sourced file.
+UNKNOWN_DIR = Path("/\0unknown")
+# `cd` targets that name the clone's own top folder, which has the same remotes as cwd.
+TOPLEVEL_TARGETS = {"$(git rev-parse --show-toplevel)", "`git rev-parse --show-toplevel`"}
+
+
+def cd_target_known(target: str, env: dict[str, str]) -> bool:
+    """Whether resolve_dir can know where a cd to TARGET lands."""
+    if target in TOPLEVEL_TARGETS:
+        return True
+    expanded = expand(target, env, unknown=None)
+    return "$" not in expanded and "`" not in expanded
+
+
+def move_alts(alts: set[Path], target: str, env: dict[str, str]) -> set[Path]:
+    """Where a cd to TARGET leaves the shell from each folder in ALTS: a target that is not a
+    folder there leaves it where it was, as bash's failed cd does; an unknown one, unknown."""
+    if not cd_target_known(target, env):
+        return {UNKNOWN_DIR} if alts else set()
+    out = set()
+    for a in alts:
+        moved = a if a == UNKNOWN_DIR else resolve_dir(a, target, env)
+        out.add(moved if a == UNKNOWN_DIR or moved.is_dir() else a)
+    return out
 
 
 def read_message_file(path: str, cwd: Path) -> str | None:
@@ -1755,8 +1839,9 @@ class Guards:
 
     def run(self, groups: list[list[str]], cwd: Path) -> None:
         """Check each subcommand; `groups` keep their redirections for the side text."""
-        unwrapped = [unwrap(drop_redirections(g)) for g in groups]
-        for k, (argv, _) in enumerate(unwrapped):
+        groups = splice_evals(groups)
+        unwrapped = [unwrap_wrappers(drop_redirections(g)) for g in groups]
+        for k, (argv, _, _) in enumerate(unwrapped):
             name = Path(argv[0]).name if argv else ""
             if name not in {"git", "gh"}:
                 self.side_words.update(groups[k])
@@ -1781,7 +1866,12 @@ class Guards:
         # left it. `chain_dirs` holds those of the cds after `&&` in this list, as `chain`.
         alts: set[Path] = set()
         chain_dirs: set[Path] = set()
-        for k, (argv, chdirs) in enumerate(unwrapped):
+        # One entry per open `{`: whether it opens a function's body, which may never run.
+        braces: list[bool] = []
+        # Whether a cd, pushd or popd bash may have skipped ran before: OLDPWD and the stack
+        # may then hold a folder other than the one this model holds.
+        moved_maybe = False
+        for k, (argv, chdirs, wrappers) in enumerate(unwrapped):
             group = groups[k]
             if group == [PUSH]:
                 saved = (dict(self.child_env), set(self.doubtful), cond, chain, depth)
@@ -1800,6 +1890,16 @@ class Guards:
                     chain, chain_dirs = set(), set()
                 cond = "" if group == [SEP] else group[0]
                 continue
+            fn = group[:1] == ["function"] or (k > 1 and groups[k - 2 : k] == [[PUSH], [POP]])
+            for tok in group[2:] if group[:1] == ["function"] else group:
+                if tok == "{":
+                    braces.append(fn)
+                    depth += fn
+                    fn = False
+                elif tok == "}":
+                    depth -= braces.pop() if braces else 0
+                elif tok not in RESERVED:
+                    break
             depth = compound_depth(group, depth)
             body = group[next((j for j, t in enumerate(group) if t not in RESERVED), len(group)) :]
             words = body[body[0] in DECLARERS :] if body else []
@@ -1837,16 +1937,19 @@ class Guards:
             run_cwd = cwd
             self.alt_cwds = set(alts)
             for target in chdirs:
+                if not cd_target_known(target, env):
+                    self.alt_cwds.add(UNKNOWN_DIR)
                 run_cwd = resolve_dir(run_cwd, target, env)
-                self.alt_cwds = {resolve_dir(a, target, env) for a in self.alt_cwds}
+                self.alt_cwds = move_alts(self.alt_cwds, target, env)
             if name == "unset" or name in DECLARERS:
                 # `export NAME` exports a variable set earlier; `export -n NAME` and `unset
                 # NAME` take NAME from what this command runs, and unset from the shell too.
                 # Any other form (`export A B=x`, `declare -x B=x`) sets a value not followed.
                 # An option word (`-n`, `+x`) passes as a name no repo decision reads.
-                drop = name == "unset" or any(
-                    a.startswith("-") and "n" in a[1:] for a in argv[1:] if a != "--"
-                )
+                opts = [a[1:] for a in argv[1:] if a[:1] == "-" and a != "--"]
+                if any("f" in o for o in opts):
+                    continue  # `-f`: shell functions, not variables
+                drop = name == "unset" or any("n" in o for o in opts)
                 for a in argv[1:]:
                     var, eq, _ = a.partition("=")
                     if eq or name not in ("export", "unset"):
@@ -1860,26 +1963,44 @@ class Guards:
                         env.pop(var, None)
                     self.settle(var, cond, chain, var in self.doubtful or depth > 0)
                 continue
-            self.doubt(set_names(argv))
+            unset = set_names(argv)
+            self.doubt(unset)
+            if ANY_NAME in unset:
+                alts.add(UNKNOWN_DIR)  # a sourced file may cd anywhere
             if name in {"cd", "pushd", "popd"}:
                 args = [a for a in argv[1:] if a not in CD_FLAGS]
                 args = args[1:] if args[:1] == ["--"] else args
+                if len(args) > 1 or (name == "popd" and args):
+                    # bash refuses extra words; `popd +N` drops another entry: unknown here.
+                    if name == "popd":
+                        alts.add(UNKNOWN_DIR)
+                    continue
                 old = cwd
                 before = {old, *alts}
-                if name == "popd":
-                    cwd = dirstack.pop() if dirstack else cwd
-                elif args[:1] == ["-"]:
-                    cwd = Path(env.get("OLDPWD", str(cwd)))
-                elif name == "pushd" and not args:
-                    continue
+                if name == "popd" or args[:1] == ["-"] or (name == "pushd" and not args):
+                    # OLDPWD and the stack hold where the shell was, which a cd bash may have
+                    # skipped leaves unknown.
+                    if alts or moved_maybe:
+                        alts.add(UNKNOWN_DIR)
+                    if name == "popd":
+                        cwd = dirstack.pop() if dirstack else cwd
+                    elif name == "pushd":
+                        if not dirstack:
+                            continue
+                        cwd, dirstack[-1] = dirstack[-1], cwd
+                    else:
+                        cwd = Path(env.get("OLDPWD", str(cwd)))
                 else:
                     target = args[0] if args else "~"
+                    if not cd_target_known(target, env):
+                        alts.add(UNKNOWN_DIR)
                     cwd = resolve_dir(cwd, target, env)
-                    alts = {resolve_dir(a, target, env) for a in alts}
-                if name == "pushd":
+                    alts = move_alts(alts, target, env)
+                if name == "pushd" and args:
                     dirstack.append(old)
                 env["OLDPWD"], env["PWD"] = str(old), str(cwd)
                 # A cd bash may skip leaves the shell where it was, as an export does.
+                moved_maybe = moved_maybe or bool(cond) or depth > 0
                 if cond == OR or depth > 0:
                     alts |= before
                 elif cond == AND:
@@ -1907,7 +2028,7 @@ class Guards:
             )
             self.raw = raw
             # What the words before the command do to its environment, not this shell's.
-            self.prefix, self.kept = prefix_env(unwrap_wrappers(drop_redirections(group))[2])
+            self.prefix, self.kept = prefix_env(wrappers)
             try:
                 if name == "git":
                     self.check_git(argv, run_cwd, env)
@@ -2101,7 +2222,10 @@ class Guards:
                 return False
         if path[0] == "api":
             return True
-        if path[0] in ("secret", "variable") and any(f in GH_NOT_REPO_FLAGS for f, _ in options):
+        if path[0] in ("secret", "variable") and any(
+            (f in GH_ORG_FLAGS and v and v != "\0") or (f in GH_USER_FLAGS and pflag_true(v))
+            for f, v in options
+        ):
             return False
         if path[:2] == ["issue", "develop"] and any(
             f in ("-l", "--list") and pflag_true(v) for f, v in options
@@ -2140,6 +2264,8 @@ class Guards:
         GIT_CONFIG_* family), HOME and XDG_CONFIG_HOME (where git finds its global config) as
         gh's process gets them, None for a removed one; None when one is a value this check
         cannot know."""
+        if ANY_NAME in self.doubtful:
+            return None  # a sourced file may have set any of them
         known = self.known_vars(env)
         names = {*self.prefix, *self.child_env, *self.doubtful, *os.environ}
         out: dict[str, str | None] = {}
@@ -2285,13 +2411,25 @@ class Guards:
             )
             return
         # Each folder the shell may be in: a cd bash may have skipped leaves it where it was.
+        rel = os.path.expanduser(folder)
         for run_cwd in [cwd, *sorted(self.alt_cwds - {cwd})]:
-            where = Path(os.path.normpath(run_cwd / os.path.expanduser(folder)))
+            if run_cwd == UNKNOWN_DIR and not os.path.isabs(rel):
+                self.verdict.deny(
+                    IMPLICIT_REPO,
+                    f"phylax: `gh {cmd}` names no repo, and a cd, popd or source before it "
+                    "may have left the shell in a folder this check cannot know, so it cannot "
+                    "tell which remotes gh reads. Name the repo with `-R HOST/OWNER/NAME`, or "
+                    "write the cd out to a folder.",
+                )
+                return
+            where = Path(os.path.normpath(run_cwd / rel))
             key_env = (str(where), tuple(sorted(git_env.items())))
             if key_env not in self._implicit:
                 self._implicit[key_env] = implicit_repo(where, git_env)
             repo, why, home = self._implicit[key_env]
             if repo is None:
+                if run_cwd != cwd:
+                    why = f"a cd before it may not have run, leaving the shell in {where}: {why}"
                 break
         else:
             return
