@@ -5,7 +5,9 @@ then, so its bytecode is cached between runs; check() takes the parsed hook inpu
 body_gate, secret_scan, shutil, subprocess and tempfile load in the checks that use them, so
 a command that runs no git and commits, pushes or posts nothing does not pay for them.
 
-Parsing is best effort: subcommands inside `$(...)` or `bash -c` are not seen.
+Parsing is best effort: a command run from text other than the line's own words is not seen
+(`$(...)` as a command word, `su -c`, `script -c`, `watch`, `env -S`, a shell string that
+find or xargs runs); `eval` and `bash -c` strings are read as commands.
 Runs on the system python3, so it stays compatible with 3.9 (macOS's).
 """
 
@@ -717,7 +719,7 @@ def splice_evals(groups: list[list[str]]) -> list[list[str]]:
     wrapper or a `NAME=value`, or with a `$` or backtick its second expansion may turn into
     anything, also leaves a bare `eval` group, which set_names reads as setting anything. An
     eval whose words do not parse stays as it is."""
-    if not any("eval" in g or "-c" in " ".join(g) for g in groups):
+    if not any(t == "eval" or Path(t).name in SHELLS for g in groups for t in g):
         return groups
     out: list[list[str]] = []
     for g in groups:
@@ -750,16 +752,22 @@ INDIRECT = {"find", "xargs", "parallel"}
 
 
 def shell_c_text(command: list[str]) -> str | None:
-    """The TEXT of `bash -c TEXT` (sh, dash, zsh, ksh too, `-lc`, `-ec` alike), else None."""
-    if not command or (
-        wrapper_name(command[0]) not in SHELLS and Path(command[0]).name not in SHELLS
-    ):
+    """The TEXT of `bash -c TEXT` (sh, dash, zsh, ksh too): with -c among the options (`-lc`,
+    `-o pipefail -c`, `-c -e`), the first word that is no option; else None."""
+    if not command or Path(command[0]).name not in SHELLS:
         return None
-    for j, word in enumerate(command[1:], 1):
-        if not word.startswith("-") or word == "--":
-            return None
-        if "c" in word[1:] and not word.startswith("--"):
-            return command[j + 1] if j + 1 < len(command) else None
+    given_c = False
+    words = iter(command[1:])
+    for word in words:
+        if word in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+            next(words, None)  # takes the next word as its value
+        elif word == "--":
+            text = next(words, None)
+            return text if given_c else None
+        elif word[:1] in ("-", "+") and len(word) > 1:
+            given_c = given_c or (word[:2] != "--" and "c" in word[1:])
+        else:
+            return word if given_c else None
     return None
 
 
@@ -1963,7 +1971,11 @@ class Guards:
         """Check each subcommand; `groups` keep their redirections for the side text."""
         groups = splice_evals(groups)
         unwrapped = [unwrap_wrappers(drop_redirections(g)) for g in groups]
-        self.shape = self.read_shape(groups, unwrapped, cwd)
+        self.shape = (
+            self.read_shape(groups, unwrapped, cwd)
+            if option_on(IMPLICIT_REPO) and any("gh" in t for g in groups for t in g)
+            else None
+        )
         for k, (argv, _, _) in enumerate(unwrapped):
             name = Path(argv[0]).name if argv else ""
             if name not in {"git", "gh"}:
@@ -2141,26 +2153,18 @@ class Guards:
                         cwd = Path(cenv.get("OLDPWD", str(cwd)))
                         if not cd_target_known(str(cwd), cenv):
                             alts.add(UNKNOWN_DIR)
+                elif name == "pushd" and args[0][:1] in "+-":
+                    alts.add(UNKNOWN_DIR)  # `pushd +N` rotates the stack, `-n` keeps the folder
+                    continue
                 else:
                     target = args[0] if args else "~"
-                    cdpath = cenv.get("CDPATH")
-                    relative = not target.startswith(("/", "~", "./", "../")) and target not in (
-                        ".",
-                        "..",
-                    )
-                    end = argv.index("--") if "--" in argv else len(argv)
-                    physical = any(a[:1] == "-" and "P" in a for a in argv[1:end])
-                    # bash looks a relative name up in CDPATH, and -P resolves links before `..`.
-                    if (
-                        not cd_target_known(target, cenv)
-                        or (cdpath and relative)
-                        or (physical and ".." in Path(target).parts)
-                    ):
+                    _, unknown = shape_cd_target(name, argv, cenv)
+                    if unknown:
                         alts.add(UNKNOWN_DIR)
                     moved = resolve_dir(cwd, target, cenv)
-                    # A name CDPATH finds elsewhere leaves cwd as a guess; one not found here
-                    # stays here rather than naming a folder that is not there.
-                    cwd = moved if not (cdpath and relative) or moved.is_dir() else cwd
+                    # A folder not here (CDPATH may find it elsewhere) leaves cwd as a guess
+                    # where an unknown cd would name a folder that is not there.
+                    cwd = moved if not unknown or moved.is_dir() else cwd
                     alts = move_alts(alts, target, cenv)
                 if name == "pushd" and args:
                     dirstack.append(old)
@@ -2634,12 +2638,17 @@ class Guards:
         if spec is None:
             return False
         words = self.gh_args(argv, at, env, stop=False)
+        values = gh_values(spec) | {DANGLING}
+        # An unknown word in an option's value place (`-t "$TITLE"`) reads as that value: the
+        # tokenizer drops quotes, and quoted is how such a value is written.
+        for j in range(1, len(words)):
+            if words[j] == HOLE and words[j - 1] in values:
+                words[j] = "\0"
         holes = [j for j, w in enumerate(words) if w == HOLE]
         if len(holes) > MAX_HOLES:
             return False
-        # Each unknown word as gh may get it: gone (empty, unquoted) or a word, or ending in an
-        # option that takes the next word as its value. The repo must be named either way.
-        values = gh_values(spec) | {DANGLING}
+        # Each other unknown word as gh may get it: gone (empty, unquoted) or a word, or ending
+        # in an option that takes the next word as its value. The repo must be named either way.
         for fill in itertools.product(([], [DANGLING]), repeat=len(holes)):
             filled = list(words)
             for i in reversed(range(len(holes))):  # from the end, so each index still holds

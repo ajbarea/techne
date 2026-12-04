@@ -696,7 +696,8 @@ def test_the_denial_log_names_this_guard(tmp_path):
             {},
         ),
         ('gh pr create -t T -b "$(cat notes.md)" -R me/tool', False, {}),
-        ("gh pr create -t T -b $UNSET_WORD -R me/tool", True, {}),  # unquoted: may vanish
+        # in a value's place it is read as that value (quoting is lost; quoted is the norm)
+        ("gh pr create -t T -b $UNSET_WORD -R me/tool", False, {}),
         # gh api: an endpoint or method in a variable, and placeholders in -F values.
         ("E='repos/{owner}/{repo}/labels'; gh api -X POST \"$E\" -f name=x", True, {}),
         ('gh api -X POST "$UNSET_EP" -f name=x', True, {}),
@@ -1454,3 +1455,53 @@ def test_a_refusal_after_source_or_eval_says_so(tmp_path):
     one = clone(tmp_path, {"origin": FORK})
     why = refusal("source x.sh; gh pr create -t T -b B", one) or ""
     assert "a source, eval, alias or trap before it may set any variable" in why
+
+
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        ("bash -lc 'gh pr create -t T -b B'", True),
+        ("bash -ec 'gh pr create -t T -b B'", True),
+        ("sh -euc 'gh pr create -t T -b B'", True),
+        ("bash -o pipefail -c 'gh pr create -t T -b B'", True),
+        ("bash +x -c 'gh pr create -t T -b B'", True),
+        ("bash -c -e 'gh pr create -t T -b B'", True),
+        ("bash -lc 'gh pr create -R me/tool -t T -b B'", False),
+        ("bash script.sh -c x", False),  # a script's own -c
+        ('gh issue create -t "$TITLE" -R me/tool -F body.md', False),
+        ('gh pr create -b B -t "$TITLE" --repo=me/tool', False),
+        ("pushd +1; gh pr create -t T -b B", True),
+    ],
+)
+def test_round_14_shapes(tmp_path, command, refused):
+    fork = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    assert bool(refusal(command, fork)) is refused
+
+
+@pytest.mark.parametrize(
+    ("command", "text"),
+    [
+        (["bash", "-c", "x"], "x"),
+        (["bash", "-lc", "x"], "x"),
+        (["sh", "-o", "pipefail", "-c", "x"], "x"),
+        (["bash", "-c", "-e", "x"], "x"),
+        (["bash", "--norc", "-c", "x"], "x"),
+        (["bash", "-c", "--", "x"], "x"),
+        (["bash", "--rcfile", "f", "-c", "x"], "x"),
+        (["bash", "script.sh"], None),
+        (["bash", "-e", "script.sh"], None),
+        (["bash", "-c"], None),
+        (["python", "-c", "x"], None),
+    ],
+)
+def test_shell_c_text_reads_bash_options(monkeypatch, command, text):
+    assert hooks(monkeypatch).shell_c_text(command) == text
+
+
+def test_the_table_holds_every_command_a_body_check_reads(monkeypatch):
+    git_checks = hooks(monkeypatch)
+    commands = git_checks.gh_table()["commands"]
+    for key in ("pr create", "pr new", "pr edit", "pr comment", "pr review", "pr merge"):
+        assert commands.get(key, {}).get("values"), key
+    for key in ("issue create", "issue new", "issue edit", "issue comment", "api"):
+        assert commands.get(key, {}).get("values"), key

@@ -24,9 +24,12 @@ in a body (any) or after it (bodies before only), checks every folder the cds re
 one repo stays quiet); `{ }`/if/time count as bodies; cd reads its own HOME=/OLDPWD=/CDPATH=;
 trap (not EXIT)/alias read as setting anything, with their own refusal; bash -c spliced as a
 child shell; gh behind find/xargs/parallel/`$GH`/coproc checked; -R after an unknown word
-read both ways (gone, or an option awaiting a value).
+read both ways (gone, or an option awaiting a value). Round 14: bash -c options read as bash
+does (`-lc`, `-o pipefail -c`, `-c -e`); an unknown word in a value's place is that value;
+cd unknown-test shared (shape_cd_target); read_shape only on lines naming gh; table-key test;
+scope written down (module docstring, docs): gh run from other text is not seen.
 
-**Next:** round 14 (code-review medium + Opus reader); fold in, push
+**Next:** round 14 Opus reader verdict, then round 15; fold in, push
 `HEAD:fix/phylax-fork-guard`, CI green, verify pass, merge. Before merge: `git checkout
 origin/main -- IMPL.md` so the squash keeps main's.
 
