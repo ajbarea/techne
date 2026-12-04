@@ -396,3 +396,18 @@ def test_a_long_fence_holding_a_short_one_hides_nothing_after_it(ll):
 def test_no_judgment_headings_is_said_plainly(ll, tmp_path):
     (tmp_path / "VENUE.md").write_text("# Venue\n\n## Dates\n\nSoon.\n")
     assert ll.check_dir(tmp_path) == [ll.Finding("INFO", "no judgment headings in VENUE.md", "")]
+
+
+def test_slug_markup_is_read_exactly(ll):
+    assert ll._slug("ABX.") == "ABX"
+    assert ll._slug(" `` ") == ""
+
+
+def test_empty_backticks_name_no_lesson(ll):
+    (finding,) = ll.check_text("## Decision\n\nLesson: ``\n", "VENUE.md", SLUGS)
+    assert "(empty)" in finding.message
+
+
+def test_every_lesson_line_after_a_pending_one_is_checked(ll):
+    text = "## Decision\n\nLesson: pending new-rule (o/r#1)\nLesson: no-such-lesson\n"
+    assert [f.severity for f in ll.check_text(text, "VENUE.md", SLUGS)] == ["REVIEW", "BLOCK"]

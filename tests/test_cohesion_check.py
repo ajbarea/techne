@@ -861,3 +861,25 @@ def test_a_heading_macro_may_open_with_spacing(cc):
     assert cc.heading_macros(source) == {"step": r"\smallskip\noindent\textbf{#1.}"}
     text = doc("\\section{S}\n\\step{One} Text.\n").replace(PREAMBLE, PREAMBLE + source)
     assert [(b.kind, b.heading) for b in section(cc, text, "S").blocks] == [("head", "One.")]
+
+
+def test_body_starts_at_the_first_begin_document(cc):
+    source = "\\begin{document}\nSee \\verb|\\begin{document}| here.\n"
+    assert cc.body(source) == "\nSee \\verb|\\begin{document}| here."
+
+
+@pytest.mark.parametrize(
+    ("text", "expanded"),
+    [
+        ("\\h{A} rest", "<A> rest"),
+        ("\\h{A}\\h{B}", "<A><B>"),
+        ("\\h{\\h{x}} then \\h{y}", "<\\h{x}> then <y>"),
+        ("\\hX{a} \\hs{b} \\h {c}", "\\hX{a} \\hs{b} <c>"),
+    ],
+)
+def test_expand_macros_replaces_each_call_once(cc, text, expanded):
+    assert cc.expand_macros(text, {"h": "<#1>"}) == expanded
+
+
+def test_lead_in_reads_a_stop_before_trailing_space(cc):
+    assert cc.lead_in("Context. ", " rest") == ("Context.", " rest")
