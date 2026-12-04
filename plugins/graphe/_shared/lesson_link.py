@@ -3,6 +3,10 @@
 
 Run with ``python lesson_link.py <dir>``. The latex gate imports it.
 
+Write each judgment under a ``##`` heading that starts with what it is ("Decision", "Reviews",
+"Grade", "Feedback"). A heading that names one blocks until it has its lesson; one that only
+might ("Outcomes", "Comments from the editor") is a REVIEW line until it has a ``Lesson:`` line.
+
 A paper keeps its venue's decisions in ``VENUE.md`` and an assignment keeps its grader's
 comments in ``FEEDBACK.md``, beside the root source. Each heading there that names a
 decision, feedback, a grade or a review must hold a line ``Lesson: <slug>`` naming a lesson in
@@ -19,6 +23,7 @@ import argparse
 import pathlib
 import re
 import sys
+import unicodedata
 from typing import NamedTuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -26,12 +31,19 @@ import prose_check
 
 HARVEST_FILES = ("VENUE.md", "FEEDBACK.md")
 LESSONS = pathlib.Path(__file__).resolve().parent / "lessons"
-# A heading that records what someone outside decided about the work.
+# A heading that records what someone outside decided about the work: it blocks.
 HARVESTED = re.compile(
-    r"\b(?:decisions?|feedback|grade[ds]?|grader|grading|(?:meta-?)?reviews?"
-    r"|reviewer (?:\d+|comments?)|reviewers' comments|rejection|rejected|desk[- ]reject(?:ion)?"
-    r"|(?:major|minor) revisions?"
-    r"|notification|accepted|verdict)\b",
+    r"\b(?:decisions?|feedback|grade[ds]?|grader|grading|(?:meta-?)?reviews?|referee reports?"
+    r"|reviewer(?:\s+#?\s*|\s*#\s*)(?:\d+|(?-i:[A-Z]))\b|reviewers? comments?|reviewers' comments"
+    r"|reject\w*"
+    r"|desk[- ]reject\w*|accept(?:ed|ance)?|in-principle|(?:major|minor) revisions?"
+    r"|revise and resubmit|resubmi\w*|notification|verdict)\b",
+    re.I,
+)
+# A heading that may record one: a REVIEW line until its section has a `Lesson:` line.
+MAYBE_HARVESTED = re.compile(
+    r"\b(?:reviewers?|referees?|editors?|outcomes?|revis\w*|ipa|scores?|marks?|marked"
+    r"|comments?|assessment|evaluation of)\b",
     re.I,
 )
 # The only headings skipped: a whole heading that names how judging works and nothing else,
@@ -48,6 +60,10 @@ PROCESS_HEADING = re.compile(
 )
 _PARENTHETICAL = re.compile(r"\([^()]*\)")
 _HEADING = re.compile(r"^(?P<hashes>#{1,6})\s+(?P<title>.+?)\s*#*\s*$")
+_SETEXT = re.compile(r"^(?P<bar>=+|-+)\s*$")
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
+# Typographic quotes and dashes read as the ASCII a pattern names.
+_ASCII = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-"})
 # `Lesson: x`, `- **Lesson:** x`, `**Lesson**: x`, `*Lesson:* x`, any case.
 _LESSON_LINE = re.compile(
     r"^\s*(?:[-*+]\s+)?[*_]{0,2}lesson[*_]{0,2}\s*:[*_]{0,2}\s*(?P<value>.*?)\s*$", re.I
@@ -63,7 +79,7 @@ _LESSON_HEADING = re.compile(r"^### (?P<slug>[a-z0-9]+(?:-[a-z0-9]+)*): ", re.M)
 
 
 class Finding(NamedTuple):
-    severity: str  # "BLOCK", "REVIEW" (a pending lesson) or "INFO"
+    severity: str  # "BLOCK", "REVIEW" (a pending lesson, a possible judgment) or "INFO"
     message: str
     where: str
 
@@ -76,47 +92,101 @@ def known_slugs(lessons: pathlib.Path = LESSONS) -> set[str]:
     }
 
 
-def harvested_sections(text: str, whole: str = "") -> list[tuple[str, int, list[str]]]:
-    """(title, line number, body lines) for each heading that records an outside judgment.
-    A section runs to the next heading of its level or above; fenced code is neither a heading
-    nor a body line. With `whole` (a file that is a judgment by its name), a file with no such
-    heading is one judgment titled `whole`."""
-    # Fenced code blanked line for line (prose_check's fence rule), so line numbers hold.
-    prose = text.splitlines()
+class Section(NamedTuple):
+    title: str
+    line: int  # 1-based, the heading's line
+    body: list[str]
+    sure: bool  # names a judgment (BLOCK without a lesson) or only may (REVIEW)
+
+
+def _title(raw: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", raw).translate(_ASCII).split())
+
+
+def _headings(lines: list[str]) -> list[tuple[int, int, str]]:
+    """(line index, level, title): `#` headings and setext titles over a `===` or `---` bar."""
+    heads = []
+    for i, line in enumerate(lines):
+        if m := _HEADING.match(line):
+            heads.append((i, len(m["hashes"]), _title(m["title"])))
+        elif (
+            i
+            and lines[i - 1].strip()
+            and (bar := _SETEXT.match(line))
+            and not _HEADING.match(lines[i - 1])
+            and (i < 2 or not lines[i - 2].strip())
+        ):
+            heads.append((i - 1, 1 if bar["bar"][0] == "=" else 2, _title(lines[i - 1])))
+    return sorted(heads)
+
+
+def _prose_lines(text: str) -> list[str]:
+    """The lines of a markdown file with HTML comments and fenced code blanked, so neither a
+    heading nor a `Lesson:` line inside them counts, and line numbers hold."""
+    text = _HTML_COMMENT.sub(lambda m: "\n" * m[0].count("\n"), text)
+    lines = [line.rstrip("\r") for line in text.split("\n")]
     for fence in prose_check.MD_FENCE.finditer(text):
         first = text.count("\n", 0, fence.start())
         for i in range(first, first + fence[0].count("\n") + 1):
-            prose[i] = ""
-    heads = [
-        (i, len(m["hashes"]), m["title"])
-        for i, line in enumerate(prose)
-        if (m := _HEADING.match(line))
-    ]
-    found = []
-    covered = 0  # lines before this belong to a judgment already found; its lesson covers them
+            lines[i] = ""
+    return lines
+
+
+def sections(text: str, whole: str = "") -> list[Section]:
+    """Each heading that records an outside judgment (sure) or may (not sure), with its body.
+    A section runs to the next heading of its level or above, and a judgment's lesson covers
+    the headings inside it. A document title (H1) is at most a possible judgment. With `whole`
+    (a file that is a judgment by its name), a file with no sure judgment is one, titled
+    `whole`."""
+    lines = _prose_lines(text)
+    heads = _headings(lines)
+    found: list[Section] = []
+    covered = 0  # lines before this belong to a judgment already found
     for k, (i, level, title) in enumerate(heads):
-        # A document title (H1) ends sections but is not one.
-        if i < covered or level == 1 or not HARVESTED.search(title) or is_process(title):
+        if i < covered or is_process(title):
             continue
-        end = next((j for j, lv, _ in heads[k + 1 :] if lv <= level), len(prose))
-        found.append((title, i + 1, prose[i + 1 : end]))
-        covered = end
-    if whole and not found:
-        found.append((whole, 1, prose))
+        sure = level > 1 and bool(HARVESTED.search(title))
+        if not sure and not (HARVESTED.search(title) or MAYBE_HARVESTED.search(title)):
+            continue
+        end = next((j for j, lv, _ in heads[k + 1 :] if lv <= level), len(lines))
+        found.append(Section(title, i + 1, lines[i + 1 : end], sure))
+        if sure:
+            covered = end
+    if whole and not any(s.sure for s in found):
+        return [Section(whole, 1, lines, True)]  # the whole file covers its headings
     return found
 
 
+def harvested_sections(text: str, whole: str = "") -> list[tuple[str, int, list[str]]]:
+    """(title, line number, body lines) of each sure judgment (see `sections`)."""
+    return [(s.title, s.line, s.body) for s in sections(text, whole) if s.sure]
+
+
 def is_process(title: str) -> bool:
-    """A heading that is only about how judging works (PROCESS_HEADING), asides dropped."""
+    """A heading that is only about how judging works (PROCESS_HEADING), with any aside
+    dropped unless the aside itself names a judgment ("Decision dates (desk-rejected 12-03)")."""
+    asides = " ".join(_PARENTHETICAL.findall(title))
+    if HARVESTED.search(asides):
+        return False
     return bool(PROCESS_HEADING.match(" ".join(_PARENTHETICAL.sub(" ", title).split())))
 
 
 def check_text(text: str, name: str, slugs: set[str]) -> list[Finding]:
     found = []
     whole = name if name == "FEEDBACK.md" else ""
-    for title, line, body in harvested_sections(text, whole):
+    for title, line, body, sure in sections(text, whole):
         where = f"{name}:{line}"
         values = [m["value"] for raw in body if (m := _LESSON_LINE.match(raw))]
+        if not values and not sure:
+            found.append(
+                Finding(
+                    "REVIEW",
+                    f"'{title}' may record an outside judgment; give it a `Lesson:` line "
+                    "(`Lesson: none (why)` if it does not), or retitle it",
+                    where,
+                )
+            )
+            continue
         if not values:
             found.append(
                 Finding(
@@ -181,7 +251,9 @@ def check_dir(directory: pathlib.Path, lessons: pathlib.Path = LESSONS) -> list[
             for name, text in texts.items()
         )
         message = f"{count} harvested judgment(s), each with its lesson"
-        found.append(Finding("INFO", message if count else "no judgment headings found", ""))
+        found.append(
+            Finding("INFO", message if count else "no judgment headings found", ", ".join(texts))
+        )
     return found
 
 

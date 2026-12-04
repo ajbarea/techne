@@ -41,14 +41,14 @@ Read with `plain-prose.md` and `paper-quality.md`, which hold the sentence-level
 ### connected-paragraphs: Statements live inside paragraphs that say why
 
 - **Rule:** Open every section with what it is for and how its parts connect, give each item in a run of checks or steps its reason before what it does, and never cut a reason or a link to fit a page.
-- **Why:** A Registered Report was desk-rejected because its sections read as lists of statements without context; a tightening pass had split sentences and cut the clauses that said why.
+- **Why:** A Registered Report was desk-rejected for reading as lists of statements without context, after a tightening pass cut the clauses that said why.
 - **Since:** 2026-12-03
 - **Check:** gate: plugins/graphe/_shared/cohesion_check.py#def check_section, test: test_section_vi_shape_is_flagged
 
 ### harvest-names-a-lesson: Every outside judgment names its lesson
 
-- **Rule:** A decision, review or grade copied into `VENUE.md` or `FEEDBACK.md` names its lesson (`Lesson: <slug>`), `Lesson: pending <slug> (owner/repo#N)` while it is in review, or `Lesson: none (why)`.
-- **Why:** Feedback filed without a lesson is read once and then repeated by the next paper.
+- **Rule:** A decision, review or grade copied into `VENUE.md` or `FEEDBACK.md`, under a `##` heading that starts with what it is, names its lesson (`Lesson: <slug>`), `Lesson: pending <slug> (owner/repo#N)` while it is in review, or `Lesson: none (why)`.
+- **Why:** Feedback filed without a lesson is repeated by the next paper.
 - **Since:** 2026-12-03
 - **Check:** gate: plugins/graphe/_shared/lesson_link.py#def check_text, test: test_a_harvested_decision_without_a_lesson_blocks
 

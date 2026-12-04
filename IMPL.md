@@ -7,13 +7,12 @@ cleanup check holds this file to 50 lines.
 ## MSR desk rejection -> graphe gates (12-03, branch `feat/graphe-cohesion-gate`, #494, PR #495)
 
 **Done:** cohesion check (REVIEW sections, WARN `list-profile`, INFO `no-sections`; one parser
-reads heads in drafts, expanded macros and the LaTeXML calibration; CSV re-derived), lessons
-gate (BLOCK; `pending <slug> (owner/repo#N)` is REVIEW until it ships; only anchored process
-headings skipped), shared source reader (`length_budget.printed_source`), plain-prose
-"Paragraphs and sections", 3 lessons. Review r1-r4 findings fixed (ledger). Mutation: 293 -> 4
-equivalent (encoding names, `pos = None`).
-**Next:** equivalents into `mutation/equivalent.toml`, push, r5 to clean, merge; then papers
-`test/cohesion-section6` (ad590e4), claude-prefs#63.
+reads heads in drafts, brace-matched macro definitions and the LaTeXML calibration), lessons
+gate (BLOCK sure judgments, REVIEW possible ones and `pending <slug> (owner/repo#N)`; only an
+anchored process heading skipped), shared source reader (`length_budget.printed_source`),
+plain-prose "Paragraphs and sections", 3 lessons. Review r1-r5 fixed (ledger); 8 equivalents.
+**Next:** r6 reader to clean, CI green, merge; then papers `test/cohesion-section6` (add
+`Lesson: none (...)` under "What reviewers score" and "Outcomes"), claude-prefs#63.
 **Verify:** `uv run pytest -q tests/test_cohesion_check.py tests/test_lesson_link.py tests/test_latex_gates.py`.
 
 ## Backlog burn-down (12-03): klepsydra + techne, resume state

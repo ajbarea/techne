@@ -107,9 +107,13 @@ REASON = re.compile(
     r"|, so\b|; so\b|\bso (?:it|a|an|the|that|we|they|each|no|any|this|these)\b",
     re.I,
 )
-_NEWCOMMAND = re.compile(
-    r"\\(?:re)?newcommand\*?\s*\{?\\(?P<name>[A-Za-z]+)\}?\s*\[1\]\s*\{(?P<body>[^\n]*)\}\s*$",
-    re.M,
+# The opening of a one-argument macro definition, up to the `{` of its body; the body runs to
+# the matching `}`, over as many lines as it takes.
+_DEFINITION = re.compile(
+    r"\\(?:(?:re)?newcommand|providecommand)\*?\s*\{?\s*\\(?P<new>[A-Za-z]+)\s*\}?\s*\[1\]\s*\{"
+    r"|\\def\s*\\(?P<def>[A-Za-z]+)\s*#1\s*\{"
+    r"|\\(?:New|Renew|Provide|Declare)DocumentCommand\s*\{?\s*\\(?P<doc>[A-Za-z]+)\s*\}?"
+    r"\s*\{\s*m\s*\}\s*\{"
 )
 _SENTENCE_END = re.compile(r"(?<=[.!?])[\"')\]]*\s+(?=[A-Z(\[\\$0-9])")
 _WORD = re.compile(r"[A-Za-z][A-Za-z'-]+")
@@ -137,7 +141,11 @@ MACRO_PASSES = 5
 def heading_macros(source: str) -> dict[str, str]:
     """{name: body} of every one-argument macro: each is expanded before the document is read,
     so a heading macro meets the same rules as the heading written out."""
-    return {m["name"]: m["body"] for m in _NEWCOMMAND.finditer(source)}
+    code = length_budget.printed_text(source)
+    return {
+        m["new"] or m["def"] or m["doc"]: code[m.end() : _braced(code, m.end()) - 1].strip()
+        for m in _DEFINITION.finditer(code)
+    }
 
 
 def expand_macros(text: str, macros: dict[str, str]) -> str:
@@ -293,7 +301,9 @@ def lead_in(lead: str, rest: str) -> tuple[str, str] | None:
 
 
 def parse(source: str) -> list[Section]:
-    text = expand_macros(body(source), heading_macros(source))
+    # Expanded before body() drops floats and math, so a macro that wraps one is dropped too.
+    code = length_budget.printed_text(source)
+    text = body(expand_macros(code, heading_macros(code)))
     sections: list[Section] = []
     blocks: list[Block] = []
     title = "(before the first section)"

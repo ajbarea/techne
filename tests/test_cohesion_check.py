@@ -930,3 +930,35 @@ def test_expand_macros_follows_nesting_past_one_call_per_pass(cc):
     text = " ".join(f"\\h{{\\h{{{i}}}}}" for i in range(cc.MACRO_PASSES + 1))
     expected = " ".join(f"<<{i}>>" for i in range(cc.MACRO_PASSES + 1))
     assert cc.expand_macros(text, {"h": "<#1>"}) == expected
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        "\\newcommand{\\h}[1]{\\textbf{#1.}}",
+        "\\newcommand\\h[1]{\\textbf{#1.}}",
+        "\\renewcommand*{\\h}[1]{\\textbf{#1.}}",
+        "\\providecommand{\\h}[1]{\\textbf{#1.}}",
+        "\\newcommand{\\h}[1]{%\n  \\textbf{#1.}%\n}",
+        "\\def\\h#1{\\textbf{#1.}}",
+        "\\NewDocumentCommand{\\h}{m}{\\textbf{#1.}}",
+        "\\newcommand{\\other}[1]{\\emph{#1}}\\newcommand{\\h}[1]{\\textbf{#1.}}",
+    ],
+)
+def test_each_way_of_defining_a_heading_macro_reads_like_the_head_written_out(cc, definition):
+    calls = "".join(f"\\h{{Step {i}}} Text {i}.\n\n" for i in range(3))
+    written = "".join(f"\\textbf{{Step {i}.}} Text {i}.\n\n" for i in range(3))
+    by_macro = section(cc, definition + "\n\\begin{document}\n\\section{S}\n" + calls, "S")
+    by_hand = section(cc, "\\begin{document}\n\\section{S}\n" + written, "S")
+    assert by_macro == by_hand
+    assert [b.kind for b in by_macro.blocks] == ["head"] * 3
+
+
+def test_a_macro_that_wraps_a_float_is_dropped_with_it(cc):
+    source = (
+        "\\newcommand{\\fig}[1]{\\begin{figure}#1\\end{figure}}\n\\begin{document}\n"
+        "\\section{S}\nBefore.\n\\fig{Caption words.}\nAfter.\n\\end{document}"
+    )
+    written = source.replace("\\fig{Caption words.}", "\\begin{figure}Caption words.\\end{figure}")
+    assert section(cc, source, "S") == section(cc, written, "S")
+    assert section(cc, source, "S").blocks[0].paragraphs == ["Before.", "After."]

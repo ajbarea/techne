@@ -10,9 +10,7 @@ SLUGS = {"connected-paragraphs", "budget-before-drafting"}
 
 
 def venue(section: str) -> str:
-    return (
-        "# Venue: X\n\n## What reviewers score\n\nNovelty.\n\n" + section + "\n## Dates\n\nSoon.\n"
-    )
+    return "# Venue: X\n\n## Format\n\nSix pages.\n\n" + section + "\n## Dates\n\nSoon.\n"
 
 
 def blocks(found) -> list[str]:
@@ -197,7 +195,7 @@ def test_the_all_clear_counts_every_judgment(ll, tmp_path):
     )
     (tmp_path / "FEEDBACK.md").write_text("## Grade\n\nLesson: budget-before-drafting\n")
     assert ll.check_dir(tmp_path) == [
-        ll.Finding("INFO", "3 harvested judgment(s), each with its lesson", "")
+        ll.Finding("INFO", "3 harvested judgment(s), each with its lesson", "VENUE.md, FEEDBACK.md")
     ]
 
 
@@ -227,7 +225,10 @@ def test_main_blocks_with_exit_1_and_prints_each_finding(ll, monkeypatch, capsys
 def test_main_passes_with_exit_0_on_a_named_lesson(ll, monkeypatch, capsys, tmp_path):
     (tmp_path / "VENUE.md").write_text("## Decision\n\nLesson: connected-paragraphs\n")
     code, out = run_main(ll, monkeypatch, capsys, str(tmp_path))
-    assert (code, out) == (0, "INFO   lessons  1 harvested judgment(s), each with its lesson  []\n")
+    assert (code, out) == (
+        0,
+        "INFO   lessons  1 harvested judgment(s), each with its lesson  [VENUE.md]\n",
+    )
 
 
 def test_main_help_names_the_folder_argument(ll, monkeypatch, capsys):
@@ -327,7 +328,7 @@ def test_feedback_with_no_judgment_heading_is_one_judgment(ll, tmp_path):
         "Lesson: budget-before-drafting\n"
     )
     assert ll.check_dir(tmp_path) == [
-        ll.Finding("INFO", "1 harvested judgment(s), each with its lesson", "")
+        ll.Finding("INFO", "1 harvested judgment(s), each with its lesson", "FEEDBACK.md")
     ]
 
 
@@ -394,7 +395,7 @@ def test_a_long_fence_holding_a_short_one_hides_nothing_after_it(ll):
 
 def test_no_judgment_headings_is_said_plainly(ll, tmp_path):
     (tmp_path / "VENUE.md").write_text("# Venue\n\n## Dates\n\nSoon.\n")
-    assert ll.check_dir(tmp_path) == [ll.Finding("INFO", "no judgment headings found", "")]
+    assert ll.check_dir(tmp_path) == [ll.Finding("INFO", "no judgment headings found", "VENUE.md")]
 
 
 def test_slug_markup_is_read_exactly(ll):
@@ -511,3 +512,90 @@ def test_headings_around_a_fence_keep_their_line_numbers(ll):
     text = "# V\n\n## Decision\nRejected.\n```\n## Grade\nLesson: x\n```\n## Reviews\nTwo.\n"
     found = ll.check_text(text, "VENUE.md", SLUGS)
     assert [f.where for f in found] == ["VENUE.md:3", "VENUE.md:9"]
+
+
+VENUE_FORMATS = [
+    "## Reviewer #1\n\nThe study is sound.\n",
+    "## Reviewer A\n\nSound.\n",
+    "## Review #21A\n\nOverall merit: 2.\n",
+    "## Paper Decision\n\nReject.\n",
+    "## Official Review of Submission 123\n\nRating: 4.\n",
+    "## Stage 1 outcome: in-principle acceptance\n\nIPA granted.\n",
+    "## Reviewers" + chr(0x2019) + " comments\n\nToo dense.\n",
+    "## Reject\n\nOut of scope.\n",
+    "## Accept\n\nWith shepherding.\n",
+    "## Referee report\n\nMinor issues.\n",
+    "## Revise and resubmit\n\nTwo rounds.\n",
+    "## Comments from the editor\n\nShorten it.\n",
+    "## Reviewer scores\n\n2, 3, 2.\n",
+    "# Stage 1 decision\n\nRejected.\n",
+    "Decision\n========\n\nRejected.\n",
+    "Notes\n\nReviews\n-------\n\nTwo.\n",
+]
+
+
+@pytest.mark.parametrize("text", VENUE_FORMATS)
+def test_no_venue_format_of_a_judgment_passes_silently(ll, text):
+    found = ll.check_text("# Venue: X\n\n" + text, "VENUE.md", SLUGS)
+    assert found and {f.severity for f in found} <= {"BLOCK", "REVIEW"}, text
+
+
+def test_a_possible_judgment_is_a_review_line_until_it_has_a_lesson(ll):
+    found = ll.check_text("## Outcomes\n\nIPA or rejection.\n", "VENUE.md", SLUGS)
+    assert found == [
+        ll.Finding(
+            "REVIEW",
+            "'Outcomes' may record an outside judgment; give it a `Lesson:` line "
+            "(`Lesson: none (why)` if it does not), or retitle it",
+            "VENUE.md:1",
+        )
+    ]
+    reasoned = "## Outcomes\n\nLesson: none (describes the call, not a judgment)\n"
+    assert ll.check_text(reasoned, "VENUE.md", SLUGS) == []
+    wrong = "## Outcomes\n\nLesson: no-such-lesson\n"
+    assert [f.severity for f in ll.check_text(wrong, "VENUE.md", SLUGS)] == ["BLOCK"]
+
+
+def test_a_setext_judgment_blocks_and_an_h1_one_is_for_review(ll):
+    assert [f.severity for f in ll.check_text("Reviews\n-------\n\nTwo.\n", "VENUE.md", SLUGS)] == [
+        "BLOCK"
+    ]
+    assert [
+        f.severity for f in ll.check_text("# Stage 1 decision\n\nRejected.\n", "VENUE.md", SLUGS)
+    ] == ["REVIEW"]
+
+
+def test_a_rule_under_a_paragraph_line_is_a_setext_heading_only_after_a_blank(ll):
+    text = "Some text\nmore text\n---\n\n## Decision\n\nLesson: connected-paragraphs\n"
+    assert ll.check_text(text, "VENUE.md", SLUGS) == []
+
+
+def test_a_lesson_inside_an_html_comment_does_not_count(ll):
+    text = "## Decision\n\n<!--\nLesson: connected-paragraphs\n-->\n"
+    assert [f.severity for f in ll.check_text(text, "VENUE.md", SLUGS)] == ["BLOCK"]
+
+
+def test_a_comment_after_a_lesson_is_dropped_and_lines_hold(ll):
+    text = "## Decision\n\nLesson: connected-paragraphs <!-- a\nb --> \n\n## Reviews\n\nTwo.\n"
+    assert [f.where for f in ll.check_text(text, "VENUE.md", SLUGS)] == ["VENUE.md:6"]
+
+
+def test_line_numbers_count_newlines_only(ll):
+    text = "## Notes\n\nA" + chr(0x2028) + "B\n\n## Decision\n\nRejected.\r\n"
+    assert [f.where for f in ll.check_text(text, "VENUE.md", SLUGS)] == ["VENUE.md:5"]
+
+
+def test_an_aside_that_names_a_judgment_is_not_dropped(ll):
+    assert not ll.is_process("Decision dates (desk-rejected 12-03)")
+    assert ll.is_process("Decision dates (AoE)")
+
+
+def test_the_real_venue_file_has_two_possible_judgments(ll):
+    headings = (
+        "## What reviewers score",
+        "## Outcomes",
+        "## Answered by the chairs",
+        "## Policies",
+    )
+    text = "\n\ntext\n\n".join(headings) + "\n\ntext\n"
+    assert [s.title for s in ll.sections(text)] == ["What reviewers score", "Outcomes"]
