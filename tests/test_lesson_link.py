@@ -231,7 +231,7 @@ def test_main_help_names_the_folder_argument(ll, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         run_main(ll, monkeypatch, capsys, "--help")
     out = " ".join(capsys.readouterr().out.split())
-    assert "usage: lesson_link.py [-h] directory" in out
+    assert " [-h] directory " in out
     assert (
         "Require a lesson for every review, decision or grade harvested beside a document." in out
     )

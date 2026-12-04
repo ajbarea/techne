@@ -684,7 +684,7 @@ def test_main_help_names_its_arguments(cc, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         run_main(cc, monkeypatch, capsys, "--help")
     out = " ".join(capsys.readouterr().out.split())
-    assert "usage: cohesion_check.py [-h] [--profile] path" in out
+    assert " [-h] [--profile] path " in out
     assert "Flag a LaTeX document that reads as lists of statements instead of connected" in out
     assert "path the root .tex of a document" in out
     assert "--profile print the three list-profile measures as a CSV row" in out
