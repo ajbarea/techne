@@ -4,39 +4,35 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## MSR desk rejection -> graphe gates (12-03/04, #494, PR #495)
+## Branch fix/phylax-fork-guard (techne#301 + #306 table, PR #304)
 
-**Done:** graphe:latex `cohesion` (REVIEW sections, WARN `list-profile` against 15 accepted MSR
-papers, INFO `no-sections`; one parser for drafts, macros and the LaTeXML calibration) and
-`lessons` (BLOCK a harvested judgment with no `Lesson:`; REVIEW a possible one or a `pending`);
-plain-prose "Paragraphs and sections"; 3 lessons. Review: 6 rounds + 2 verify passes, findings in
-the elenchus ledger; mutation 293 survivors -> 0 (7 equivalents). claude-prefs#63 merged.
-**Next:** after #495 merges, push papers `test/cohesion-section6` (ae12ab5: Section VI fixture,
-rewrite, VENUE.md Lesson lines) and merge it. Open: #498 (judgment wordings outside the word
-list), #264 (slop-rate gate, venue checklist).
-**Verify:** `uv run pytest -q tests/test_cohesion_check.py tests/test_lesson_link.py tests/test_latex_gates.py`.
+**Slice:** phylax `block_gh_implicit_repo`: refuse a gh write that names no repo when the
+clone's remotes name more than one. Per-command facts come from `hooks/gh_commands.json`
+(`scripts/gh_commands.py` reads gh's own help); every decision goes through `pflag_options`.
 
-## Backlog burn-down (12-03): klepsydra + techne, resume state
+**Done:** rounds 9-14 (git log 5bedb85..29ba55d; each commit message lists its fixes):
+gh's option table, bash's environment as gh gets it, unknown folders refuse, a loop,
+function or case line with a change needs a literal -R (`shape_names`), eval/bash -c/trap/
+find/xargs/parallel/coproc read as commands, scope written down in the module docstring
+and docs (gh run from other text is not seen). Local mutation times out at 60 min: CI's
+`changed` shards are the full check. parse_gh_pr's own parser: #512.
+Round 15 (12-04 eve, third Opus author): the predecessor's uncommitted fixes (`gh repo
+fork` a write, any trap text, every find -exec, parallel options/--wd, busybox/ash, `-oc`,
+`declare -n`, `wait -p`, for/select set NAME) got tests; tokenize keeps a quoted or escaped
+operator character a Word (`find -exec a \; -exec gh ...` was one command split in two, for
+every phylax guard), with a bash differential test of the splitter.
 
-**Brief:** `~/.local/state/fleet-orchestrator/task-backlog-1203.src`. Then klepsydra#715 (Athena).
+**Next:** push `HEAD:fix/phylax-fork-guard`, round 16 review (code-review medium + Opus
+reader, judged against the scope in the module docstring), CI green, verify pass, merge.
+Before merge: `git checkout origin/main -- IMPL.md` so the squash keeps main's.
 
-**Closed with evidence (11):** klepsydra #490 #578 (dup #266), #30 #162 #227 (superseded);
-techne #277 #316 #449 (done), #373 (dup #329), #434 (dup #306), #470 (dup #236).
-**Kept open (lead wrong or partial):** klepsydra #150, #237, #349 (open PR #514 links it).
-**Idea bucket, no `idea` label in either repo, left open:** klepsydra #157 #163 #272 #419 #435
-#436 #452 #584 #657 #691; techne #228 #254 #320 #321 #362 #364 #365 #471.
+**Deferred (#306, safe side: refuses a valid command):** any `source` but a plain venv
+activate before an implicit-repo write, `if cd X; then gh ...; fi`, `gh api "$EP"` (quoting
+is lost in tokenize), a loop or function line with any change and no literal -R,
+`declare -x GH_REPO=...`, `-R "$(...)"`, `-R git@...` URL, a first-ranked remote gh drops, an unquoted unknown word before -R (it may
+vanish, so reading stops there), a top-level `{ }` with a cd. Not modelled (false pass): a gh
+whose command word is a variable the line never sets (the hook's fast path skips a line
+naming neither git nor gh).
 
-**Fixed via PR:** merged techne#490 (fa6cc4a, closes #208). Open:
-
-| PR | Closes | Review | Next |
-|---|---|---|---|
-| techne#489 (`bl-dokimasia`) | #118 | final verify clean; brace pin + main merged (b8a48ca) | CI `validate`, merge |
-| klepsydra#716 (`bl-stage`) | #576 | r3 Blocking (SIGPIPE in a piped check) fixed structurally in b7f3cfe | r4 reader running; CI; merge |
-| klepsydra `bl-retire` (no PR yet) | #715 | shard green; mutants running | PR (body drafted), reader |
-
-**Open notes:** #490's reader found two more git calls that pass the caller's `GIT_*`
-(`catchup/scripts/sweep.py:174`, `dokimasia.py:249`): a repo-wide test that every git
-subprocess strips repo overrides would guard the class (unmirrored-parallel-guard, 4th time).
-A reviewer asked to `rm` `bl-dokimasia/*`; refused. Reviewers reproduce in /tmp only.
-
-**Verify:** `uv run pytest -q tests/test_dokimasia.py`; `make lint`; `gh pr checks 489`.
+**Verify:** `uv run pytest -q tests/test_gh_target.py tests/test_body_gate.py`; `make lint`;
+`uv run python scripts/gh_commands.py --check`; mutation in CI (`changed` shards).

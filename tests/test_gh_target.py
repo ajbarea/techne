@@ -1,0 +1,1676 @@
+"""phylax's block_gh_implicit_repo guard: a gh post that names no repo is refused unless every
+remote of the clone names one repo."""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import random
+import re
+import shutil
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from conftest import HOOK_PYTHON, hook_env, load_phylax_hooks
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+GUARDS = ROOT / "plugins" / "phylax" / "hooks" / "git_guards.py"
+KEY = "block_gh_implicit_repo"
+FORK = "https://github.com/me/tool.git"
+PARENT = "https://github.com/org/tool.git"
+
+
+def _git(repo: pathlib.Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+def clone(tmp_path: pathlib.Path, remotes: dict[str, str], marks=None, push=None) -> pathlib.Path:
+    """A repo with REMOTES (name: url), `gh-resolved` MARKS (name: value) and push URLs PUSH
+    (name: url)."""
+    repo = tmp_path / "clone"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    for name, url in remotes.items():
+        _git(repo, "remote", "add", name, url)
+    for name, value in (marks or {}).items():
+        _git(repo, "config", f"remote.{name}.gh-resolved", value)
+    for name, url in (push or {}).items():
+        _git(repo, "remote", "set-url", "--push", name, url)
+    return repo
+
+
+def refusal(command: str, cwd: pathlib.Path, on=(KEY,), **env: str) -> str | None:
+    payload = json.dumps({"cwd": str(cwd), "tool_input": {"command": command}})
+    proc = subprocess.run(
+        [HOOK_PYTHON, str(GUARDS)],
+        input=payload,
+        capture_output=True,
+        text=True,
+        env=hook_env(on, drop=("GH_",), **env),
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout) if proc.stdout.strip() else {}
+    spec = out.get("hookSpecificOutput", {})
+    if spec.get("permissionDecision") != "deny":
+        return None
+    return spec["permissionDecisionReason"]
+
+
+POSTS = [
+    "gh pr create -t T -b B",
+    "gh pr new -t T -b B",
+    "gh pr comment 3 -b B",
+    "gh pr review 3 --approve",
+    "gh issue create -t T -b B",
+    "gh issue new -t T -b B",
+    "gh issue comment 3 -b B",
+    "gh pr close 3 --comment B",
+    "gh issue close 3 -c B",
+    "gh pr reopen 3 -c B",
+    "gh pr edit 3 --add-label x",
+    "gh pr merge 3 --squash",
+    "gh issue edit 3 --add-label x",
+    "gh label create x",
+    "gh release create v1",
+    "gh workflow run ci.yml",
+    "gh run rerun 9",
+    "gh variable set X --body y",
+    "gh repo edit --description x",
+    "gh repo delete --yes",
+    "gh api repos/{owner}/{repo}/issues/3/comments -f body=hi",
+    "gh api -X PATCH repos/:owner/:repo/pulls/3 -f title=t",
+    # an argument that only looks like a named repo
+    'gh pr comment 3 -b "https://github.com/org/other/pull/9 is related"',
+    'gh pr comment 3 -b "-Rather not"',
+    "gh pr comment 3 -b https://github.com/org/other/pull/9",
+    'gh pr create -R "$UNSET_REPO" -t T -b B',
+    'gh pr create -R "" -t T -b B',
+    "GH_REPO=me/tool; gh pr create -t T -b B",  # set, never exported: gh does not see it
+    "(export GH_REPO=me/tool); gh pr create -t T -b B",
+    "export GH_REPO=me/tool; GH_REPO=; gh pr create -t T -b B",  # still exported, now empty
+    "export GH_REPO=me/tool; unset GH_REPO; gh pr create -t T -b B",
+    'gh pr comment 3 -b "-R me/tool"',
+    'gh pr comment 3 -b "--repo=me/tool"',
+    'gh pr create -R me/tool -R "" -t T -b B',  # gh takes the last
+    "gh pr create -R $FORK -t T -b B",  # unset
+    "gh secret set FOO --body x",
+    "gh secret delete FOO",
+    "gh discussion create -t T -b B",  # a group this gh may not have is checked too
+    "gh some-extension do-something",
+    "gh project link 1",  # links a project to the resolved repo
+    "gh project unlink 1",
+    "gh label create bug -d -Rme/tool",  # -Rme/tool is the description
+    "gh release create v1 --notes -Rme/tool",
+    "gh pr close 3 -c -Rme/tool",  # -Rme/tool is the closing comment
+    "gh prc -t T -b B",  # one word: an alias for any subcommand
+    "gh api -X GET -X DELETE repos/{owner}/{repo}/labels/x",  # gh takes the last -X
+    "gh pr $ACTION 3 -c -Rme/tool",  # with ACTION=close, -Rme/tool is the comment
+    "gh prc -c -Rme/tool",
+    "gh pr $ACTION 3 -R me/tool",  # an unknown command: whether it takes -R is unknown
+    "gh repo rename new-name",
+    "gh repo archive --yes",
+    "gh repo deploy-key add key.pub",
+    "gh repo autolink create JIRA- https://example.com/<num>",
+    "gh api -X DELETE repos/{owner}/{repo}/labels/x",
+    "gh api --method=DELETE repos/{owner}/{repo}/labels/x",
+    "gh api -XPOST repos/{owner}/{repo}/issues",
+    "gh api repos/{owner}/{repo}/issues -F title=x",
+    "gh api repos/{owner}/{repo}/issues --input issue.json",
+]
+
+
+@pytest.mark.parametrize("command", POSTS)
+def test_a_fork_clone_with_an_upstream_remote_refuses_a_post_with_no_repo(tmp_path, command):
+    # gh ranks `upstream` before `origin`, so the post would land on the parent.
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    why = refusal(command, repo)
+    assert why and "name github.com/me/tool, github.com/org/tool" in why
+    assert fix_for(command) in why
+
+
+def fix_for(command: str) -> str:
+    """The fix a refusal of COMMAND offers, by what gh_commands.json says of the command."""
+    words = command.split()
+    if words[1] == "api":
+        return "prefix it with `GH_REPO=github.com/me/tool`"
+    if "$" in words[2] or words[1] in ("prc", "some-extension"):
+        return "write the gh command out in full, with `-R github.com/me/tool`"
+    if words[1:3] in (["repo", "edit"], ["repo", "delete"], ["repo", "archive"]):
+        return "as its argument"
+    return "add `-R github.com/me/tool`"
+
+
+def test_a_subcommand_this_check_cannot_know_is_refused(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    assert refusal("gh $GROUP create -t T -b B", repo)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr create -R me/tool -t T -b B",
+        "gh pr create --repo me/tool -t T -b B",
+        "gh pr create --repo=me/tool -t T -b B",
+        "gh pr create -Rme/tool -t T -b B",
+        "gh -R me/tool pr create -t T -b B",
+        "GH_REPO=me/tool gh pr create -t T -b B",
+        "env GH_REPO=me/tool gh pr create -t T -b B",
+        "export GH_REPO=me/tool; gh pr create -t T -b B",
+        "GH_REPO=me/tool; export GH_REPO; gh pr create -t T -b B",
+        "gh repo edit me/tool --description x",
+        "gh repo edit https://github.com/me/tool --description x",
+        "gh pr create -R https://github.com/me/tool -t T -b B",
+        'gh pr create -R "" -R me/tool -t T -b B',
+        "FORK=me/tool; gh pr create -R $FORK -t T -b B",
+        "gh pr comment https://github.com/org/tool/pull/3/files -b B",
+        # a value with a space is never an option, though its option is not in any table
+        'gh workflow run ci.yml -R me/tool -f "-R x y"',
+        "gh project list",
+        "gh project link 1 -R me/tool",
+        "gh issue create -R=me/tool -t T -b B",  # pflag drops the = of a joined shorthand
+        "gh pr merge 3 -m -R me/tool",  # -m is --merge here, not a value
+        "gh pr review 3 -c -R me/tool -b B",  # -c is --comment here, not a value
+        "gh pr create --help",
+        "gh pr create -h",
+        "gh pr help create",
+        "gh issue develop 3 --list",
+        "gh secret list",
+        "gh secret set FOO --org acme --body x",
+        "gh variable set X --user --body y",
+        "gh repo deploy-key list",
+        "gh repo autolink list",
+        "gh ruleset list",
+        "gh auth status",
+        "gh search repos tool",
+        "gh pr comment https://github.com/org/tool/pull/3 -b B",
+        "gh issue comment https://github.com/org/tool/issues/3 -b B",
+        "gh pr view 3",
+        "gh pr list",
+        "gh issue list",
+        "gh repo view",
+        "gh run list",
+        "gh release download v1",
+        "gh api repos/{owner}/{repo}/issues",  # a read
+        "gh api -X GET repos/{owner}/{repo}/issues -f state=open",
+        "gh api repos/me/tool/issues/3/comments -f body=hi",  # names its repo
+    ],
+)
+def test_a_named_repo_or_a_read_passes(tmp_path, command):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    assert refusal(command, repo) is None
+
+
+def test_gh_repo_in_the_environment_names_the_repo(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    assert refusal("gh pr create -t T -b B", repo, GH_REPO="me/tool") is None
+    # bash passes a changed or removed exported variable on as changed
+    assert refusal("unset GH_REPO; gh pr create -t T -b B", repo, GH_REPO="me/tool")
+    assert refusal("GH_REPO=; gh pr create -t T -b B", repo, GH_REPO="me/tool")
+
+
+def test_a_subcommand_given_as_a_variable_passes_in_a_clone_of_one_repo(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK})
+    assert refusal('gh pr "$SUB" 3', repo) is None
+
+
+def test_an_empty_prefix_assignment_names_nothing(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    assert refusal("GH_REPO= gh pr create -t T -b B", repo)
+
+
+@pytest.mark.parametrize(
+    ("remotes", "marks", "refused"),
+    [
+        ({"origin": FORK}, {}, False),  # one remote: gh uses it
+        ({"origin": FORK}, {"origin": "base"}, False),
+        ({"origin": FORK}, {"origin": "ME/Tool"}, False),  # a default naming its own repo
+        ({"origin": FORK}, {"origin": "org/tool"}, True),  # a default on the parent
+        ({"origin": FORK}, {"origin": "not-a-repo"}, True),
+        ({"origin": FORK, "upstream": PARENT}, {"upstream": "base"}, True),  # gh repo fork --clone
+        # gh secret, variable and project ignore a default, so it never settles two repos
+        ({"origin": FORK, "upstream": PARENT}, {"origin": "base"}, True),
+        ({"origin": FORK, "upstream": PARENT}, {"upstream": "me/tool"}, True),
+        ({"origin": PARENT, "fork": FORK}, {}, True),  # a clone of the parent with a fork remote
+        ({"Origin": PARENT, "fork": FORK}, {}, True),
+        ({"a": FORK, "b": PARENT}, {}, True),
+        ({"a": FORK, "b": "git@github.com:Me/Tool.git"}, {}, False),  # one repo, two spellings
+        ({"origin": FORK, "github": "https://www.github.com/me/tool"}, {}, False),
+        ({"origin": "git@github.com:me/tool.git", "upstream": "ssh://git@github.com/ME/tool"},
+         {}, False),
+        # gh skips a local path or file:// remote
+        ({"origin": FORK, "backup": "/srv/b.git"}, {}, False),
+        ({"origin": FORK, "backup": "file:///srv/b.git"}, {}, False),
+        # a URL with a host but no OWNER/NAME, or one this check does not parse, could be any
+        ({"origin": FORK, "odd": "https://github.com/x/me/tool.git"}, {}, True),
+        ({"origin": "https://github.com/x/me/tool.git", "zzz": PARENT}, {}, True),
+        ({"origin": "https://gitlab.com/me/tool.git", "zzz": "git@github.com://org/tool"},
+         {}, True),
+        ({"origin": "https://gitlab.com/grp/sub/tool.git"}, {}, False),  # its only remote
+        # one OWNER/NAME on two hosts is two repos
+        ({"origin": "https://ghe.corp.example/org/tool.git", "upstream": PARENT}, {}, True),
+        ({"origin": "https://ghe.corp.example/me/tool.git"}, {"origin": "me/tool"}, False),
+        # gh resolves an ssh host through ssh config, an https one as written
+        ({"origin": "https://corp/me/tool.git", "zzz": "git@corp:me/tool.git"}, {}, True),
+        ({"origin": "git@gh-me:me/tool.git", "upstream": "git@gh-me:org/tool.git"}, {}, True),
+        ({"origin": FORK, "upstream": PARENT}, {"upstream": "not-a-repo"}, True),
+    ],
+)  # fmt: skip
+def test_the_guard_passes_only_a_clone_of_one_repo(tmp_path, remotes, marks, refused):
+    repo = clone(tmp_path, remotes, marks)
+    assert bool(refusal("gh pr create -t T -b B", repo)) is refused
+
+
+def test_a_remote_is_read_by_its_fetch_url(tmp_path):
+    # gh names a remote's repo by where it fetches from; a push URL elsewhere does not count.
+    repo = clone(tmp_path, {"origin": FORK}, push={"origin": PARENT})
+    assert refusal("gh pr create -t T -b B", repo) is None
+
+
+@pytest.mark.parametrize("fetch", ["/srv/mirror.git", "file:///srv/m.git"])
+def test_a_local_fetch_url_falls_back_to_the_push_url(tmp_path, fetch):
+    repo = clone(tmp_path, {"origin": fetch, "upstream": PARENT}, push={"origin": FORK})
+    why = refusal("gh pr create -t T -b B", repo)
+    assert why and "github.com/me/tool, github.com/org/tool" in why
+
+
+def test_the_refusal_names_the_host_and_never_offers_a_default(tmp_path):
+    # gh reads a bare OWNER/NAME on its default host, and some commands ignore a default
+    repo = clone(tmp_path, {"origin": "https://ghe.corp.example/me/tool.git", "public": PARENT})
+    why = refusal("gh pr create -t T -b B", repo)
+    assert why and "add `-R ghe.corp.example/me/tool`" in why and "set-default me" not in why
+
+
+def fake_ssh(tmp_path: pathlib.Path, hosts: dict[str, str]) -> str:
+    """A PATH whose `ssh -G ALIAS` prints the hostname HOSTS maps ALIAS to (ALIAS itself when
+    unlisted, as ssh does with no config entry)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    cases = "".join(f"  {alias}) echo 'hostname {host}' ;;\n" for alias, host in hosts.items())
+    ssh = bin_dir / "ssh"
+    ssh.write_text(f'#!/bin/sh\ncase "$3" in\n{cases}  *) echo "hostname $3" ;;\nesac\n')
+    ssh.chmod(0o755)
+    return f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+
+
+@pytest.mark.parametrize(
+    ("url", "advice"),
+    [
+        # ssh config maps the alias to github.com, as gh reads it through `ssh -G`
+        ("git@gh-me:me/tool.git", "add `-R github.com/me/tool`"),
+        # an Enterprise host over ssh: a bare OWNER/NAME would name github.com
+        ("git@ghe.corp.example:me/tool.git", "add `-R ghe.corp.example/me/tool`"),
+        ("ssh://git@ssh.ghe.example:22/me/tool", "add `-R ssh.ghe.example/me/tool`"),
+    ],
+)
+def test_an_ssh_remote_is_advised_on_the_host_ssh_maps_it_to(tmp_path, url, advice):
+    path = fake_ssh(tmp_path, {"gh-me": "ssh.github.com"})
+    alias = clone(tmp_path, {"origin": url, "upstream": PARENT})
+    assert advice in (refusal("gh pr create -t T -b B", alias, PATH=path) or "")
+
+
+def test_an_ssh_alias_ssh_cannot_resolve_names_its_host_as_unknown(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "ssh").write_text("#!/bin/sh\nexit 255\n")
+    (bin_dir / "ssh").chmod(0o755)
+    alias = clone(tmp_path, {"origin": "git@gh-me:me/tool.git", "upstream": PARENT})
+    path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+    why = refusal("gh pr create -t T -b B", alias, PATH=path) or ""
+    assert "add `-R HOST/me/tool (HOST: where ssh host gh-me goes)`" in why
+
+
+def test_remotes_of_several_repos_with_no_origin_say_so(tmp_path):
+    repo = clone(tmp_path, {"a": FORK, "b": "https://github.com/x/y/z.git"})
+    why = refusal("gh pr create -t T -b B", repo)
+    assert why and "remote `b` (a URL it cannot read)" in why
+    assert "add `-R HOST/OWNER/NAME`" in why
+
+
+def test_the_check_follows_cd_into_the_clone(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    assert refusal(f"cd {repo} && gh pr create -t T -b B", tmp_path)
+
+
+def test_a_folder_outside_any_repo_passes(tmp_path):
+    assert refusal("gh pr create -t T -b B", tmp_path) is None
+
+
+def test_the_guard_off_or_switched_off_in_the_repo_passes(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    assert refusal("gh pr create -t T -b B", repo, on=("block_long_bodies",)) is None
+    _git(repo, "config", "phylax.blockGhImplicitRepo", "false")
+    assert refusal("gh pr create -t T -b B", repo) is None
+
+
+# --- against gh itself ------------------------------------------------------------------------
+
+GH = shutil.which("gh")
+NAMES = ("upstream", "github", "origin", "fork", "mirror")  # each drawn in one of three cases
+REPOS = ("me/tool", "org/tool", "Org/Tool", "other/tool")
+FORMS = (
+    "https://github.com/{}.git",
+    "git@github.com:{}.git",
+    "ssh://git@github.com/{}",
+    "https://www.github.com/{}",
+)
+# What gh logs for the repo it resolved: GraphQL variables (gh issue list, which reads a
+# `gh repo set-default` mark) or a REST path (gh variable list, which does not).
+QUERIES = {
+    ("issue", "list", "-L", "1"): re.compile(r'"owner":"([^"]*)","repo":"([^"]*)"'),
+    ("variable", "list"): re.compile(r"Request to https://\S+?/repos/([^/]+)/([^/?]+)/actions/"),
+}
+
+
+def gh_base(repo: pathlib.Path, config: str, args: tuple[str, ...]) -> str | None:
+    """The repo gh itself resolves in REPO for ARGS, read from its logged request. A dead proxy
+    and a fake token keep it off the network; it is stopped once the request is logged."""
+    env = {
+        **{k: v for k, v in os.environ.items() if not k.startswith("GH_")},
+        "GH_CONFIG_DIR": config,
+        "GH_TOKEN": "fake",
+        "GH_DEBUG": "api",
+        "HTTPS_PROXY": "http://127.0.0.1:9",
+        "HTTP_PROXY": "http://127.0.0.1:9",
+        "NO_PROXY": "",
+    }
+    proc = subprocess.Popen(
+        [str(GH), *args],
+        cwd=repo,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stderr is not None
+        for line in proc.stderr:
+            m = QUERIES[args].search(line)
+            if m:
+                return f"{m.group(1)}/{m.group(2)}"
+        return None
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+@pytest.mark.skipif(GH is None, reason="no gh")
+def test_whenever_the_guard_passes_gh_acts_on_that_repo(monkeypatch, tmp_path):
+    # Generated remote layouts, URL spellings, local remotes and set-default marks: whenever
+    # the guard lets a command that names no repo through, gh, run without a terminal as
+    # Claude runs it, acts on the one repo the guard found, through both of its resolvers.
+    (git_checks,) = load_phylax_hooks(monkeypatch, "git_checks")
+
+    rng = random.Random(301)
+    passed, refused = [], 0
+    for i in range(60):
+        names = [n for n in NAMES if rng.random() < 0.5] or ["origin"]
+        names = [rng.choice((n, n.capitalize(), n.upper())) for n in names]
+        pool = REPOS[:1] if i % 2 else REPOS  # half the layouts are clones of one repo
+        remotes: dict[str, str] = {n: rng.choice(FORMS).format(rng.choice(pool)) for n in names}
+        local = {n for n in names if rng.random() < 0.15}  # fetches from a path
+        for n in local:
+            remotes[n] = f"/srv/{n}.git"
+        marks = {}
+        if rng.random() < 0.4:
+            marks[rng.choice(names)] = rng.choice(("base", *pool))
+        repo = tmp_path / f"r{i}"
+        repo.mkdir()
+        _git(repo, "init", "-q")
+        for n, url in remotes.items():
+            _git(repo, "remote", "add", n, url)
+        for n, value in marks.items():
+            _git(repo, "config", f"remote.{n}.gh-resolved", value)
+        for n in names:
+            if n in local or rng.random() < 0.2:
+                push = rng.choice(FORMS).format(rng.choice(pool))
+                _git(repo, "remote", "set-url", "--push", n, push)
+        found = git_checks.implicit_repo(repo)[0]
+        if found:
+            passed.append((repo, found.partition("/")[2], remotes, marks))
+        else:
+            refused += found is None
+    with tempfile.TemporaryDirectory() as config, ThreadPoolExecutor(8) as pool:
+        seen = {
+            args: list(pool.map(lambda lay, a=args: gh_base(lay[0], config, a), passed))
+            for args in QUERIES
+        }
+    wrong = [
+        (r, m, want, args, s)
+        for args, got in seen.items()
+        for (_, want, r, m), s in zip(passed, got, strict=True)
+        if (s or "").lower() != want
+    ]
+    assert not wrong and len(passed) >= 15 and refused >= 15, (len(passed), refused, wrong)
+
+
+# --- the parsers, case by case ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("url", "repo"),
+    [
+        ("ssh://git@gitlab.example/o/r", "ssh:gitlab.example/o/r"),
+        ("SSH://git@gitlab.example/o/r", "ssh:gitlab.example/o/r"),
+        ("ssh://git@gitlab.example:22/o/r", "ssh:gitlab.example/o/r"),
+        ("git+ssh://git@h.example/o/r", "ssh:h.example/o/r"),
+        ("ssh+git://h.example/o/r", "ssh:h.example/o/r"),
+        ("https://h.example/o/r", "h.example/o/r"),
+        ("ssh://git@ssh.github.com:443/o/r", "github.com/o/r"),
+        ("https://github.com/Xavier/toolX", "github.com/xavier/toolx"),
+        ("https://github.com//o/r/", "github.com/o/r"),
+        ("not a url", ""),
+        ("https://github.com/o", ""),
+        ("/srv/mirror.git", None),
+    ],
+)
+def test_a_remote_url_reads_as_its_repo(monkeypatch, url, repo):
+    (git_checks,) = load_phylax_hooks(monkeypatch, "git_checks")
+    assert git_checks.remote_repo(url) == repo
+
+
+@pytest.mark.parametrize(
+    ("args", "parsed"),
+    [
+        (["-XPOST", "repos/o/r"], ("repos/o/r", [("-X", "POST")])),
+        (["-fa", "repos/o/r"], ("repos/o/r", [("-f", "a")])),
+        (["--method=POST", "repos/o/r"], ("repos/o/r", [("--method", "POST")])),
+        (["-X", "POST", "repos/o/r"], ("repos/o/r", [("-X", "POST")])),
+        (["repos/o/r", "-X"], ("repos/o/r", [("-X", "")])),
+        (["repos/o/r", "--paginate"], ("repos/o/r", [])),
+        (["repos/a/b", "repos/c/d"], ("repos/a/b", [])),
+        (["--paginate", "repos/o/r"], ("repos/o/r", [])),
+    ],
+)
+def test_gh_api_reads_its_endpoint_and_value_options(monkeypatch, args, parsed):
+    (git_checks,) = load_phylax_hooks(monkeypatch, "git_checks")
+    assert git_checks.parse_gh_api(args) == parsed
+
+
+def test_a_clone_with_no_remote_leaves_gh_to_stop_on_its_own(monkeypatch, tmp_path):
+    (git_checks,) = load_phylax_hooks(monkeypatch, "git_checks")
+    assert git_checks.implicit_repo(clone(tmp_path, {})) == ("", "", "")
+
+
+def test_a_remote_url_with_a_space_is_read_whole(monkeypatch, tmp_path):
+    (git_checks,) = load_phylax_hooks(monkeypatch, "git_checks")
+    repo = clone(tmp_path, {"origin": "https://github.com/me/my tool.git"})
+    assert git_checks.implicit_repo(repo) == ("github.com/me/my tool", "", "github.com/me/my tool")
+
+
+def test_a_remote_url_with_a_tab_is_read_whole(monkeypatch, tmp_path):
+    (git_checks,) = load_phylax_hooks(monkeypatch, "git_checks")
+    repo = clone(tmp_path, {"origin": "https://github.com/me/my\ttool.git"})
+    assert git_checks.implicit_repo(repo) == (
+        "github.com/me/my\ttool",
+        "",
+        "github.com/me/my\ttool",
+    )
+
+
+def test_a_local_fetch_url_with_an_unreadable_push_url_still_counts(tmp_path):
+    repo = clone(
+        tmp_path,
+        {"origin": FORK, "m": "/srv/mirror.git"},
+        push={"m": "https://github.com/x/me/tool.git"},
+    )
+    assert "remote `m` (a URL it cannot read)" in (refusal("gh pr create -t T -b B", repo) or "")
+
+
+def test_a_remote_with_a_push_url_alone_or_no_url_still_counts(tmp_path):
+    (tmp_path / "a").mkdir()
+    repo = clone(tmp_path / "a", {"origin": FORK})
+    _git(repo, "config", "remote.p.pushurl", PARENT)
+    assert "github.com/org/tool" in (refusal("gh pr create -t T -b B", repo) or "")
+    (tmp_path / "b").mkdir()
+    repo = clone(tmp_path / "b", {"origin": FORK})
+    _git(repo, "config", "remote.q.fetch", "+refs/heads/*:refs/remotes/q/*")
+    assert "remote `q` (a URL it cannot read)" in (refusal("gh pr create -t T -b B", repo) or "")
+
+
+@pytest.mark.parametrize(
+    ("remotes", "marks"),
+    [
+        ({"origin": FORK}, {"origin": "org tool"}),  # a mark is its whole value, spaces and all
+        ({"origin": "https://github.com/x/me/tool.git"}, {"origin": ""}),  # an unreadable remote
+    ],
+)
+def test_a_mark_that_cannot_name_the_one_remote_refuses(tmp_path, remotes, marks):
+    assert refusal("gh pr create -t T -b B", clone(tmp_path, remotes, marks))
+
+
+def test_the_refusal_says_what_gh_would_weigh_and_never_suggests_an_unreadable_origin(tmp_path):
+    repo = clone(tmp_path, {"origin": "https://github.com/x/me/tool.git", "b": FORK})
+    why = refusal("gh pr create -t T -b B", repo) or ""
+    assert "`gh pr create` names no repo" in why
+    assert "so which one gh acts on depends on its remote order, `gh repo set-default`" in why
+    assert "add `-R HOST/OWNER/NAME`" in why
+
+
+@pytest.mark.parametrize(
+    ("command", "says"),
+    [
+        ("gh repo archive --yes", "gh repo archive github.com/me/tool"),
+        ("gh repo edit --description x", "gh repo edit github.com/me/tool"),
+        (
+            "gh skill publish",
+            "to. It reads its repo from that folder's remotes: publish from a clone of one repo",
+        ),
+    ],
+)
+def test_a_write_with_no_r_reads_no_gh_repo_and_the_refusal_says_how(tmp_path, command, says):
+    # gh reads GH_REPO only where it takes -R, so following -R or GH_REPO advice here would
+    # still act on the parent.
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    why = refusal(command, repo) or ""
+    assert says in why and "-R github.com/me/tool" not in why
+    assert refusal(f"GH_REPO=github.com/me/tool {command}", repo)
+    assert refusal(f"export GH_REPO=github.com/me/tool; {command}", repo)
+    assert refusal(command, repo, GH_REPO="github.com/me/tool")
+
+
+def test_a_repo_write_named_by_its_argument_passes(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    assert refusal("gh repo archive me/tool --yes", repo) is None
+
+
+def test_the_denial_log_names_this_guard(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    state = tmp_path / "state"
+    assert refusal("gh pr create -t T -b B", repo, XDG_STATE_HOME=str(state))
+    rows = [json.loads(line) for line in (state / "phylax" / "denied-calls.jsonl").open()]
+    assert [r["guard"] for r in rows] == [KEY]
+
+
+@pytest.mark.parametrize(
+    ("command", "refused", "env"),
+    [
+        ("gh pr create -a -R me/tool -t T -b B", True, {}),  # -R is -a's value
+        ("gh pr create -t T -b B -R", True, {}),  # -R with no value names nothing
+        ("gh pr create -Rx/tool -t T -b B", False, {}),
+        ("gh pr create -Rx -t T -b B", True, {"GH_REPO": "me/tool"}),  # -R wins over GH_REPO
+        ("GH_REPO=x=y gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ("X=a=b gh pr create -t T -b B", True, {}),
+        ("export FOO; gh pr create -t T -b B", True, {}),
+        # unset drops the export: the plain assignment after it never reaches gh
+        (
+            "export GH_REPO=me/tool; unset GH_REPO; GH_REPO=me/tool; gh pr create -t T -b B",
+            True,
+            {},
+        ),
+        ("gh pr create -t T -R me/tool -b B", False, {}),  # -R after another option's value
+        ("gh pr create -t 'a b' -R me/tool", False, {}),  # and after a quoted one
+        ("gh pr merge https://github.com/me/tool/pull/3", False, {}),
+        ("gh pr create -t T -b B -l bug", True, {}),  # -l is pr create's --label
+        ("gh issue develop 3", True, {}),
+        ("gh issue develop 3 -l", False, {}),
+        ("gh issue develop 3 --list", False, {}),
+        ("gh mystery help", False, {}),  # help only reads, in a group this check does not know
+        ("gh secret set X --org=myorg -b v", False, {}),
+        ("gh repo deploy-key ls", False, {}),
+        ("gh repo deploy-key -- list", False, {}),
+        ("gh repo autolink view 1", False, {}),
+        ("gh repo deploy-key", False, {}),  # the group alone prints its help
+        # Options are read as gh reads them (pflag), wherever they sit.
+        ("gh -d -Rme/tool label create x", True, {}),  # -d is create's --description
+        ("gh -b -Rme/tool pr comment 3", True, {}),  # -b is comment's --body
+        ("gh label create x -fd -Rme/tool", True, {}),  # --force, then --description's value
+        ("gh pr merge 3 -sb -Rme/tool", True, {}),  # --squash, then --body's value
+        ("gh label create -- -Rme/tool", True, {}),  # after --, an argument
+        ("gh workflow run ci.yml -f -Rme/tool", True, {}),  # -f is run's --raw-field
+        # A nested group's subcommand is found as cobra finds it: past an option's value.
+        ("gh repo deploy-key -t list add key.pub", True, {}),
+        ("gh repo deploy-key --title view add key.pub", True, {}),
+        ("gh repo deploy-key '' list", False, {}),  # cobra skips an empty word
+        ("gh issue artifact list 3", False, {}),
+        ("gh issue artifact create 3", True, {}),
+        # gh 2.105 groups: event only reads; skill writes only on publish; repo read-*.
+        ("gh event listen --resource https://github.com/org/tool/pull/1", False, {}),
+        ("gh skill list", False, {}),
+        ("gh skill publish", True, {}),
+        ("gh repo read-file README.md", False, {}),
+        ("gh repo read-dir docs", False, {}),
+        # A word is read as bash hands it to gh: a variable may hold an option.
+        ('D=-d; gh label create x "$D" -Rme/tool', True, {}),
+        ("D=-d; gh label create x ${D} -Rme/tool", True, {}),
+        ('gh label create x "$UNKNOWN" -Rme/tool', True, {}),  # may be an option
+        ('R=me/tool; gh pr create -t T -b B -R "$R"', False, {}),
+        ('D=x; gh label create "$D" -Rme/tool', False, {}),
+        # -R is read only up to a word whose value is unknown, grouped options too.
+        ('X=$(printf %s -d); gh label create x "$X" -fRme/tool', True, {}),
+        ("gh label create x `printf %s -d` -Rme/tool", True, {}),
+        ('gh label create x -R "$UNKNOWN" me/tool', True, {}),
+        # cobra stops at --, so no subcommand follows it; the guard reads one and refuses.
+        ("gh pr -- create -t T -b B", True, {}),
+        ("gh label create xd -Rme/tool", False, {}),  # an argument's letters are no options
+        ("gh pr create -d=t -Rme/tool -b B", False, {}),  # -d=t ends that word's options
+        ("gh pr create -R=x/tool -t T -b B", False, {}),  # gh drops the = of -R=
+        ("R=me/tool; GH_REPO=$R gh pr create -t T -b B", False, {}),
+        ("gh issue create -t GH_REPO=me/tool -b B", True, {}),  # an argument, not its env
+        ("gh pr update-branch -c -R me/tool", False, {}),  # -c takes a value only in close
+        # A -R or GH_REPO before a word whose value is unknown still names the repo.
+        ('gh pr create -R me/tool -t T -b "$UNKNOWN"', False, {}),
+        ('GH_REPO=me/tool gh pr create -t T -b "$UNKNOWN"', False, {}),
+        # A word with a space is an argument, even after an option no table lists.
+        ('gh pr create -t T -b B -R me/tool --no-such-option "-R x y"', False, {}),
+        # Per-command facts come from gh's own help (gh_commands.json).
+        ("gh repo edit -h https://x.dev", True, {}),  # -h is --homepage in repo edit
+        ("gh repo edit --add-topic -Rme/tool", True, {}),  # -Rme/tool is the topic
+        # repo edit takes no -R: gh stops on the unknown flag, so nothing is edited
+        ("gh repo edit -R me/tool --description x", False, {}),
+        ("gh repo edit --description x", True, {}),
+        ("gh repo edit --description x me/tool", False, {}),  # the repo, after an option
+        ("gh pr comment -b hi https://github.com/me/tool/pull/1", False, {}),
+        ('U=https://github.com/me/tool/pull/1; gh pr comment "$U" -b hi', False, {}),
+        ('gh pr create -R "" -t T -b B', False, {"GH_REPO": "me/tool"}),  # gh reads GH_REPO
+        ('gh pr create -R "" -t T -b B', True, {}),
+        # Variables set in a body that may never run, or by a form not followed.
+        ("GH_REPO=me/tool; if false; then export GH_REPO; fi; gh pr create -t T -b B", True, {}),
+        ("while false; do export GH_REPO=me/tool; done; gh pr create -t T -b B", True, {}),
+        ("if true; then :; fi; export GH_REPO=me/tool; gh pr create -t T -b B", False, {}),
+        ('R=me/tool; unset R; gh pr create -R "$R" -t T -b B', True, {}),
+        ("export A GH_REPO=me/tool; gh pr create -t T -b B", True, {}),
+        ("source env.sh; gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ('read -r R < f; gh pr create -R "$R" -t T -b B', True, {}),
+        ("A=archive; GH_REPO=me/tool gh repo $A --yes", True, {}),  # unknown: GH_REPO unread
+        ("gh prc -R me/tool", True, {}),  # an alias: whether it takes -R is unknown
+        ("GH_REPO=me/tool gh api -X POST repos/{owner}/{repo}/issues", False, {}),
+        ("gh pr create -h", False, {}),
+        ("gh pr create -h=false -t T -b B", True, {}),  # a switch set off is no help
+        ("gh issue develop 3 --list=false", True, {}),
+        ("gh repo deploy-key add key.pub -R me/tool", False, {}),
+        ("gh repo deploy-key", False, {}),  # a group alone prints its help
+        # GH_REPO counts only for a command the table knows reads it.
+        ('GH_REPO=me/tool gh repo "$SUB" --yes', True, {}),
+        ("GH_REPO=me/tool gh ra --yes", True, {}),  # an alias
+        ('G=repo; GH_REPO=me/tool gh "$G" archive --yes', True, {}),
+        # A quoted word stays one word whatever it holds, so a -R after it still counts.
+        ("gh pr create -t T -b 'costs $5 today' -R me/tool", False, {}),
+        (
+            "gh pr create -t T --body \"$(cat <<'EOF'\ncosts $5 $HOME\nEOF\n)\" -R me/tool",
+            False,
+            {},
+        ),
+        ('gh pr create -t T -b "$(cat notes.md)" -R me/tool', False, {}),
+        # in a value's place it is read as that value (quoting is lost; quoted is the norm)
+        ("gh pr create -t T -b $UNSET_WORD -R me/tool", False, {}),
+        # gh api: an endpoint or method in a variable, and placeholders in -F values.
+        ("E='repos/{owner}/{repo}/labels'; gh api -X POST \"$E\" -f name=x", True, {}),
+        ('gh api -X POST "$UNSET_EP" -f name=x', True, {}),
+        ("gh api -X POST repos/$UNSET_O/$UNSET_R/labels -f name=x", True, {}),
+        ('gh api -X "$UNSET_M" repos/{owner}/{repo}/labels', True, {}),
+        ('gh api "$UNSET_EP"', True, {}),  # quoted or not is lost: it may hold -X POST
+        ("gh api -iXPOST repos/{owner}/{repo}/labels", True, {}),
+        ("gh api graphql -F owner='{owner}' -f query='mutation{x}'", True, {}),
+        ("gh api graphql -F o=':owner' -f query='mutation{x}'", True, {}),
+        ("gh api graphql -F owner='{owner}' -F query=@q.graphql", True, {}),
+        ("gh api graphql -F owner='{owner}' -f query='query A {x} mutation B {y}'", True, {}),
+        ("gh api graphql -F owner='{owner}' -f query='query($owner:String!){x}'", False, {}),
+        ("gh api graphql -f owner='{owner}' -f query='mutation{x}'", False, {}),  # -f: raw
+        ("gh api graphql -F owner=@file -f query='mutation{x}'", False, {}),  # read from file
+        ("gh api repos/me/tool/labels -F name='{owner}'", True, {}),
+        # A value spelled as an option is that option's value.
+        ("gh issue comment 3 -b --help", True, {}),
+        ("gh issue comment 3 -b -h", True, {}),
+        ("gh variable set X -b -o", True, {}),
+        ("gh secret set X -b -u", True, {}),
+        ("gh secret set X -oORG -b y", False, {}),
+        ("gh issue develop 3 -n -l", True, {}),
+        ("gh label create -- -Rme/tool", True, {}),
+        # Exports bash never hands gh.
+        ("export GH_REPO=me/tool | cat; gh pr create -t T -b B", True, {}),
+        ("export GH_REPO=me/tool & gh pr create -t T -b B", True, {}),
+        ("false && export GH_REPO=me/tool; gh pr create -t T -b B", True, {}),
+        ("true || export GH_REPO=me/tool && gh pr create -t T -b B", True, {}),
+        ("cd . && export GH_REPO=me/tool && gh pr create -t T -b B", False, {}),
+        ("cd . && export GH_REPO=me/tool || gh pr create -t T -b B", True, {}),
+        ("export GH_REPO=me/tool && gh pr create -t T -b B", False, {}),
+        ("(export GH_REPO=me/tool); gh pr create -t T -b B", True, {}),
+        ("export GH_REPO=me/tool; gh pr create -t T -b B | cat", False, {}),
+        ("export -n GH_REPO; gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ("R=me/tool; export -n R GH_REPO; gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        # A variable a skipped command may have left unset names no repo.
+        ("false && R=me/tool; GH_REPO=$R gh pr create -t T -b B", True, {}),
+        ('false && R=me/tool; gh pr create -R "$R" -t T -b B', True, {}),
+        ("false && R=me/tool; export GH_REPO=$R; gh pr create -t T -b B", True, {}),
+        ("false || R=me/tool && GH_REPO=$R gh pr create -t T -b B", True, {}),
+        ("false && R=me/tool; R=me/tool; GH_REPO=$R gh pr create -t T -b B", False, {}),
+        ('cd . && R=me/tool && gh pr create -R "$R" -t T -b B', False, {}),
+        ("R=me/tool && GH_REPO=$R gh pr create -t T -b B", False, {}),
+        ('(false && R=me/tool); R=me/tool; gh pr create -R "$R" -t T -b B', False, {}),
+        # What the words before gh do to its environment.
+        ("env -u GH_REPO gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ("env --unset=GH_REPO gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ("env -i gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ("env - gh pr create -t T -b B", True, {}),
+        ("env -i GH_REPO=me/tool gh pr create -t T -b B", False, {}),
+        ("GH_REPO=me/tool env -i gh pr create -t T -b B", True, {}),
+        ("sudo gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ("sudo -E gh pr create -t T -b B", False, {"GH_REPO": "me/tool"}),
+        ("sudo --preserve-env=GH_REPO gh pr create -t T -b B", False, {"GH_REPO": "me/tool"}),
+        ("sudo --preserve-env=PATH gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ("GH_REPO+=x gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ("sudo -E env -u GH_REPO gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+    ],
+)
+def test_how_a_command_names_its_repo_or_acts_on_none(tmp_path, command, refused, env):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    assert bool(refusal(command, repo, **env)) is refused
+
+
+def test_declare_x_of_git_dir_is_read_as_unknown(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK})
+    why = refusal("declare -x GIT_DIR=/x/.git; gh pr create -t T -b B", repo) or ""
+    assert "this check cannot know" in why
+
+
+def test_the_gh_guard_parses_nothing_while_it_is_off(monkeypatch, tmp_path):
+    (git_checks,) = load_phylax_hooks(monkeypatch, "git_checks")
+    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_" + KEY.upper(), raising=False)
+    monkeypatch.setattr(git_checks, "gh_table", lambda: 1 / 0)
+    guards = git_checks.Guards([])
+    tokens = git_checks.tokenize("gh pr create -t T -b B")
+    guards.run(git_checks.split_subcommands(tokens), clone(tmp_path, {"origin": FORK}))
+    assert not guards.errors and not guards.verdict.denies
+
+
+def test_gh_reads_the_remotes_of_the_clone_its_git_dir_names(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    git_dir = fork / ".git"
+    assert refusal(f"GIT_DIR={git_dir} gh pr create -t T -b B", one)
+    assert refusal(f"export GIT_DIR={git_dir}; gh pr create -t T -b B", one)
+    assert refusal("gh pr create -t T -b B", one, GIT_DIR=str(git_dir))
+    assert refusal("env -u GIT_DIR gh pr create -t T -b B", one, GIT_DIR=str(git_dir)) is None
+    assert refusal(f"GIT_DIR={one / '.git'} gh pr create -t T -b B", fork) is None
+    why = refusal('GIT_DIR="$(mktemp -d)" gh pr create -t T -b B', one) or ""
+    assert "a GIT_*, HOME or XDG_CONFIG_HOME value this check cannot know" in why
+
+
+def test_several_gh_writes_in_one_command_read_the_remotes_once(monkeypatch, tmp_path):
+    (git_checks,) = load_phylax_hooks(monkeypatch, "git_checks")
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_" + KEY.upper(), "true")
+    calls = []
+    real = git_checks.implicit_repo
+    monkeypatch.setattr(git_checks, "implicit_repo", lambda *a: calls.append(a) or real(*a))
+    repo = clone(tmp_path, {"origin": FORK})
+    guards = git_checks.Guards([])
+    tokens = git_checks.tokenize("gh pr comment 1 -b x && gh pr comment 2 -b y; gh pr close 3")
+    guards.run(git_checks.split_subcommands(tokens), repo)
+    assert len(calls) == 1 and not guards.verdict.denies
+
+
+def test_skill_publish_reads_the_remotes_of_the_folder_it_is_given(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    assert refusal(f"gh skill publish {fork} --tag v1", one)
+    assert refusal(f"gh skill publish {os.path.relpath(fork, one)}", one)
+    assert refusal(f"gh skill publish {one} --tag v1", fork) is None
+    assert refusal("gh skill publish --tag v1", one) is None
+    assert "a folder this check cannot know" in (refusal('gh skill publish "$DIR"', one) or "")
+
+
+@pytest.mark.skipif(shutil.which("gh") is None, reason="gh is not installed")
+def test_the_command_table_is_what_the_installed_gh_says():
+    """gh_commands.json is built from `gh --help`; a gh whose commands or options differ fails
+    here, whatever its version, until the table is rebuilt with scripts/gh_commands.py."""
+    proc = subprocess.run(
+        ["uv", "run", "python", str(ROOT / "scripts" / "gh_commands.py"), "--check"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        ("cd ../one && gh pr create -t T -b B", False),  # gh runs only where the cd took it
+        ("cd ../one; gh pr create -t T -b B", False),  # a cd into a folder that exists runs
+        ("cd ../one || true; gh pr create -t T -b B", False),
+        ("false && cd ../one; gh pr create -t T -b B", True),  # a skipped cd
+        ("true || cd ../one; gh pr create -t T -b B", True),
+        ("cd . && false && cd ../one; gh pr create -t T -b B", True),
+        ("cd ../one && cd . ; gh pr create -t T -b B", False),
+        ("if true; then cd ../one; fi; gh pr create -t T -b B", True),
+        ("{ cd ../one; }; gh pr create -t T -b B", True),  # read as a body, as after `&&`
+        ("f() { cd ../one; }; gh pr create -t T -b B", True),  # a function body may not
+        ("function f { cd ../one; }; gh pr create -t T -b B", True),  # never called
+        ("(case x in y) cd ../one;; esac; gh pr create -t T -b B)", True),
+        ("case x in y|(z)) cd ../one;; esac; gh pr create -t T -b B", True),
+        ("cd ../one; true || cd .; cd -; gh pr create -t T -b B", True),
+        ("pushd ../one; true || pushd .; popd; gh pr create -t T -b B", True),
+        ("pushd ../one; pushd; gh pr create -t T -b B", True),  # pushd swaps back
+        ("cd ../one extra; gh pr create -t T -b B", True),  # bash refuses extra words
+        ("true || cd ../one; cd sub; gh pr create -t T -b B", True),
+        ('for r in a b; do (cd "$r" && gh issue create -t T -b B); done', True),
+        ('cd "$(git rev-parse --show-toplevel)" && gh pr create -t T -b B', True),
+        ("HOME=../one; cd; gh pr create -t T -b B", False),
+        ("eval 'cd ../one'; gh pr create -t T -b B", False),
+        ("cd ../one; eval 'cd -'; gh pr create -t T -b B", True),
+        ("false && eval 'cd ../one; gh pr create -t T -b B'", True),
+        ("source x.sh; cd ../one; gh pr create -t T -b B", True),
+        ("source .venv/bin/activate && cd ../one && gh pr create -t T -b B", True),  # no file
+        ("cd ../one; (pushd ..; pushd ../one); popd; gh pr create -t T -b B", False),
+        ("(pushd ../one); popd; gh pr create -t T -b B", True),
+        ("cd ../one || exit; cd ../one && gh pr create -t T -b B", False),
+        ("cd ../one && (gh pr create -t T -b B)", False),
+        ("false && cd ../one && (:); gh pr create -t T -b B", True),
+        ("(cd ../one); gh pr create -t T -b B", True),  # a subshell's cd stays in it
+    ],
+)
+def test_a_cd_bash_may_skip_leaves_the_fork_clone_checked(tmp_path, command, refused):
+    fork = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    one = tmp_path / "one"
+    one.mkdir()
+    _git(one, "init", "-q")
+    _git(one, "remote", "add", "origin", FORK)
+    assert bool(refusal(command, fork)) is refused
+
+
+def test_a_set_in_a_brace_group_or_function_body_is_doubted(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    assert refusal("f() { export GH_REPO=me/tool; }; gh pr create -t T -b B", repo)
+
+
+def hooks(monkeypatch):
+    (git_checks,) = load_phylax_hooks(monkeypatch, "git_checks")
+    return git_checks
+
+
+def run_in_process(monkeypatch, command: str, cwd: pathlib.Path, git_checks=None, **env: str):
+    """The guard's run of COMMAND in this process (in GIT_CHECKS, a module a test patched), with
+    the guard on and ENV set: its Guards, so a test reads the verdict and any error raised."""
+    git_checks = git_checks or hooks(monkeypatch)
+    for name in [n for n in os.environ if n.startswith("GH_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_" + KEY.upper(), "true")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    guards = git_checks.Guards([])
+    guards.run(git_checks.split_subcommands(git_checks.tokenize(command)), cwd)
+    return guards
+
+
+@pytest.mark.parametrize(
+    ("value", "on"),
+    [
+        *[(v, True) for v in (None, "1", "t", "T", "TRUE", "true", "True")],
+        *[(v, False) for v in ("", "0", "false", "tRUE")],
+    ],
+)
+def test_a_switch_is_on_as_go_reads_a_bool(monkeypatch, value, on):
+    assert hooks(monkeypatch).pflag_true(value) is on
+
+
+@pytest.mark.parametrize(
+    ("group", "depth", "after"),
+    [
+        (["if", "true"], 0, 1),
+        (["if", "if"], 0, 2),
+        (["then", "if", "x"], 0, 1),
+        (["fi"], 2, 1),
+        (["fi", "done"], 2, 0),
+        (["fi"], 0, 0),
+        (["{"], 0, 0),  # a brace group: run reads a function's body itself
+        (["case", "x", "in"], 0, 1),
+        (["esac"], 1, 0),
+        (["x", "if"], 0, 0),
+    ],
+)
+def test_compound_depth_counts_the_bodies_a_command_sits_in(monkeypatch, group, depth, after):
+    assert hooks(monkeypatch).compound_depth(group, depth) == after
+
+
+@pytest.mark.parametrize(
+    ("argv", "names"),
+    [
+        ([], set()),
+        (["source", "f"], {"GH_REPO", "\0*"}),
+        ([".", "f"], {"GH_REPO", "\0*"}),
+        (["eval", "x"], {"GH_REPO", "\0*"}),
+        (["read", "A"], {"A"}),
+        (["read", "-r", "A", "B"], {"A", "B"}),
+        (["read", "-p", "P", "A"], {"A"}),
+        (["read", "-a", "ARR"], {"ARR"}),
+        (["printf", "-v", "V", "%s", "x"], {"V"}),
+        (["printf", "-v", "V"], {"V"}),
+        (["printf", "%s", "x"], set()),
+        (["echo", "-v", "X"], set()),
+        (["source", ".venv/bin/activate"], {"GH_REPO", "\0*"}),  # run reads the file
+        (["source"], {"GH_REPO", "\0*"}),
+        (["mapfile", "-t", "-n", "3", "A"], {"A"}),
+        (["readarray", "B"], {"B"}),
+        (["getopts", "ab:", "OPT", "x"], {"OPT"}),
+        (["getopts", "ab:"], set()),
+        (["let", "A=1", "B+=C"], {"A", "B", "C"}),
+    ],
+)
+def test_set_names_lists_what_a_command_sets_unfollowed(monkeypatch, argv, names):
+    assert hooks(monkeypatch).set_names(argv) == names
+
+
+@pytest.mark.parametrize(
+    ("wrappers", "changes", "kept"),
+    [
+        ([("=", ["A=x"])], {"A": "x"}, None),
+        ([("=", ["MAX+=1"])], {"MAX": "\0?"}, None),
+        ([("env", ["-i"])], {}, frozenset()),
+        ([("env", ["--ignore-environment"])], {}, frozenset()),
+        ([("env", ["-"])], {}, frozenset()),
+        ([("env", ["-u", "-"])], {"-": None}, None),
+        ([("env", ["--unset=A"])], {"A": None}, None),
+        ([("env", ["-S", "x"])], {}, None),
+        ([("doas", [])], {}, frozenset()),
+        ([("sudo", [])], {}, frozenset()),
+        ([("sudo", ["-u", "-E"])], {}, frozenset()),  # -E is -u's value
+        ([("sudo", ["-u", "root"])], {}, frozenset()),
+        ([("sudo", ["-E"])], {"A": "x"}, None),
+        ([("sudo", ["--preserve-env=A,B"])], {}, frozenset({"A", "B"})),
+        ([("exec", ["-c"])], {}, frozenset()),
+        ([("exec", ["-a", "-c"])], {}, None),  # -c is -a's value
+    ],
+)
+def test_prefix_env_reads_what_the_words_before_a_command_give_it(
+    monkeypatch, wrappers, changes, kept
+):
+    git_checks = hooks(monkeypatch)
+    if wrappers[0][0] == "sudo" and wrappers[0][1] == ["-E"]:
+        wrappers = [("=", ["A=x"]), *wrappers]
+    assert git_checks.prefix_env(wrappers) == (changes, kept)
+
+
+@pytest.mark.parametrize(
+    ("argv", "out"),
+    [
+        (["nohup", "-"], (["-"], [], [("nohup", [])])),
+        (["nohup", "-", "x"], (["-", "x"], [], [("nohup", [])])),
+        (["env", "-", "gh"], (["gh"], [], [("env", ["-"])])),
+        (["nice", "-n", "5", "gh"], (["gh"], [], [("nice", ["-n", "5"])])),
+    ],
+)
+def test_unwrap_wrappers_takes_a_lone_dash_only_for_env(monkeypatch, argv, out):
+    assert hooks(monkeypatch).unwrap_wrappers(argv) == out
+
+
+def test_split_subcommands_marks_each_operator(monkeypatch):
+    git_checks = hooks(monkeypatch)
+    push, pop, sep = git_checks.PUSH, git_checks.POP, git_checks.SEP
+    split = git_checks.split_subcommands
+    assert split(["((", "a", "))"]) == [[push], [push], ["a"], [pop], [pop]]
+    assert split(["a", "|&", "b"]) == [[push], ["a"], [pop], [push], ["b"], [pop]]
+    assert split(["a", ";", "b", "&"]) == [["a"], [sep], [push], ["b"], [pop], [sep]]
+    assert split(["&"]) == []
+
+
+@pytest.mark.parametrize(
+    ("args", "options"),
+    [
+        (["-"], [(None, "-")]),
+        (["-d=tt"], [("-d", "tt")]),
+        (["-xd=tt"], [("-x", None), ("-d", "tt")]),
+    ],
+)
+def test_pflag_options_reads_a_lone_dash_and_a_switch_value(monkeypatch, args, options):
+    assert list(hooks(monkeypatch).pflag_options(args, set())) == options
+
+
+def test_gh_api_drops_a_switch_given_a_value(monkeypatch):
+    assert hooks(monkeypatch).parse_gh_api(["--paginate=true", "repos/o/r"]) == ("repos/o/r", [])
+
+
+def test_gh_command_reads_api_alone_and_an_alias_by_its_name(monkeypatch):
+    git_checks = hooks(monkeypatch)
+    key, spec, at = git_checks.gh_command(["api", "repos/x"], ["gh", "api", "repos/x"], [1, 2])
+    assert (key, at) == ("api", [1]) and spec is not None
+    assert git_checks.gh_command(["issue", "ls"], ["gh", "issue", "ls"], [1, 2])[0] == "issue list"
+
+
+class _Proc:
+    def __init__(self, stdout: str, returncode: int = 0) -> None:
+        self.stdout, self.returncode = stdout, returncode
+
+
+@pytest.mark.parametrize(
+    ("stdout", "code", "host"),
+    [
+        ("user git\nhostname h.example\n", 0, "h.example"),
+        ("hostname  H.Example\n", 0, "h.example"),
+        ("hostname ssh.github.com\n", 0, "github.com"),
+        ("hostname h.example\n", 255, None),
+        ("hostname \n", 0, None),
+    ],
+)
+def test_ssh_host_reads_ssh_g_without_connecting(monkeypatch, stdout, code, host):
+    git_checks = hooks(monkeypatch)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return _Proc(stdout, code)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert git_checks.ssh_host("alias") == host
+    assert calls == [
+        (
+            ["ssh", "-G", "--", "alias"],
+            {"capture_output": True, "text": True, "timeout": 5, "check": False},
+        )
+    ]
+
+
+def test_run_git_takes_no_optional_locks(monkeypatch, tmp_path):
+    git_checks = hooks(monkeypatch)
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(kwargs["env"])
+        return _Proc("")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    git_checks.run_git(tmp_path, [], "status")
+    assert seen[0]["GIT_OPTIONAL_LOCKS"] == "0"
+
+
+def test_a_mark_is_read_from_the_clone_git_dir_names(monkeypatch, tmp_path):
+    git_checks = hooks(monkeypatch)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    marked = clone(tmp_path / "a", {"origin": FORK}, marks={"origin": "org/tool"})
+    plain = clone(tmp_path / "b", {"origin": FORK})
+    assert git_checks.implicit_repo(plain)[0] == "github.com/me/tool"
+    assert git_checks.implicit_repo(plain, {"GIT_DIR": str(marked / ".git")})[0] is None
+
+
+@pytest.mark.parametrize(
+    ("words", "refused"),
+    [
+        (["repo", "autolink", "download"], False),  # a nested read the table lacks
+        (["repo", "autolink", "frob"], True),
+        (["mystery", "thing"], True),  # a group this check does not know
+        (["pr", "checkout"], False),
+    ],
+)
+def test_a_command_the_table_lacks_is_read_by_its_words(monkeypatch, words, refused):
+    git_checks = hooks(monkeypatch)
+    table = git_checks.gh_table()
+    for k in [" ".join(words), " ".join(words[:2])]:
+        if k not in table["groups"]:
+            monkeypatch.delitem(table["commands"], k, raising=False)
+    argv = ["gh", *words]
+    at = list(range(1, len(words) + 1))
+    assert git_checks.Guards([]).acts_on_resolved_repo(words, argv, at, {}) is refused
+
+
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        ("gh api -X POST", False),  # no endpoint: gh stops on its own
+        ("gh api graphql -X GET -F owner='{owner}'", False),
+        ("gh api graphql -F owner='{owner}' -f 'query=query{a(b:\"x=y\")}'", False),
+        ("gh api repos/me/tool/labels -F 'name={owner}=1'", True),
+        ("gh api repos/me/tool/labels --field name='{owner}'", True),
+        ("gh api repos/me/tool/labels -F name=@{owner}.txt", False),  # read from that file
+        ("gh repo deploy-key add me/tool", True),  # a key file, not the repo
+        ("export GH_REPO=org/tool; false && GH_REPO=me/tool; gh pr create -t T -b B", True),
+        ("false && R=me/tool; export GH_REPO=${R}; gh pr create -t T -b B", True),
+        ("if true; then export GH_REPO=me/tool; fi; gh pr create -t T -b B", True),
+        ("GH_REPO=me/tool; export GH_REPO nn; gh pr create -t T -b B", False),
+        ("export GH_REPO=me/tool; export A GH_REPO=org/tool; gh pr create -t T -b B", True),
+        ("GH_REPO=me/tool; declare GH_REPO; gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; export X GH_REPO+=x; gh pr create -t T -b B", True),
+        ("GH_REPO=me/tool; export NOPE GH_REPO; gh pr create -t T -b B", False),
+        ("GH_REPO=me/tool; true && export GH_REPO; gh pr create -t T -b B", True),
+        ("GH_REPO=me/tool; export GH_REPO && gh pr create -t T -b B", False),
+        # secret and variable act on an org only with one named, on the user only when on
+        ('gh secret set X --body y --org ""', True),
+        ("gh secret set X --body y --user=false", True),
+        ("gh variable set X --body y --org=", True),
+        ('gh secret set X --body y -o "$NOPE"', True),
+        ("gh secret set X --body y --org myorg", False),
+        ("gh secret set X --body y --user", False),
+        ("gh secret set X --body y -u", False),
+        # exec -c runs the command with an empty environment
+        ("export GH_REPO=me/tool; exec -c gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; exec -cl gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; exec -a x gh pr create -t T -b B", False),
+        # -f acts on functions, not variables
+        ("GH_REPO=me/tool; export -f GH_REPO; gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; unset -f GH_REPO; gh pr create -t T -b B", False),
+        ("export GH_REPO=me/tool; unset -fv GH_REPO; gh pr create -t T -b B", False),
+        # builtins that assign a named variable
+        ("export GH_REPO=me/tool; mapfile GH_REPO < /dev/null; gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; readarray -t GH_REPO < f; gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; getopts a GH_REPO; gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; let GH_REPO=1; gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; let n=1; gh pr create -t T -b B", False),
+        ("export GH_REPO=me/tool; eval 'GH_REPO=x'; gh pr create -t T -b B", True),
+        ("eval 'export GH_REPO=me/tool'; gh pr create -t T -b B", False),
+        ('export GH_REPO=me/tool; eval "$CMD"; gh pr create -t T -b B', True),
+        ("export GH_REPO=me/tool; source x.sh; gh pr create -t T -b B", True),
+        ("echo case x in; gh pr create -t T -b B", True),
+        ("echo case x in\ngh pr create -t T -b B", True),
+        ("gh api repos/{owner}/{repo}/issues $OPTS", True),
+        ("gh api $OPTS repos/{owner}/{repo}/issues", True),
+        ('gh api repos/{owner}/{repo}/issues -f title="$T x"', True),
+        ("gh api -X HEAD repos/{owner}/{repo}", False),
+        ("gh api -X OPTIONS repos/{owner}/{repo}", False),
+        ('if true; then eval "gh pr merge 1"; fi', True),
+        ("GH_REPO=me/tool eval 'gh pr merge 1'", True),
+        ("command eval 'gh pr merge 1'", True),
+        ("eval 'gh pr merge 1 -R me/tool'", False),
+        ('N=1; eval "gh pr merge $N -R me/tool"', False),  # the repo is named
+        ('N=1; eval "gh pr merge $N"', True),
+        ("gh repo delete mytool --yes", False),  # the signed-in user's repo
+        ("gh repo archive mytool --yes", False),
+        ("case x in esac; gh pr create -t T -b B", True),
+        ("case x\nin a) :;; esac; gh pr create -R me/tool -t T -b B", False),
+        # pflag keeps the last --org and --user
+        ("gh variable set X -o org --org= --body y", True),
+        ("gh secret set X -u --user=false --body y", True),
+        ("gh secret set X --user=false -u --body y", False),
+        # export of words this check cannot read
+        ("export $(cat .envx) && gh pr create -t T -b B", True),
+        ('export "$V"; gh pr create -t T -b B', True),
+        ("export $(cat .envx) && gh pr create -R me/tool -t T -b B", False),
+        # cd as bash resolves it
+        ("CDPATH=/tmp cd sub && gh pr create -t T -b B", True),
+        ("cd -P lnk/.. && gh pr create -t T -b B", True),
+    ],
+)
+def test_more_ways_a_command_names_its_repo_or_acts_on_none(tmp_path, command, refused):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    assert bool(refusal(command, repo)) is refused
+
+
+def test_an_append_to_a_git_variable_in_a_mixed_export_is_unknown(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK})
+    command = "export GIT_PREFIX=a; export Y GIT_PREFIX+=b; gh pr create -t T -b B"
+    assert "this check cannot know" in (refusal(command, repo) or "")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "unset NEVER_SET_X; gh pr create -R me/tool -t T -b B",
+        "GH_REPO=me/tool; true && export GH_REPO; gh pr create -t T -b B",
+        "gh pr create -t T -b B; gh skill publish ../a/clone",
+    ],
+)
+def test_the_run_raises_nothing(monkeypatch, tmp_path, command):
+    (tmp_path / "a").mkdir()
+    clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    (tmp_path / "b").mkdir()
+    one = clone(tmp_path / "b", {"origin": FORK})
+    guards = run_in_process(monkeypatch, command, one)
+    assert not guards.errors
+
+
+def test_each_folder_is_read_for_its_own_remotes(monkeypatch, tmp_path):
+    (tmp_path / "a").mkdir()
+    clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    (tmp_path / "b").mkdir()
+    one = clone(tmp_path / "b", {"origin": FORK})
+    command = "gh pr create -t T -b B; gh skill publish ../../a/clone"
+    guards = run_in_process(monkeypatch, command, one)
+    assert len(guards.verdict.denies) == 1
+
+
+@pytest.mark.parametrize(
+    ("command", "says"),
+    [
+        ('gh skill publish --tag "$V"', "Write the folder out."),
+        ('gh skill publish --dry-run --tag "$V"', "Write the folder out."),
+        ('gh skill publish "$DIR x"', "a folder this check cannot know"),
+        ('GIT_DIR="$(mktemp -d)" gh pr create -t T -b B', "value this check cannot know"),
+    ],
+)
+def test_a_refusal_comes_from_this_guard_with_its_reason(monkeypatch, tmp_path, command, says):
+    one = clone(tmp_path, {"origin": FORK})
+    guards = run_in_process(monkeypatch, command, one)
+    assert guards.verdict.guards == [KEY]
+    assert says in guards.verdict.denies[0]
+
+
+def test_skill_publish_reads_its_folder_past_an_option_value(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    assert refusal(f"gh skill publish --tag v1 {fork}", one)
+
+
+def test_the_refusal_for_a_command_it_cannot_know_says_why(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    why = refusal("gh prc -t T -b B", repo) or ""
+    assert (
+        "phylax cannot tell which command this runs (a variable, an alias, an extension or a gh "
+        "newer than its table), so it cannot tell whether -R or GH_REPO counts: " in why
+    )
+
+
+def test_a_command_with_no_r_outside_repo_says_to_run_it_in_a_clone_of_one(monkeypatch, tmp_path):
+    git_checks = hooks(monkeypatch)
+    monkeypatch.setitem(
+        git_checks.gh_table()["commands"], "label frob", {"R": False, "h": True, "values": []}
+    )
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    guards = run_in_process(monkeypatch, "gh label frob", repo, git_checks)
+    assert (
+        "It takes no -R: run it in a clone whose remotes name that one repo."
+        in (guards.verdict.denies[0])
+    )
+
+
+def test_an_unknown_subcommand_word_reads_no_table_while_the_guard_is_off(monkeypatch, tmp_path):
+    git_checks = hooks(monkeypatch)
+    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_" + KEY.upper(), raising=False)
+    monkeypatch.setattr(git_checks, "gh_table", lambda: 1 / 0)
+    guards = git_checks.Guards([])
+    tokens = git_checks.tokenize('gh pr "$X" 3')
+    guards.run(git_checks.split_subcommands(tokens), clone(tmp_path, {"origin": FORK}))
+    assert not guards.errors and not guards.verdict.denies
+
+
+def test_the_body_check_reads_a_word_r_takes_as_the_repo(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK})
+    on = ("block_long_bodies",)
+    marked = "gh issue comment 3 --body '<!-- budget: 5 -->'"
+    assert refusal(marked, repo, on=on)
+    assert refusal("gh issue comment 3 -R --body '<!-- budget: 5 -->'", repo, on=on) is None
+
+
+def test_eval_sets_the_git_dir_it_spells_out(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    assert refusal(f"eval 'export GIT_DIR={fork}/.git'; gh pr create -t T -b B", one)
+    assert refusal(f"eval 'cd {fork}'; gh pr create -t T -b B", one)
+    assert refusal(f"eval 'cd {one}'; gh pr create -t T -b B", fork) is None
+
+
+def test_the_refusal_names_the_folder_a_skipped_cd_left(tmp_path):
+    fork = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    one = tmp_path / "one"
+    one.mkdir()
+    _git(one, "init", "-q")
+    _git(one, "remote", "add", "origin", FORK)
+    why = refusal(f"cd {fork} && [ -d x ] && cd {one}; gh pr create -t T -b B", tmp_path) or ""
+    assert f"a cd before it may not have run, leaving the shell in {fork}" in why
+    unknown = refusal('cd "$D" && gh pr create -t T -b B', one) or ""
+    assert "a folder this check cannot know" in unknown
+
+
+def test_a_plain_virtualenv_activate_script_changes_nothing_gh_reads(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK})
+    bin_dir = repo / ".venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "activate").write_text(
+        "deactivate () { unset VIRTUAL_ENV; }\nVIRTUAL_ENV=/x\nexport VIRTUAL_ENV\n"
+        'PATH="$VIRTUAL_ENV/bin:$PATH"\nexport PATH\n'
+    )
+    assert refusal("source .venv/bin/activate && gh pr create -t T -b B", repo) is None
+    assert refusal(". .venv/bin/activate; gh pr create -t T -b B", repo) is None
+    for risky in ("cd /tmp", "export GIT_DIR=/x/.git", "export GH_REPO=org/tool", "eval x"):
+        (bin_dir / "activate").write_text(f"VIRTUAL_ENV=/x\n{risky}\n")
+        assert refusal("source .venv/bin/activate && gh pr create -t T -b B", repo), risky
+    (bin_dir / "other").write_text("VIRTUAL_ENV=/x\n")
+    assert refusal("source .venv/bin/other && gh pr create -t T -b B", repo)
+
+
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        ("f() { gh pr create -t T -b B; }; cd {fork}; f", True),
+        ("for i in 1 2; do gh pr create -t T -b B; cd {fork}; done", True),
+        ("while true; do gh pr create -t T -b B; cd {fork}; done", True),
+        ("f()\n{ cd /tmp; }\ngh pr create -t T -b B", True),
+        ("function f\n{ cd /tmp; }\ngh pr create -t T -b B", True),
+        ("for i in 1 2; do gh pr create -R me/tool -t T -b B; cd {fork}; done", False),
+        ("for i in 1 2; do gh issue close $i; done", False),  # no change: the folder holds
+        ('for r in a; do R=me/tool; gh pr create -R "$R" -t T -b B; done', False),  # one remote
+    ],
+)
+def test_a_loop_or_function_with_a_change_needs_the_repo_named(tmp_path, command, refused):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    cwd = fork if "cd /tmp" in command else one
+    assert bool(refusal(command.replace("{fork}", str(fork)), cwd)) is refused
+
+
+def test_gh_in_a_function_run_after_unset_reads_no_gh_repo(tmp_path):
+    fork = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    command = "export GH_REPO=me/tool; f() { gh pr create -t T -b B; }; unset GH_REPO; f"
+    assert refusal(command, fork)
+
+
+def test_a_case_with_no_pattern_hides_no_command_from_the_other_guards(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK})
+    on = ("block_attribution_trailers",)
+    body = '-b "x\n\nCo-Authored-By: Claude <noreply@anthropic.com>"'
+    assert refusal(f"case x in esac; gh pr create -R me/tool -t T {body}", repo, on=on)
+    assert refusal(f"echo case x in; gh pr create -R me/tool -t T {body}", repo, on=on)
+
+
+def test_cdpath_or_cd_p_makes_the_folder_unknown(tmp_path):
+    fork = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    (fork / "sub").mkdir()
+    one = tmp_path / "one"
+    one.mkdir()
+    _git(one, "init", "-q")
+    _git(one, "remote", "add", "origin", FORK)
+    (one / "sub").mkdir()
+    (one / "lnk").symlink_to(fork / "sub")
+    assert refusal(f"CDPATH={fork} cd sub && gh pr create -t T -b B", one)
+    assert refusal(f"export CDPATH={fork}; cd sub && gh pr create -t T -b B", one)
+    assert refusal("cd -P lnk/.. && gh pr create -t T -b B", one)
+    assert refusal("cd ./sub && gh pr create -t T -b B", one, CDPATH=str(fork)) is None
+    assert refusal("cd sub && gh pr create -t T -b B", one) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        # a body after && or ||, in a pipe or in the background may not run in this shell
+        ("false && { true; cd {one}; }; gh pr create -t T -b B", True),
+        ("[ -n x ] && {\nexport GH_REPO=me/tool\n}\ngh pr create -t T -b B", True),
+        ("{ cd {one}; } | :; gh pr create -t T -b B", True),
+        ("{ cd {one}; } & gh pr create -t T -b B", True),
+        ("time while false; do cd {one}; done; gh pr create -t T -b B", True),
+        ("time if false; then cd {one}; fi; gh pr create -t T -b B", True),
+        # what runs from other text
+        ("trap 'cd {one}' ERR; false; gh pr create -t T -b B", True),
+        ("trap 'rm -f x' EXIT; gh pr create -t T -b B --body-file x", True),  # the fork
+        ("alias g='cd {one}'\ng\ngh pr create -t T -b B", True),
+        # gh run by another command
+        ("bash -c 'gh pr create -t T -b B'", True),
+        ('sh -c "gh issue create -t T -b B"', True),
+        ("bash -c 'gh pr create -R me/tool -t T -b B'", False),
+        ("GH_REPO=me/tool bash -c 'gh pr create -t T -b B'", False),
+        ("find . -name x -exec gh pr create -t T -b B \\;", True),
+        ("find . -name x -execdir gh pr create -R me/tool -t T -b B \\;", False),
+        ("echo 3 | xargs gh pr close", True),
+        ("echo 3 | xargs gh pr close -R me/tool", False),
+        ("parallel gh pr close ::: 1 2", True),
+        ("GH=gh; $GH pr create -t T -b B", True),
+        ("coproc gh pr create -t T -b B", True),
+        # an unknown word before -R still lets -R name the repo
+        ("gh pr merge $PR --squash -R me/tool", False),
+        ('gh pr merge "$PR" --squash -R me/tool', False),
+        ("gh pr merge $PR -R me/tool", True),  # $PR may end in an option -R is the value of
+        # a change after gh, or outside any body, is read in order
+        ("export GH_REPO=me/tool; gh pr create -t T -b B; for i in 1; do echo; done", False),
+        ("if true; then :; fi; export GH_REPO=me/tool; gh pr create -t T -b B", False),
+    ],
+)
+def test_round_13_shapes(tmp_path, command, refused):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    assert bool(refusal(command.replace("{one}", str(one)), fork)) is refused
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for f in a b; do printf '%s\\n' $f; done; gh pr create -t T -b B",
+        "gh pr list | while read n rest; do echo $n; done; gh pr create -t T -b B",
+        "if [ -d sub ]; then cd sub; fi; gh pr create -t T -b B",
+        "for n in 1 2; do x=$n; gh pr comment $n -b hi; done",
+        "HOME=./sub; cd ~; gh pr create -t T -b B",
+    ],
+)
+def test_a_clone_of_one_repo_still_passes_shaped_lines(tmp_path, command):
+    one = clone(tmp_path, {"origin": FORK})
+    (one / "sub").mkdir()
+    assert refusal(command, one) is None, refusal(command, one)
+
+
+def test_a_cd_reads_its_own_home_or_oldpwd(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    assert refusal(f"HOME={fork} cd; gh pr create -t T -b B", one)
+    assert refusal(f"OLDPWD={fork} cd -; gh pr create -t T -b B", one)
+    assert refusal(f"HOME={one} cd; gh pr create -t T -b B", fork) is None
+
+
+def test_a_refusal_after_source_or_eval_says_so(tmp_path):
+    one = clone(tmp_path, {"origin": FORK})
+    why = refusal("source x.sh; gh pr create -t T -b B", one) or ""
+    assert "a source, eval, alias or trap before it may set any variable" in why
+
+
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        ("bash -lc 'gh pr create -t T -b B'", True),
+        ("bash -ec 'gh pr create -t T -b B'", True),
+        ("sh -euc 'gh pr create -t T -b B'", True),
+        ("bash -o pipefail -c 'gh pr create -t T -b B'", True),
+        ("bash +x -c 'gh pr create -t T -b B'", True),
+        ("bash -c -e 'gh pr create -t T -b B'", True),
+        ("bash -lc 'gh pr create -R me/tool -t T -b B'", False),
+        ("bash script.sh -c x", False),  # a script's own -c
+        ('gh issue create -t "$TITLE" -R me/tool -F body.md', False),
+        ('gh pr create -b B -t "$TITLE" --repo=me/tool', False),
+        ("pushd +1; gh pr create -t T -b B", True),
+    ],
+)
+def test_round_14_shapes(tmp_path, command, refused):
+    fork = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    assert bool(refusal(command, fork)) is refused
+
+
+@pytest.mark.parametrize(
+    ("command", "text"),
+    [
+        (["bash", "-c", "x"], "x"),
+        (["bash", "-lc", "x"], "x"),
+        (["sh", "-o", "pipefail", "-c", "x"], "x"),
+        (["bash", "-c", "-e", "x"], "x"),
+        (["bash", "--norc", "-c", "x"], "x"),
+        (["bash", "-c", "--", "x"], "x"),
+        (["bash", "--rcfile", "f", "-c", "x"], "x"),
+        (["bash", "script.sh"], None),
+        (["bash", "-e", "script.sh"], None),
+        (["bash", "-c"], None),
+        (["python", "-c", "x"], None),
+    ],
+)
+def test_shell_c_text_reads_bash_options(monkeypatch, command, text):
+    assert hooks(monkeypatch).shell_c_text(command) == text
+
+
+def test_the_table_holds_every_command_a_body_check_reads(monkeypatch):
+    git_checks = hooks(monkeypatch)
+    commands = git_checks.gh_table()["commands"]
+    for key in ("pr create", "pr new", "pr edit", "pr comment", "pr review", "pr merge"):
+        assert commands.get(key, {}).get("values"), key
+    for key in ("issue create", "issue new", "issue edit", "issue comment", "api"):
+        assert commands.get(key, {}).get("values"), key
+
+
+@pytest.mark.parametrize(
+    ("command", "where", "refused"),
+    [
+        ("function f { gh pr comment 1 -b hi; }; f", "fork", True),
+        ("function f { cd {fork}; }; f; gh pr comment 1 -b hi", "one", True),
+        ("find . -maxdepth 0 -exec sh -c 'gh pr comment 1 -b hi' \\;", "fork", True),
+        ("find . -maxdepth 0 -exec env -C {fork} gh pr comment 1 -b hi \\;", "one", True),
+        ("ls | parallel sh -c 'gh pr comment {} -b hi'", "fork", True),
+        ("ls | parallel -j 2 gh pr comment {} -R me/tool -b hi", "fork", False),
+        ("bash -euo pipefail -c 'gh pr comment 1 -b hi'", "fork", True),
+        ("f() { gh pr create -t x -b y; }; mkdir -p nd; cd nd; cd ../../a/clone; f", "one", True),
+        ("for i in 1 2; do gh pr create -t x -b y; OLDPWD={fork}; cd -; done", "one", True),
+        ("f(){ gh pr create -t x -b y; }; OLDPWD={fork} cd -; f", "one", True),
+        ("pushd -n {fork}; pushd; gh pr create -t x -b y", "one", True),
+        ("DIRSTACK[1]={fork}; pushd; gh pr create -t x -b y", "one", True),
+        ("coproc X { gh pr comment 1 -b hi; }", "fork", True),
+        ("for n in 1 2; do gh pr comment $n -R github.com/me/tool -b hi; done", "fork", False),
+        ('for n in 1 2; do gh pr comment "$n" -R me/tool -b hi; done', "fork", False),
+        ("for n in -b x; do gh pr comment $n -R me/tool -b hi; done", "fork", True),
+        ("trap 'rm -f \"$tmp\"' EXIT ERR; gh pr create -t T -b B", "one", False),
+        ("trap 'rm -f x' EXIT INT TERM; gh pr create -t T -b B", "one", False),
+        ("trap 'cd {fork}' ERR; false; gh pr create -t T -b B", "one", True),
+        ("trap 'cd {fork}' USR1; gh pr create -t T -b B", "one", True),  # a signal it lacks
+    ],
+)
+def test_round_14_reader_shapes(tmp_path, command, where, refused):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    cwd = fork if where == "fork" else one
+    assert bool(refusal(command.replace("{fork}", str(fork)), cwd)) is refused
+
+
+def test_a_long_line_of_loops_that_cd_stays_fast(tmp_path):
+    import time
+
+    one = clone(tmp_path, {"origin": FORK})
+    for n in range(20):
+        (one / f"sub{n}").mkdir()
+    line = "; ".join(
+        f"for p in 1 2; do cd sub{n % 20}; gh pr comment $p -b hi; cd ..; done" for n in range(400)
+    )
+    start = time.monotonic()
+    assert refusal(line, one) is None
+    assert time.monotonic() - start < 20
+
+
+@pytest.mark.parametrize(
+    ("command", "where", "env", "refused"),
+    [
+        ("gh repo fork", "fork", {}, True),  # forks the repo gh picks
+        ("gh repo fork me/tool", "fork", {}, False),
+        ("trap 'cd {fork}' INT; gh pr create -t T -b B", "one", {}, True),
+        ("trap 'cd {fork}' EXIT; gh pr create -t T -b B", "one", {}, True),
+        ("find . -maxdepth 0 -exec true \\; -exec gh pr comment 1 -b hi \\;", "fork", {}, True),
+        ("find . -maxdepth 0 -exec true ';' -exec gh pr comment 1 -b hi ';'", "fork", {}, True),
+        ("find . -exec true \\; -exec gh pr comment 1 -R me/tool -b hi \\;", "fork", {}, False),
+        ("ls | parallel --wd {fork} gh pr comment {} -b hi", "one", {}, True),
+        ("ls | parallel --colsep , gh pr comment {1} -b hi", "fork", {}, True),
+        ("ls | parallel --colsep , gh pr comment {1} -R me/tool -b hi", "fork", {}, False),
+        ("busybox sh -c 'gh pr create -t T -b B'", "fork", {}, True),
+        ("ash -c 'gh pr create -t T -b B'", "fork", {}, True),
+        ("bash -oc pipefail 'gh pr create -t T -b B'", "fork", {}, True),
+        (
+            "declare -n R=GH_REPO; unset R; gh pr create -t T -b B",
+            "fork",
+            {"GH_REPO": "me/tool"},
+            True,
+        ),
+        ("wait -p GH_REPO; gh pr create -t T -b B", "fork", {"GH_REPO": "me/tool"}, True),
+        (
+            "for GH_REPO in x; do :; done; gh pr create -t T -b B",
+            "fork",
+            {"GH_REPO": "me/tool"},
+            True,
+        ),
+        (
+            "select GH_REPO in x; do break; done; gh pr create -t T -b B",
+            "fork",
+            {"GH_REPO": "me/tool"},
+            True,
+        ),
+        ("gh pr create -t T -b B", "fork", {"GH_REPO": "me/tool"}, False),
+        ("gh pr comment 1 -b ';' -R me/tool", "fork", {}, False),
+        ("echo ';'; gh pr comment 1 -b hi", "fork", {}, True),
+    ],
+)
+def test_round_15_shapes(tmp_path, command, where, env, refused):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    cwd = fork if where == "fork" else one
+    assert bool(refusal(command.replace("{fork}", str(fork)), cwd, **env)) is refused
+
+
+@pytest.mark.parametrize(
+    ("command", "text"),
+    [
+        (["bash", "-oc", "pipefail", "x"], "x"),
+        (["bash", "-co", "pipefail", "x"], "x"),
+        (["bash", "-oo", "pipefail", "errexit", "-c", "x"], "x"),
+        (["busybox", "sh", "-c", "x"], "x"),
+        (["busybox", "ls", "-c", "x"], None),
+        (["ash", "-c", "x"], "x"),
+        (["bash", "--login", "-c", "x"], "x"),
+        (["bash", "--noprofile", "script.sh"], None),
+    ],
+)
+def test_shell_c_text_reads_option_values_and_more_shells(monkeypatch, command, text):
+    assert hooks(monkeypatch).shell_c_text(command) == text
+
+
+@pytest.mark.parametrize(
+    ("line", "groups"),
+    [
+        ("find . -exec a \\; -exec b \\;", [["find", ".", "-exec", "a", ";", "-exec", "b", ";"]]),
+        ("echo ';' '&&' \"|\"", [["echo", ";", "&&", "|"]]),
+        ("echo 'a;b' && ls", [["echo", "a;b"], ["\0&&"], ["ls"]]),
+        ('echo "x\\"y;" ; ls', [["echo", 'x"y;'], ["\0;"], ["ls"]]),
+        ("echo a; ls", [["echo", "a"], ["\0;"], ["ls"]]),
+    ],
+)
+def test_a_quoted_or_escaped_operator_is_a_word(monkeypatch, line, groups):
+    git_checks = hooks(monkeypatch)
+    tokens = git_checks.tokenize(line)
+    assert git_checks.split_subcommands(tokens) == groups
+    if "\\;" in line:  # find's escaped terminators stay words
+        assert [isinstance(t, git_checks.Word) for t in tokens if t == ";"] == [True, True]
+
+
+def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
+    # Generated lines of a logging command `c` whose words hold quoted and escaped operator
+    # characters, joined by real operators: each line's commands, as bash runs them, match
+    # the groups split_subcommands reads.
+    git_checks = hooks(monkeypatch)
+    words = ["x", "';'", r"\;", '"a;b"', "'&&'", '"|"', "'('", r"\&", r"\|", r'"x\"y;"']
+    words += ["'it''s;'", r"\(", r"\)", "'a b;'", '";"', '"&&;"']
+    rng = random.Random(15)
+    lines = []
+    for _ in range(200):
+        parts = []
+        for k in range(rng.randint(1, 4)):
+            if k:
+                parts.append(rng.choice([";", "&&", "|", "\n"]))
+            parts.append(" ".join(["c", *rng.choices(words, k=rng.randint(0, 4))]))
+        lines.append(" ".join(parts))
+    log = tmp_path / "log"
+    # One write per command, so pipeline stages logging at once never interleave.
+    script = 'c() { local s; s=$(printf \'%s\\037\' c "$@"); printf \'%s\\036\' "$s" >>"$LOG"; }\n'
+    script += "".join(f"{line}\nprintf '\\035' >>\"$LOG\"\n" for line in lines)
+    subprocess.run(["bash", "-c", script], env={**os.environ, "LOG": str(log)}, check=True)
+    ran = [
+        sorted(tuple(cmd.split("\x1f")[:-1]) for cmd in chunk.split("\x1e")[:-1])
+        for chunk in log.read_text().split("\x1d")[:-1]
+    ]
+    read = [
+        sorted(
+            tuple(g)
+            for g in git_checks.split_subcommands(git_checks.tokenize(line) or [])
+            if g[:1] == ["c"]
+        )
+        for line in lines
+    ]
+    wrong = [(line, r, b) for line, r, b in zip(lines, read, ran, strict=True) if r != b]
+    assert not wrong, wrong[:3]

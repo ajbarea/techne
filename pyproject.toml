@@ -54,6 +54,7 @@ extra-paths = ["tests", "plugins/epistole", "plugins/heuresis", "plugins/schole"
 [tool.techne.mutation]
 "plugins/phylax/hooks/git_guards.py" = [
     "tests/test_git_guards.py",
+    "tests/test_gh_target.py",
     "tests/test_secret_guard.py",
     "tests/test_body_gate.py",
     "tests/test_command_shapes.py",
@@ -63,6 +64,7 @@ extra-paths = ["tests", "plugins/epistole", "plugins/heuresis", "plugins/schole"
 ]
 "plugins/phylax/hooks/git_options.py" = [
     "tests/test_git_guards.py",
+    "tests/test_gh_target.py",
     "tests/test_secret_guard.py",
     "tests/test_body_gate.py",
     "tests/test_phylax_options.py",
@@ -72,6 +74,7 @@ extra-paths = ["tests", "plugins/epistole", "plugins/heuresis", "plugins/schole"
 ]
 "plugins/phylax/hooks/git_checks.py" = [
     "tests/test_git_guards.py",
+    "tests/test_gh_target.py",
     "tests/test_secret_guard.py",
     "tests/test_body_gate.py",
     "tests/test_command_shapes.py",

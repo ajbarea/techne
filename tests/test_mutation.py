@@ -1220,3 +1220,17 @@ def test_the_completeness_check_reads_a_node_id_entry_as_its_file(monkeypatch):
     }
     monkeypatch.setattr(mutation, "load_config", lambda *a, **k: with_node)
     test_every_test_that_imports_or_runs_a_mapped_module_is_mapped()
+
+
+def test_the_repos_equivalent_list_parses_with_one_entry_per_hash():
+    """A merge that drops a `[[mutant]]` header leaves two hashes in one table, which stops
+    every mutation run at load time; a repeated hash would hide one of two reasons."""
+    import tomllib
+
+    entries = tomllib.loads((ROOT / mutation.EQUIVALENT).read_text())["mutant"]
+    assert all(
+        set(e) == {"hash", "why"} and re.fullmatch(r"[0-9a-f]{64}", e["hash"]) for e in entries
+    )
+    hashes = [e["hash"] for e in entries]
+    assert len(hashes) == len(set(hashes))
+    assert len(mutation.load_equivalent()) == len(entries)

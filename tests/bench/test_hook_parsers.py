@@ -61,10 +61,14 @@ BIG_HEREDOC = (
 )
 
 
+MARKERS = {git_checks.PUSH, git_checks.POP, git_checks.AND, git_checks.OR, git_checks.SEP}
+
+
 def parse(command: str) -> tuple[list[list[str]], int, bool]:
     """The guard's split of a command into subcommands, as check() runs it, with the path it
     took: how many heredoc bodies it lifted out, and whether shlex tokenized the rest (False
-    means the rough fallback a parse error drops to). Each bench asserts the path its name says."""
+    means the rough fallback a parse error drops to). Each bench asserts the path its name says.
+    The commands come back without the marker groups for `(`, `)`, `&&`, `||` and `;`."""
     stripped, bodies = git_checks.strip_heredocs(command)
     tokens = git_checks.tokenize(stripped)
     shlexed = tokens is not None
@@ -73,9 +77,14 @@ def parse(command: str) -> tuple[list[list[str]], int, bool]:
     return git_checks.split_subcommands(tokens), len(bodies), shlexed
 
 
+def commands(groups: list[list[str]]) -> list[list[str]]:
+    """GROUPS without the marker groups split_subcommands emits for `(`, `)`, `&&`, `||`, `;`."""
+    return [g for g in groups if len(g) != 1 or g[0] not in MARKERS]
+
+
 def test_git_command_parse_typical(benchmark):
     parsed = benchmark(lambda: [parse(c) for c in TYPICAL_COMMANDS])
-    assert [(g[0][0], n, ok) for g, n, ok in parsed] == [
+    assert [(commands(g)[0][0], n, ok) for g, n, ok in parsed] == [
         ("git", 0, True),
         ("cd", 0, True),
         ("git", 1, True),
@@ -86,6 +95,7 @@ def test_git_command_parse_typical(benchmark):
 
 def test_git_command_parse_many_subcommands(benchmark):
     groups, bodies, shlexed = benchmark(parse, LONG_LINE)
+    groups = commands(groups)
     assert (bodies, shlexed, len(groups)) == (0, True, MANY)
     assert groups[-1] == ["git", "add", f"file{MANY - 1}.txt"]
 
