@@ -348,7 +348,6 @@ def test_a_lesson_line_inside_a_fence_does_not_count(ll):
         "Decision dates",
         "Grading rubric",
         "Peer review policy",
-        "How reviews are scored",
         "Reviewing guidelines and form",
         "Feedback deadline",
     ],
@@ -411,3 +410,98 @@ def test_empty_backticks_name_no_lesson(ll):
 def test_every_lesson_line_after_a_pending_one_is_checked(ll):
     text = "## Decision\n\nLesson: pending new-rule (o/r#1)\nLesson: no-such-lesson\n"
     assert [f.severity for f in ll.check_text(text, "VENUE.md", SLUGS)] == ["REVIEW", "BLOCK"]
+
+
+JUDGMENT_WORDS = (
+    "Decision",
+    "Desk rejection",
+    "Reviews",
+    "Meta-review",
+    "Grade",
+    "Feedback",
+    "Reviewer comments",
+    "Major revisions",
+)
+PROCESS_NOUNS = ("process", "criteria", "policy", "rubric", "dates", "deadline", "template", "form")
+
+
+@pytest.mark.parametrize("judgment", JUDGMENT_WORDS)
+@pytest.mark.parametrize("noun", PROCESS_NOUNS)
+def test_a_judgment_that_mentions_a_process_noun_blocks(ll, judgment, noun):
+    """Every form that carries a judgment blocks, whatever process word it mentions."""
+    for title in (
+        f"{judgment}: about the {noun}",
+        f"{judgment} on the {noun}",
+        f"{judgment} ({noun})",
+        f"Why the {judgment.lower()}",
+        f"How the {judgment.lower()} read the {noun}",
+        f"{judgment} {noun}: two rounds",
+    ):
+        found = ll.check_text(f"## {title}\n\ntext\n", "VENUE.md", SLUGS)
+        assert [f.severity for f in found] == ["BLOCK"], title
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "The review process",
+        "Peer-review policy",
+        "Reviewing guidelines",
+        "Decision dates (AoE)",
+        "Notification date",
+        "Grading scheme",
+        "Meta-review phase",
+        "Reviewer committee",
+    ],
+)
+def test_a_whole_heading_naming_only_the_process_is_skipped(ll, title):
+    assert ll.harvested_sections(f"## {title}\n\ntext\n") == []
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Major revisions",
+        "Accepted with minor revisions",
+        "Reviewer 1",
+        "Reviewers' comments",
+        "Rejected at Stage 1",
+        "Accepted",
+        "Verdict",
+    ],
+)
+def test_judgment_wordings_venues_use_are_harvested(ll, title):
+    assert [t for t, _, _ in ll.harvested_sections(f"## {title}\n\ntext\n")] == [title]
+
+
+def test_a_lesson_under_a_parent_judgment_covers_its_children(ll):
+    text = (
+        "## Reviews\n\nLesson: connected-paragraphs\n\n### Review 1\n\nA.\n\n### Review 2\n\nB.\n"
+    )
+    assert ll.check_text(text, "VENUE.md", SLUGS) == []
+
+
+def test_an_h1_ends_a_section(ll):
+    text = "## Decision\n\nRejected.\n\n# Appendix\n\nLesson: connected-paragraphs\n"
+    assert [f.severity for f in ll.check_text(text, "VENUE.md", SLUGS)] == ["BLOCK"]
+
+
+def test_the_real_venue_file_holds_one_judgment(ll):
+    """org-house-style's VENUE.md as it stood at the decision: only the decision is a judgment
+    ("What reviewers score", "Outcomes" and "Answered by the chairs" are not)."""
+    headings = (
+        "# Venue: MSR 2027 Registered Reports, with EMSE",
+        "## Dates (AoE, UTC-12)",
+        "## Format",
+        "## The process",
+        "## What reviewers score",
+        "## Outcomes",
+        "## Rules that bind Stage 2",
+        "## Policies",
+        "## Answered by the chairs",
+        "## The published Author Guide (read from the call, 2026-09-23)",
+        "## Drafting notes moved out of the .tex sources (2026-10-27)",
+        "## Stage 1 decision (MSR 2027 RR #21, 12-03)",
+    )
+    text = "\n\ntext\n\n".join(headings) + "\n\ntext\n"
+    assert [t for t, _, _ in ll.harvested_sections(text)] == [headings[-1].lstrip("# ")]

@@ -119,7 +119,11 @@ def test_the_rewritten_section_passes(cc):
 
 def test_a_heading_macro_is_a_font_command_around_its_argument(cc):
     source = PREAMBLE + r"\newcommand{\retracted}[1]{\emph{#1}}" + "\n"
-    assert cc.heading_macros(source) == {"head": r"\textit{#1:}", "retracted": r"\emph{#1}"}
+    assert cc.heading_macros(source) == {
+        "head": r"\textit{#1:}",
+        "pilot": r"\textit{Pilot:} #1",
+        "retracted": r"\emph{#1}",
+    }
 
 
 def test_run_in_heads_and_paragraph_heads_open_blocks(cc):
@@ -806,7 +810,7 @@ def test_main_refuses_a_path_that_is_not_a_tex_file(cc, monkeypatch, capsys, tmp
         target.write_text("\\section{A}\nText.\n")
     monkeypatch.setattr("sys.argv", ["cohesion_check.py", str(target)])
     assert cc.main() == 2
-    assert capsys.readouterr().err == f"cohesion_check: not a .tex file: {target}\n"
+    assert capsys.readouterr().err == f"cohesion_check: no .tex file at {target}\n"
 
 
 def test_appendixname_does_not_end_the_body(cc):
@@ -873,7 +877,7 @@ def test_body_starts_at_the_first_begin_document(cc):
     [
         ("\\h{A} rest", "<A> rest"),
         ("\\h{A}\\h{B}", "<A><B>"),
-        ("\\h{\\h{x}} then \\h{y}", "<\\h{x}> then <y>"),
+        ("\\h{\\h{x}} then \\h{y}", "<<x>> then <y>"),
         ("\\hX{a} \\hs{b} \\h {c}", "\\hX{a} \\hs{b} <c>"),
     ],
 )
@@ -883,3 +887,40 @@ def test_expand_macros_replaces_each_call_once(cc, text, expanded):
 
 def test_lead_in_reads_a_stop_before_trailing_space(cc):
     assert cc.lead_in("Context. ", " rest") == ("Context.", " rest")
+
+
+def test_a_macro_that_calls_itself_stops(cc):
+    assert cc.expand_macros("\\h{x}", {"h": "\\h{#1}"}) == "\\h{x}"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        r"\textit{#1:}",
+        r"\smallskip\noindent\textbf{#1.}",
+        r"\vspace{2pt}\noindent\textbf{#1.}",
+        r"\noindent{\bf #1.}",
+        r"\paragraph{#1}",
+        r"\lead{#1}",
+    ],
+)
+def test_a_heading_macro_is_read_as_its_expansion(cc, body):
+    preamble = "\\newcommand{\\lead}[1]{\\textbf{#1.}}\n\\newcommand{\\h}[1]{" + body + "}\n"
+    text = (
+        preamble
+        + "\\begin{document}\n\\section{S}\n"
+        + "".join(f"\\h{{Step {i}}} Text {i}.\n\n" for i in range(3))
+    )
+    assert [b.kind for b in section(cc, text + "\\end{document}", "S").blocks] == ["head"] * 3
+
+
+@pytest.mark.parametrize("body", [r"\textsc{#1}", r"\emph{#1}", r"\ensuremath{#1}"])
+def test_a_wrapper_with_no_stop_is_not_a_heading(cc, body):
+    text = (
+        "\\newcommand{\\h}[1]{"
+        + body
+        + "}\n\\begin{document}\n\\section{S}\n"
+        + "".join(f"\\h{{Pharos}} is {i}.\n\n" for i in range(3))
+        + "\\end{document}"
+    )
+    assert [b.kind for b in section(cc, text, "S").blocks] == ["prose"]

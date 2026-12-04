@@ -9,7 +9,7 @@ decision, feedback, a grade or a review must hold a line ``Lesson: <slug>`` nami
 ``_shared/lessons/`` (several joined by commas), ``Lesson: pending <slug> (<owner/repo>#N)``
 while that lesson is in review (a REVIEW line until it ships, a BLOCK once it has), or
 ``Lesson: none (<why no new class>)``. A FEEDBACK.md with no such heading is one judgment by
-its name; a heading whose head noun names how judging works (Review process) is not one.
+its name; a heading that only names how judging works ("Review process") is not one.
 Without a lesson the next document repeats what the last one was marked down for.
 """
 
@@ -28,22 +28,26 @@ HARVEST_FILES = ("VENUE.md", "FEEDBACK.md")
 LESSONS = pathlib.Path(__file__).resolve().parent / "lessons"
 # A heading that records what someone outside decided about the work.
 HARVESTED = re.compile(
-    r"\b(?:decisions?|feedback|grade[ds]?|grader|grading|(?:meta-?)?reviews?|reviewer comments?"
-    r"|rejection|desk[- ]reject(?:ed|ion)?|(?:major|minor) revision|notification)\b",
+    r"\b(?:decisions?|feedback|grade[ds]?|grader|grading|(?:meta-?)?reviews?"
+    r"|reviewer (?:\d+|comments?)|reviewers' comments|rejection|rejected|desk[- ]reject(?:ion)?"
+    r"|(?:major|minor) revisions?"
+    r"|notification|accepted|verdict)\b",
     re.I,
 )
-# A heading about how judging works, not a judgment of this work, by its head noun: the last
-# word once a parenthetical is dropped ("Review process", "Decision dates", "Grading rubric"),
-# or a question ("How reviews are scored"). A word elsewhere does not count: "Stage 1 decision
-# on the study design" and "Decision (date: 12-03)" are judgments.
-PROCESS_NOUN = re.compile(
-    r"^(?:process|criteria|criterion|polic(?:y|ies)|rubrics?|dates?|deadlines?|guidelines?"
-    r"|instructions|templates?|forms?|timeline|schedule)$",
+# The only headings skipped: a whole heading that names how judging works and nothing else,
+# such as "Review process", "Decision dates" or "Grading rubric" (a parenthetical aside
+# allowed). Anything more ("Desk rejection: anonymity policy", "Review process: two rounds")
+# is read as a judgment: a wrong block costs one `Lesson: none (why)` line, a wrong skip lets
+# a judgment through unread.
+PROCESS_HEADING = re.compile(
+    r"^(?:the\s+)?(?:peer[- ])?(?:review(?:ing|er)?s?|grading|grader|decisions?|notifications?"
+    r"|feedback|meta-?reviews?)\s+(?:process|procedures?|criteria|criterion|polic(?:y|ies)"
+    r"|rubrics?|dates?|deadlines?|guidelines?|instructions|templates?|forms?|timeline|schedule"
+    r"|scheme|phases?|committee|period)$",
     re.I,
 )
-_QUESTION = re.compile(r"^(?:how|what|when|who|why)\b", re.I)
 _PARENTHETICAL = re.compile(r"\([^()]*\)")
-_HEADING = re.compile(r"^(?P<hashes>#{2,6})\s+(?P<title>.+?)\s*#*\s*$")
+_HEADING = re.compile(r"^(?P<hashes>#{1,6})\s+(?P<title>.+?)\s*#*\s*$")
 # `Lesson: x`, `- **Lesson:** x`, `**Lesson**: x`, `*Lesson:* x`, any case.
 _LESSON_LINE = re.compile(
     r"^\s*(?:[-*+]\s+)?[*_]{0,2}lesson[*_]{0,2}\s*:[*_]{0,2}\s*(?P<value>.*?)\s*$", re.I
@@ -85,20 +89,22 @@ def harvested_sections(text: str, whole: str = "") -> list[tuple[str, int, list[
         if (m := _HEADING.match(line))
     ]
     found = []
+    covered = 0  # lines before this belong to a judgment already found; its lesson covers them
     for k, (i, level, title) in enumerate(heads):
-        if not HARVESTED.search(title) or is_process(title):
+        # A document title (H1) ends sections but is not one.
+        if i < covered or level == 1 or not HARVESTED.search(title) or is_process(title):
             continue
-        end = next((j for j, lv, _ in heads[k + 1 :] if lv <= level), None)
+        end = next((j for j, lv, _ in heads[k + 1 :] if lv <= level), len(prose))
         found.append((title, i + 1, prose[i + 1 : end]))
+        covered = end
     if whole and not found:
         found.append((whole, 1, prose))
     return found
 
 
 def is_process(title: str) -> bool:
-    """A heading about how judging works, by its head noun or a question word."""
-    words = re.findall(r"[\w'-]+", _PARENTHETICAL.sub(" ", title))
-    return bool(words) and (bool(PROCESS_NOUN.match(words[-1])) or bool(_QUESTION.match(title)))
+    """A heading that is only about how judging works (PROCESS_HEADING), asides dropped."""
+    return bool(PROCESS_HEADING.match(" ".join(_PARENTHETICAL.sub(" ", title).split())))
 
 
 def check_text(text: str, name: str, slugs: set[str]) -> list[Finding]:

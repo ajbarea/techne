@@ -111,12 +111,6 @@ _NEWCOMMAND = re.compile(
     r"\\(?:re)?newcommand\*?\s*\{?\\(?P<name>[A-Za-z]+)\}?\s*\[1\]\s*\{(?P<body>[^\n]*)\}\s*$",
     re.M,
 )
-# A heading macro's whole body is a font command around its argument, with optional trailing
-# punctuation: \newcommand{\head}[1]{\textit{#1:}}.
-_HEADING_BODY = re.compile(
-    r"^\s*(?:\\(?:noindent|indent|par|smallskip|medskip|bigskip)(?![A-Za-z])\s*)*"
-    r"\\(?:textit|textbf|emph|textsc)\{#1[.:]?\}[.:]?\s*$"
-)
 _SENTENCE_END = re.compile(r"(?<=[.!?])[\"')\]]*\s+(?=[A-Z(\[\\$0-9])")
 _WORD = re.compile(r"[A-Za-z][A-Za-z'-]+")
 
@@ -135,11 +129,15 @@ def expand(path: pathlib.Path) -> str:
     return length_budget.printed_source(path)
 
 
+# Expansion passes, so a macro whose body calls another macro is followed; a definition that
+# calls itself stops here.
+MACRO_PASSES = 5
+
+
 def heading_macros(source: str) -> dict[str, str]:
-    """{name: body} of macros defined as a font command around their one argument."""
-    return {
-        m["name"]: m["body"] for m in _NEWCOMMAND.finditer(source) if _HEADING_BODY.match(m["body"])
-    }
+    """{name: body} of every one-argument macro: each is expanded before the document is read,
+    so a heading macro meets the same rules as the heading written out."""
+    return {m["name"]: m["body"] for m in _NEWCOMMAND.finditer(source)}
 
 
 def expand_macros(text: str, macros: dict[str, str]) -> str:
@@ -147,6 +145,15 @@ def expand_macros(text: str, macros: dict[str, str]) -> str:
     \\head{Step one} reads as \\textit{Step one:} and meets the same lead-in rule."""
     if not macros:
         return text
+    for _ in range(MACRO_PASSES):
+        expanded = _expand_once(text, macros)
+        if expanded == text:
+            break
+        text = expanded
+    return text
+
+
+def _expand_once(text: str, macros: dict[str, str]) -> str:
     call = re.compile(r"\\(?P<name>" + "|".join(map(re.escape, macros)) + r")(?![A-Za-z])\s*\{")
     out, pos = [], 0
     for m in call.finditer(text):
@@ -520,7 +527,7 @@ def main() -> int:
     )
     args = ap.parse_args()
     if args.path.suffix != ".tex" or not args.path.is_file():
-        print(f"cohesion_check: not a .tex file: {args.path}", file=sys.stderr)
+        print(f"cohesion_check: no .tex file at {args.path}", file=sys.stderr)
         return 2
     try:
         source = expand(args.path)

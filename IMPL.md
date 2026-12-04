@@ -6,13 +6,14 @@ cleanup check holds this file to 50 lines.
 
 ## MSR desk rejection -> graphe gates (12-03, branch `feat/graphe-cohesion-gate`, #494, PR #495)
 
-**Done:** cohesion check (REVIEW sections, WARN `list-profile`; lead-ins read as heads in drafts
-and in the LaTeXML calibration alike, CSV re-derived), lessons gate (BLOCK; `pending (repo#N)`
-accepted), shared source reader (`length_budget.printed_source`), plain-prose "Paragraphs and
-sections", 3 lessons. Mutation: 293 survivors -> 19 -> rerun on cb77d9a. Review r1: 5 Should-fix,
-all fixed (ledger); r2 reader running.
-**Next:** equivalents into `mutation/equivalent.toml`, push, r2 to clean, merge; then papers
-`test/cohesion-section6` (commit ad590e4, push after merge), claude-prefs#63 merge.
+**Done:** cohesion check (REVIEW sections, WARN `list-profile`, INFO `no-sections`; one parser
+reads heads in drafts, expanded macros and the LaTeXML calibration; CSV re-derived), lessons
+gate (BLOCK; `pending <slug> (owner/repo#N)` is REVIEW until it ships; only anchored process
+headings skipped), shared source reader (`length_budget.printed_source`), plain-prose
+"Paragraphs and sections", 3 lessons. Review r1-r4 findings fixed (ledger). Mutation: 293 -> 4
+equivalent (encoding names, `pos = None`).
+**Next:** equivalents into `mutation/equivalent.toml`, push, r5 to clean, merge; then papers
+`test/cohesion-section6` (ad590e4), claude-prefs#63.
 **Verify:** `uv run pytest -q tests/test_cohesion_check.py tests/test_lesson_link.py tests/test_latex_gates.py`.
 
 ## Backlog burn-down (12-03): klepsydra + techne, resume state
