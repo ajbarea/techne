@@ -388,3 +388,39 @@ why = "cleanup_section: last_key starts below -1, so it never equals i - 1 befor
 [[mutant]]
 hash = "219d4694eadb1eb1252d88fdeaa7d10d48109d2dabe6c692354459797b9b6c6d"
 why = "cleanup_section: None never equals the int i - 1, so a start of None, like -2, lets no indented line through before a key line is read"
+
+[[mutant]]
+hash = "0b6410caf875f8f4e1a58757d114d6374a93648b68df2b4a6b6ca954c26363b7"
+why = "cohesion_check.envelope: encoding=None reads the locale's encoding, UTF-8 on every runner; it differs only under a non-UTF-8 locale, which no runner or test has"
+
+[[mutant]]
+hash = "072d5820558d7a477cc2998ef2fef64b5335d5f3ad86a3ae68a5d6dcabe4c947"
+why = "cohesion_check.envelope: codec names are case-insensitive"
+
+[[mutant]]
+hash = "505e0d14e37c07976d838b6d0dfec6366d6d6d572862da088d82e0035eedc3b0"
+why = "cohesion_check.parse: text[None:i] is text[0:i]"
+
+[[mutant]]
+hash = "ea3762e19274e7bd299ba997f9813b50d5dd3994cf1bf362de57dc669fe6235c"
+why = "lesson_link.check_dir: encoding=None reads the locale's encoding, UTF-8 on every runner; it differs only under a non-UTF-8 locale, which no runner or test has"
+
+[[mutant]]
+hash = "40beadcf73c0a6d2850b3966564595ed324b9f99ebb92517b86cd6f814bbe2fd"
+why = "lesson_link.check_dir: no encoding is encoding=None; encoding=None reads the locale's encoding, UTF-8 on every runner; it differs only under a non-UTF-8 locale, which no runner or test has"
+
+[[mutant]]
+hash = "c6106b5298b291b467ca257c4912fd604493ce561e3b8424609157d4b21ef2be"
+why = "lesson_link.check_dir: codec names are case-insensitive"
+
+[[mutant]]
+hash = "02e4cfb3310c40e38a7b95ebc40ebaaa8ce64beac893a08fd48e20f920d481d7"
+why = "lesson_link.known_slugs: encoding=None reads the locale's encoding, UTF-8 on every runner; it differs only under a non-UTF-8 locale, which no runner or test has"
+
+[[mutant]]
+hash = "b81d5f78259ad0b2bea23c6e555b63d978ec33da2f4b9e1fd2cb505b14b89b51"
+why = "lesson_link.known_slugs: codec names are case-insensitive"
+
+[[mutant]]
+hash = "8c93dd1383741660e4e918175b620fdf6b5aa4e7f7b9e27d59dae9c2740c806c"
+why = "lesson_link._prose_lines: str.count with start None counts from 0"

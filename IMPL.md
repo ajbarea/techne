@@ -4,6 +4,18 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
+## MSR desk rejection -> graphe gates (12-03/04, #494, PR #495)
+
+**Done:** graphe:latex `cohesion` (REVIEW sections, WARN `list-profile` against 15 accepted MSR
+papers, INFO `no-sections`; one parser for drafts, macros and the LaTeXML calibration) and
+`lessons` (BLOCK a harvested judgment with no `Lesson:`; REVIEW a possible one or a `pending`);
+plain-prose "Paragraphs and sections"; 3 lessons. Review: 6 rounds + 2 verify passes, findings in
+the elenchus ledger; mutation 293 survivors -> 0 (7 equivalents). claude-prefs#63 merged.
+**Next:** after #495 merges, push papers `test/cohesion-section6` (ae12ab5: Section VI fixture,
+rewrite, VENUE.md Lesson lines) and merge it. Open: #498 (judgment wordings outside the word
+list), #264 (slop-rate gate, venue checklist).
+**Verify:** `uv run pytest -q tests/test_cohesion_check.py tests/test_lesson_link.py tests/test_latex_gates.py`.
+
 ## Backlog burn-down (12-03): klepsydra + techne, resume state
 
 **Brief:** `~/.local/state/fleet-orchestrator/task-backlog-1203.src`. Then klepsydra#715 (Athena).

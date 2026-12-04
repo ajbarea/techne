@@ -45,6 +45,9 @@ LOGCHECK_SCRIPT = SKILLS / "logging" / "scripts" / "logcheck.py"
 REPO_META_SCRIPT = SKILLS / "docsync" / "scripts" / "repo_meta.py"
 BOARD_SCRIPT = SKILLS / "board" / "scripts" / "board.py"
 PROSE_SCRIPT = ROOT / "plugins" / "graphe" / "_shared" / "prose_check.py"
+COHESION_SCRIPT = ROOT / "plugins" / "graphe" / "_shared" / "cohesion_check.py"
+LESSON_LINK_SCRIPT = ROOT / "plugins" / "graphe" / "_shared" / "lesson_link.py"
+CALIBRATE_SCRIPT = ROOT / "plugins" / "graphe" / "_shared" / "cohesion_calibrate.py"
 DOKIMASIA_SCRIPT = ROOT / "plugins" / "dokimasia" / "skills" / "check" / "scripts" / "dokimasia.py"
 DOCTOR_LIB = ROOT / "plugins" / "techne" / "_shared" / "doctor_lib.py"
 SCHOLARLY_SCRIPT = ROOT / "plugins" / "techne" / "_shared" / "scholarly.py"
@@ -364,6 +367,21 @@ def am() -> types.ModuleType:
 @pytest.fixture(scope="session")
 def pc() -> types.ModuleType:
     return _load("techne_prose_check", PROSE_SCRIPT)
+
+
+@pytest.fixture(scope="session")
+def cc() -> types.ModuleType:
+    return _load("techne_cohesion_check", COHESION_SCRIPT)
+
+
+@pytest.fixture(scope="session")
+def ll() -> types.ModuleType:
+    return _load("techne_lesson_link", LESSON_LINK_SCRIPT)
+
+
+@pytest.fixture(scope="session")
+def cal() -> types.ModuleType:
+    return _load("techne_cohesion_calibrate", CALIBRATE_SCRIPT)
 
 
 @pytest.fixture(scope="session")

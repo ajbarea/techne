@@ -106,8 +106,12 @@ mandatory citation-integrity gate, then OpenNovelty's four-phase pipeline (arXiv
      accepted papers; integrity guards (ethics or IRB claims with no written determination,
      numbers from data without permission, a "not in a published figure" promise broken
      anywhere); registered-report tense and no results in the abstract; claim sentences that
-     read as assistant-written. If `CUTS.md` exists, audit it against the call's required
-     elements and flag any cut that removed one. Reviewer lenses (a skeptical reviewer, the
+     read as assistant-written. Run `python <plugin-root>/_shared/cohesion_check.py <main.tex>`
+     and report each `cohesion` finding with a rewrite: a section with no opening gets one
+     that says what it is for and how its parts connect, and a run of bare heads gets each
+     item's reason put first; a `list-profile` line is a stop-ship finding until the flagged
+     sections are rewritten. If `CUTS.md` exists, audit it against the call's required
+     elements and flag any cut that removed one, or a reason or a link between sentences. Reviewer lenses (a skeptical reviewer, the
      venue's criteria, the advisor) are used to find real weaknesses; report a finding only
      if fixing it makes the paper clearer, more rigorous or more concise.
    - **§3b Structure.** The sections the target venue expects. A manuscript with no Related

@@ -302,6 +302,20 @@ def _inline_inputs(code: str, folder: pathlib.Path, depth: int = 0) -> str:
     return "".join(lines)
 
 
+def printed_source(tex: pathlib.Path) -> str:
+    """The root .tex as LaTeX reads it: verbatim-like and `\\iffalse` blocks dropped, each
+    `\\input`/`\\include` inlined from the root's folder (as LaTeX resolves them), and comments
+    cut. Raises OSError when the root cannot be read."""
+    code = _tex_code(tex.read_text(encoding="utf-8-sig", errors="replace"))
+    return printed_text(_inline_inputs(code, tex.parent))
+
+
+def printed_text(code: str) -> str:
+    """LaTeX source as LaTeX reads it: verbatim-like and `\\iffalse` blocks dropped, comments
+    cut (a `\\%` stays, a `\\\\%` starts a comment)."""
+    return "\n".join(_code_of(line) for line in _tex_code(code).splitlines())
+
+
 def tex_words(tex: pathlib.Path) -> tuple[int | None, str]:
     """Words of the root .tex and what it inputs, as texcount counts them (text, headers
     including the title, and captions; bibliography, and `\\iffalse` and `comment` blocks in
