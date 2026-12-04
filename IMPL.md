@@ -27,9 +27,13 @@ child shell; gh behind find/xargs/parallel/`$GH`/coproc checked; -R after an unk
 read both ways (gone, or an option awaiting a value). Round 14: bash -c options read as bash
 does (`-lc`, `-o pipefail -c`, `-c -e`); an unknown word in a value's place is that value;
 cd unknown-test shared (shape_cd_target); read_shape only on lines naming gh; table-key test;
-scope written down (module docstring, docs): gh run from other text is not seen.
+scope written down (module docstring, docs): gh run from other text is not seen. Round 14
+reader: `function f {`, find -exec/-execdir and parallel commands spliced as child shells,
+trap ERR/DEBUG/RETURN text as a function body (EXIT/INT/TERM quiet), `coproc NAME {`, -euo,
+folders the line creates, OLDPWD/DIRSTACK, pushd -n, plain `for` variables before -R,
+deduped cd targets (400-loop line stays fast).
 
-**Next:** round 14 Opus reader verdict, then round 15; fold in, push
+**Next:** round 15 (code-review medium + Opus reader); fold in, push
 `HEAD:fix/phylax-fork-guard`, CI green, verify pass, merge. Before merge: `git checkout
 origin/main -- IMPL.md` so the squash keeps main's.
 

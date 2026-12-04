@@ -1505,3 +1505,51 @@ def test_the_table_holds_every_command_a_body_check_reads(monkeypatch):
         assert commands.get(key, {}).get("values"), key
     for key in ("issue create", "issue new", "issue edit", "issue comment", "api"):
         assert commands.get(key, {}).get("values"), key
+
+
+@pytest.mark.parametrize(
+    ("command", "where", "refused"),
+    [
+        ("function f { gh pr comment 1 -b hi; }; f", "fork", True),
+        ("function f { cd {fork}; }; f; gh pr comment 1 -b hi", "one", True),
+        ("find . -maxdepth 0 -exec sh -c 'gh pr comment 1 -b hi' \\;", "fork", True),
+        ("find . -maxdepth 0 -exec env -C {fork} gh pr comment 1 -b hi \\;", "one", True),
+        ("ls | parallel sh -c 'gh pr comment {} -b hi'", "fork", True),
+        ("ls | parallel -j 2 gh pr comment {} -R me/tool -b hi", "fork", False),
+        ("bash -euo pipefail -c 'gh pr comment 1 -b hi'", "fork", True),
+        ("f() { gh pr create -t x -b y; }; mkdir -p nd; cd nd; cd ../../a/clone; f", "one", True),
+        ("for i in 1 2; do gh pr create -t x -b y; OLDPWD={fork}; cd -; done", "one", True),
+        ("f(){ gh pr create -t x -b y; }; OLDPWD={fork} cd -; f", "one", True),
+        ("pushd -n {fork}; pushd; gh pr create -t x -b y", "one", True),
+        ("DIRSTACK[1]={fork}; pushd; gh pr create -t x -b y", "one", True),
+        ("coproc X { gh pr comment 1 -b hi; }", "fork", True),
+        ("for n in 1 2; do gh pr comment $n -R github.com/me/tool -b hi; done", "fork", False),
+        ('for n in 1 2; do gh pr comment "$n" -R me/tool -b hi; done', "fork", False),
+        ("for n in -b x; do gh pr comment $n -R me/tool -b hi; done", "fork", True),
+        ("trap 'rm -f \"$tmp\"' EXIT ERR; gh pr create -t T -b B", "one", False),
+        ("trap 'rm -f x' EXIT INT TERM; gh pr create -t T -b B", "one", False),
+        ("trap 'cd {fork}' ERR; false; gh pr create -t T -b B", "one", True),
+        ("trap 'cd {fork}' USR1; gh pr create -t T -b B", "one", True),  # a signal it lacks
+    ],
+)
+def test_round_14_reader_shapes(tmp_path, command, where, refused):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    cwd = fork if where == "fork" else one
+    assert bool(refusal(command.replace("{fork}", str(fork)), cwd)) is refused
+
+
+def test_a_long_line_of_loops_that_cd_stays_fast(tmp_path):
+    import time
+
+    one = clone(tmp_path, {"origin": FORK})
+    for n in range(20):
+        (one / f"sub{n}").mkdir()
+    line = "; ".join(
+        f"for p in 1 2; do cd sub{n % 20}; gh pr comment $p -b hi; cd ..; done" for n in range(400)
+    )
+    start = time.monotonic()
+    assert refusal(line, one) is None
+    assert time.monotonic() - start < 20

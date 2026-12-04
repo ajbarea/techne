@@ -714,24 +714,47 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
 
 
 def splice_evals(groups: list[list[str]]) -> list[list[str]]:
-    """GROUPS with each `eval WORDS...` replaced by the subcommands of its words joined, as bash
-    runs them in this shell, after the reserved words before it (`then`, `{`). An eval behind a
-    wrapper or a `NAME=value`, or with a `$` or backtick its second expansion may turn into
-    anything, also leaves a bare `eval` group, which set_names reads as setting anything. An
-    eval whose words do not parse stays as it is."""
-    if not any(t == "eval" or Path(t).name in SHELLS for g in groups for t in g):
+    """GROUPS with the commands other commands run spliced in as commands, so every check reads
+    them: an `eval WORDS...` as the subcommands of its words joined, in this shell (after the
+    reserved words before it); a `bash -c TEXT` (sh, dash, zsh, ksh) as TEXT's in a child
+    shell with the words before it as its environment; the command `find -exec` or
+    `-execdir` runs (in an unknown folder for -execdir) and the one `parallel` runs, each in a
+    child shell with the words it is fed after it; a `trap TEXT SIGNAL` for a signal that
+    fires while the line runs (ERR, DEBUG, RETURN) as a function's body, which may run any
+    time; and `coproc NAME { ...; }` without NAME. An eval behind a wrapper or a `NAME=value`,
+    or with a `$` or backtick its second expansion may turn into anything, also leaves a bare
+    `eval` group, which set_names reads as setting anything. Text that does not parse stays
+    as it is."""
+    if not any(t in SPLICED or Path(t).name in SHELLS for g in groups for t in g):
         return groups
     out: list[list[str]] = []
     for g in groups:
         argv = drop_redirections(g)
+        lead = next((j for j, t in enumerate(argv) if t not in RESERVED), len(argv))
+        if argv[lead : lead + 1] == ["coproc"] and argv[lead + 2 : lead + 3] in (["{"], []):
+            g = argv = [*argv[: lead + 1], *argv[lead + 2 :]]  # `coproc NAME { ...; }`
         command, _, wrappers = unwrap_wrappers(argv)
+        name = Path(command[0]).name if command else ""
+        ran = ran_command(name, command)
+        if ran is not None:
+            before, sub, unknown_dir = ran
+            out.append([*argv[: len(argv) - len(command)], *before])
+            body = [["cd", "$FIND_DIR"]] if unknown_dir else []
+            out.extend([[PUSH], *body, *splice_evals([sub]), [POP]])
+            continue
+        if name == "trap":
+            trap = trap_text(command)
+            tokens = tokenize(trap) if trap else None
+            if tokens is not None:
+                body = splice_evals(split_subcommands(tokens))
+                out.extend([["phylax-trap"], [PUSH], [POP], ["{"], *body, [SEP], ["}"]])
+                continue
         shell = shell_c_text(command)
         text = " ".join(command[1:]) if command[:1] == ["eval"] else shell
         tokens = tokenize(text) if text else None
         if text is None or tokens is None:
             out.append(g)
             continue
-        lead = next((j for j, t in enumerate(argv) if t not in RESERVED), len(argv))
         if lead:
             out.append(argv[:lead])
         inner = splice_evals(split_subcommands(tokens))
@@ -746,9 +769,54 @@ def splice_evals(groups: list[list[str]]) -> list[list[str]]:
     return out
 
 
+# Command words splice_evals reads the text or command of.
+SPLICED = {"eval", "find", "parallel", "trap", "coproc"}
+# The signals whose trap runs while the line runs; others fire on exit or from outside.
+LIVE_SIGNALS = {"ERR", "DEBUG", "RETURN"}
+QUIET_SIGNALS = {"EXIT", "0", "INT", "TERM", "HUP", "QUIT", "2", "15", "1", "3"}
+PARALLEL_VALUES = {"-j", "-S", "-a", "-d", "-I", "--jobs", "--arg-file", "--delimiter"}
+
+
+def ran_command(name: str, command: list[str]) -> tuple[list[str], list[str], bool] | None:
+    """For find -exec/-execdir/-ok/-okdir and parallel: the words before the command it runs,
+    that command (with a word for what it is fed), and whether it runs in a folder unknown
+    here (-execdir); else None."""
+    if name == "find":
+        at = next((j for j, w in enumerate(command) if w in FIND_EXEC), None)
+        if at is None or at + 1 >= len(command):
+            return None
+        sub = command[at + 1 :]
+        end = next((j for j, w in enumerate(sub) if w in (";", "+", "{}+")), len(sub))
+        return command[:at], [*sub[:end], "$FOUND"], command[at] in ("-execdir", "-okdir")
+    if name == "parallel":
+        j = 1
+        while j < len(command) and command[j].startswith("-"):
+            j += 2 if command[j] in PARALLEL_VALUES else 1
+        sub = command[j:]
+        end = next((k for k, w in enumerate(sub) if w in (":::", "::::", ":::+")), len(sub))
+        return (command[:j], [*sub[:end], "$INPUT"], False) if sub[:end] else None
+    return None
+
+
+FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}
+
+
+def trap_text(command: list[str]) -> str | None:
+    """The text of `trap TEXT SIGNAL...` when a signal fires while the line runs; "" for a
+    trap on exit or an outside signal only (or a reset, or a listing); None when a signal
+    is not one this check knows."""
+    words = [w for w in command[1:] if w != "--"]
+    if words[:1] in ([], ["-"], ["-p"], ["-l"]) or len(words) < 2:
+        return ""
+    signals = {w.upper().removeprefix("SIG") for w in words[1:]}
+    if signals <= QUIET_SIGNALS:
+        return ""
+    if signals <= QUIET_SIGNALS | LIVE_SIGNALS:
+        return words[0]
+    return None
+
+
 SHELLS = {"sh", "bash", "dash", "zsh", "ksh"}
-# Commands that run a command given as their words.
-INDIRECT = {"find", "xargs", "parallel"}
 
 
 def shell_c_text(command: list[str]) -> str | None:
@@ -759,8 +827,11 @@ def shell_c_text(command: list[str]) -> str | None:
     given_c = False
     words = iter(command[1:])
     for word in words:
-        if word in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
-            next(words, None)  # takes the next word as its value
+        if word in ("--rcfile", "--init-file") or (
+            word[:1] in ("-", "+") and word[1:2] != "-" and word[-1:] in ("o", "O")
+        ):
+            given_c = given_c or "c" in word[1:]
+            next(words, None)  # `-o`, `-euo`: the next word is the option's value
         elif word == "--":
             text = next(words, None)
             return text if given_c else None
@@ -819,11 +890,17 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
     chdirs: list[str] = []
     wrappers: list[tuple[str, list[str]]] = []
     while out and (
-        ASSIGNMENT_RE.match(out[0]) or wrapper_name(out[0]) in WRAPPERS or out[0] in RESERVED
+        ASSIGNMENT_RE.match(out[0])
+        or wrapper_name(out[0]) in WRAPPERS
+        or out[0] in RESERVED
+        or out[0] == "function"
     ):
         word = out.pop(0)
         if ASSIGNMENT_RE.match(word):
             wrappers.append(("=", [word]))
+            continue
+        if word == "function":
+            out = out[1:]  # its name; the body's `{` is a reserved word
             continue
         if wrapper_name(word) not in WRAPPERS:
             continue
@@ -900,7 +977,7 @@ SHAPE_WORDS = {
     "fi", "do", "done", "esac", "{", "}",
 }  # fmt: skip
 # How many folders a shaped line's cds may reach before the folder counts as unknown.
-MAX_SHAPE_DIRS = 32
+MAX_SHAPE_DIRS = 64
 BODY_OPEN = {"if", "while", "until", "for", "select", "case", "{"}
 BODY_CLOSE = {"fi", "done", "esac", "}"}
 # Commands that change the shell's folder or variables.
@@ -908,6 +985,9 @@ STATE_CHANGERS = {
     "cd", "pushd", "popd", "export", "unset", "declare", "typeset", "local", "readonly",
     "source", ".", "eval", "exec", "alias", "trap",
 }  # fmt: skip
+# A word that stays one word, never an option, whatever bash does to it.
+PLAIN_WORD_RE = re.compile(r"^[\w.,:@%+=/]+$")
+VAR_WORD_RE = re.compile(r"^\$(?:\{(\w+)\}|(\w+))$")
 NAME_WORD_RE = re.compile(r"^([A-Za-z_]\w*)(?:\+?=|$)")
 # What a virtualenv's activate script never holds: a command that moves the shell or runs
 # other text, or a variable that decides which remotes git and gh read.
@@ -939,13 +1019,8 @@ def set_names(argv: list[str]) -> set[str]:
         return {"GH_REPO", ANY_NAME}
     if name == "alias" and any("=" in a for a in argv[1:]):
         return {"GH_REPO", ANY_NAME}  # with expand_aliases on, a later word may run any text
-    if name == "trap":
-        # The text runs on a signal: DEBUG, ERR and RETURN fire while the line runs, EXIT after.
-        words = [a for a in argv[1:] if a != "--"]
-        if words[:1] not in ([], ["-"], ["-p"], ["-l"]) and any(
-            w.upper() not in ("EXIT", "0", "SIGEXIT") for w in words[1:]
-        ):
-            return {"GH_REPO", ANY_NAME}
+    if name == "trap" and trap_text(argv) != "":
+        return {"GH_REPO", ANY_NAME}  # text that did not parse, or a signal this check lacks
     if name == "read":
         return {v for f, v in pflag_options(argv[1:], READ_VALUES) if v and f in (None, "-a")}
     if name in ("mapfile", "readarray"):
@@ -1001,11 +1076,14 @@ def cd_target_known(target: str, env: dict[str, str]) -> bool:
 
 
 class Shape(NamedTuple):
-    """read_shape's reading of a line: whether each command sits in a body, and each change
-    a command makes, as (index, in a body, names, cd targets, unknown folder)."""
+    """read_shape's reading of a line: whether each command sits in a body, each change a
+    command makes, as (index, in a body, names, cd targets, unknown folder), and the `for`
+    variables that only ever hold one plain word (`for n in 1 2`)."""
 
     inside: list[bool]
     changes: list[tuple[int, bool, set[str], list[str], bool]]
+    plain: set[str]
+    made: set[str]
 
 
 def shape_cd_target(name: str, argv: list[str], env: dict[str, str]) -> tuple[str, bool]:
@@ -1013,8 +1091,10 @@ def shape_cd_target(name: str, argv: list[str], env: dict[str, str]) -> tuple[st
     one bash refuses), and whether where it lands is unknown here."""
     args = [a for a in argv[1:] if a not in CD_FLAGS]
     args = args[1:] if args[:1] == ["--"] else args
-    if len(args) > 1 or args[:1] == ["-"] or (name == "pushd" and args[:1] and args[0][:1] in "+-"):
-        return "", False
+    if args[:1] == ["-"]:
+        return "-", False  # OLDPWD: a folder already reached, unless the line sets OLDPWD
+    if len(args) > 1 or (name == "pushd" and args[:1] and args[0][:1] in "+-"):
+        return "", name == "pushd"  # cd refuses it; a pushd form that moves the stack
     target = args[0] if args else "~"
     end = argv.index("--") if "--" in argv else len(argv)
     physical = any(a[:1] == "-" and "P" in a for a in argv[1:end])
@@ -2054,6 +2134,8 @@ class Guards:
                 elif tok not in RESERVED:
                     break
             depth = compound_depth(group, depth)
+            if any(t.startswith("DIRSTACK") for t in group):
+                moved_maybe = True  # the stack popd and pushd read is set by hand
             body = group[next((j for j, t in enumerate(group) if t not in RESERVED), len(group)) :]
             words = body[body[0] in DECLARERS :] if body else []
             if words and all(ASSIGNMENT_RE.match(t) for t in words):
@@ -2126,8 +2208,8 @@ class Guards:
                 args = [a for a in argv[1:] if a not in CD_FLAGS]
                 args = args[1:] if args[:1] == ["--"] else args
                 if len(args) > 1 or (name == "popd" and args):
-                    # bash refuses extra words; `popd +N` drops another entry: unknown here.
-                    if name == "popd":
+                    # cd refuses extra words; `pushd -n X`, `popd +N` change the stack: unknown.
+                    if name != "cd":
                         alts.add(UNKNOWN_DIR)
                     continue
                 old = cwd
@@ -2485,7 +2567,9 @@ class Guards:
                 if stop:
                     rest.append("\0")
                     break
-                rest.append(HOLE)
+                var = VAR_WORD_RE.match(argv[j])
+                plain = self.shape.plain if self.shape else set()
+                rest.append("\0" if var and (var.group(1) or var.group(2)) in plain else HOLE)
                 continue
             # An option word with a space in it (`"-R x y"`) names no repo and takes no next
             # word, so it reads as an argument.
@@ -2507,27 +2591,15 @@ class Guards:
             self.doubtful.discard(name)
 
     def check_indirect_gh(self, name: str, argv: list[str], cwd: Path, env: dict[str, str]) -> None:
-        """A gh command another runs (`find -exec gh ...`, `xargs gh ...`, `parallel gh ...`),
-        or a command word this check cannot know that is followed by a gh command's words
-        (`$GH pr create`): checked as gh, with what it is given unknown."""
-        if "$" in argv[0] or "`" in argv[0]:
-            word = Path(expand(argv[0], self.known_vars(env), unknown=None)).name
-            if word == "gh" or (
-                ("$" in word or "`" in word) and argv[1:2] and argv[1] in gh_table()["groups"]
-            ):
-                self.check_gh(["gh", *argv[1:]], cwd, env)
+        """A command word that expands to gh, or that this check cannot know and is followed by
+        a gh command's words (`$GH pr create`): checked as gh."""
+        if "$" not in argv[0] and "`" not in argv[0]:
             return
-        if name not in INDIRECT or "gh" not in argv[1:]:
-            return
-        start = argv.index("gh", 1)
-        sub = argv[start:]
-        end = next((j for j, w in enumerate(sub) if w in (";", "+", "{}+", ":::")), len(sub))
-        sub = sub[:end]
-        if name != "find":
-            sub.append("$INPUT")  # xargs and parallel add the words they read
-        if name == "find" and "-execdir" in argv[1:start]:
-            self.alt_cwds.add(UNKNOWN_DIR)  # it runs in each found file's folder
-        self.check_gh(sub, cwd, env)
+        word = Path(expand(argv[0], self.known_vars(env), unknown=None)).name
+        if word == "gh" or (
+            ("$" in word or "`" in word) and argv[1:2] and argv[1] in gh_table()["groups"]
+        ):
+            self.check_gh(["gh", *argv[1:]], cwd, env)
 
     def read_shape(self, groups: list[list[str]], unwrapped: list, cwd: Path) -> Shape | None:
         """The line's bodies bash may run any number of times, later or never (a loop, a
@@ -2537,6 +2609,8 @@ class Guards:
         `..`); None for a line with no such body."""
         inside: list[bool] = []
         changes: list[tuple[int, bool, set[str], list[str], bool]] = []
+        loops: set[str] = set()
+        made: set[str] = set()  # the names of the folders the line creates
         depth = 0
         shaped = False
         env0 = {**os.environ, "PWD": str(cwd)}
@@ -2544,15 +2618,23 @@ class Guards:
             group = groups[k]
             if group == [PUSH] and groups[k + 1 : k + 2] == [[POP]]:
                 shaped = True  # `f()`
-            for tok in group:
+            for tok in group[2:] if group[:1] == ["function"] else group:
                 if tok in SHAPE_WORDS:
                     shaped = True
                     depth += tok in BODY_OPEN
                     depth -= tok in BODY_CLOSE and depth > 0
                 elif tok not in RESERVED and tok not in ("time", "coproc", "-p"):
                     break
+            shaped = shaped or group[:1] == ["function"]
             inside.append(depth > 0)
+            head = group[: group.index("in")] if "in" in group else []
+            if head[-2:-1] == ["for"] and all(
+                PLAIN_WORD_RE.match(w) for w in group[len(head) + 1 :]
+            ):
+                loops.add(head[-1])
             name = Path(argv[0]).name if argv else ""
+            if name == "mkdir" or argv[:2] in (["git", "clone"], ["gh", "repo"]):
+                made |= {Path(a).name for a in argv[1:] if not a.startswith("-")}
             names = set_names(argv)
             if names or name in STATE_CHANGERS or any(w == "=" for w, _ in wrappers):
                 words = [t for w, took in wrappers if w == "=" for t in took]
@@ -2566,7 +2648,8 @@ class Guards:
                 targets += [target] if target else []
             if names or targets or unknown:
                 changes.append((k, depth > 0, names, targets, unknown))
-        return Shape(inside, changes) if shaped else None
+        changed = set().union(*(c[2] for c in changes)) if changes else set()
+        return Shape(inside, changes, loops - changed, made) if shaped else None
 
     def reach_shape(self, shape: Shape, k: int, cwd: Path, env: dict[str, str]) -> None:
         """For gh command K: what the bodies may have changed before it ran. In a body, any
@@ -2577,9 +2660,11 @@ class Guards:
         if not counted:
             return
         names = set().union(*(c[2] for c in counted))
-        targets = [t for c in counted for t in c[3]]
+        targets = list(dict.fromkeys(t for c in counted for t in c[3]))
         unknown = (
             any(c[4] for c in counted)
+            or ("-" in targets and "OLDPWD" in names)
+            or "DIRSTACK" in names
             or ("HOME" in names and any(t.startswith("~") for t in targets))
             or ("CDPATH" in names and any(not t.startswith(("/", "~", ".")) for t in targets))
         )
@@ -2590,8 +2675,9 @@ class Guards:
         while todo and len(seen) <= MAX_SHAPE_DIRS:
             here = todo.pop()
             for target in targets:
-                there = resolve_dir(here, target, env)
-                if there not in seen and there.is_dir():
+                there = resolve_dir(here, target, env) if target != "-" else here
+                # A folder the line creates (`mkdir nd; cd nd`) counts before it is there.
+                if there not in seen and (there.is_dir() or there.name in shape.made):
                     seen.add(there)
                     todo.append(there)
         if unknown or len(seen) > MAX_SHAPE_DIRS:
