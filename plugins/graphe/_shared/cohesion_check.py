@@ -114,7 +114,8 @@ _NEWCOMMAND = re.compile(
 # A heading macro's whole body is a font command around its argument, with optional trailing
 # punctuation: \newcommand{\head}[1]{\textit{#1:}}.
 _HEADING_BODY = re.compile(
-    r"^\s*(?:\\noindent\s*)?\\(?:textit|textbf|emph|textsc|underline|textsf)\{#1[.:]?\}[.:]?\s*$"
+    r"^\s*(?:\\(?:noindent|indent|par|smallskip|medskip|bigskip)(?![A-Za-z])\s*)*"
+    r"\\(?:textit|textbf|emph|textsc)\{#1[.:]?\}[.:]?\s*$"
 )
 _SENTENCE_END = re.compile(r"(?<=[.!?])[\"')\]]*\s+(?=[A-Z(\[\\$0-9])")
 _WORD = re.compile(r"[A-Za-z][A-Za-z'-]+")
@@ -129,11 +130,9 @@ class Finding(NamedTuple):
 
 def expand(path: pathlib.Path) -> str:
     """The root .tex as LaTeX reads it (graphe's length_budget.printed_source: inputs inlined
-    from the root's folder, hidden blocks and comments dropped), or "" when it cannot be read."""
-    try:
-        return length_budget.printed_source(path)
-    except OSError:
-        return ""
+    from the root's folder, hidden blocks and comments dropped). Raises OSError when the root
+    cannot be read."""
+    return length_budget.printed_source(path)
 
 
 def heading_macros(source: str) -> dict[str, str]:
@@ -489,8 +488,19 @@ def profile_finding(found: Profile, limits: dict[str, float]) -> Finding | None:
 
 
 def check(source: str, limits: dict[str, float] | None = None) -> list[Finding]:
-    """Section findings, then the document's list-profile finding when it has one."""
+    """Section findings, then the document's list-profile finding when it has one; a note
+    instead when no section was read, so an empty read never passes as clean."""
     sections = body_sections(source)
+    if not sections:
+        return [
+            Finding(
+                "no-sections",
+                "(whole document)",
+                "no \\section read, so nothing was checked; \\import and \\subfile are not "
+                "followed",
+                "",
+            )
+        ]
     found = [f for s in sections for f in check_section(s)]
     whole = profile_finding(profile(sections), envelope() if limits is None else limits)
     return found + ([whole] if whole else [])
@@ -509,15 +519,20 @@ def main() -> int:
         help="print a cohesion-calibration.csv row: name, sections, the three measures",
     )
     args = ap.parse_args()
-    if not args.path.is_file():
+    if args.path.suffix != ".tex" or not args.path.is_file():
         print(f"cohesion_check: not a .tex file: {args.path}", file=sys.stderr)
         return 2
+    try:
+        source = expand(args.path)
+    except OSError as exc:
+        print(f"cohesion_check: cannot read {args.path}: {exc}", file=sys.stderr)
+        return 2
     if args.profile:
-        found = profile(body_sections(expand(args.path)))
+        found = profile(body_sections(source))
         values = (f"{getattr(found, m):.3f}" for m in MEASURES)
         print(",".join([args.path.stem, str(found.sections), *values]))
         return 0
-    found = check_file(args.path)
+    found = check(source)
     for f in found:
         print(f"{f.kind:<14} [{f.section}] {f.message}  ({f.where})")
     if not found:

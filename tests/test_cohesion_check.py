@@ -453,9 +453,11 @@ def test_short_marks_only_a_cut(cc):
     assert cc._short("a b c d e", 4) == "a b c d ..."
 
 
-def test_expand_of_an_unreadable_path_is_empty(cc, tmp_path):
-    assert cc.expand(tmp_path / "absent.tex") == ""
-    assert cc.expand(tmp_path) == ""
+def test_expand_of_an_unreadable_path_raises(cc, tmp_path):
+    with pytest.raises(OSError):
+        cc.expand(tmp_path / "absent.tex")
+    with pytest.raises(OSError):
+        cc.expand(tmp_path)
 
 
 def test_body_starts_after_begin_document_and_drops_floats_and_math(cc):
@@ -797,9 +799,11 @@ def test_a_lead_in_is_short_and_ends_in_a_stop(cc, lead, rest, head):
     assert cc.lead_in(lead, rest) == head
 
 
-@pytest.mark.parametrize("name", ["absent.tex", "."])
+@pytest.mark.parametrize("name", ["absent.tex", ".", "notes.md"])
 def test_main_refuses_a_path_that_is_not_a_tex_file(cc, monkeypatch, capsys, tmp_path, name):
     target = tmp_path / name
+    if name == "notes.md":
+        target.write_text("\\section{A}\nText.\n")
     monkeypatch.setattr("sys.argv", ["cohesion_check.py", str(target)])
     assert cc.main() == 2
     assert capsys.readouterr().err == f"cohesion_check: not a .tex file: {target}\n"
@@ -808,3 +812,52 @@ def test_main_refuses_a_path_that_is_not_a_tex_file(cc, monkeypatch, capsys, tmp
 def test_appendixname_does_not_end_the_body(cc):
     text = doc("\\section{A}\nSee \\appendixname{} B.\n\\section{B}\nText.\n")
     assert [s.title for s in cc.body_sections(text)] == ["A", "B"]
+
+
+def test_main_refuses_a_tex_file_it_cannot_read(cc, monkeypatch, capsys, tmp_path):
+    target = tmp_path / "locked.tex"
+    target.write_text("x")
+    monkeypatch.setattr(
+        cc.length_budget,
+        "printed_source",
+        lambda _p: (_ for _ in ()).throw(PermissionError("denied")),
+    )
+    monkeypatch.setattr("sys.argv", ["cohesion_check.py", str(target)])
+    assert cc.main() == 2
+    assert capsys.readouterr().err == f"cohesion_check: cannot read {target}: denied\n"
+
+
+def test_a_document_with_no_section_read_says_so(cc, monkeypatch, capsys, tmp_path):
+    (tmp_path / "main.tex").write_text(doc("\\subimport{sections/}{intro}\n"))
+    note = cc.Finding(
+        "no-sections",
+        "(whole document)",
+        "no \\section read, so nothing was checked; \\import and \\subfile are not followed",
+        "",
+    )
+    assert cc.check_file(tmp_path / "main.tex") == [note]
+    monkeypatch.setattr("sys.argv", ["cohesion_check.py", str(tmp_path / "main.tex")])
+    assert cc.main() == 0
+    assert "no cohesion findings" not in capsys.readouterr().out
+
+
+def test_latex_reports_an_empty_read_as_information(lx, monkeypatch, gates):
+    note = lx.cohesion_check.Finding("no-sections", "(whole document)", "none read", "")
+    monkeypatch.setattr(lx.cohesion_check, "check_file", lambda _tex: [note])
+    assert gates(lx.cohesion_findings(pathlib.Path("main.tex"))) == {(INFO, "cohesion")}
+
+
+def test_page_text_backslashes_start_no_command(cal, cc):
+    page = (
+        '<section class="ltx_section"><h2 class="ltx_title ltx_title_section">1 A</h2>'
+        '<p class="ltx_p">Up 10\\% then \\item and more.</p></section>'
+    )
+    (section_a,) = cc.body_sections(cal.latex_of_html(page))
+    assert [tuple(b) for b in section_a.blocks] == [("prose", "", ["Up 10% then item and more."])]
+
+
+def test_a_heading_macro_may_open_with_spacing(cc):
+    source = "\\newcommand{\\step}[1]{\\smallskip\\noindent\\textbf{#1.}}\n"
+    assert cc.heading_macros(source) == {"step": r"\smallskip\noindent\textbf{#1.}"}
+    text = doc("\\section{S}\n\\step{One} Text.\n").replace(PREAMBLE, PREAMBLE + source)
+    assert [(b.kind, b.heading) for b in section(cc, text, "S").blocks] == [("head", "One.")]

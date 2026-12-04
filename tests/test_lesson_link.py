@@ -346,7 +346,6 @@ def test_a_lesson_line_inside_a_fence_does_not_count(ll):
         "Review process",
         "Review criteria",
         "Decision dates",
-        "Design decisions",
         "Grading rubric",
         "Peer review policy",
         "How reviews are scored",
@@ -367,3 +366,33 @@ def test_main_refuses_a_path_that_is_not_a_folder(ll, monkeypatch, capsys, tmp_p
 def test_latex_reports_a_pending_lesson_for_review(lx, tmp_path, gates):
     (tmp_path / "VENUE.md").write_text("## Decision\n\nLesson: pending new-rule (o/r#1)\n")
     assert gates(lx.lesson_findings(tmp_path / "main.tex")) == {("REVIEW", "lessons")}
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Stage 1 decision on the study design",
+        "Stage 1 reviews: design concerns",
+        "Decision (date: 2026-12-03)",
+        "Stage 1 decision, how the chairs put it",
+        "Reviews (scored 2/5)",
+        "Grade: 7/10 (rubric applied)",
+        "Design decisions",
+        "Desk-rejected 12-03",
+        "Major revision",
+        "Notification",
+    ],
+)
+def test_judgments_that_mention_process_words_still_block(ll, title):
+    found = ll.check_text(f"## {title}\n\ntext\n", "VENUE.md", SLUGS)
+    assert [f.severity for f in found] == ["BLOCK"]
+
+
+def test_a_long_fence_holding_a_short_one_hides_nothing_after_it(ll):
+    text = "## Notes\n\n````\n```\n## Decision\n````\n\n## Reviews\n\ntext\n"
+    assert [t for t, _, _ in ll.harvested_sections(text)] == ["Reviews"]
+
+
+def test_no_judgment_headings_is_said_plainly(ll, tmp_path):
+    (tmp_path / "VENUE.md").write_text("# Venue\n\n## Dates\n\nSoon.\n")
+    assert ll.check_dir(tmp_path) == [ll.Finding("INFO", "no judgment headings in VENUE.md", "")]

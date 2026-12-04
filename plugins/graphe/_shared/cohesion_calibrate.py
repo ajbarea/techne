@@ -61,8 +61,16 @@ EQUATIONS = frozenset(("ltx_equation", "ltx_equationgroup"))
 # \textbf{...}, and cohesion_check decides whether it opens a run-in head, as it does in a draft.
 LEAD_CLASSES = frozenset(("ltx_font_bold", "ltx_font_italic", "ltx_emph", "ltx_font_smallcaps"))
 # Characters page text must not carry into LaTeX unescaped: a `%` would hide the rest of the line,
-# a `$` open math, a brace unbalance a group.
-_TEX_SPECIAL = re.compile(r"[%$&#_{}]")
+# a `$` open math, a brace unbalance a group, a backslash start a command.
+_TEX_SPECIAL = re.compile(r"[\\%$&#_{}]")
+
+
+def _escape(m: re.Match[str]) -> str:
+    """A page character as LaTeX text: a backslash as \\textbackslash{} (a doubled one would
+    still let `\\item` after it read as a command), the rest behind a backslash."""
+    return "\\textbackslash{}" if m[0] == "\\" else "\\" + m[0]
+
+
 _NUMBERING = re.compile(r"^\s*(?:[IVXLC]+\.?|[A-Z]\.|\d+(?:\.\d+)*\.?)\s+")
 
 
@@ -145,7 +153,7 @@ class LaTeXMLReader(HTMLParser):
         if self.title is not None:
             self.title[1].append(data)
         else:
-            self.out.append(_TEX_SPECIAL.sub(r"\\\g<0>", data).replace("\n", " "))
+            self.out.append(_TEX_SPECIAL.sub(_escape, data).replace("\n", " "))
 
 
 def latex_of_html(page: str) -> str:

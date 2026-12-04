@@ -9,7 +9,8 @@ decision, feedback, a grade or a review must hold a line ``Lesson: <slug>`` nami
 ``_shared/lessons/`` (several joined by commas), ``Lesson: pending <slug> (<owner/repo>#N)``
 while that lesson is in review (a REVIEW line until it ships, a BLOCK once it has), or
 ``Lesson: none (<why no new class>)``. A FEEDBACK.md with no such heading is one judgment by
-its name. Without a lesson the next document repeats what the last one was marked down for.
+its name; a heading whose head noun names how judging works (Review process) is not one.
+Without a lesson the next document repeats what the last one was marked down for.
 """
 
 from __future__ import annotations
@@ -20,21 +21,28 @@ import re
 import sys
 from typing import NamedTuple
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import prose_check
+
 HARVEST_FILES = ("VENUE.md", "FEEDBACK.md")
 LESSONS = pathlib.Path(__file__).resolve().parent / "lessons"
 # A heading that records what someone outside decided about the work.
 HARVESTED = re.compile(
     r"\b(?:decisions?|feedback|grade[ds]?|grader|grading|(?:meta-?)?reviews?|reviewer comments?"
-    r"|rejection)\b",
+    r"|rejection|desk[- ]reject(?:ed|ion)?|(?:major|minor) revision|notification)\b",
     re.I,
 )
-# A heading about how judging works, not a judgment of this work: "Review process", "Decision
-# dates", "Grading rubric", "Design decisions", "How reviews are scored".
-META = re.compile(
-    r"\b(?:process|criteria|criterion|polic(?:y|ies)|rubrics?|dates?|deadlines?|guidelines?"
-    r"|instructions|templates?|forms?|design|how|scor(?:e|ed|es|ing)|timeline|schedule)\b",
+# A heading about how judging works, not a judgment of this work, by its head noun: the last
+# word once a parenthetical is dropped ("Review process", "Decision dates", "Grading rubric"),
+# or a question ("How reviews are scored"). A word elsewhere does not count: "Stage 1 decision
+# on the study design" and "Decision (date: 12-03)" are judgments.
+PROCESS_NOUN = re.compile(
+    r"^(?:process|criteria|criterion|polic(?:y|ies)|rubrics?|dates?|deadlines?|guidelines?"
+    r"|instructions|templates?|forms?|timeline|schedule)$",
     re.I,
 )
+_QUESTION = re.compile(r"^(?:how|what|when|who|why)\b", re.I)
+_PARENTHETICAL = re.compile(r"\([^()]*\)")
 _HEADING = re.compile(r"^(?P<hashes>#{2,6})\s+(?P<title>.+?)\s*#*\s*$")
 # `Lesson: x`, `- **Lesson:** x`, `**Lesson**: x`, `*Lesson:* x`, any case.
 _LESSON_LINE = re.compile(
@@ -48,7 +56,6 @@ _PENDING = re.compile(
 _SLUG_MARKUP = re.compile(r"^\[([^\]]*)\]\([^)]*\)$|^`([^`]*)`$")
 _SEPARATOR = re.compile(r"\s*,\s*|\s+and\s+")
 _LESSON_HEADING = re.compile(r"^### (?P<slug>[a-z0-9]+(?:-[a-z0-9]+)*): ", re.M)
-_FENCE = re.compile(r"^\s*(```|~~~)")
 
 
 class Finding(NamedTuple):
@@ -70,27 +77,28 @@ def harvested_sections(text: str, whole: str = "") -> list[tuple[str, int, list[
     A section runs to the next heading of its level or above; fenced code is neither a heading
     nor a body line. With `whole` (a file that is a judgment by its name), a file with no such
     heading is one judgment titled `whole`."""
-    lines = text.splitlines()
-    heads: list[tuple[int, int, str]] = []
-    fences = 0  # 1 inside a fenced block
-    prose: list[str] = []  # each line, or "" when it is fenced
-    for i, line in enumerate(lines):
-        if _FENCE.match(line):
-            fences ^= 1
-            prose.append("")
-            continue
-        prose.append("" if fences else line)
-        if not fences and (m := _HEADING.match(line)):
-            heads.append((i, len(m["hashes"]), m["title"]))
+    # Fenced code blanked line for line (prose_check's fence rule), so line numbers hold.
+    prose = prose_check.MD_FENCE.sub(lambda m: "\n" * m[0].count("\n"), text).splitlines()
+    heads = [
+        (i, len(m["hashes"]), m["title"])
+        for i, line in enumerate(prose)
+        if (m := _HEADING.match(line))
+    ]
     found = []
     for k, (i, level, title) in enumerate(heads):
-        if not HARVESTED.search(title) or META.search(title):
+        if not HARVESTED.search(title) or is_process(title):
             continue
         end = next((j for j, lv, _ in heads[k + 1 :] if lv <= level), None)
         found.append((title, i + 1, prose[i + 1 : end]))
     if whole and not found:
         found.append((whole, 1, prose))
     return found
+
+
+def is_process(title: str) -> bool:
+    """A heading about how judging works, by its head noun or a question word."""
+    words = re.findall(r"[\w'-]+", _PARENTHETICAL.sub(" ", title))
+    return bool(words) and (bool(PROCESS_NOUN.match(words[-1])) or bool(_QUESTION.match(title)))
 
 
 def check_text(text: str, name: str, slugs: set[str]) -> list[Finding]:
@@ -162,7 +170,12 @@ def check_dir(directory: pathlib.Path, lessons: pathlib.Path = LESSONS) -> list[
             len(harvested_sections(text, name if name == "FEEDBACK.md" else ""))
             for name, text in texts.items()
         )
-        found.append(Finding("INFO", f"{count} harvested judgment(s), each with its lesson", ""))
+        message = (
+            f"{count} harvested judgment(s), each with its lesson"
+            if count
+            else f"no judgment headings in {', '.join(texts)}"
+        )
+        found.append(Finding("INFO", message, ""))
     return found
 
 

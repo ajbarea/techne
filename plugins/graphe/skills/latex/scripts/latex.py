@@ -356,7 +356,7 @@ def cohesion_findings(tex: pathlib.Path) -> list[Finding]:
         return [Finding(INFO, "cohesion", f"cohesion check skipped: {exc}")]
     return [
         Finding(
-            WARN if hit.kind == "list-profile" else REVIEW,
+            {"list-profile": WARN, "no-sections": INFO}.get(hit.kind, REVIEW),
             "cohesion",
             f"{hit.kind}: [{hit.section}] {hit.message}",
             hit.where,
