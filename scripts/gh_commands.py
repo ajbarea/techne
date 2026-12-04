@@ -7,7 +7,7 @@ so the guard reads a command's options as gh does. gh runs with an empty config 
 user's aliases and extensions never enter the table.
 
     uv run python scripts/gh_commands.py           # rewrite the table
-    uv run python scripts/gh_commands.py --check   # exit 1 when the table differs
+    uv run python scripts/gh_commands.py --check   # exit 1 when gh's help says otherwise
 """
 
 from __future__ import annotations
@@ -132,11 +132,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="fail when the table differs")
     args = parser.parse_args()
-    text = dump(build())
+    table = build()
     if args.check:
-        same = TABLE.read_text() == text
+        # The version stamp says which gh it was read from; only what gh's help says counts.
+        held = json.loads(TABLE.read_text())
+        same = {**held, "gh": ""} == {**table, "gh": ""}
         print("gh_commands.json matches" if same else "gh_commands.json differs; rebuild it")
         return 0 if same else 1
+    text = dump(table)
     TABLE.write_text(text)
     print(f"wrote {TABLE.relative_to(ROOT)}")
     return 0

@@ -660,7 +660,22 @@ def test_the_denial_log_names_this_guard(tmp_path):
         # Per-command facts come from gh's own help (gh_commands.json).
         ("gh repo edit -h https://x.dev", True, {}),  # -h is --homepage in repo edit
         ("gh repo edit --add-topic -Rme/tool", True, {}),  # -Rme/tool is the topic
-        ("gh repo edit -R me/tool --description x", True, {}),  # repo edit takes no -R
+        # repo edit takes no -R: gh stops on the unknown flag, so nothing is edited
+        ("gh repo edit -R me/tool --description x", False, {}),
+        ("gh repo edit --description x", True, {}),
+        ("gh repo edit --description x me/tool", False, {}),  # the repo, after an option
+        ("gh pr comment -b hi https://github.com/me/tool/pull/1", False, {}),
+        ('U=https://github.com/me/tool/pull/1; gh pr comment "$U" -b hi', False, {}),
+        ('gh pr create -R "" -t T -b B', False, {"GH_REPO": "me/tool"}),  # gh reads GH_REPO
+        ('gh pr create -R "" -t T -b B', True, {}),
+        # Variables set in a body that may never run, or by a form not followed.
+        ("GH_REPO=me/tool; if false; then export GH_REPO; fi; gh pr create -t T -b B", True, {}),
+        ("while false; do export GH_REPO=me/tool; done; gh pr create -t T -b B", True, {}),
+        ("if true; then :; fi; export GH_REPO=me/tool; gh pr create -t T -b B", False, {}),
+        ('R=me/tool; unset R; gh pr create -R "$R" -t T -b B', True, {}),
+        ("export A GH_REPO=me/tool; gh pr create -t T -b B", True, {}),
+        ("source env.sh; gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ('read -r R < f; gh pr create -R "$R" -t T -b B', True, {}),
         ("A=archive; GH_REPO=me/tool gh repo $A --yes", True, {}),  # unknown: GH_REPO unread
         ("gh prc -R me/tool", True, {}),  # an alias: whether it takes -R is unknown
         ("GH_REPO=me/tool gh api -X POST repos/{owner}/{repo}/issues", False, {}),
@@ -745,6 +760,22 @@ def test_how_a_command_names_its_repo_or_acts_on_none(tmp_path, command, refused
     assert bool(refusal(command, repo, **env)) is refused
 
 
+def test_declare_x_of_git_dir_is_read_as_unknown(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK})
+    why = refusal("declare -x GIT_DIR=/x/.git; gh pr create -t T -b B", repo) or ""
+    assert "this check cannot know" in why
+
+
+def test_the_gh_guard_parses_nothing_while_it_is_off(monkeypatch, tmp_path):
+    (git_checks,) = load_phylax_hooks(monkeypatch, "git_checks")
+    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_" + KEY.upper(), raising=False)
+    monkeypatch.setattr(git_checks, "gh_table", lambda: 1 / 0)
+    guards = git_checks.Guards([])
+    tokens = git_checks.tokenize("gh pr create -t T -b B")
+    guards.run(git_checks.split_subcommands(tokens), clone(tmp_path, {"origin": FORK}))
+    assert not guards.errors and not guards.verdict.denies
+
+
 def test_gh_reads_the_remotes_of_the_clone_its_git_dir_names(tmp_path):
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
@@ -787,11 +818,8 @@ def test_skill_publish_reads_the_remotes_of_the_folder_it_is_given(tmp_path):
 
 @pytest.mark.skipif(shutil.which("gh") is None, reason="gh is not installed")
 def test_the_command_table_is_what_the_installed_gh_says():
-    """gh_commands.json is built from `gh --help`; rebuild it when gh changes."""
-    table = json.loads((GUARDS.parent / "gh_commands.json").read_text())
-    have = subprocess.run(["gh", "--version"], capture_output=True, text=True, check=True)
-    if have.stdout.split()[2] != table["gh"]:
-        pytest.skip(f"the table is from gh {table['gh']}; rebuild it with scripts/gh_commands.py")
+    """gh_commands.json is built from `gh --help`; a gh whose commands or options differ fails
+    here, whatever its version, until the table is rebuilt with scripts/gh_commands.py."""
     proc = subprocess.run(
         ["uv", "run", "python", str(ROOT / "scripts" / "gh_commands.py"), "--check"],
         capture_output=True,

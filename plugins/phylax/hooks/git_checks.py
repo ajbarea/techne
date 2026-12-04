@@ -788,6 +788,37 @@ def prefix_env(
     return changes, kept
 
 
+# The words that open and close a compound command's body, as the first words of a command.
+COMPOUND_OPEN = {"if", "while", "until", "for", "case", "select"}
+COMPOUND_CLOSE = {"fi", "done", "esac"}
+READ_VALUES = {"-a", "-d", "-i", "-n", "-N", "-p", "-t", "-u"}
+
+
+def compound_depth(group: list[str], depth: int) -> int:
+    """DEPTH after the compound-command words GROUP starts with (`then if`, `fi`, `done`)."""
+    for tok in group:
+        if tok in COMPOUND_OPEN:
+            depth += 1
+        elif tok in COMPOUND_CLOSE:
+            depth = max(0, depth - 1)
+        elif tok not in RESERVED:
+            break
+    return depth
+
+
+def set_names(argv: list[str]) -> set[str]:
+    """The variables a command sets in a way `Guards.run` does not follow: `read`'s names,
+    `printf -v NAME`, and GH_REPO for `source`, `.` and `eval`, which may set or unset any."""
+    name = argv[0] if argv else ""
+    if name in ("source", ".", "eval"):
+        return {"GH_REPO"}
+    if name == "read":
+        return {v for f, v in pflag_options(argv[1:], READ_VALUES) if v and f in (None, "-a")}
+    if name == "printf":
+        return {v for f, v in pflag_options(argv[1:], {"-v"}) if f == "-v" and v}
+    return set()
+
+
 def expand(text: str, env: dict[str, str], unknown: str | None = "") -> str:
     """Expand `$VAR` and `${VAR}` from `env`; `unknown=None` leaves unset ones as written."""
     return VAR_RE.sub(
@@ -1146,7 +1177,8 @@ def implicit_repo(
     every remote gh can read names it, and no `gh repo set-default` mark names another. gh
     picks among several remotes by an order, a mark only some commands read and the hosts it
     is signed in to, so several repos, or a remote this check cannot read, refuse instead of
-    a guess. ENV is what gh's git calls get beyond this hook's environment (`GIT_DIR`).
+    a guess. ENV is what gh's git calls get beyond this hook's environment (`GIT_DIR`); a
+    `git remote -v` that fails reads as no remote, since gh's own, run the same way, fails too.
     Returns that repo ("" when no remote is readable: gh stops on its own), or None, why, and
     the repo to suggest (origin's, else "")."""
     listing = run_git(cwd, [], "remote", "-v", env=env) or ""
@@ -1734,22 +1766,25 @@ class Guards:
         # Each variable as written before its heredocs are filled in and its files read,
         # for the body check alone (`raw_value`); `env` holds what bash would.
         raw: dict[str, str] = {}
-        stack: list[tuple[Path, dict, dict, dict, set[str], str, set[str]]] = []
+        stack: list[tuple[Path, dict, dict, dict, set[str], str, set[str], int]] = []
         dirstack: list[Path] = []
         # The operator before this command in its and-or list ("" for the first), and the
         # names an export after `&&` set in it: bash ran that export only if the commands
         # after it, up to the next `||` or the list's end, run at all.
         cond, chain = "", set()
+        # How many `if`, `while`, `until`, `for`, `case` or `select` bodies the command being
+        # read sits in: what it sets may never be set.
+        depth = 0
         for k, (argv, chdirs) in enumerate(unwrapped):
             group = groups[k]
             if group == [PUSH]:
-                saved = (dict(self.child_env), set(self.doubtful), cond, chain)
+                saved = (dict(self.child_env), set(self.doubtful), cond, chain, depth)
                 stack.append((cwd, dict(env), dict(raw), *saved))
                 cond, chain = "", set()
                 continue
             if group == [POP]:
                 if stack:
-                    cwd, env, raw, self.child_env, self.doubtful, cond, chain = stack.pop()
+                    cwd, env, raw, self.child_env, self.doubtful, cond, chain, depth = stack.pop()
                 continue
             if group in ([AND], [OR], [SEP]):
                 if group != [AND]:
@@ -1757,6 +1792,7 @@ class Guards:
                     chain = set()
                 cond = "" if group == [SEP] else group[0]
                 continue
+            depth = compound_depth(group, depth)
             words = group[group[0] in DECLARERS :] if group else []
             if words and all(ASSIGNMENT_RE.match(t) for t in words):
                 for tok in words:
@@ -1781,7 +1817,7 @@ class Guards:
                     if group[0] == "export" or held_export:
                         self.child_env[name] = written
                     refs = {m.group(1) or m.group(2) for m in VAR_RE.finditer(value)}
-                    self.settle(name, cond, chain, bool(refs & self.doubtful))
+                    self.settle(name, cond, chain, bool(refs & self.doubtful) or depth > 0)
                     env[name] = self.fill(written)
                 continue
             if not argv:
@@ -1792,18 +1828,29 @@ class Guards:
             run_cwd = cwd
             for target in chdirs:
                 run_cwd = resolve_dir(run_cwd, target, env)
-            if name in ("export", "unset"):
+            if name == "unset" or name in DECLARERS:
                 # `export NAME` exports a variable set earlier; `export -n NAME` and `unset
-                # NAME` take NAME from what this command runs.
+                # NAME` take NAME from what this command runs, and unset from the shell too.
+                # Any other form (`export A B=x`, `declare -x B=x`) sets a value not followed.
                 drop = name == "unset" or any(
                     a.startswith("-") and "n" in a[1:] for a in argv[1:] if a != "--"
                 )
                 for a in argv[1:]:
-                    if a.startswith("-") or not (drop or a in raw):
+                    var, eq, _ = a.partition("=")
+                    if a[:1] in ("-", "+"):
                         continue
-                    self.child_env[a] = None if drop else raw[a]
-                    self.settle(a, cond, chain, a in self.doubtful)
+                    if eq or name not in ("export", "unset"):
+                        self.doubt({var.rstrip("+")})
+                        continue
+                    if not (drop or var in raw):
+                        continue
+                    self.child_env[var] = None if drop else raw[var]
+                    if name == "unset":
+                        raw.pop(var, None)
+                        env.pop(var, None)
+                    self.settle(var, cond, chain, var in self.doubtful or depth > 0)
                 continue
+            self.doubt(set_names(argv))
             if name in {"cd", "pushd", "popd"}:
                 args = [a for a in argv[1:] if a not in CD_FLAGS]
                 args = args[1:] if args[:1] == ["--"] else args
@@ -1977,12 +2024,12 @@ class Guards:
                     "what it sends. Write the gh command out in full."
                 )
                 self.verdict.deny(on[0], why)
-            elif not (words and words[0] in GH_NO_REPO):
+            elif option_on(IMPLICIT_REPO) and not (words and words[0] in GH_NO_REPO):
                 # Which subcommand runs is unknown, so it is checked as a write.
                 # The unknown word sits where the subcommand does, never as an option.
                 self.check_gh_target([*words, unknown], argv, [*at, i], cwd, env)
             return
-        if self.acts_on_resolved_repo(words, argv, at, env):
+        if option_on(IMPLICIT_REPO) and self.acts_on_resolved_repo(words, argv, at, env):
             self.check_gh_target(words, argv, at, cwd, env)
         writer = len(words) == 2 and words[0] == "pr" and words[1] in GH_PR_WRITERS
         if writer and self.enabled(ATTRIBUTION, Command(cwd), local=False):
@@ -2075,7 +2122,7 @@ class Guards:
         gh's process gets them, None for a removed one; None when one is a value this check
         cannot know."""
         known = self.known_vars(env)
-        names = {*self.prefix, *self.child_env, *os.environ}
+        names = {*self.prefix, *self.child_env, *self.doubtful, *os.environ}
         out: dict[str, str | None] = {}
         for name in names:
             if not (name.startswith("GIT_") or name in GIT_HOME_VARS):
@@ -2160,23 +2207,25 @@ class Guards:
         """Whether the gh command KEY names its repo as gh reads one: for a command that takes
         -R, the last -R/--repo value shaped [HOST/]OWNER/NAME or a repo URL, else GH_REPO as
         gh's process gets it (`gh api` reads GH_REPO too); or, as its first argument, an issue
-        or PR URL (pr, issue) or the repo of a `gh repo` command that takes no -R. A command
-        the table lacks names none: whether it reads -R or GH_REPO is unknown."""
+        or PR URL (pr, issue) or the repo of a `gh repo` command that takes no -R. An empty -R
+        defers to GH_REPO, as in gh. A command the table lacks names none: whether it reads -R
+        or GH_REPO is unknown."""
         if spec is None:
             return False
+        options = list(pflag_options(self.gh_args(argv, at, env), gh_values(spec)))
         if spec["R"]:
             repo = None
-            for flag, value in pflag_options(self.gh_args(argv, at, env), gh_values(spec)):
+            for flag, value in options:
                 if flag in GH_GLOBAL_VALUE_FLAGS:
                     repo = value
-            if repo is not None:  # its words are expanded already
+            if repo:  # its words are expanded already; gh reads GH_REPO for an empty one
                 return bool(GH_REPO_RE.match(repo))
         if spec["R"] or key == "api":
             value = self.gh_repo_value("GH_REPO")
             if value and GH_REPO_RE.match(expand(value, self.known_vars(env))):
                 return True
         path = key.split()
-        first = argv[at[-1] + 1] if at[-1] + 1 < len(argv) else ""
+        first = next((v for f, v in options if f is None), "") or ""
         if path[0] in ("pr", "issue") and len(path) == 2 and GH_ITEM_URL_RE.match(first):
             return True
         repo_arg = path[0] == "repo" and len(path) == 2 and not spec["R"]
