@@ -1768,7 +1768,7 @@ class Guards:
         # Each variable as written before its heredocs are filled in and its files read,
         # for the body check alone (`raw_value`); `env` holds what bash would.
         raw: dict[str, str] = {}
-        stack: list[tuple[Path, dict, dict, dict, set[str], str, set[str], int]] = []
+        stack: list[tuple[Path, dict, dict, dict, set[str], str, set[str], int, set, set]] = []
         dirstack: list[Path] = []
         # The operator before this command in its and-or list ("" for the first), and the
         # names an export after `&&` set in it: bash ran that export only if the commands
@@ -1790,10 +1790,8 @@ class Guards:
                 continue
             if group == [POP]:
                 if stack:
-                    (cwd, env, raw, self.child_env, self.doubtful, cond, chain, depth, alts) = (
-                        stack.pop()[:9]
-                    )
-                    chain_dirs = set()
+                    (cwd, env, raw, self.child_env, self.doubtful, cond, chain, depth, alts,
+                     chain_dirs) = stack.pop()  # fmt: skip
                 continue
             if group in ([AND], [OR], [SEP]):
                 if group != [AND]:
@@ -1845,13 +1843,12 @@ class Guards:
                 # `export NAME` exports a variable set earlier; `export -n NAME` and `unset
                 # NAME` take NAME from what this command runs, and unset from the shell too.
                 # Any other form (`export A B=x`, `declare -x B=x`) sets a value not followed.
+                # An option word (`-n`, `+x`) passes as a name no repo decision reads.
                 drop = name == "unset" or any(
                     a.startswith("-") and "n" in a[1:] for a in argv[1:] if a != "--"
                 )
                 for a in argv[1:]:
                     var, eq, _ = a.partition("=")
-                    if a[:1] in ("-", "+"):
-                        continue
                     if eq or name not in ("export", "unset"):
                         self.doubt({var.rstrip("+")})
                         continue

@@ -843,6 +843,8 @@ def test_the_command_table_is_what_the_installed_gh_says():
         ("{ cd ../one; }; gh pr create -t T -b B", True),
         ("cd ../one || exit; cd ../one && gh pr create -t T -b B", False),
         ("cd ../one && (gh pr create -t T -b B)", False),
+        ("false && cd ../one && (:); gh pr create -t T -b B", True),
+        ("(cd ../one); gh pr create -t T -b B", True),  # a subshell's cd stays in it
     ],
 )
 def test_a_cd_bash_may_skip_leaves_the_fork_clone_checked(tmp_path, command, refused):
@@ -857,3 +859,338 @@ def test_a_cd_bash_may_skip_leaves_the_fork_clone_checked(tmp_path, command, ref
 def test_a_set_in_a_brace_group_or_function_body_is_doubted(tmp_path):
     repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
     assert refusal("f() { export GH_REPO=me/tool; }; gh pr create -t T -b B", repo)
+
+
+def hooks(monkeypatch):
+    (git_checks,) = load_phylax_hooks(monkeypatch, "git_checks")
+    return git_checks
+
+
+def run_in_process(monkeypatch, command: str, cwd: pathlib.Path, git_checks=None, **env: str):
+    """The guard's run of COMMAND in this process (in GIT_CHECKS, a module a test patched), with
+    the guard on and ENV set: its Guards, so a test reads the verdict and any error raised."""
+    git_checks = git_checks or hooks(monkeypatch)
+    for name in [n for n in os.environ if n.startswith("GH_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_" + KEY.upper(), "true")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    guards = git_checks.Guards([])
+    guards.run(git_checks.split_subcommands(git_checks.tokenize(command)), cwd)
+    return guards
+
+
+@pytest.mark.parametrize(
+    ("value", "on"),
+    [(None, True), ("1", True), ("t", True), ("T", True), ("TRUE", True), ("true", True)]
+    + [("True", True), ("", False), ("0", False), ("false", False), ("tRUE", False)],
+)
+def test_a_switch_is_on_as_go_reads_a_bool(monkeypatch, value, on):
+    assert hooks(monkeypatch).pflag_true(value) is on
+
+
+@pytest.mark.parametrize(
+    ("group", "depth", "after"),
+    [
+        (["if", "true"], 0, 1),
+        (["if", "if"], 0, 2),
+        (["then", "if", "x"], 0, 1),
+        (["fi"], 2, 1),
+        (["fi", "done"], 2, 0),
+        (["fi"], 0, 0),
+        (["{"], 0, 1),
+        (["}"], 1, 0),
+        (["x", "if"], 0, 0),
+    ],
+)
+def test_compound_depth_counts_the_bodies_a_command_sits_in(monkeypatch, group, depth, after):
+    assert hooks(monkeypatch).compound_depth(group, depth) == after
+
+
+@pytest.mark.parametrize(
+    ("argv", "names"),
+    [
+        ([], set()),
+        (["source", "f"], {"GH_REPO"}),
+        ([".", "f"], {"GH_REPO"}),
+        (["eval", "x"], {"GH_REPO"}),
+        (["read", "A"], {"A"}),
+        (["read", "-r", "A", "B"], {"A", "B"}),
+        (["read", "-p", "P", "A"], {"A"}),
+        (["read", "-a", "ARR"], {"ARR"}),
+        (["printf", "-v", "V", "%s", "x"], {"V"}),
+        (["printf", "-v", "V"], {"V"}),
+        (["printf", "%s", "x"], set()),
+        (["echo", "-v", "X"], set()),
+    ],
+)
+def test_set_names_lists_what_a_command_sets_unfollowed(monkeypatch, argv, names):
+    assert hooks(monkeypatch).set_names(argv) == names
+
+
+@pytest.mark.parametrize(
+    ("wrappers", "changes", "kept"),
+    [
+        ([("=", ["A=x"])], {"A": "x"}, None),
+        ([("=", ["MAX+=1"])], {"MAX": "\0?"}, None),
+        ([("env", ["-i"])], {}, frozenset()),
+        ([("env", ["--ignore-environment"])], {}, frozenset()),
+        ([("env", ["-"])], {}, frozenset()),
+        ([("env", ["-u", "-"])], {"-": None}, None),
+        ([("env", ["--unset=A"])], {"A": None}, None),
+        ([("env", ["-S", "x"])], {}, None),
+        ([("doas", [])], {}, frozenset()),
+        ([("sudo", [])], {}, frozenset()),
+        ([("sudo", ["-u", "-E"])], {}, frozenset()),  # -E is -u's value
+        ([("sudo", ["-u", "root"])], {}, frozenset()),
+        ([("sudo", ["-E"])], {"A": "x"}, None),
+        ([("sudo", ["--preserve-env=A,B"])], {}, frozenset({"A", "B"})),
+    ],
+)
+def test_prefix_env_reads_what_the_words_before_a_command_give_it(
+    monkeypatch, wrappers, changes, kept
+):
+    git_checks = hooks(monkeypatch)
+    if wrappers[0][0] == "sudo" and wrappers[0][1] == ["-E"]:
+        wrappers = [("=", ["A=x"]), *wrappers]
+    assert git_checks.prefix_env(wrappers) == (changes, kept)
+
+
+@pytest.mark.parametrize(
+    ("argv", "out"),
+    [
+        (["nohup", "-"], (["-"], [], [("nohup", [])])),
+        (["nohup", "-", "x"], (["-", "x"], [], [("nohup", [])])),
+        (["env", "-", "gh"], (["gh"], [], [("env", ["-"])])),
+        (["nice", "-n", "5", "gh"], (["gh"], [], [("nice", ["-n", "5"])])),
+    ],
+)
+def test_unwrap_wrappers_takes_a_lone_dash_only_for_env(monkeypatch, argv, out):
+    assert hooks(monkeypatch).unwrap_wrappers(argv) == out
+
+
+def test_split_subcommands_marks_each_operator(monkeypatch):
+    git_checks = hooks(monkeypatch)
+    push, pop, sep = git_checks.PUSH, git_checks.POP, git_checks.SEP
+    split = git_checks.split_subcommands
+    assert split(["((", "a", "))"]) == [[push], [push], ["a"], [pop], [pop]]
+    assert split(["a", "|&", "b"]) == [[push], ["a"], [pop], [push], ["b"], [pop]]
+    assert split(["a", ";", "b", "&"]) == [["a"], [sep], [push], ["b"], [pop], [sep]]
+    assert split(["&"]) == []
+
+
+@pytest.mark.parametrize(
+    ("args", "options"),
+    [
+        (["-"], [(None, "-")]),
+        (["-d=tt"], [("-d", "tt")]),
+        (["-xd=tt"], [("-x", None), ("-d", "tt")]),
+    ],
+)
+def test_pflag_options_reads_a_lone_dash_and_a_switch_value(monkeypatch, args, options):
+    assert list(hooks(monkeypatch).pflag_options(args, set())) == options
+
+
+def test_gh_api_drops_a_switch_given_a_value(monkeypatch):
+    assert hooks(monkeypatch).parse_gh_api(["--paginate=true", "repos/o/r"]) == ("repos/o/r", [])
+
+
+def test_gh_command_reads_api_alone_and_an_alias_by_its_name(monkeypatch):
+    git_checks = hooks(monkeypatch)
+    key, spec, at = git_checks.gh_command(["api", "repos/x"], ["gh", "api", "repos/x"], [1, 2])
+    assert (key, at) == ("api", [1]) and spec is not None
+    assert git_checks.gh_command(["issue", "ls"], ["gh", "issue", "ls"], [1, 2])[0] == "issue list"
+
+
+class _Proc:
+    def __init__(self, stdout: str, returncode: int = 0) -> None:
+        self.stdout, self.returncode = stdout, returncode
+
+
+@pytest.mark.parametrize(
+    ("stdout", "code", "host"),
+    [
+        ("user git\nhostname h.example\n", 0, "h.example"),
+        ("hostname  H.Example\n", 0, "h.example"),
+        ("hostname ssh.github.com\n", 0, "github.com"),
+        ("hostname h.example\n", 255, None),
+        ("hostname \n", 0, None),
+    ],
+)
+def test_ssh_host_reads_ssh_g_without_connecting(monkeypatch, stdout, code, host):
+    git_checks = hooks(monkeypatch)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return _Proc(stdout, code)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert git_checks.ssh_host("alias") == host
+    assert calls == [
+        (
+            ["ssh", "-G", "--", "alias"],
+            {"capture_output": True, "text": True, "timeout": 5, "check": False},
+        )
+    ]
+
+
+def test_run_git_takes_no_optional_locks(monkeypatch, tmp_path):
+    git_checks = hooks(monkeypatch)
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(kwargs["env"])
+        return _Proc("")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    git_checks.run_git(tmp_path, [], "status")
+    assert seen[0]["GIT_OPTIONAL_LOCKS"] == "0"
+
+
+def test_a_mark_is_read_from_the_clone_git_dir_names(monkeypatch, tmp_path):
+    git_checks = hooks(monkeypatch)
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    marked = clone(tmp_path / "a", {"origin": FORK}, marks={"origin": "org/tool"})
+    plain = clone(tmp_path / "b", {"origin": FORK})
+    assert git_checks.implicit_repo(plain)[0] == "github.com/me/tool"
+    assert git_checks.implicit_repo(plain, {"GIT_DIR": str(marked / ".git")})[0] is None
+
+
+@pytest.mark.parametrize(
+    ("words", "refused"),
+    [
+        (["repo", "autolink", "download"], False),  # a nested read the table lacks
+        (["repo", "autolink", "frob"], True),
+        (["mystery", "thing"], True),  # a group this check does not know
+        (["pr", "checkout"], False),
+    ],
+)
+def test_a_command_the_table_lacks_is_read_by_its_words(monkeypatch, words, refused):
+    git_checks = hooks(monkeypatch)
+    table = git_checks.gh_table()
+    for k in [" ".join(words), " ".join(words[:2])]:
+        if k not in table["groups"]:
+            monkeypatch.delitem(table["commands"], k, raising=False)
+    argv = ["gh", *words]
+    at = list(range(1, len(words) + 1))
+    assert git_checks.Guards([]).acts_on_resolved_repo(words, argv, at, {}) is refused
+
+
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        ("gh api -X POST", False),  # no endpoint: gh stops on its own
+        ("gh api graphql -X GET -F owner='{owner}'", False),
+        ("gh api graphql -F owner='{owner}' -f 'query=query{a(b:\"x=y\")}'", False),
+        ("gh api repos/me/tool/labels -F 'name={owner}=1'", True),
+        ("gh api repos/me/tool/labels --field name='{owner}'", True),
+        ("gh api repos/me/tool/labels -F name=@{owner}.txt", False),  # read from that file
+        ("gh repo deploy-key add me/tool", True),  # a key file, not the repo
+        ("export GH_REPO=org/tool; false && GH_REPO=me/tool; gh pr create -t T -b B", True),
+        ("false && R=me/tool; export GH_REPO=${R}; gh pr create -t T -b B", True),
+        ("if true; then export GH_REPO=me/tool; fi; gh pr create -t T -b B", True),
+        ("GH_REPO=me/tool; export GH_REPO nn; gh pr create -t T -b B", False),
+        ("export GH_REPO=me/tool; export A GH_REPO=org/tool; gh pr create -t T -b B", True),
+        ("GH_REPO=me/tool; declare GH_REPO; gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; export X GH_REPO+=x; gh pr create -t T -b B", True),
+        ("GH_REPO=me/tool; export NOPE GH_REPO; gh pr create -t T -b B", False),
+        ("GH_REPO=me/tool; true && export GH_REPO; gh pr create -t T -b B", True),
+        ("GH_REPO=me/tool; export GH_REPO && gh pr create -t T -b B", False),
+    ],
+)
+def test_more_ways_a_command_names_its_repo_or_acts_on_none(tmp_path, command, refused):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    assert bool(refusal(command, repo)) is refused
+
+
+def test_an_append_to_a_git_variable_in_a_mixed_export_is_unknown(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK})
+    command = "export GIT_PREFIX=a; export Y GIT_PREFIX+=b; gh pr create -t T -b B"
+    assert "this check cannot know" in (refusal(command, repo) or "")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "unset NEVER_SET_X; gh pr create -R me/tool -t T -b B",
+        "GH_REPO=me/tool; true && export GH_REPO; gh pr create -t T -b B",
+        "gh pr create -t T -b B; gh skill publish ../a/clone",
+    ],
+)
+def test_the_run_raises_nothing(monkeypatch, tmp_path, command):
+    (tmp_path / "a").mkdir()
+    clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    (tmp_path / "b").mkdir()
+    one = clone(tmp_path / "b", {"origin": FORK})
+    guards = run_in_process(monkeypatch, command, one)
+    assert not guards.errors
+
+
+def test_each_folder_is_read_for_its_own_remotes(monkeypatch, tmp_path):
+    (tmp_path / "a").mkdir()
+    clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    (tmp_path / "b").mkdir()
+    one = clone(tmp_path / "b", {"origin": FORK})
+    command = "gh pr create -t T -b B; gh skill publish ../../a/clone"
+    guards = run_in_process(monkeypatch, command, one)
+    assert len(guards.verdict.denies) == 1
+
+
+@pytest.mark.parametrize(
+    ("command", "says"),
+    [
+        ('gh skill publish --tag "$V"', "Write the folder out."),
+        ('gh skill publish --dry-run --tag "$V"', "Write the folder out."),
+        ('gh skill publish "$DIR x"', "a folder this check cannot know"),
+        ('GIT_DIR="$(mktemp -d)" gh pr create -t T -b B', "value this check cannot know"),
+    ],
+)
+def test_a_refusal_comes_from_this_guard_with_its_reason(monkeypatch, tmp_path, command, says):
+    one = clone(tmp_path, {"origin": FORK})
+    guards = run_in_process(monkeypatch, command, one)
+    assert guards.verdict.guards == [KEY]
+    assert says in guards.verdict.denies[0]
+
+
+def test_skill_publish_reads_its_folder_past_an_option_value(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    assert refusal(f"gh skill publish --tag v1 {fork}", one)
+
+
+def test_the_refusal_for_a_command_it_cannot_know_says_why(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    why = refusal("gh prc -t T -b B", repo) or ""
+    assert (
+        "phylax cannot tell which command this runs (a variable, an alias, an extension or a gh "
+        "newer than its table), so it cannot tell whether -R or GH_REPO counts: " in why
+    )
+
+
+def test_a_command_with_no_r_outside_repo_says_to_run_it_in_a_clone_of_one(monkeypatch, tmp_path):
+    git_checks = hooks(monkeypatch)
+    monkeypatch.setitem(
+        git_checks.gh_table()["commands"], "label frob", {"R": False, "h": True, "values": []}
+    )
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    guards = run_in_process(monkeypatch, "gh label frob", repo, git_checks)
+    assert (
+        "It takes no -R: run it in a clone whose remotes name that one repo."
+        in (guards.verdict.denies[0])
+    )
+
+
+def test_an_unknown_subcommand_word_reads_no_table_while_the_guard_is_off(monkeypatch, tmp_path):
+    git_checks = hooks(monkeypatch)
+    monkeypatch.delenv("CLAUDE_PLUGIN_OPTION_" + KEY.upper(), raising=False)
+    monkeypatch.setattr(git_checks, "gh_table", lambda: 1 / 0)
+    guards = git_checks.Guards([])
+    tokens = git_checks.tokenize('gh pr "$X" 3')
+    guards.run(git_checks.split_subcommands(tokens), clone(tmp_path, {"origin": FORK}))
+    assert not guards.errors and not guards.verdict.denies
