@@ -123,15 +123,14 @@ def _headings(lines: list[str]) -> list[tuple[int, int, str]]:
 def _prose_lines(text: str) -> list[str]:
     """The lines of a markdown file with fenced code, then HTML comments, blanked (prose_check's
     order), so neither a heading nor a `Lesson:` line inside them counts, and line numbers hold.
-    A leading byte-order mark is dropped."""
-    text = text.removeprefix("\ufeff")
+    A leading byte-order mark is dropped and CRLF read as LF."""
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n")
     lines = text.split("\n")
     for fence in prose_check.MD_FENCE.finditer(text):
         first = text.count("\n", 0, fence.start())
         for i in range(first, first + fence[0].count("\n") + 1):
             lines[i] = ""
-    text = _HTML_COMMENT.sub(lambda m: "\n" * m[0].count("\n"), "\n".join(lines))
-    return [line.rstrip("\r") for line in text.split("\n")]
+    return _HTML_COMMENT.sub(lambda m: "\n" * m[0].count("\n"), "\n".join(lines)).split("\n")
 
 
 def sections(text: str, whole: str = "") -> list[Section]:
@@ -167,8 +166,7 @@ def harvested_sections(text: str, whole: str = "") -> list[tuple[str, int, list[
 def is_process(title: str) -> bool:
     """A heading that is only about how judging works (PROCESS_HEADING), with any aside
     dropped unless the aside itself names a judgment ("Decision dates (desk-rejected 12-03)")."""
-    asides = " ".join(_PARENTHETICAL.findall(title))
-    if HARVESTED.search(asides):
+    if any(HARVESTED.search(aside) for aside in _PARENTHETICAL.findall(title)):
         return False
     return bool(PROCESS_HEADING.match(" ".join(_PARENTHETICAL.sub(" ", title).split())))
 

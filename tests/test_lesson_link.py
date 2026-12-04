@@ -614,3 +614,54 @@ def test_a_comment_opener_inside_a_fence_pairs_with_no_later_closer(ll):
 def test_an_indented_heading_and_a_capital_pending_are_read(ll):
     text = "   ## Decision\n\nLesson: Pending new-rule (o/r#1)\n"
     assert [f.severity for f in ll.check_text(text, "VENUE.md", SLUGS)] == ["REVIEW"]
+
+
+@pytest.mark.parametrize(
+    ("text", "heads"),
+    [
+        ("Decision\n========\n", [(0, 1, "Decision")]),
+        ("Reviews\n-\n", [(0, 2, "Reviews")]),
+        ("Decision\n=\n", [(0, 1, "Decision")]),
+        ("## Notes\n---\n", [(0, 2, "Notes")]),
+        ("Text\n\n## Notes\n---\n\nmore\n", [(2, 2, "Notes")]),
+        ("para\nTitle\n---\n", []),
+        ("\nTitle\n---\n", [(1, 2, "Title")]),
+        ("x\n\nTitle\n===\n", [(2, 1, "Title")]),
+    ],
+)
+def test_setext_headings_are_read_as_commonmark_does(ll, text, heads):
+    assert ll._headings(text.split("\n")) == heads
+
+
+def test_a_fence_after_a_leading_blank_line_is_blanked_in_place(ll):
+    lines = ll._prose_lines("\n```\n## Decision\n```\n## Reviews\n")
+    assert lines == ["", "", "", "", "## Reviews", ""]
+
+
+def test_crlf_fences_are_blanked(ll):
+    text = "## Notes\r\n\r\n```\r\n## Decision\r\n```\r\n"
+    assert ll.check_text(text, "VENUE.md", SLUGS) == []
+
+
+def test_every_section_after_a_process_heading_is_read(ll):
+    text = "## Review process\n\nTwo rounds.\n\n## Decision\n\nRejected.\n"
+    assert [f.where for f in ll.check_text(text, "VENUE.md", SLUGS)] == ["VENUE.md:5"]
+
+
+def test_each_possible_judgment_gets_its_own_line(ll):
+    text = "## Outcomes\n\nA.\n\n## Comments from the editor\n\nB.\n"
+    found = ll.check_text(text, "VENUE.md", SLUGS)
+    assert [(f.severity, f.where) for f in found] == [
+        ("REVIEW", "VENUE.md:1"),
+        ("REVIEW", "VENUE.md:5"),
+    ]
+
+
+def test_a_whole_feedback_file_is_named_by_its_file(ll):
+    (finding,) = ll.check_text("Too long.\n", "FEEDBACK.md", SLUGS)
+    assert finding.message.startswith("'FEEDBACK.md' records an outside judgment")
+
+
+def test_each_aside_is_read_on_its_own(ll):
+    assert ll.is_process("Decision dates (AoE) (UTC-12)")
+    assert not ll.is_process("Decision dates (AoE) (rejected)")

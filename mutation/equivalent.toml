@@ -420,3 +420,11 @@ why = "lesson_link.known_slugs: encoding=None reads the locale's encoding, UTF-8
 [[mutant]]
 hash = "b81d5f78259ad0b2bea23c6e555b63d978ec33da2f4b9e1fd2cb505b14b89b51"
 why = "lesson_link.known_slugs: codec names are case-insensitive"
+
+[[mutant]]
+hash = "c0e895998094bf079cfa753bf5b7cdc1ce658286a56d8ae6efa0bb2dd7d23f28"
+why = "lesson_link._prose_lines: a blanked fence line need only hold no heading or Lesson line, and XXXX holds neither"
+
+[[mutant]]
+hash = "8c93dd1383741660e4e918175b620fdf6b5aa4e7f7b9e27d59dae9c2740c806c"
+why = "lesson_link._prose_lines: str.count with start None counts from 0"
