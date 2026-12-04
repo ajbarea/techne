@@ -841,7 +841,7 @@ def test_the_command_table_is_what_the_installed_gh_says():
         ("cd . && false && cd ../one; gh pr create -t T -b B", True),
         ("cd ../one && cd . ; gh pr create -t T -b B", False),
         ("if true; then cd ../one; fi; gh pr create -t T -b B", True),
-        ("{ cd ../one; }; gh pr create -t T -b B", False),  # a brace group always runs
+        ("{ cd ../one; }; gh pr create -t T -b B", True),  # read as a body, as after `&&`
         ("f() { cd ../one; }; gh pr create -t T -b B", True),  # a function body may not
         ("function f { cd ../one; }; gh pr create -t T -b B", True),  # never called
         ("(case x in y) cd ../one;; esac; gh pr create -t T -b B)", True),
@@ -1339,7 +1339,7 @@ def test_a_plain_virtualenv_activate_script_changes_nothing_gh_reads(tmp_path):
         ("function f\n{ cd /tmp; }\ngh pr create -t T -b B", True),
         ("for i in 1 2; do gh pr create -R me/tool -t T -b B; cd {fork}; done", False),
         ("for i in 1 2; do gh issue close $i; done", False),  # no change: the folder holds
-        ('for r in a; do R=me/tool; gh pr create -R "$R" -t T -b B; done', True),
+        ('for r in a; do R=me/tool; gh pr create -R "$R" -t T -b B; done', False),  # one remote
     ],
 )
 def test_a_loop_or_function_with_a_change_needs_the_repo_named(tmp_path, command, refused):
@@ -1379,3 +1379,78 @@ def test_cdpath_or_cd_p_makes_the_folder_unknown(tmp_path):
     assert refusal("cd -P lnk/.. && gh pr create -t T -b B", one)
     assert refusal("cd ./sub && gh pr create -t T -b B", one, CDPATH=str(fork)) is None
     assert refusal("cd sub && gh pr create -t T -b B", one) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        # a body after && or ||, in a pipe or in the background may not run in this shell
+        ("false && { true; cd {one}; }; gh pr create -t T -b B", True),
+        ("[ -n x ] && {\nexport GH_REPO=me/tool\n}\ngh pr create -t T -b B", True),
+        ("{ cd {one}; } | :; gh pr create -t T -b B", True),
+        ("{ cd {one}; } & gh pr create -t T -b B", True),
+        ("time while false; do cd {one}; done; gh pr create -t T -b B", True),
+        ("time if false; then cd {one}; fi; gh pr create -t T -b B", True),
+        # what runs from other text
+        ("trap 'cd {one}' ERR; false; gh pr create -t T -b B", True),
+        ("trap 'rm -f x' EXIT; gh pr create -t T -b B --body-file x", True),  # the fork
+        ("alias g='cd {one}'\ng\ngh pr create -t T -b B", True),
+        # gh run by another command
+        ("bash -c 'gh pr create -t T -b B'", True),
+        ('sh -c "gh issue create -t T -b B"', True),
+        ("bash -c 'gh pr create -R me/tool -t T -b B'", False),
+        ("GH_REPO=me/tool bash -c 'gh pr create -t T -b B'", False),
+        ("find . -name x -exec gh pr create -t T -b B \\;", True),
+        ("find . -name x -execdir gh pr create -R me/tool -t T -b B \\;", False),
+        ("echo 3 | xargs gh pr close", True),
+        ("echo 3 | xargs gh pr close -R me/tool", False),
+        ("parallel gh pr close ::: 1 2", True),
+        ("GH=gh; $GH pr create -t T -b B", True),
+        ("coproc gh pr create -t T -b B", True),
+        # an unknown word before -R still lets -R name the repo
+        ("gh pr merge $PR --squash -R me/tool", False),
+        ('gh pr merge "$PR" --squash -R me/tool', False),
+        ("gh pr merge $PR -R me/tool", True),  # $PR may end in an option -R is the value of
+        # a change after gh, or outside any body, is read in order
+        ("export GH_REPO=me/tool; gh pr create -t T -b B; for i in 1; do echo; done", False),
+        ("if true; then :; fi; export GH_REPO=me/tool; gh pr create -t T -b B", False),
+    ],
+)
+def test_round_13_shapes(tmp_path, command, refused):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    assert bool(refusal(command.replace("{one}", str(one)), fork)) is refused
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for f in a b; do printf '%s\\n' $f; done; gh pr create -t T -b B",
+        "gh pr list | while read n rest; do echo $n; done; gh pr create -t T -b B",
+        "if [ -d sub ]; then cd sub; fi; gh pr create -t T -b B",
+        "for n in 1 2; do x=$n; gh pr comment $n -b hi; done",
+        "HOME=./sub; cd ~; gh pr create -t T -b B",
+    ],
+)
+def test_a_clone_of_one_repo_still_passes_shaped_lines(tmp_path, command):
+    one = clone(tmp_path, {"origin": FORK})
+    (one / "sub").mkdir()
+    assert refusal(command, one) is None, refusal(command, one)
+
+
+def test_a_cd_reads_its_own_home_or_oldpwd(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    assert refusal(f"HOME={fork} cd; gh pr create -t T -b B", one)
+    assert refusal(f"OLDPWD={fork} cd -; gh pr create -t T -b B", one)
+    assert refusal(f"HOME={one} cd; gh pr create -t T -b B", fork) is None
+
+
+def test_a_refusal_after_source_or_eval_says_so(tmp_path):
+    one = clone(tmp_path, {"origin": FORK})
+    why = refusal("source x.sh; gh pr create -t T -b B", one) or ""
+    assert "a source, eval, alias or trap before it may set any variable" in why

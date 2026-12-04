@@ -19,9 +19,14 @@ literal -R (`shape_names`); case head at command start only; eval after `then` a
 activate exempt by content; dirstack restored after `( )`; last --org/--user; `export $(...)`;
 CDPATH, `cd -P ..`; `gh api $OPTS`; HEAD/OPTIONS read; bare `gh repo delete NAME`. gh table
 load 173 µs (kept). parse_gh_pr's own parser: #512. Local mutation times out at 60 min: CI's
-`changed` shards are the full check.
+`changed` shards are the full check. Round 13: the shape rule counts a change in a body for gh
+in a body (any) or after it (bodies before only), checks every folder the cds reach (a clone of
+one repo stays quiet); `{ }`/if/time count as bodies; cd reads its own HOME=/OLDPWD=/CDPATH=;
+trap (not EXIT)/alias read as setting anything, with their own refusal; bash -c spliced as a
+child shell; gh behind find/xargs/parallel/`$GH`/coproc checked; -R after an unknown word
+read both ways (gone, or an option awaiting a value).
 
-**Next:** round 13 (code-review medium + Opus reader); fold in, push
+**Next:** round 14 (code-review medium + Opus reader); fold in, push
 `HEAD:fix/phylax-fork-guard`, CI green, verify pass, merge. Before merge: `git checkout
 origin/main -- IMPL.md` so the squash keeps main's.
 
@@ -29,7 +34,9 @@ origin/main -- IMPL.md` so the squash keeps main's.
 activate before an implicit-repo write, `if cd X; then gh ...; fi`, `gh api "$EP"` (quoting
 is lost in tokenize), a loop or function line with any change and no literal -R,
 `declare -x GH_REPO=...`, `-R "$(...)"`, `-R git@...` URL, a first-ranked remote gh drops, an unquoted unknown word before -R (it may
-vanish, so reading stops there).
+vanish, so reading stops there), a top-level `{ }` with a cd. Not modelled (false pass): a gh
+whose command word is a variable the line never sets (the hook's fast path skips a line
+naming neither git nor gh).
 
 **Verify:** `uv run pytest -q tests/test_gh_target.py tests/test_body_gate.py`; `make lint`;
 `uv run python scripts/gh_commands.py --check`; mutation in CI (`changed` shards).
