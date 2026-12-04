@@ -924,3 +924,9 @@ def test_a_wrapper_with_no_stop_is_not_a_heading(cc, body):
         + "\\end{document}"
     )
     assert [b.kind for b in section(cc, text, "S").blocks] == ["prose"]
+
+
+def test_expand_macros_follows_nesting_past_one_call_per_pass(cc):
+    text = " ".join(f"\\h{{\\h{{{i}}}}}" for i in range(cc.MACRO_PASSES + 1))
+    expected = " ".join(f"<<{i}>>" for i in range(cc.MACRO_PASSES + 1))
+    assert cc.expand_macros(text, {"h": "<#1>"}) == expected

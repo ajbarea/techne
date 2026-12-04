@@ -154,7 +154,7 @@ def expand_macros(text: str, macros: dict[str, str]) -> str:
 
 
 def _expand_once(text: str, macros: dict[str, str]) -> str:
-    call = re.compile(r"\\(?P<name>" + "|".join(map(re.escape, macros)) + r")(?![A-Za-z])\s*\{")
+    call = re.compile(r"\\(?P<name>" + "|".join(map(re.escape, macros)) + r")\s*\{")
     out, pos = [], 0
     for m in call.finditer(text):
         if m.start() < pos:

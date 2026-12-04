@@ -402,15 +402,15 @@ hash = "f8d585415b99c979e77758388349b13ff193226d8c2486987f5fa0b4a1fd04b2"
 why = "cohesion_check.parse: text[None:i] is text[0:i]"
 
 [[mutant]]
-hash = "e88e210fa788f17f02186382938f2a3362f46b36a5a5a846aa99b2506bb93885"
+hash = "bce875138839f62d238de7018dcfddf2f69f376f50bde616966a1c967b11643f"
 why = "lesson_link.check_dir: encoding=None is the locale's, UTF-8 on every runner"
 
 [[mutant]]
-hash = "da3cfb68c30ad445387f7ba875d5b6104046868b26fab3bd314f8b4301809212"
+hash = "ac388b677bf27040d09c76a7c0d4023d0c69a2571eeaac6288c34cb772f773dd"
 why = "lesson_link.check_dir: no encoding is the locale's, UTF-8 on every runner"
 
 [[mutant]]
-hash = "e02c484bf10ce7bf8a5bd2bb999248ec8f30d638fe9b6066cfa4129322b0288f"
+hash = "4e9119fc32f3b6ead56635d6753e4a6ff0412149b5c454c055bb4297f8cbb855"
 why = "lesson_link.check_dir: codec names are case-insensitive"
 
 [[mutant]]

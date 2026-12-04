@@ -394,7 +394,7 @@ def test_a_long_fence_holding_a_short_one_hides_nothing_after_it(ll):
 
 def test_no_judgment_headings_is_said_plainly(ll, tmp_path):
     (tmp_path / "VENUE.md").write_text("# Venue\n\n## Dates\n\nSoon.\n")
-    assert ll.check_dir(tmp_path) == [ll.Finding("INFO", "no judgment headings in VENUE.md", "")]
+    assert ll.check_dir(tmp_path) == [ll.Finding("INFO", "no judgment headings found", "")]
 
 
 def test_slug_markup_is_read_exactly(ll):
@@ -505,3 +505,9 @@ def test_the_real_venue_file_holds_one_judgment(ll):
     )
     text = "\n\ntext\n\n".join(headings) + "\n\ntext\n"
     assert [t for t, _, _ in ll.harvested_sections(text)] == [headings[-1].lstrip("# ")]
+
+
+def test_headings_around_a_fence_keep_their_line_numbers(ll):
+    text = "# V\n\n## Decision\nRejected.\n```\n## Grade\nLesson: x\n```\n## Reviews\nTwo.\n"
+    found = ll.check_text(text, "VENUE.md", SLUGS)
+    assert [f.where for f in found] == ["VENUE.md:3", "VENUE.md:9"]

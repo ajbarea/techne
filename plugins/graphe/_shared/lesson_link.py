@@ -82,7 +82,11 @@ def harvested_sections(text: str, whole: str = "") -> list[tuple[str, int, list[
     nor a body line. With `whole` (a file that is a judgment by its name), a file with no such
     heading is one judgment titled `whole`."""
     # Fenced code blanked line for line (prose_check's fence rule), so line numbers hold.
-    prose = prose_check.MD_FENCE.sub(lambda m: "\n" * m[0].count("\n"), text).splitlines()
+    prose = text.splitlines()
+    for fence in prose_check.MD_FENCE.finditer(text):
+        first = text.count("\n", 0, fence.start())
+        for i in range(first, first + fence[0].count("\n") + 1):
+            prose[i] = ""
     heads = [
         (i, len(m["hashes"]), m["title"])
         for i, line in enumerate(prose)
@@ -176,12 +180,8 @@ def check_dir(directory: pathlib.Path, lessons: pathlib.Path = LESSONS) -> list[
             len(harvested_sections(text, name if name == "FEEDBACK.md" else ""))
             for name, text in texts.items()
         )
-        message = (
-            f"{count} harvested judgment(s), each with its lesson"
-            if count
-            else f"no judgment headings in {', '.join(texts)}"
-        )
-        found.append(Finding("INFO", message, ""))
+        message = f"{count} harvested judgment(s), each with its lesson"
+        found.append(Finding("INFO", message if count else "no judgment headings found", ""))
     return found
 
 
