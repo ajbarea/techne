@@ -171,11 +171,13 @@ GH_USER_FLAGS = {"-u", "--user"}
 # A repo as -R or GH_REPO names it: [HOST/]OWNER/NAME, or its URL.
 GH_REPO_RE = re.compile(r"^(?:https?://)?(?:[\w.-]+/)?[\w.-]+/[\w.-]+?(?:\.git)?/?$")
 OWNER_NAME_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
+REPO_NAME_RE = re.compile(r"^[\w.-]+$")
 # An issue or PR URL as the first argument names its repo itself.
 GH_ITEM_URL_RE = re.compile(r"^https?://[^/\s]+/[^/\s]+/[^/\s]+/(?:pull|issues)/\d+(?:[/#?]\S*)?$")
 # gh api fills these from the resolved repo; a request with fields or --input is a POST.
 GH_API_PLACEHOLDER_RE = re.compile(r"\{owner\}|\{repo\}|:owner\b|:repo\b")
 GH_API_FIELDS = {"-f", "--raw-field", "-F", "--field", "--input"}
+GH_API_READS = {"GET", "HEAD", "OPTIONS"}
 # A GraphQL document that only reads: it opens with `query` or `{` and holds no mutation and
 # no command substitution (`$name` is a GraphQL variable).
 GH_GRAPHQL_READ_RE = re.compile(r"^\s*(?:query\b|\{)(?!.*\bmutation\b)(?!.*(?:\$\(|`))", re.S)
@@ -617,6 +619,12 @@ def rough_tokenize(text: str) -> list[str]:
     return [w.replace("'", "").replace('"', "") for w in words]
 
 
+def is_case_head(words: list[str]) -> bool:
+    """Whether WORDS are `case WORD`, after reserved words only: the `in` that follows, on the
+    same line or the next, opens its patterns."""
+    return words[-2:-1] == ["case"] and all(t in RESERVED for t in words[:-2])
+
+
 def split_subcommands(tokens: list[str]) -> list[list[str]]:
     """Split at control operators. Each `(` and `)` becomes a PUSH or POP marker group, and so
     does each stage of a pipeline and each list a lone `&` sends to the background, since bash
@@ -643,11 +651,11 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
 
     for tok in tokens:
         if not SEPARATOR_RE.match(tok):
-            if tok == "esac" and cases and not cur:
-                cases.pop()
+            if tok == "esac" and cases and (cases[-1] or not cur):
+                cases.pop()  # where a pattern or a command may start
             elif cases and cases[-1]:
                 continue  # a pattern word
-            elif tok == "in" and cur[-2:-1] == ["case"]:
+            elif tok == "in" and is_case_head(cur or (out[-2] if out[-1:] == [[SEP]] else [])):
                 cases.append(True)
             cur.append(tok)
             continue
@@ -696,22 +704,28 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
 
 
 def splice_evals(groups: list[list[str]]) -> list[list[str]]:
-    """GROUPS with each `eval WORDS...` that opens its group replaced by the subcommands of its
-    words joined, as bash runs them in this shell; an eval with a `$` or backtick in it, or
-    one that does not parse, stays (set_names reads it as setting anything)."""
-    if not any(g[:1] == ["eval"] for g in groups):
+    """GROUPS with each `eval WORDS...` replaced by the subcommands of its words joined, as bash
+    runs them in this shell, after the reserved words before it (`then`, `{`). An eval behind a
+    wrapper or a `NAME=value`, or with a `$` or backtick its second expansion may turn into
+    anything, also leaves a bare `eval` group, which set_names reads as setting anything. An
+    eval whose words do not parse stays as it is."""
+    if not any("eval" in g for g in groups):
         return groups
     out: list[list[str]] = []
     for g in groups:
         argv = drop_redirections(g)
-        text = " ".join(argv[1:])
-        tokens = None
-        if argv[:1] == ["eval"] and text and "$" not in text and "`" not in text:
-            tokens = tokenize(text)
+        command, _, wrappers = unwrap_wrappers(argv)
+        text = " ".join(command[1:])
+        tokens = tokenize(text) if command[:1] == ["eval"] and text else None
         if tokens is None:
             out.append(g)
-        else:
-            out.extend(splice_evals(split_subcommands(tokens)))
+            continue
+        lead = next((j for j, t in enumerate(argv) if t not in RESERVED), len(argv))
+        if lead:
+            out.append(argv[:lead])
+        if wrappers or "$" in text or "`" in text:
+            out.append(["eval"])
+        out.extend(splice_evals(split_subcommands(tokens)))
     return out
 
 
@@ -837,6 +851,20 @@ MAPFILE_VALUES = {"-d", "-n", "-O", "-s", "-u", "-C", "-c"}
 # A name `set_names` gives for `source`, `.` and `eval`: any variable may be set or unset.
 ANY_NAME = "\0*"
 ACTIVATE = {"activate", "activate.sh", "activate.bash", "activate.zsh"}
+# Words that open a body bash may run any number of times, or later, or never.
+SHAPE_WORDS = {"for", "while", "until", "select", "case", "function"}
+# Commands that change the shell's folder or variables.
+STATE_CHANGERS = {
+    "cd", "pushd", "popd", "export", "unset", "declare", "typeset", "local", "readonly",
+    "source", ".", "eval", "exec", "read", "mapfile", "readarray", "getopts", "let", "printf",
+}  # fmt: skip
+NAME_WORD_RE = re.compile(r"^([A-Za-z_]\w*)(?:\+?=|$)")
+# What a virtualenv's activate script never holds: a command that moves the shell or runs
+# other text, or a variable that decides which remotes git and gh read.
+ACTIVATE_RISK_RE = re.compile(
+    r"^\s*(?:cd|pushd|popd|eval|exec|source|\.)\s|\b(?:GIT_\w*|GH_\w*|HOME|XDG_CONFIG_HOME)\b",
+    re.M,
+)
 
 
 def compound_depth(group: list[str], depth: int) -> int:
@@ -856,8 +884,6 @@ def set_names(argv: list[str]) -> set[str]:
     `mapfile` (`readarray`), `getopts`, `let` and `printf -v` assign, and for `source`, `.` and
     `eval`, which may set or unset any, GH_REPO and ANY_NAME."""
     name = argv[0] if argv else ""
-    if name in ("source", ".") and Path(argv[1:2][0] if argv[1:2] else "").name in ACTIVATE:
-        return set()  # a virtualenv's activate script sets VIRTUAL_ENV, PATH and the prompt
     if name in ("source", ".", "eval"):
         return {"GH_REPO", ANY_NAME}
     if name == "read":
@@ -922,6 +948,18 @@ def move_alts(alts: set[Path], target: str, env: dict[str, str]) -> set[Path]:
         moved = a if a == UNKNOWN_DIR else resolve_dir(a, target, env)
         out.add(moved if a == UNKNOWN_DIR or moved.is_dir() else a)
     return out
+
+
+def plain_activate(argv: list[str], cwd: Path, env: dict[str, str]) -> bool:
+    """Whether ARGV sources a virtualenv's activate script that sets only the venv's own
+    variables: named activate*, readable now, and holding nothing ACTIVATE_RISK_RE finds."""
+    if argv[:1] not in (["source"], ["."]) or len(argv) < 2:
+        return False
+    path = expand(argv[1], env, unknown=None)
+    if "$" in path or "`" in path or Path(path).name not in ACTIVATE:
+        return False
+    text = read_message_file(path, cwd)
+    return text is not None and not ACTIVATE_RISK_RE.search(text)
 
 
 def read_message_file(path: str, cwd: Path) -> str | None:
@@ -1462,6 +1500,9 @@ class Guards:
         # The subcommand's own environment changes (prefix_env): set or removed variables,
         # and the names it keeps when it clears the rest (None: it clears nothing).
         self.prefix: dict[str, str | None] = {}
+        # The names a loop, function or case line may change, which gh then reads as unknown
+        # (with the folder); None for a line without one or without such a change.
+        self.shape_names: set[str] | None = None
         self.kept: frozenset[str] | None = None
         # What this command changed in the environment of what it runs: a value an `export`
         # set or an assignment to an exported name changed, or None for an `unset`.
@@ -1840,6 +1881,25 @@ class Guards:
         """Check each subcommand; `groups` keep their redirections for the side text."""
         groups = splice_evals(groups)
         unwrapped = [unwrap_wrappers(drop_redirections(g)) for g in groups]
+        # A loop, function or case body runs any number of times, later or never: with a cd or
+        # a variable change anywhere in the line, where and with what gh runs is unknown.
+        shaped = changed = False
+        names = {"GH_REPO", ANY_NAME}
+        for k, (argv, _, wrappers) in enumerate(unwrapped):
+            group = groups[k]
+            if group == [PUSH] and groups[k + 1 : k + 2] == [[POP]]:
+                shaped = True  # `f()`
+            for tok in group:
+                if tok in SHAPE_WORDS:
+                    shaped = True
+                elif tok not in RESERVED:
+                    break
+            name = Path(argv[0]).name if argv else ""
+            if name in STATE_CHANGERS or (not argv and any(w == "=" for w, _ in wrappers)):
+                changed = True
+                words = argv[1:] if argv else [t for _, took in wrappers for t in took]
+                names.update(m.group(1) for w in words if (m := NAME_WORD_RE.match(w)))
+        self.shape_names = names if shaped and changed else None
         for k, (argv, _, _) in enumerate(unwrapped):
             name = Path(argv[0]).name if argv else ""
             if name not in {"git", "gh"}:
@@ -1852,7 +1912,7 @@ class Guards:
         # Each variable as written before its heredocs are filled in and its files read,
         # for the body check alone (`raw_value`); `env` holds what bash would.
         raw: dict[str, str] = {}
-        stack: list[tuple[Path, dict, dict, dict, set[str], str, set[str], int, set, set]] = []
+        stack: list[tuple] = []
         dirstack: list[Path] = []
         # The operator before this command in its and-or list ("" for the first), and the
         # names an export after `&&` set in it: bash ran that export only if the commands
@@ -1874,13 +1934,24 @@ class Guards:
             group = groups[k]
             if group == [PUSH]:
                 saved = (dict(self.child_env), set(self.doubtful), cond, chain, depth)
-                stack.append((cwd, dict(env), dict(raw), *saved, set(alts), chain_dirs))
+                stack.append(
+                    (
+                        cwd,
+                        dict(env),
+                        dict(raw),
+                        *saved,
+                        set(alts),
+                        chain_dirs,
+                        list(dirstack),
+                        moved_maybe,
+                    )
+                )
                 cond, chain, chain_dirs = "", set(), set()
                 continue
             if group == [POP]:
                 if stack:
                     (cwd, env, raw, self.child_env, self.doubtful, cond, chain, depth, alts,
-                     chain_dirs) = stack.pop()  # fmt: skip
+                     chain_dirs, dirstack, moved_maybe) = stack.pop()  # fmt: skip
                 continue
             if group in ([AND], [OR], [SEP]):
                 if group != [AND]:
@@ -1889,7 +1960,8 @@ class Guards:
                     chain, chain_dirs = set(), set()
                 cond = "" if group == [SEP] else group[0]
                 continue
-            fn = group[:1] == ["function"] or (k > 1 and groups[k - 2 : k] == [[PUSH], [POP]])
+            back = groups[k - 3 : k - 1] if groups[k - 1 : k] == [[SEP]] else groups[k - 2 : k]
+            fn = group[:1] == ["function"] or (k > 1 and back == [[PUSH], [POP]])
             for tok in group[2:] if group[:1] == ["function"] else group:
                 if tok == "{":
                     braces.append(fn)
@@ -1945,6 +2017,8 @@ class Guards:
                 # NAME` take NAME from what this command runs, and unset from the shell too.
                 # Any other form (`export A B=x`, `declare -x B=x`) sets a value not followed.
                 # An option word (`-n`, `+x`) passes as a name no repo decision reads.
+                if any("$" in a or "`" in a for a in argv[1:]):
+                    self.doubt({"GH_REPO", ANY_NAME})  # `export $(cat .env)`: names unknown
                 opts = [a[1:] for a in argv[1:] if a[:1] == "-" and a != "--"]
                 if any("f" in o for o in opts):
                     continue  # `-f`: shell functions, not variables
@@ -1962,7 +2036,7 @@ class Guards:
                         env.pop(var, None)
                     self.settle(var, cond, chain, var in self.doubtful or depth > 0)
                 continue
-            unset = set_names(argv)
+            unset = set() if plain_activate(argv, cwd, env) else set_names(argv)
             self.doubt(unset)
             if ANY_NAME in unset:
                 alts.add(UNKNOWN_DIR)  # a sourced file may cd anywhere
@@ -1991,7 +2065,21 @@ class Guards:
                         cwd = Path(env.get("OLDPWD", str(cwd)))
                 else:
                     target = args[0] if args else "~"
-                    if not cd_target_known(target, env):
+                    cdpath = env.get("CDPATH") or any(
+                        t[0].startswith("CDPATH=") for w, t in wrappers if w == "="
+                    )
+                    relative = not target.startswith(("/", "~", "./", "../")) and target not in (
+                        ".",
+                        "..",
+                    )
+                    end = argv.index("--") if "--" in argv else len(argv)
+                    physical = any(a[:1] == "-" and "P" in a for a in argv[1:end])
+                    # bash looks a relative name up in CDPATH, and -P resolves links before `..`.
+                    if (
+                        not cd_target_known(target, env)
+                        or (cdpath and relative)
+                        or (physical and ".." in Path(target).parts)
+                    ):
                         alts.add(UNKNOWN_DIR)
                     cwd = resolve_dir(cwd, target, env)
                     alts = move_alts(alts, target, env)
@@ -2032,6 +2120,9 @@ class Guards:
                 if name == "git":
                     self.check_git(argv, run_cwd, env)
                 elif name == "gh":
+                    if self.shape_names is not None:
+                        self.doubt(self.shape_names)
+                        self.alt_cwds.add(UNKNOWN_DIR)
                     self.check_gh(argv, run_cwd, env)
             except Exception as exc:  # one broken check must not skip the next subcommand
                 self.errors.append(f"{' '.join(argv)[:80]}: {exc}")
@@ -2210,26 +2301,24 @@ class Guards:
             return True  # an alias or an extension: any subcommand
         elif path[1] == "help":
             return False
-        if spec is None:
-            # Not a command gh lists: a read only when its words name one.
-            if len(path) == 3:
-                return path[2] not in GH_NESTED_READS
-            return path[1] not in GH_REPO_READS.get(path[0], set())
-        options = list(pflag_options(self.gh_args(argv, at, env), gh_values(spec)))
-        for flag, value in options:
-            if (flag == "--help" or (flag == "-h" and spec["h"])) and pflag_true(value):
+        if spec is not None:  # a command gh lists: its options may make it a read
+            options = list(pflag_options(self.gh_args(argv, at, env), gh_values(spec)))
+            for flag, value in options:
+                if (flag == "--help" or (flag == "-h" and spec["h"])) and pflag_true(value):
+                    return False
+            if path[0] == "api":
+                return True
+            if path[0] in ("secret", "variable"):
+                # pflag keeps each option's last value.
+                org = next((v for f, v in reversed(options) if f in GH_ORG_FLAGS), "")
+                user = next((v for f, v in reversed(options) if f in GH_USER_FLAGS), "false")
+                if (org and org != "\0") or pflag_true(user):
+                    return False
+            if path[:2] == ["issue", "develop"] and any(
+                f in ("-l", "--list") and pflag_true(v) for f, v in options
+            ):
                 return False
-        if path[0] == "api":
-            return True
-        if path[0] in ("secret", "variable") and any(
-            (f in GH_ORG_FLAGS and v and v != "\0") or (f in GH_USER_FLAGS and pflag_true(v))
-            for f, v in options
-        ):
-            return False
-        if path[:2] == ["issue", "develop"] and any(
-            f in ("-l", "--list") and pflag_true(v) for f, v in options
-        ):
-            return False
+        # Else a read only when its words name one.
         if len(path) == 3:
             return path[2] not in GH_NESTED_READS
         return path[1] not in GH_REPO_READS.get(path[0], set())
@@ -2241,12 +2330,21 @@ class Guards:
         method or endpoint this check cannot know counts as one; a GraphQL call writes unless
         its query is spelled out as a query."""
         known_env = self.known_vars(env)
-        endpoint, options = parse_gh_api([expand(a, known_env, unknown=None) for a in args])
+        words = []
+        for a in args:
+            word = expand(a, known_env, unknown=None)
+            # A word that is an unknown expansion, with no space in it to say it was quoted,
+            # may split into any options (`$OPTS` holding `-X POST`).
+            unknown = "$" in word or "`" in word
+            if unknown and a[:1] in ("$", "`") and not any(c.isspace() for c in a):
+                return True
+            words.append(word)
+        endpoint, options = parse_gh_api(words)
         if not endpoint:
             return False
         methods = [v.upper() for n, v in options if n in ("-X", "--method")]
         fields = [(n, v) for n, v in options if n in GH_API_FIELDS]
-        writes = methods[-1] != "GET" if methods else bool(fields)
+        writes = methods[-1] not in GH_API_READS if methods else bool(fields)
         if writes and endpoint == "graphql":
             queries = [v.partition("=")[2] for n, v in fields if v.partition("=")[0] == "query"]
             writes = not queries or not all(GH_GRAPHQL_READ_RE.match(q) for q in queries)
@@ -2372,8 +2470,10 @@ class Guards:
         first = next((v for f, v in options if f is None), "") or ""
         if path[0] in ("pr", "issue") and len(path) == 2 and GH_ITEM_URL_RE.match(first):
             return True
+        # gh reads a bare NAME as the signed-in user's repo, not the resolved one.
         repo_arg = path[0] == "repo" and len(path) == 2 and not spec["R"]
-        return repo_arg and bool(GH_REPO_RE.match(first) or GH_ITEM_URL_RE.match(first))
+        named = GH_REPO_RE.match(first) or GH_ITEM_URL_RE.match(first) or REPO_NAME_RE.match(first)
+        return repo_arg and bool(named)
 
     def check_gh_target(
         self, words: list[str], argv: list[str], at: list[int], cwd: Path, env: dict[str, str]

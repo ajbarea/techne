@@ -702,7 +702,7 @@ def test_the_denial_log_names_this_guard(tmp_path):
         ('gh api -X POST "$UNSET_EP" -f name=x', True, {}),
         ("gh api -X POST repos/$UNSET_O/$UNSET_R/labels -f name=x", True, {}),
         ('gh api -X "$UNSET_M" repos/{owner}/{repo}/labels', True, {}),
-        ('gh api "$UNSET_EP"', False, {}),  # a GET
+        ('gh api "$UNSET_EP"', True, {}),  # quoted or not is lost: it may hold -X POST
         ("gh api -iXPOST repos/{owner}/{repo}/labels", True, {}),
         ("gh api graphql -F owner='{owner}' -f query='mutation{x}'", True, {}),
         ("gh api graphql -F o=':owner' -f query='mutation{x}'", True, {}),
@@ -858,7 +858,9 @@ def test_the_command_table_is_what_the_installed_gh_says():
         ("cd ../one; eval 'cd -'; gh pr create -t T -b B", True),
         ("false && eval 'cd ../one; gh pr create -t T -b B'", True),
         ("source x.sh; cd ../one; gh pr create -t T -b B", True),
-        ("source .venv/bin/activate && cd ../one && gh pr create -t T -b B", False),
+        ("source .venv/bin/activate && cd ../one && gh pr create -t T -b B", True),  # no file
+        ("cd ../one; (pushd ..; pushd ../one); popd; gh pr create -t T -b B", False),
+        ("(pushd ../one); popd; gh pr create -t T -b B", True),
         ("cd ../one || exit; cd ../one && gh pr create -t T -b B", False),
         ("cd ../one && (gh pr create -t T -b B)", False),
         ("false && cd ../one && (:); gh pr create -t T -b B", True),
@@ -945,8 +947,7 @@ def test_compound_depth_counts_the_bodies_a_command_sits_in(monkeypatch, group, 
         (["printf", "-v", "V"], {"V"}),
         (["printf", "%s", "x"], set()),
         (["echo", "-v", "X"], set()),
-        (["source", ".venv/bin/activate"], set()),
-        ([".", "venv/bin/activate"], set()),
+        (["source", ".venv/bin/activate"], {"GH_REPO", "\0*"}),  # run reads the file
         (["source"], {"GH_REPO", "\0*"}),
         (["mapfile", "-t", "-n", "3", "A"], {"A"}),
         (["readarray", "B"], {"B"}),
@@ -1157,6 +1158,34 @@ def test_a_command_the_table_lacks_is_read_by_its_words(monkeypatch, words, refu
         ("eval 'export GH_REPO=me/tool'; gh pr create -t T -b B", False),
         ('export GH_REPO=me/tool; eval "$CMD"; gh pr create -t T -b B', True),
         ("export GH_REPO=me/tool; source x.sh; gh pr create -t T -b B", True),
+        ("echo case x in; gh pr create -t T -b B", True),
+        ("echo case x in\ngh pr create -t T -b B", True),
+        ("gh api repos/{owner}/{repo}/issues $OPTS", True),
+        ("gh api $OPTS repos/{owner}/{repo}/issues", True),
+        ('gh api repos/{owner}/{repo}/issues -f title="$T x"', True),
+        ("gh api -X HEAD repos/{owner}/{repo}", False),
+        ("gh api -X OPTIONS repos/{owner}/{repo}", False),
+        ('if true; then eval "gh pr merge 1"; fi', True),
+        ("GH_REPO=me/tool eval 'gh pr merge 1'", True),
+        ("command eval 'gh pr merge 1'", True),
+        ("eval 'gh pr merge 1 -R me/tool'", False),
+        ('N=1; eval "gh pr merge $N -R me/tool"', False),  # the repo is named
+        ('N=1; eval "gh pr merge $N"', True),
+        ("gh repo delete mytool --yes", False),  # the signed-in user's repo
+        ("gh repo archive mytool --yes", False),
+        ("case x in esac; gh pr create -t T -b B", True),
+        ("case x\nin a) :;; esac; gh pr create -R me/tool -t T -b B", False),
+        # pflag keeps the last --org and --user
+        ("gh variable set X -o org --org= --body y", True),
+        ("gh secret set X -u --user=false --body y", True),
+        ("gh secret set X --user=false -u --body y", False),
+        # export of words this check cannot read
+        ("export $(cat .envx) && gh pr create -t T -b B", True),
+        ('export "$V"; gh pr create -t T -b B', True),
+        ("export $(cat .envx) && gh pr create -R me/tool -t T -b B", False),
+        # cd as bash resolves it
+        ("CDPATH=/tmp cd sub && gh pr create -t T -b B", True),
+        ("cd -P lnk/.. && gh pr create -t T -b B", True),
     ],
 )
 def test_more_ways_a_command_names_its_repo_or_acts_on_none(tmp_path, command, refused):
@@ -1281,3 +1310,72 @@ def test_the_refusal_names_the_folder_a_skipped_cd_left(tmp_path):
     assert f"a cd before it may not have run, leaving the shell in {fork}" in why
     unknown = refusal('cd "$D" && gh pr create -t T -b B', one) or ""
     assert "a folder this check cannot know" in unknown
+
+
+def test_a_plain_virtualenv_activate_script_changes_nothing_gh_reads(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK})
+    bin_dir = repo / ".venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "activate").write_text(
+        "deactivate () { unset VIRTUAL_ENV; }\nVIRTUAL_ENV=/x\nexport VIRTUAL_ENV\n"
+        'PATH="$VIRTUAL_ENV/bin:$PATH"\nexport PATH\n'
+    )
+    assert refusal("source .venv/bin/activate && gh pr create -t T -b B", repo) is None
+    assert refusal(". .venv/bin/activate; gh pr create -t T -b B", repo) is None
+    for risky in ("cd /tmp", "export GIT_DIR=/x/.git", "export GH_REPO=org/tool", "eval x"):
+        (bin_dir / "activate").write_text(f"VIRTUAL_ENV=/x\n{risky}\n")
+        assert refusal("source .venv/bin/activate && gh pr create -t T -b B", repo), risky
+    (bin_dir / "other").write_text("VIRTUAL_ENV=/x\n")
+    assert refusal("source .venv/bin/other && gh pr create -t T -b B", repo)
+
+
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        ("f() { gh pr create -t T -b B; }; cd {fork}; f", True),
+        ("for i in 1 2; do gh pr create -t T -b B; cd {fork}; done", True),
+        ("while true; do gh pr create -t T -b B; cd {fork}; done", True),
+        ("f()\n{ cd /tmp; }\ngh pr create -t T -b B", True),
+        ("function f\n{ cd /tmp; }\ngh pr create -t T -b B", True),
+        ("for i in 1 2; do gh pr create -R me/tool -t T -b B; cd {fork}; done", False),
+        ("for i in 1 2; do gh issue close $i; done", False),  # no change: the folder holds
+        ('for r in a; do R=me/tool; gh pr create -R "$R" -t T -b B; done', True),
+    ],
+)
+def test_a_loop_or_function_with_a_change_needs_the_repo_named(tmp_path, command, refused):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    cwd = fork if "cd /tmp" in command else one
+    assert bool(refusal(command.replace("{fork}", str(fork)), cwd)) is refused
+
+
+def test_gh_in_a_function_run_after_unset_reads_no_gh_repo(tmp_path):
+    fork = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    command = "export GH_REPO=me/tool; f() { gh pr create -t T -b B; }; unset GH_REPO; f"
+    assert refusal(command, fork)
+
+
+def test_a_case_with_no_pattern_hides_no_command_from_the_other_guards(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK})
+    on = ("block_attribution_trailers",)
+    body = '-b "x\n\nCo-Authored-By: Claude <noreply@anthropic.com>"'
+    assert refusal(f"case x in esac; gh pr create -R me/tool -t T {body}", repo, on=on)
+    assert refusal(f"echo case x in; gh pr create -R me/tool -t T {body}", repo, on=on)
+
+
+def test_cdpath_or_cd_p_makes_the_folder_unknown(tmp_path):
+    fork = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    (fork / "sub").mkdir()
+    one = tmp_path / "one"
+    one.mkdir()
+    _git(one, "init", "-q")
+    _git(one, "remote", "add", "origin", FORK)
+    (one / "sub").mkdir()
+    (one / "lnk").symlink_to(fork / "sub")
+    assert refusal(f"CDPATH={fork} cd sub && gh pr create -t T -b B", one)
+    assert refusal(f"export CDPATH={fork}; cd sub && gh pr create -t T -b B", one)
+    assert refusal("cd -P lnk/.. && gh pr create -t T -b B", one)
+    assert refusal("cd ./sub && gh pr create -t T -b B", one, CDPATH=str(fork)) is None
+    assert refusal("cd sub && gh pr create -t T -b B", one) is None
