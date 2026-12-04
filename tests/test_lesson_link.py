@@ -123,7 +123,8 @@ def test_the_missing_lesson_finding_names_the_heading_and_the_fix(ll):
         ll.Finding(
             "BLOCK",
             "'Decision' records an outside judgment with no `Lesson:` line; name the lesson it "
-            "taught (`/techne:lessons`) or write `Lesson: none (why)`",
+            "taught (`/techne:lessons`), `Lesson: pending (repo#N)` while it is in review, or "
+            "`Lesson: none (why)`",
             "VENUE.md:1",
         )
     ]
@@ -144,7 +145,8 @@ def test_the_unknown_lesson_finding_names_what_is_wrong(ll, line, named):
         ll.Finding(
             "BLOCK",
             f"'Reviews': `Lesson: {value}` names no lesson in _shared/lessons/ ({named}); a "
-            "`none` needs a reason of 10 or more characters in parentheses",
+            "`pending` needs an issue or PR (repo#N), and a `none` a reason of 10 or more "
+            "characters",
             "VENUE.md:1",
         )
     ]
@@ -217,7 +219,8 @@ def test_main_blocks_with_exit_1_and_prints_each_finding(ll, monkeypatch, capsys
     assert code == 1
     assert out == (
         "BLOCK  lessons  'Decision' records an outside judgment with no `Lesson:` line; name the "
-        "lesson it taught (`/techne:lessons`) or write `Lesson: none (why)`  [VENUE.md:1]\n"
+        "lesson it taught (`/techne:lessons`), `Lesson: pending (repo#N)` while it is in "
+        "review, or `Lesson: none (why)`  [VENUE.md:1]\n"
     )
 
 
@@ -236,3 +239,51 @@ def test_main_help_names_the_folder_argument(ll, monkeypatch, capsys):
         "Require a lesson for every review, decision or grade harvested beside a document." in out
     )
     assert "directory the folder holding the root source" in out
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "**Lesson**: connected-paragraphs",
+        "*Lesson:* connected-paragraphs",
+        "_Lesson:_ connected-paragraphs",
+        "lesson: connected-paragraphs",
+        "+ LESSON: connected-paragraphs",
+        "Lesson: `connected-paragraphs`",
+        "Lesson: connected-paragraphs.",
+        "Lesson: [connected-paragraphs](../lessons/paper.md)",
+        "Lesson: connected-paragraphs and budget-before-drafting",
+        "Lesson: `connected-paragraphs`, [budget-before-drafting](x).",
+        "Lesson: none (the chairs (both) restated the call)",
+        "Lesson: pending (ajbarea/techne#495)",
+        "Lesson: pending (#12).",
+    ],
+)
+def test_markdown_ways_of_writing_a_lesson_pass(ll, line):
+    assert ll.check_text(f"## Decision\n\n{line}\n", "VENUE.md", SLUGS) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Lesson: pending",
+        "Lesson: pending (later)",
+        "Lesson: none (short)",
+        "Lesson: [no-such](x)",
+        "Lesson: connected-paragraphs or none",
+    ],
+)
+def test_a_pending_lesson_needs_a_reference(ll, line):
+    assert len(blocks(ll.check_text(f"## Decision\n\n{line}\n", "VENUE.md", SLUGS))) == 1
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["Decisions", "Review 1", "Meta-review", "Metareview", "Reviewer comments", "Rejection"],
+)
+def test_more_judgment_headings_are_harvested(ll, title):
+    assert [t for t, _, _ in ll.harvested_sections(f"## {title}\n\ntext\n")] == [title]
+
+
+def test_the_document_title_is_not_a_section(ll):
+    assert ll.harvested_sections("# Reviews of X\n\ntext\n") == []

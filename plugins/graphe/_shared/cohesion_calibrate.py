@@ -30,8 +30,6 @@ SKIP = frozenset(
     (
         "ltx_figure",
         "ltx_table",
-        "ltx_equation",
-        "ltx_equationgroup",
         "ltx_abstract",
         "ltx_note",
         "ltx_listing",
@@ -57,6 +55,11 @@ TITLES = {
     "ltx_title_subparagraph": "paragraph",
 }
 LIST_CLASSES = frozenset(("ltx_itemize", "ltx_enumerate", "ltx_description"))
+# Display math: one placeholder, as cohesion_check.body sets one for an equation.
+EQUATIONS = frozenset(("ltx_equation", "ltx_equationgroup"))
+# The fonts LaTeXML gives \textbf, \textit, \emph and \textsc: a paragraph opening with one is
+# read by cohesion_check.lead_in, as the check reads \textbf{Lead.} in a draft.
+LEAD_CLASSES = frozenset(("ltx_font_bold", "ltx_font_italic", "ltx_emph", "ltx_font_smallcaps"))
 _NUMBERING = re.compile(r"^\s*(?:[IVXLC]+\.?|[A-Z]\.|\d+(?:\.\d+)*\.?)\s+")
 
 
@@ -70,11 +73,31 @@ class LaTeXMLReader(HTMLParser):
         self.skip = 0
         self.title: tuple[str, list[str]] | None = None
         self.stopped = False
+        # Lead-in state: a <p> with no text yet; the bold or italic run opening it; a run
+        # that ended without its own `.` or `:`, waiting on the next text.
+        self.fresh = False
+        self.lead: list[str] | None = None
+        self.held: str | None = None
+
+    def _release(self) -> None:
+        """Write a held lead as plain text: what followed it was not `.` or `:`."""
+        if self.held is not None:
+            self.out.append(self.held)
+            self.held = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if self.stopped:
             return
         classes = set((dict(attrs).get("class") or "").split())
+        if not self.skip:
+            self._release()
+            if self.fresh and self.lead is None and classes & LEAD_CLASSES:
+                self.lead = []
+                self.stack.append((tag, "lead"))
+                self.fresh = False
+                return
+            if tag != "p":
+                self.fresh = False
         if self.skip:
             self.skip += 1
             self.stack.append((tag, "skip"))
@@ -82,8 +105,15 @@ class LaTeXMLReader(HTMLParser):
         if classes & STOP:
             self.stopped = True
             return
-        if classes & SKIP or tag in ("nav", "header", "footer", "script", "style", "math"):
-            if tag == "math":
+        if classes & (SKIP | EQUATIONS) or tag in (
+            "nav",
+            "header",
+            "footer",
+            "script",
+            "style",
+            "math",
+        ):
+            if tag == "math" or classes & EQUATIONS:
                 self.out.append(" $x$ ")
             self.skip = 1
             self.stack.append((tag, "skip"))
@@ -99,6 +129,7 @@ class LaTeXMLReader(HTMLParser):
             self.out.append("\n\\item ")
         elif tag == "p":
             kind = "p"
+            self.fresh = True
         self.stack.append((tag, kind))
 
     def handle_endtag(self, tag: str) -> None:
@@ -114,9 +145,21 @@ class LaTeXMLReader(HTMLParser):
                 tail = " " if command == "paragraph" else "\n"
                 self.out.append(f"\n\n\\{command}{{{text}}}{tail}")
                 self.title = None
+            elif kind == "lead" and self.lead is not None:
+                text = " ".join("".join(self.lead).split()).replace("%", "\\%")
+                self.lead = None
+                head = cohesion_check.lead_in(text, "")
+                if head:
+                    self.out.append(f"\n\n\\paragraph{{{head[0]}}} ")
+                elif len(text.split()) <= cohesion_check.LEAD_MAX_WORDS and text:
+                    self.held = text
+                else:
+                    self.out.append(text)
             elif kind == "list":
                 self.out.append("\n\\end{itemize}\n\n")
             elif kind == "p":
+                self._release()
+                self.fresh = False
                 self.out.append("\n\n")
             if open_tag == tag:
                 break
@@ -124,6 +167,20 @@ class LaTeXMLReader(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self.stopped or self.skip:
             return
+        if self.lead is not None:
+            self.lead.append(data)
+            return
+        if self.held is not None:
+            after = data.lstrip()
+            if not after:
+                return
+            if after[0] in ".:":
+                self.out.append(f"\n\n\\paragraph{{{self.held}{after[0]}}} ")
+                data = after[1:]
+            else:
+                self._release()
+        if data.strip():
+            self.fresh = False
         if self.title is not None:
             self.title[1].append(data)
         else:

@@ -143,13 +143,6 @@ def test_comments_are_dropped_and_escaped_percent_kept(cc):
     assert section(cc, text, "S").blocks[0].paragraphs == ["Kept 5% here."]
 
 
-def test_inputs_are_inlined_and_a_cycle_is_cut(cc, tmp_path):
-    (tmp_path / "main.tex").write_text(PREAMBLE + "\\input{part}\n\\end{document}\n")
-    (tmp_path / "part.tex").write_text("\\section{From part}\nText.\n\\input{part}\n")
-    titles = [s.title for s in cc.body_sections(cc.expand(tmp_path / "main.tex"))]
-    assert titles == ["From part"]
-
-
 def test_the_body_ends_at_the_bibliography_and_the_appendix(cc):
     for end in ("\\bibliography{refs}", "\\appendix", "\\begin{thebibliography}{9}"):
         text = doc("\\section{A}\nText.\n" + end + "\n\\section{B}\nText.\n")
@@ -433,28 +426,25 @@ def test_sentences_drop_pieces_with_no_word(cc):
     assert cc.sentences("It ends. 2. Then more.") == ["It ends.", "Then more."]
 
 
-def test_expand_inlines_on_their_own_lines_and_strips_comments(cc, tmp_path):
-    (tmp_path / "main.tex").write_text("Before\\input{part}After % gone\n\\include{missing}End")
-    (tmp_path / "part.tex").write_text("Part % gone too\n")
-    assert cc.expand(tmp_path / "main.tex") == "Before\nPart \nAfter \nEnd"
+def test_expand_reads_the_source_as_latex_does(cc, tmp_path):
+    """Inputs resolve from the root's folder, as LaTeX resolves them, braces or not; hidden
+    blocks and comments are dropped, and a `\\\\%` line break still ends the line's text."""
+    (tmp_path / "sections").mkdir()
+    (tmp_path / "main.tex").write_text(
+        "Before\\input{sections/a}\nAfter % gone\n\\input sections/c\n"
+        "\\iffalse\n\\paragraph{Hidden} words\n\\fi\nShown \\\\% note\n"
+    )
+    (tmp_path / "sections" / "a.tex").write_text("A % gone too\n\\input{sections/b}\n")
+    (tmp_path / "sections" / "b.tex").write_text("Nested B\n")
+    (tmp_path / "sections" / "c.tex").write_text("Braceless C\n")
+    assert cc.expand(tmp_path / "main.tex") == (
+        "BeforeA \nNested B\n\nAfter \nBraceless C\n\n\nShown \\\\"
+    )
 
 
 def test_expand_reads_a_bom_and_replaces_bad_bytes(cc, tmp_path):
     (tmp_path / "main.tex").write_bytes(b"\xef\xbb\xbf\\section{Caf\xc3\xa9}\nBad \xff byte.\n")
     assert cc.expand(tmp_path / "main.tex") == "\\section{Café}\nBad \ufffd byte."
-
-
-def test_expand_follows_ten_levels_of_inputs(cc, tmp_path):
-    for i in range(14):
-        (tmp_path / f"f{i}.tex").write_text(f"\\section{{L{i}}}\nText.\n\\input{{f{i + 1}}}\n")
-    titles = [s.title for s in cc.body_sections(cc.expand(tmp_path / "f0.tex"))]
-    assert titles == [f"L{i}" for i in range(11)]
-
-
-def test_expand_cuts_a_cycle_without_a_trace(cc, tmp_path):
-    (tmp_path / "a.tex").write_text("A\\input{b}")
-    (tmp_path / "b.tex").write_text("B\\input{a}")
-    assert cc.expand(tmp_path / "a.tex") == "A\nB\n\n\n"
 
 
 def test_short_marks_only_a_cut(cc):
@@ -474,7 +464,7 @@ def test_body_starts_after_begin_document_and_drops_floats_and_math(cc):
         "\\begin{figure}\nCaption\n\nwords.\n\\end{figure}Next \\begin{align}\nx\n\\end{align} on."
         "\n\\begin{verbatim}\\begin{document}\\end{verbatim}\n"
     )
-    assert cc.body(source) == "\nBefore  X  after  X  end.\n\n\nNext  X  on.\n\n\n"
+    assert cc.body(source) == "\nBefore  X  after  X  end.\n\n\nNext  X  on.\n"
 
 
 def test_body_of_a_fragment_is_the_whole_text(cc):
@@ -701,3 +691,81 @@ def test_main_help_names_its_arguments(cc, monkeypatch, capsys):
     assert "Flag a LaTeX document that reads as lists of statements instead of connected" in out
     assert "path the root .tex of a document" in out
     assert "--profile print the three list-profile measures as a CSV row" in out
+
+
+DRAFT = r"""\documentclass{article}
+\newcommand{\head}[1]{\textit{#1:}}
+\begin{document}
+\section{Method}
+We open the section with two sentences. They say what follows.
+
+\textbf{Context.} The study reads 12 projects.
+
+\textit{Data}: Each project has 3 splits.
+
+\head{Step one} It runs first. \[x = 1\] It ends.
+
+\emph{A long italic opening that runs well past eight words} is prose.
+
+\textbf{No stop} is prose too.
+\end{document}
+"""
+
+LATEXML = """<html><body><section class="ltx_section">
+<h2 class="ltx_title ltx_title_section">1 Method</h2>
+<div class="ltx_para"><p class="ltx_p">We open the section with two sentences. They say what
+follows.</p></div>
+<div class="ltx_para"><p class="ltx_p"><span class="ltx_text ltx_font_bold">Context.</span> The
+study reads 12 projects.</p></div>
+<div class="ltx_para"><p class="ltx_p"><span class="ltx_text ltx_font_italic">Data</span>: Each
+project has 3 splits.</p></div>
+<div class="ltx_para"><p class="ltx_p"><span class="ltx_text ltx_font_italic">Step one:</span> It
+runs first.</p>
+<table class="ltx_equation ltx_eqn_table"><tr><td><math>x=1</math></td></tr></table>
+<p class="ltx_p">It ends.</p></div>
+<div class="ltx_para"><p class="ltx_p"><em class="ltx_emph ltx_font_italic">A long italic
+opening that runs well past eight words</em> is prose.</p></div>
+<div class="ltx_para"><p class="ltx_p"><span class="ltx_text ltx_font_bold">No stop</span> is
+prose too.</p></div>
+</section></body></html>"""
+
+
+def test_a_draft_and_its_latexml_page_are_read_alike(cal, cc):
+    """The calibration measures accepted papers from LaTeXML; the check measures drafts from
+    source. The same paper must give the same blocks and profile both ways."""
+    from_tex = cc.body_sections(DRAFT)
+    from_html = cc.body_sections(cal.latex_of_html(LATEXML))
+    kinds_of = lambda sections: [(b.kind, b.heading) for b in sections[0].blocks]  # noqa: E731
+    assert kinds_of(from_tex) == [
+        ("prose", ""),
+        ("head", "Context."),
+        ("head", "Data:"),
+        ("head", "Step one"),
+    ]
+    assert kinds_of(from_html) == [
+        ("prose", ""),
+        ("head", "Context."),
+        ("head", "Data:"),
+        ("head", "Step one:"),
+    ]
+    assert cc.profile(from_tex) == cc.profile(from_html)
+
+
+@pytest.mark.parametrize(
+    ("lead", "rest", "head"),
+    [
+        ("Context.", " The study", ("Context.", " The study")),
+        ("Data", ": Each", ("Data:", " Each")),
+        ("Data", " . Each", ("Data.", " Each")),
+        ("No stop", " is prose", None),
+        (
+            "one two three four five six seven eight.",
+            "",
+            ("one two three four five six seven eight.", ""),
+        ),
+        ("one two three four five six seven eight nine.", "", None),
+        ("  ", ".", None),
+    ],
+)
+def test_a_lead_in_is_short_and_ends_in_a_stop(cc, lead, rest, head):
+    assert cc.lead_in(lead, rest) == head

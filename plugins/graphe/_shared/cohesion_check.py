@@ -29,7 +29,15 @@ import re
 import sys
 from typing import NamedTuple
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import length_budget
+
 RUN_IN = ("paragraph", "subparagraph")
+# A paragraph that opens with a short bold or italic run ending in `.` or `:` is a run-in head
+# too, written by hand: \textbf{Context.} The study... The calibration reads LaTeXML pages by
+# the same rule (cohesion_calibrate.py), so a draft and an accepted paper are measured alike.
+LEAD_FONTS = ("textbf", "textit", "emph", "textsc")
+LEAD_MAX_WORDS = 8
 LISTS = ("itemize", "enumerate", "description", "compactitem", "compactenum", "inparaenum")
 # Environments that hold no running prose; their bodies are dropped.
 SKIP_ENVS = (
@@ -91,8 +99,6 @@ REASON = re.compile(
     r"|, so\b|; so\b|\bso (?:it|a|an|the|that|we|they|each|no|any|this|these)\b",
     re.I,
 )
-_COMMENT = re.compile(r"(?<!\\)%.*")
-_INPUT = re.compile(r"\\(?:input|include|subfile)\s*\{([^}]+)\}")
 _NEWCOMMAND = re.compile(
     r"\\(?:re)?newcommand\*?\s*\{?\\(?P<name>[A-Za-z]+)\}?\s*\[1\]\s*\{(?P<body>[^\n]*)\}\s*$",
     re.M,
@@ -113,30 +119,13 @@ class Finding(NamedTuple):
     where: str
 
 
-def _strip_comments(text: str) -> str:
-    return "\n".join(_COMMENT.sub("", line) for line in text.splitlines())
-
-
-def expand(path: pathlib.Path, depth: int = 0, seen: frozenset[pathlib.Path] = frozenset()) -> str:
-    """The source with comments stripped and \\input/\\include files inlined, cycles cut."""
-    path = path.resolve()
-    if depth > 10 or path in seen:
-        return ""
+def expand(path: pathlib.Path) -> str:
+    """The root .tex as LaTeX reads it (graphe's length_budget.printed_source: inputs inlined
+    from the root's folder, hidden blocks and comments dropped), or "" when it cannot be read."""
     try:
-        text = _strip_comments(path.read_text(encoding="utf-8-sig", errors="replace"))
+        return length_budget.printed_source(path)
     except OSError:
         return ""
-    seen = seen | {path}
-
-    def inline(match: re.Match[str]) -> str:
-        name = match[1].strip()
-        child = path.parent / name
-        for candidate in (child, child.with_name(child.name + ".tex")):
-            if candidate.is_file():
-                return "\n" + expand(candidate, depth + 1, seen) + "\n"
-        return ""
-
-    return _INPUT.sub(inline, text)
 
 
 def heading_macros(source: str) -> set[str]:
@@ -174,7 +163,7 @@ def _drop_envs(text: str, names: tuple[str, ...], placeholder: str) -> str:
 
 def body(source: str) -> str:
     """The document body up to the bibliography or appendix, floats and display math dropped."""
-    source = _strip_comments(source)
+    source = length_budget.printed_text(source)
     _, found, rest = source.partition("\\begin{document}")
     text = rest if found else source
     end = END_OF_BODY.search(text)
@@ -252,10 +241,26 @@ def _run_in(paragraph: str, heads: set[str]) -> tuple[str, str] | None:
         r"^(?:\s*\\(?:noindent|looseness=-?\d+|smallskip|medskip)\b\s*)+", "", paragraph
     )
     m = re.match(r"\s*\\(?P<name>[A-Za-z]+)\s*\{", stripped)
-    if not m or m["name"] not in heads:
+    if not m or m["name"] not in (*heads, *LEAD_FONTS):
         return None
     end = _braced(stripped, m.end())
-    return plain(stripped[m.end() : end - 1]), stripped[end:]
+    heading, rest = plain(stripped[m.end() : end - 1]), stripped[end:]
+    if m["name"] in heads:
+        return heading, rest
+    return lead_in(heading, rest)
+
+
+def lead_in(lead: str, rest: str) -> tuple[str, str] | None:
+    """(heading, rest) when a bold or italic `lead` opening a paragraph reads as a run-in head:
+    at most LEAD_MAX_WORDS words, ending in `.` or `:` itself or just after it."""
+    after = rest.lstrip()
+    if len(lead.split()) > LEAD_MAX_WORDS or not lead.strip():
+        return None
+    if lead.rstrip().endswith((".", ":")):
+        return lead.strip(), rest
+    if after.startswith((".", ":")):
+        return lead.strip() + after[0], after[1:]
+    return None
 
 
 def parse(source: str) -> list[Section]:

@@ -372,7 +372,7 @@ def lesson_findings(tex: pathlib.Path) -> list[Finding]:
         return [Finding(INFO, "lessons", "lesson check not installed (no lesson_link.py)")]
     try:
         hits = lesson_link.check_dir(tex.parent)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return [Finding(INFO, "lessons", f"lesson check skipped: {exc}")]
     return [
         Finding(BLOCK if hit.severity == "BLOCK" else INFO, "lessons", hit.message, hit.where)

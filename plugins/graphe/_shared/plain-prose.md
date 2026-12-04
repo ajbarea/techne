@@ -48,7 +48,8 @@ sections that say where they are going. Write these first; the sentence
 rules then tighten them.
 
 - **A section opens with what it is for and how its parts connect**, in at
-  least two sentences, before its first subsection, run-in head or list.
+  least two sentences and 40 words, before its first subsection, run-in head
+  or list.
 - **A paragraph opens with what it is for.** Its first sentence tells the
   reader why the rest follows.
 - **In a run of checks, steps or threats, each item says why before what.**
