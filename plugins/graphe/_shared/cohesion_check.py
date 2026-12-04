@@ -145,18 +145,21 @@ def heading_macros(source: str) -> set[str]:
 
 
 def _braced(text: str, start: int) -> int:
-    """Index just past the brace group opening at `start`, or len(text) when unbalanced."""
-    depth = 0
-    for i in range(start, len(text)):
+    """Index just past the `}` that closes a group whose content starts at `start` (just past its
+    `{`), or len(text) when unbalanced. A backslash escapes the character after it."""
+    depth, i = 1, start
+    while i < len(text):
         ch = text[i]
         if ch == "\\":
+            i += 2
             continue
-        if ch == "{" and (i == 0 or text[i - 1] != "\\"):
+        if ch == "{":
             depth += 1
-        elif ch == "}" and text[i - 1] != "\\":
+        elif ch == "}":
             depth -= 1
             if depth == 0:
                 return i + 1
+        i += 1
     return len(text)
 
 
@@ -172,8 +175,8 @@ def _drop_envs(text: str, names: tuple[str, ...], placeholder: str) -> str:
 def body(source: str) -> str:
     """The document body up to the bibliography or appendix, floats and display math dropped."""
     source = _strip_comments(source)
-    begin = source.find("\\begin{document}")
-    text = source[begin + len("\\begin{document}") :] if begin >= 0 else source
+    _, found, rest = source.partition("\\begin{document}")
+    text = rest if found else source
     end = END_OF_BODY.search(text)
     if end:
         text = text[: end.start()]
@@ -213,7 +216,7 @@ def plain(tex: str) -> str:
     tex = re.sub(r"``|''", '"', tex)
     tex = re.sub(r"---?", " - ", tex)
     # Unwrap \cmd{...} to its argument, repeatedly, innermost first.
-    for _ in range(6):
+    while True:  # each pass shortens the text, so this ends
         new = re.sub(r"\\[A-Za-z]+\*?(?:\[[^\]]*\])?\{([^{}]*)\}", r"\1", tex)
         if new == tex:
             break
@@ -225,8 +228,9 @@ def plain(tex: str) -> str:
 
 
 def sentences(text: str) -> list[str]:
+    """The sentences of plain text; an abbreviation's dot (e.g., Fig.) ends none."""
     text = re.sub(r"\b(e\.g|i\.e|et al|cf|vs|Fig|Sec|Eq|Tab|No)\.", lambda m: m[1] + "\u2024", text)
-    return [s for s in _SENTENCE_END.split(text) if _WORD.search(s)]
+    return [s.replace("\u2024", ".") for s in _SENTENCE_END.split(text) if _WORD.search(s)]
 
 
 class Block(NamedTuple):
@@ -248,9 +252,9 @@ def _run_in(paragraph: str, heads: set[str]) -> tuple[str, str] | None:
         r"^(?:\s*\\(?:noindent|looseness=-?\d+|smallskip|medskip)\b\s*)+", "", paragraph
     )
     m = re.match(r"\s*\\(?P<name>[A-Za-z]+)\s*\{", stripped)
-    if not m or (m["name"] not in heads and m["name"] not in RUN_IN):
+    if not m or m["name"] not in heads:
         return None
-    end = _braced(stripped, m.end() - 1)
+    end = _braced(stripped, m.end())
     return plain(stripped[m.end() : end - 1]), stripped[end:]
 
 
@@ -261,13 +265,11 @@ def parse(source: str) -> list[Section]:
     blocks: list[Block] = []
     title = "(before the first section)"
     kind, heading, paras = "prose", "", []
-    buf: list[str] = []
     list_depth = 0
 
-    def flush_para() -> None:
+    def flush_para(raw: str) -> None:
         nonlocal kind, heading, paras
-        raw = "".join(buf).strip()
-        buf.clear()
+        raw = raw.strip()
         if not raw:
             return
         if list_depth == 0 and (run := _run_in(raw, heads)):
@@ -286,56 +288,39 @@ def parse(source: str) -> list[Section]:
 
     def close_section() -> None:
         nonlocal blocks
-        flush_para()
         close_block()
         if blocks or title != "(before the first section)":
             sections.append(Section(title, blocks))
         blocks = []
 
+    # Every marker ends the paragraph before it; what it opens depends on the marker.
     pos = 0
     for m in _MARKER.finditer(text):
-        buf.append(text[pos : m.start()])
+        flush_para(text[pos : m.start()])
         pos = m.end()
-        if m["blank"]:
-            flush_para()
-            if kind == "item" and list_depth == 0:
-                close_block()
-            continue
         if m["cmd"]:
-            end = _braced(text, m.end() - 1)
+            end = _braced(text, m.end())
             name = plain(text[m.end() : end - 1])
             pos = end
             if m["cmd"] == "section":
                 close_section()
                 title = name
-            elif m["cmd"] in RUN_IN:
-                flush_para()
-                close_block()
-                kind, heading = "head", name
             else:
-                flush_para()
                 close_block()
-                kind, heading = "sub", name
-            continue
-        if m["list"]:
-            flush_para()
+                kind, heading = ("head" if m["cmd"] in RUN_IN else "sub"), name
+        elif m["list"]:
             if list_depth == 0:
                 close_block()
             list_depth += 1
             kind = "item"
-            continue
-        if m["endlist"]:
-            flush_para()
+        elif m["endlist"]:
             list_depth = max(0, list_depth - 1)
             if list_depth == 0:
                 close_block()
-            continue
-        # \item
-        flush_para()
-        if list_depth == 1:
+        elif not m["blank"] and list_depth == 1:  # an \item of the outermost list
             close_block()
             kind = "item"
-    buf.append(text[pos:])
+    flush_para(text[pos:])
     close_section()
     return sections
 
@@ -347,8 +332,8 @@ def _is_block(block: Block) -> bool:
 
 
 def _reason_up_front(block: Block) -> bool:
-    text = " ".join(block.paragraphs)
-    first = (sentences(text) or [""])[0]
+    """A reason in the heading or the block's first sentence (a stored paragraph has a word)."""
+    first = sentences(block.paragraphs[0])[0]
     return bool(REASON.search(block.heading + " " + first))
 
 
@@ -360,7 +345,7 @@ def _short(text: str, n: int = 8) -> str:
 def check_section(section: Section) -> list[Finding]:
     found: list[Finding] = []
     blocks = section.blocks
-    parts = [b for b in blocks if b.kind != "prose" and _is_block(b)]
+    parts = [b for b in blocks if _is_block(b)]
     opening: list[str] = []
     for b in blocks:
         if b.kind != "prose":
@@ -399,7 +384,7 @@ def check_section(section: Section) -> list[Finding]:
         run.clear()
 
     for b in blocks:
-        if b.kind != "prose" and _is_block(b):
+        if _is_block(b):
             run.append(b)
         elif b.kind == "prose":
             close_run()

@@ -112,3 +112,127 @@ def test_latex_blocks_on_a_judgment_without_a_lesson(lx, tmp_path, gates):
 def test_a_missing_lesson_check_is_reported_not_fatal(lx, monkeypatch, gates):
     monkeypatch.setattr(lx, "lesson_link", None)
     assert gates(lx.lesson_findings(pathlib.Path("main.tex"))) == {("INFO", "lessons")}
+
+
+# ------------------------------------------------------- exact output (mutation-checked) --
+
+
+def test_the_missing_lesson_finding_names_the_heading_and_the_fix(ll):
+    found = ll.check_text("## Decision\n\nRejected.\n", "VENUE.md", SLUGS)
+    assert found == [
+        ll.Finding(
+            "BLOCK",
+            "'Decision' records an outside judgment with no `Lesson:` line; name the lesson it "
+            "taught (`/techne:lessons`) or write `Lesson: none (why)`",
+            "VENUE.md:1",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("line", "named"),
+    [
+        ("Lesson: no-such-lesson, other", "no-such-lesson, other"),
+        ("Lesson: ", "empty"),
+        ("Lesson: none", "none"),
+    ],
+)
+def test_the_unknown_lesson_finding_names_what_is_wrong(ll, line, named):
+    found = ll.check_text(f"## Reviews\n\n{line}\n", "VENUE.md", SLUGS)
+    value = line.removeprefix("Lesson:").strip()
+    assert found == [
+        ll.Finding(
+            "BLOCK",
+            f"'Reviews': `Lesson: {value}` names no lesson in _shared/lessons/ ({named}); a "
+            "`none` needs a reason of 10 or more characters in parentheses",
+            "VENUE.md:1",
+        )
+    ]
+
+
+def test_every_harvested_section_and_every_lesson_line_is_checked(ll):
+    text = (
+        "## Decision\n\nRejected.\n\n## Reviews\n\nTwo.\n\n## Grade\n\n"
+        "Lesson: none (the grade restated the rubric)\nLesson: no-such-lesson\n"
+    )
+    found = ll.check_text(text, "VENUE.md", SLUGS)
+    assert [f.where for f in found] == ["VENUE.md:1", "VENUE.md:5", "VENUE.md:9"]
+
+
+def test_a_lesson_line_before_the_heading_belongs_to_the_section_above(ll):
+    text = "## Notes\n\nLesson: connected-paragraphs\n## Decision\nRejected.\n"
+    assert [f.where for f in ll.check_text(text, "VENUE.md", SLUGS)] == ["VENUE.md:4"]
+
+
+def test_a_lesson_on_the_line_under_the_heading_counts(ll):
+    assert ll.check_text("## Decision\nLesson: connected-paragraphs\n", "V", SLUGS) == []
+
+
+def test_headings_after_a_closed_fence_are_read(ll):
+    text = "## Notes\n\n```\n## Decision\n```\n\n## Reviews\n\ntext\n\n~~~\n~~~\n## Grade\n"
+    assert [t for t, _, _ in ll.harvested_sections(text)] == ["Reviews", "Grade"]
+
+
+def test_a_section_runs_to_the_next_heading_of_its_level(ll):
+    text = "## Reviews\nA\n### Reviewer 1\nB\n## Dates\nC\n"
+    assert ll.harvested_sections(text) == [("Reviews", 1, ["A", "### Reviewer 1", "B"])]
+
+
+def test_both_harvest_files_are_read_and_undecodable_bytes_do_not_stop_the_check(ll, tmp_path):
+    (tmp_path / "VENUE.md").write_bytes(b"## Decision\n\nRejected \xff.\n")
+    (tmp_path / "FEEDBACK.md").write_text("## Grade\n\nB+.\n")
+    found = ll.check_dir(tmp_path)
+    assert [(f.severity, f.where) for f in found] == [
+        ("BLOCK", "VENUE.md:1"),
+        ("BLOCK", "FEEDBACK.md:1"),
+    ]
+
+
+def test_the_all_clear_counts_every_judgment(ll, tmp_path):
+    (tmp_path / "VENUE.md").write_bytes(
+        b"## Decision\n\nRejected \xff.\nLesson: connected-paragraphs\n\n## Reviews\n\n"
+        b"Lesson: none (no class beyond the decision)\n"
+    )
+    (tmp_path / "FEEDBACK.md").write_text("## Grade\n\nLesson: budget-before-drafting\n")
+    assert ll.check_dir(tmp_path) == [
+        ll.Finding("INFO", "3 harvested judgment(s), each with its lesson", "")
+    ]
+
+
+def test_known_slugs_reads_every_lessons_file(ll, tmp_path):
+    (tmp_path / "a.md").write_text("### one-rule: A\n\ntext ### not-a-heading: x\n")
+    (tmp_path / "b.md").write_text("## Retired\n\n### two-rule: B\n#### deeper: no\n")
+    assert ll.known_slugs(tmp_path) == {"one-rule", "two-rule"}
+
+
+def run_main(ll, monkeypatch, capsys, *argv: str) -> tuple[int, str]:
+    monkeypatch.setattr("sys.argv", ["lesson_link.py", *argv])
+    code = ll.main()
+    return code, capsys.readouterr().out
+
+
+def test_main_blocks_with_exit_1_and_prints_each_finding(ll, monkeypatch, capsys, tmp_path):
+    (tmp_path / "VENUE.md").write_text("## Decision\n\nRejected.\n")
+    code, out = run_main(ll, monkeypatch, capsys, str(tmp_path))
+    assert code == 1
+    assert out == (
+        "BLOCK  lessons  'Decision' records an outside judgment with no `Lesson:` line; name the "
+        "lesson it taught (`/techne:lessons`) or write `Lesson: none (why)`  [VENUE.md:1]\n"
+    )
+
+
+def test_main_passes_with_exit_0_on_a_named_lesson(ll, monkeypatch, capsys, tmp_path):
+    (tmp_path / "VENUE.md").write_text("## Decision\n\nLesson: connected-paragraphs\n")
+    code, out = run_main(ll, monkeypatch, capsys, str(tmp_path))
+    assert (code, out) == (0, "INFO   lessons  1 harvested judgment(s), each with its lesson  []\n")
+
+
+def test_main_help_names_the_folder_argument(ll, monkeypatch, capsys):
+    with pytest.raises(SystemExit):
+        run_main(ll, monkeypatch, capsys, "--help")
+    out = " ".join(capsys.readouterr().out.split())
+    assert "usage: lesson_link.py [-h] directory" in out
+    assert (
+        "Require a lesson for every review, decision or grade harvested beside a document." in out
+    )
+    assert "directory the folder holding the root source" in out

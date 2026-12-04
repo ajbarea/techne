@@ -25,7 +25,6 @@ HARVESTED = re.compile(r"\b(?:decision|feedback|grade[ds]?|grader|grading|review
 _HEADING = re.compile(r"^(?P<hashes>#{2,6})\s+(?P<title>.+?)\s*#*\s*$")
 _LESSON_LINE = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?Lesson:(?:\*\*)?\s*(?P<value>.*?)\s*$")
 _NONE = re.compile(r"^none\s*\((?P<why>[^)]{10,})\)\.?$", re.I)
-_SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _LESSON_HEADING = re.compile(r"^### (?P<slug>[a-z0-9]+(?:-[a-z0-9]+)*): ", re.M)
 _FENCE = re.compile(r"^\s*(```|~~~)")
 
@@ -49,18 +48,17 @@ def harvested_sections(text: str) -> list[tuple[str, int, list[str]]]:
     A section runs to the next heading of its level or above; fenced code is not a heading."""
     lines = text.splitlines()
     heads: list[tuple[int, int, str]] = []
-    fenced = False
+    fences = 0  # odd inside a fenced block
     for i, line in enumerate(lines):
         if _FENCE.match(line):
-            fenced = not fenced
-            continue
-        if not fenced and (m := _HEADING.match(line)):
+            fences += 1
+        elif fences % 2 == 0 and (m := _HEADING.match(line)):
             heads.append((i, len(m["hashes"]), m["title"]))
     found = []
     for k, (i, level, title) in enumerate(heads):
         if not HARVESTED.search(title):
             continue
-        end = next((j for j, lv, _ in heads[k + 1 :] if lv <= level), len(lines))
+        end = next((j for j, lv, _ in heads[k + 1 :] if lv <= level), None)
         found.append((title, i + 1, lines[i + 1 : end]))
     return found
 
@@ -83,9 +81,8 @@ def check_text(text: str, name: str, slugs: set[str]) -> list[Finding]:
         for value in values:
             if _NONE.match(value):
                 continue
-            names = [v.strip() for v in value.split(",")]
-            bad = [v for v in names if not _SLUG.match(v) or v not in slugs]
-            if bad or not names:
+            bad = [v for v in (v.strip() for v in value.split(",")) if v not in slugs]
+            if bad:
                 found.append(
                     Finding(
                         "BLOCK",
@@ -99,17 +96,17 @@ def check_text(text: str, name: str, slugs: set[str]) -> list[Finding]:
 
 
 def check_dir(directory: pathlib.Path, lessons: pathlib.Path = LESSONS) -> list[Finding]:
-    files = [directory / name for name in HARVEST_FILES if (directory / name).is_file()]
-    if not files:
+    texts = {
+        name: (directory / name).read_text(encoding="utf-8", errors="replace")
+        for name in HARVEST_FILES
+        if (directory / name).is_file()
+    }
+    if not texts:
         return []
     slugs = known_slugs(lessons)
-    found = []
-    for path in files:
-        found += check_text(path.read_text(encoding="utf-8", errors="replace"), path.name, slugs)
+    found = [f for name, text in texts.items() for f in check_text(text, name, slugs)]
     if not found:
-        count = sum(
-            len(harvested_sections(p.read_text(encoding="utf-8", errors="replace"))) for p in files
-        )
+        count = sum(len(harvested_sections(text)) for text in texts.values())
         found.append(Finding("INFO", f"{count} harvested judgment(s), each with its lesson", ""))
     return found
 

@@ -394,3 +394,297 @@ def test_a_missing_or_failing_cohesion_check_is_reported_not_fatal(lx, monkeypat
     assert gates(lx.cohesion_findings(pathlib.Path("main.tex"))) == {(INFO, "cohesion")}
     monkeypatch.setattr(lx, "cohesion_check", None)
     assert gates(lx.cohesion_findings(pathlib.Path("main.tex"))) == {(INFO, "cohesion")}
+
+
+# ------------------------------------------------------- exact output (mutation-checked) --
+
+
+@pytest.mark.parametrize(
+    ("tex", "words"),
+    [
+        (r"a---b and c--d", "a - b and c - d"),
+        (r"\href{http://x.y}{the site} and \url{http://x.y}.", "the site and ."),
+        (r"\label{s} Kept\footnote{dropped} \vspace{2pt}here.", "Kept here."),
+        (r"\Cref{x} and \eqref{y}", "1 and 1"),
+        (r"\citet[p.~2]{a} and \citep{b}", "[1] and [1]"),
+        (r"inline \(a" + "\n" + r"b\) math", "inline X math"),
+        (r"R\&D, 5\%, a\_b, x~y", "R&D, 5%, a_b, x y"),
+        (r"``quoted''", '"quoted"'),
+        (r"\Foo[opt]{word} \textbf[x]{\emph[y]{deep}}", "word deep"),
+        (r"\Huge big \@ dot\,gap", "big dot gap"),
+        (r"{\bf bold} {plain}", "bold plain"),
+        (r"\looseness=-1 Tight.", "Tight."),
+    ],
+)
+def test_plain_reduces_markup_to_words(cc, tex, words):
+    assert cc.plain(tex) == words
+
+
+def test_sentences_keep_abbreviation_dots(cc):
+    text = "We use e.g. a probe (i.e. one), as in Fig. 2 and Sec. 3. It works. Done!"
+    assert cc.sentences(text) == [
+        "We use e.g. a probe (i.e. one), as in Fig. 2 and Sec. 3.",
+        "It works.",
+        "Done!",
+    ]
+
+
+def test_sentences_drop_pieces_with_no_word(cc):
+    assert cc.sentences("It ends. 2. Then more.") == ["It ends.", "Then more."]
+
+
+def test_expand_inlines_on_their_own_lines_and_strips_comments(cc, tmp_path):
+    (tmp_path / "main.tex").write_text("Before\\input{part}After % gone\n\\include{missing}End")
+    (tmp_path / "part.tex").write_text("Part % gone too\n")
+    assert cc.expand(tmp_path / "main.tex") == "Before\nPart \nAfter \nEnd"
+
+
+def test_expand_reads_a_bom_and_replaces_bad_bytes(cc, tmp_path):
+    (tmp_path / "main.tex").write_bytes(b"\xef\xbb\xbf\\section{Caf\xc3\xa9}\nBad \xff byte.\n")
+    assert cc.expand(tmp_path / "main.tex") == "\\section{Café}\nBad \ufffd byte."
+
+
+def test_expand_follows_ten_levels_of_inputs(cc, tmp_path):
+    for i in range(14):
+        (tmp_path / f"f{i}.tex").write_text(f"\\section{{L{i}}}\nText.\n\\input{{f{i + 1}}}\n")
+    titles = [s.title for s in cc.body_sections(cc.expand(tmp_path / "f0.tex"))]
+    assert titles == [f"L{i}" for i in range(11)]
+
+
+def test_expand_of_an_unreadable_path_is_empty(cc, tmp_path):
+    assert cc.expand(tmp_path / "absent.tex") == ""
+    assert cc.expand(tmp_path) == ""
+
+
+def test_body_starts_after_begin_document_and_drops_floats_and_math(cc):
+    source = (
+        "\\usepackage{x}\n\\begin{document}\nBefore \\[a\nb\\] after $$c\nd$$ end.\n"
+        "\\begin{figure}\nCaption\n\nwords.\n\\end{figure}Next \\begin{align}\nx\n\\end{align} on."
+        "\n\\begin{verbatim}\\begin{document}\\end{verbatim}\n"
+    )
+    assert cc.body(source) == "\nBefore  X  after  X  end.\n\n\nNext  X  on.\n\n\n"
+
+
+def test_body_of_a_fragment_is_the_whole_text(cc):
+    assert cc.body("\\section{A}\nText.") == "\\section{A}\nText."
+
+
+def structure(cc, source: str):
+    return [(s.title, [tuple(b) for b in s.blocks]) for s in cc.parse(source)]
+
+
+def test_parse_keeps_text_before_the_first_section_and_empty_sections(cc):
+    source = "Lead words.\n\\section{Empty}\n\\section{{Nested} Title}Tail words.\n"
+    assert structure(cc, source) == [
+        ("(before the first section)", [("prose", "", ["Lead words."])]),
+        ("Empty", []),
+        ("Nested Title", [("prose", "", ["Tail words."])]),
+    ]
+    assert [s.title for s in cc.body_sections(source)] == ["Empty", "Nested Title"]
+
+
+def test_parse_reads_run_in_heads_after_spacing_commands(cc):
+    source = (
+        PREAMBLE + "\\section{S}\n\\noindent\\smallskip \\head{One \\textbf{bold}} First.\n\n"
+        "\\medskip\\head{Two}Second.\n\n\\retract{Three} not a head.\n\\end{document}"
+    )
+    assert structure(cc, source) == [
+        (
+            "S",
+            [
+                ("head", "One bold", ["First."]),
+                ("head", "Two", ["Second.", "Three not a head."]),
+            ],
+        )
+    ]
+
+
+def test_parse_nested_lists_belong_to_their_outer_item(cc):
+    source = (
+        "\\section{S}\nIntro.\n\\begin{itemize}\n\\item[a)] One\n\\begin{enumerate}\n"
+        "\\item inner A\n\\item inner B\n\\end{enumerate}\nstill one\n\\item Two\n\n"
+        "two more\n\\end{itemize}\nAfter.\n\n\\head{H} not a head here.\n"
+        "\\end{itemize}\nStray end.\n\\section{T}\nT text.\n"
+    )
+    assert structure(cc, source) == [
+        (
+            "S",
+            [
+                ("prose", "", ["Intro."]),
+                ("item", "", ["One", "inner A", "inner B", "still one"]),
+                ("item", "", ["Two", "two more"]),
+                ("prose", "", ["After.", "H not a head here."]),
+                ("prose", "", ["Stray end."]),
+            ],
+        ),
+        ("T", [("prose", "", ["T text."])]),
+    ]
+
+
+def test_parse_paragraph_and_subsection_heads(cc):
+    source = (
+        "\\section{S}\n\\subsection*[short]{Sub}Text.\n\\paragraph{Para.} More.\n"
+        "\\subparagraph{Deep} Most.\n"
+    )
+    assert structure(cc, source) == [
+        (
+            "S",
+            [
+                ("sub", "Sub", ["Text."]),
+                ("head", "Para.", ["More."]),
+                ("head", "Deep", ["Most."]),
+            ],
+        )
+    ]
+
+
+def test_braced_skips_escaped_braces_and_line_breaks(cc):
+    assert cc._braced(r"a \{ b \} c} d", 0) == 12
+    assert cc._braced(r"x \\} y", 0) == 5
+    assert cc._braced("{a} b}", 0) == 6
+    assert cc._braced("{a} b", 0) == 5
+
+
+def bare(n: int) -> str:
+    return "".join(f"\\head{{Head number {i} here now}} Text {i}.\n\n" for i in range(n))
+
+
+def test_no_opening_and_bare_run_findings_read_exactly(cc):
+    text = doc("\\section{S}\nOne two three four five six seven eight nine.\n\n" + bare(5))
+    assert cc.check_section(section(cc, text, "S")) == [
+        cc.Finding(
+            "no-opening",
+            "S",
+            "5 parts under an opening of 1 sentence(s), 9 words; open with what the section is "
+            "for and how its parts connect",
+            "One two three four five six seven eight ...",
+        ),
+        cc.Finding(
+            "bare-run",
+            "S",
+            "5 headed blocks in a row, 0 saying why in their first sentence; give each its reason "
+            "before what it does",
+            "Head number 0 here ..., Head number 1 here ..., Head number 2 here ..., "
+            "Head number 3 here ...",
+        ),
+    ]
+
+
+def test_an_opening_of_two_paragraphs_is_read_as_one(cc):
+    text = doc("\\section{S}\nShort one.\n\nShort two.\n\n" + bare(2))
+    (found,) = cc.check_section(section(cc, text, "S"))
+    assert found.message.startswith("2 parts under an opening of 2 sentence(s), 4 words;")
+    assert found.where == "Short one. Short two."
+
+
+def test_no_opening_prose_is_named(cc):
+    text = doc("\\section{S}\n\\subsection{A}\nText.\n\\subsection{B}\nText.\n")
+    assert cc.check_section(section(cc, text, "S")) == [
+        cc.Finding(
+            "no-opening",
+            "S",
+            "2 parts under an opening of 0 sentence(s), 0 words; open with what the section is "
+            "for and how its parts connect",
+            "(no opening prose)",
+        )
+    ]
+
+
+def test_a_bare_run_of_list_items_is_named_by_its_first_words(cc):
+    long = " ".join(["word"] * 30) + "."
+    items = "".join(f"\\item Item {i} {long}\n" for i in range(3))
+    text = opened("\\begin{itemize}\n" + items + "\\end{itemize}\n")
+    (found,) = cc.check_section(section(cc, text, "S"))
+    assert found.where == "Item 0 word word ..., Item 1 word word ..., Item 2 word word ..."
+
+
+def test_prose_between_blocks_ends_a_run_and_a_short_item_does_not(cc):
+    short = "\\begin{itemize}\n\\item short\n\\end{itemize}\n"
+    split = opened(bare(2) + short + "Prose closes the run.\n\n" + bare(2))
+    assert cc.check_section(section(cc, split, "S")) == []
+    long_item = "\\begin{itemize}\n\\item " + " ".join(["word"] * 30) + "\n\\item short\n"
+    joined = opened(bare(1) + long_item + "\\end{itemize}\n" + bare(1))
+    assert [f.kind for f in cc.check_section(section(cc, joined, "S"))] == ["bare-run"]
+
+
+def test_the_profile_of_nothing_is_zero(cc):
+    assert cc.profile([]) == cc.Profile(0, 0.0, 0.0, 0.0)
+    empty = cc.body_sections(doc("\\section{A}\n\\section{B}\n"))
+    assert cc.profile(empty) == cc.Profile(2, 0.0, 0.0, 0.0)
+
+
+def test_display_math_counts_as_a_symbol(cc):
+    found = cc.profile(cc.body_sections(doc("\\section{A}\nSee \\[x\\] here.\n")))
+    assert found.numbers_per_sentence == 1.0
+
+
+def test_the_list_profile_finding_reads_exactly(cc):
+    found = cc.profile_finding(cc.Profile(4, 0.75, 0.9, 0.5), LIMITS)
+    assert found == cc.Finding(
+        "list-profile",
+        "(whole document)",
+        "2 of 3 measures above every accepted paper's (no_opening_share 0.75 > 0.50, "
+        "block_share 0.90 > 0.80); the document reads as lists of statements",
+        "cohesion-calibration.csv",
+    )
+
+
+def test_check_uses_given_limits_over_the_shipped_range(cc, tmp_path):
+    source = doc(*[REWRITTEN.replace("Calibration Checks", f"Part {i}") for i in range(4)])
+    tight = dict.fromkeys(cc.MEASURES, -1.0)
+    assert [f.kind for f in cc.check(source, tight)] == ["list-profile"]
+    (tmp_path / "main.tex").write_text(source)
+    assert [f.kind for f in cc.check_file(tmp_path / "main.tex", tight)] == ["list-profile"]
+    assert cc.check_file(tmp_path / "main.tex") == []
+
+
+def test_an_empty_calibration_file_names_itself(cc, tmp_path):
+    empty = tmp_path / "empty.csv"
+    empty.write_text("source,sections\n")
+    with pytest.raises(ValueError, match=r"^no rows in .*empty\.csv$"):
+        cc.envelope(empty)
+
+
+def run_main(cc, monkeypatch, capsys, *argv: str) -> tuple[int, str]:
+    monkeypatch.setattr("sys.argv", ["cohesion_check.py", *argv])
+    code = cc.main()
+    return code, capsys.readouterr().out
+
+
+def test_main_prints_each_finding(cc, monkeypatch, capsys, tmp_path):
+    (tmp_path / "main.tex").write_text(doc("\\section{S}\n" + bare(3)))
+    code, out = run_main(cc, monkeypatch, capsys, str(tmp_path / "main.tex"))
+    assert code == 0
+    assert out.splitlines() == [
+        "no-opening     [S] 3 parts under an opening of 0 sentence(s), 0 words; open with what "
+        "the section is for and how its parts connect  ((no opening prose))",
+        "bare-run       [S] 3 headed blocks in a row, 0 saying why in their first sentence; give "
+        "each its reason before what it does  (Head number 0 here ..., Head number 1 here ..., "
+        "Head number 2 here ...)",
+    ]
+
+
+def test_main_says_so_when_clean(cc, monkeypatch, capsys, tmp_path):
+    (tmp_path / "main.tex").write_text(doc(REWRITTEN))
+    assert run_main(cc, monkeypatch, capsys, str(tmp_path / "main.tex")) == (
+        0,
+        "no cohesion findings\n",
+    )
+
+
+def test_main_profile_prints_a_csv_row(cc, monkeypatch, capsys, tmp_path):
+    (tmp_path / "paper.tex").write_text(
+        doc("\\section{A}\nOne 1 two 2 three.\n\n\\head{X} Four 4.\n\n\\head{Y} Five.\n")
+    )
+    code, out = run_main(cc, monkeypatch, capsys, "--profile", str(tmp_path / "paper.tex"))
+    assert (code, out) == (0, "paper,1.000,0.667,1.000\n")
+
+
+def test_main_help_names_its_arguments(cc, monkeypatch, capsys):
+    with pytest.raises(SystemExit):
+        run_main(cc, monkeypatch, capsys, "--help")
+    out = " ".join(capsys.readouterr().out.split())
+    assert "usage: cohesion_check.py [-h] [--profile] path" in out
+    assert "Flag a LaTeX document that reads as lists of statements instead of connected" in out
+    assert "path the root .tex of a document" in out
+    assert "--profile print the three list-profile measures as a CSV row" in out
