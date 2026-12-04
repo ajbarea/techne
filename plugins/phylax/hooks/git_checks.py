@@ -1370,8 +1370,7 @@ def gh_table() -> dict:
     is help; values: its options that take a value; is: its own name, for an alias)."""
     global _GH_TABLE
     if _GH_TABLE is None:
-        table = Path(__file__).with_name("gh_commands.json").read_text(encoding="utf-8")
-        _GH_TABLE = json.loads(table)
+        _GH_TABLE = json.loads(Path(__file__).with_name("gh_commands.json").read_bytes())
     return _GH_TABLE
 
 
@@ -1392,7 +1391,7 @@ def gh_command(
     subcommand (`gh repo deploy-key add`) is found as cobra finds the others; a group alone
     keeps the group's path."""
     table = gh_table()
-    if words[:1] and words[0] in table["commands"]:  # `gh api`: its next word is an argument
+    if words and words[0] in table["commands"]:  # `gh api`: its next word is an argument
         words, at = words[:1], at[:1]
     key = " ".join(words)
     if len(words) == 2 and key in table["groups"]:

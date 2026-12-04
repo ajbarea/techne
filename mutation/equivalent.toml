@@ -552,3 +552,19 @@ why = "Guards.names_repo: the unknown-word stand-in is never an option and, as a
 [[mutant]]
 hash = "33b5b8e062df773038814ce1ff2d3f964c45006544f41243e7c978f8837aca58"
 why = "Guards.names_repo: the spaced-word stand-in is never an option and, as a -R value, matches no repo with or without the XX"
+
+[[mutant]]
+hash = "f887e51d1600d0182335a6a4d78ba361bc8789d98cc05f940ab959ef3849c76b"
+why = "implicit_repo: git config --get-regexp matches key names without regard to case, so the upper-cased pattern finds the same marks"
+
+[[mutant]]
+hash = "ff57b31c4f3f3d8f47d800d76838b71d72ccfd8534816db47a02743e4a34cefc"
+why = "implicit_repo: the stand-in for no marks parses as a key of no remote, which no remote matches"
+
+[[mutant]]
+hash = "05f3d18ad178968dba3563434d3169d5383f409ee5648ef49ab6b4a19a837691"
+why = "implicit_repo: git remote -v prints a (fetch) and a (push) line for every remote, so the default is never read"
+
+[[mutant]]
+hash = "9bba46322b704770bb3049f548edbddecb56e29f6b3ca5b77a9978ae51ce5fee"
+why = "implicit_repo: git remote -v prints a (fetch) and a (push) line for every remote, so the default is never read"

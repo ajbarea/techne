@@ -753,6 +753,7 @@ def test_the_denial_log_names_this_guard(tmp_path):
         ("sudo --preserve-env=GH_REPO gh pr create -t T -b B", False, {"GH_REPO": "me/tool"}),
         ("sudo --preserve-env=PATH gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
         ("GH_REPO+=x gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ("sudo -E env -u GH_REPO gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
     ],
 )
 def test_how_a_command_names_its_repo_or_acts_on_none(tmp_path, command, refused, env):
@@ -901,8 +902,10 @@ def run_in_process(monkeypatch, command: str, cwd: pathlib.Path, git_checks=None
 
 @pytest.mark.parametrize(
     ("value", "on"),
-    [(None, True), ("1", True), ("t", True), ("T", True), ("TRUE", True), ("true", True)]
-    + [("True", True), ("", False), ("0", False), ("false", False), ("tRUE", False)],
+    [
+        *[(v, True) for v in (None, "1", "t", "T", "TRUE", "true", "True")],
+        *[(v, False) for v in ("", "0", "false", "tRUE")],
+    ],
 )
 def test_a_switch_is_on_as_go_reads_a_bool(monkeypatch, value, on):
     assert hooks(monkeypatch).pflag_true(value) is on
