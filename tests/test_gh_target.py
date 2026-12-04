@@ -282,9 +282,45 @@ def test_the_refusal_names_the_host_and_never_offers_a_default(tmp_path):
     repo = clone(tmp_path, {"origin": "https://ghe.corp.example/me/tool.git", "public": PARENT})
     why = refusal("gh pr create -t T -b B", repo)
     assert why and "add `-R ghe.corp.example/me/tool`" in why and "set-default me" not in why
-    (tmp_path / "alias").mkdir()
-    alias = clone(tmp_path / "alias", {"origin": "git@gh-me:me/tool.git", "upstream": PARENT})
-    assert "add `-R me/tool`" in (refusal("gh pr create -t T -b B", alias) or "")
+
+
+def fake_ssh(tmp_path: pathlib.Path, hosts: dict[str, str]) -> str:
+    """A PATH whose `ssh -G ALIAS` prints the hostname HOSTS maps ALIAS to (ALIAS itself when
+    unlisted, as ssh does with no config entry)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    cases = "".join(f"  {alias}) echo 'hostname {host}' ;;\n" for alias, host in hosts.items())
+    ssh = bin_dir / "ssh"
+    ssh.write_text(f'#!/bin/sh\ncase "$3" in\n{cases}  *) echo "hostname $3" ;;\nesac\n')
+    ssh.chmod(0o755)
+    return f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+
+
+@pytest.mark.parametrize(
+    ("url", "advice"),
+    [
+        # ssh config maps the alias to github.com, as gh reads it through `ssh -G`
+        ("git@gh-me:me/tool.git", "add `-R github.com/me/tool`"),
+        # an Enterprise host over ssh: a bare OWNER/NAME would name github.com
+        ("git@ghe.corp.example:me/tool.git", "add `-R ghe.corp.example/me/tool`"),
+        ("ssh://git@ssh.ghe.example:22/me/tool", "add `-R ssh.ghe.example/me/tool`"),
+    ],
+)
+def test_an_ssh_remote_is_advised_on_the_host_ssh_maps_it_to(tmp_path, url, advice):
+    path = fake_ssh(tmp_path, {"gh-me": "ssh.github.com"})
+    alias = clone(tmp_path, {"origin": url, "upstream": PARENT})
+    assert advice in (refusal("gh pr create -t T -b B", alias, PATH=path) or "")
+
+
+def test_an_ssh_alias_ssh_cannot_resolve_names_its_host_as_unknown(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "ssh").write_text("#!/bin/sh\nexit 255\n")
+    (bin_dir / "ssh").chmod(0o755)
+    alias = clone(tmp_path, {"origin": "git@gh-me:me/tool.git", "upstream": PARENT})
+    path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+    why = refusal("gh pr create -t T -b B", alias, PATH=path) or ""
+    assert "add `-R HOST/me/tool (HOST: where ssh host gh-me goes)`" in why
 
 
 def test_remotes_of_several_repos_with_no_origin_say_so(tmp_path):
@@ -633,11 +669,108 @@ def test_the_denial_log_names_this_guard(tmp_path):
         ("gh issue develop 3 --list=false", True, {}),
         ("gh repo deploy-key add key.pub -R me/tool", False, {}),
         ("gh repo deploy-key", False, {}),  # a group alone prints its help
+        # GH_REPO counts only for a command the table knows reads it.
+        ('GH_REPO=me/tool gh repo "$SUB" --yes', True, {}),
+        ("GH_REPO=me/tool gh ra --yes", True, {}),  # an alias
+        ('G=repo; GH_REPO=me/tool gh "$G" archive --yes', True, {}),
+        # A quoted word stays one word whatever it holds, so a -R after it still counts.
+        ("gh pr create -t T -b 'costs $5 today' -R me/tool", False, {}),
+        (
+            "gh pr create -t T --body \"$(cat <<'EOF'\ncosts $5 $HOME\nEOF\n)\" -R me/tool",
+            False,
+            {},
+        ),
+        ('gh pr create -t T -b "$(cat notes.md)" -R me/tool', False, {}),
+        ("gh pr create -t T -b $UNSET_WORD -R me/tool", True, {}),  # unquoted: may vanish
+        # gh api: an endpoint or method in a variable, and placeholders in -F values.
+        ("E='repos/{owner}/{repo}/labels'; gh api -X POST \"$E\" -f name=x", True, {}),
+        ('gh api -X POST "$UNSET_EP" -f name=x', True, {}),
+        ("gh api -X POST repos/$UNSET_O/$UNSET_R/labels -f name=x", True, {}),
+        ('gh api -X "$UNSET_M" repos/{owner}/{repo}/labels', True, {}),
+        ('gh api "$UNSET_EP"', False, {}),  # a GET
+        ("gh api -iXPOST repos/{owner}/{repo}/labels", True, {}),
+        ("gh api graphql -F owner='{owner}' -f query='mutation{x}'", True, {}),
+        ("gh api graphql -F o=':owner' -f query='mutation{x}'", True, {}),
+        ("gh api graphql -F owner='{owner}' -F query=@q.graphql", True, {}),
+        ("gh api graphql -F owner='{owner}' -f query='query A {x} mutation B {y}'", True, {}),
+        ("gh api graphql -F owner='{owner}' -f query='query($owner:String!){x}'", False, {}),
+        ("gh api graphql -f owner='{owner}' -f query='mutation{x}'", False, {}),  # -f: raw
+        ("gh api graphql -F owner=@file -f query='mutation{x}'", False, {}),  # read from file
+        ("gh api repos/me/tool/labels -F name='{owner}'", True, {}),
+        # A value spelled as an option is that option's value.
+        ("gh issue comment 3 -b --help", True, {}),
+        ("gh issue comment 3 -b -h", True, {}),
+        ("gh variable set X -b -o", True, {}),
+        ("gh secret set X -b -u", True, {}),
+        ("gh secret set X -oORG -b y", False, {}),
+        ("gh issue develop 3 -n -l", True, {}),
+        ("gh label create -- -Rme/tool", True, {}),
+        # Exports bash never hands gh.
+        ("export GH_REPO=me/tool | cat; gh pr create -t T -b B", True, {}),
+        ("export GH_REPO=me/tool & gh pr create -t T -b B", True, {}),
+        ("false && export GH_REPO=me/tool; gh pr create -t T -b B", True, {}),
+        ("true || export GH_REPO=me/tool && gh pr create -t T -b B", True, {}),
+        ("cd . && export GH_REPO=me/tool && gh pr create -t T -b B", False, {}),
+        ("cd . && export GH_REPO=me/tool || gh pr create -t T -b B", True, {}),
+        ("export GH_REPO=me/tool && gh pr create -t T -b B", False, {}),
+        ("(export GH_REPO=me/tool); gh pr create -t T -b B", True, {}),
+        ("export GH_REPO=me/tool; gh pr create -t T -b B | cat", False, {}),
+        ("export -n GH_REPO; gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ("R=me/tool; export -n R GH_REPO; gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        # A variable a skipped command may have left unset names no repo.
+        ("false && R=me/tool; GH_REPO=$R gh pr create -t T -b B", True, {}),
+        ('false && R=me/tool; gh pr create -R "$R" -t T -b B', True, {}),
+        ("false && R=me/tool; export GH_REPO=$R; gh pr create -t T -b B", True, {}),
+        ("false || R=me/tool && GH_REPO=$R gh pr create -t T -b B", True, {}),
+        ("false && R=me/tool; R=me/tool; GH_REPO=$R gh pr create -t T -b B", False, {}),
+        ('cd . && R=me/tool && gh pr create -R "$R" -t T -b B', False, {}),
+        ("R=me/tool && GH_REPO=$R gh pr create -t T -b B", False, {}),
+        ('(false && R=me/tool); R=me/tool; gh pr create -R "$R" -t T -b B', False, {}),
+        # What the words before gh do to its environment.
+        ("env -u GH_REPO gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ("env --unset=GH_REPO gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ("env -i gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ("env - gh pr create -t T -b B", True, {}),
+        ("env -i GH_REPO=me/tool gh pr create -t T -b B", False, {}),
+        ("GH_REPO=me/tool env -i gh pr create -t T -b B", True, {}),
+        ("sudo gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ("sudo -E gh pr create -t T -b B", False, {"GH_REPO": "me/tool"}),
+        ("sudo --preserve-env=GH_REPO gh pr create -t T -b B", False, {"GH_REPO": "me/tool"}),
+        ("sudo --preserve-env=PATH gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ("GH_REPO+=x gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
     ],
 )
 def test_how_a_command_names_its_repo_or_acts_on_none(tmp_path, command, refused, env):
     repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
     assert bool(refusal(command, repo, **env)) is refused
+
+
+def test_gh_reads_the_remotes_of_the_clone_its_git_dir_names(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    git_dir = fork / ".git"
+    assert refusal(f"GIT_DIR={git_dir} gh pr create -t T -b B", one)
+    assert refusal(f"export GIT_DIR={git_dir}; gh pr create -t T -b B", one)
+    assert refusal("gh pr create -t T -b B", one, GIT_DIR=str(git_dir))
+    assert refusal("env -u GIT_DIR gh pr create -t T -b B", one, GIT_DIR=str(git_dir)) is None
+    assert refusal(f"GIT_DIR={one / '.git'} gh pr create -t T -b B", fork) is None
+    why = refusal('GIT_DIR="$(mktemp -d)" gh pr create -t T -b B', one) or ""
+    assert "a GIT_*, HOME or XDG_CONFIG_HOME value this check cannot know" in why
+
+
+def test_several_gh_writes_in_one_command_read_the_remotes_once(monkeypatch, tmp_path):
+    (git_checks,) = load_phylax_hooks(monkeypatch, "git_checks")
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_" + KEY.upper(), "true")
+    calls = []
+    real = git_checks.implicit_repo
+    monkeypatch.setattr(git_checks, "implicit_repo", lambda *a: calls.append(a) or real(*a))
+    repo = clone(tmp_path, {"origin": FORK})
+    guards = git_checks.Guards([])
+    tokens = git_checks.tokenize("gh pr comment 1 -b x && gh pr comment 2 -b y; gh pr close 3")
+    guards.run(git_checks.split_subcommands(tokens), repo)
+    assert len(calls) == 1 and not guards.verdict.denies
 
 
 def test_skill_publish_reads_the_remotes_of_the_folder_it_is_given(tmp_path):

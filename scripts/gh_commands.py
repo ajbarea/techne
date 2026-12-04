@@ -26,7 +26,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 HOOKS = ROOT / "plugins" / "phylax" / "hooks"
 TABLE = HOOKS / "gh_commands.json"
 sys.path.insert(0, str(HOOKS))
-from git_checks import GH_NO_REPO  # noqa: E402
+from git_checks import GH_NO_REPO  # noqa: E402  # ty: ignore[import-not-found]
 
 # `-h, --homepage URL   Repository home page URL`, `--fill[=true|false]   ...`: a flag takes a
 # value when a type word follows it; `[=...]` marks one that takes a value only after `=`.

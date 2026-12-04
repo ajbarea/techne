@@ -17,6 +17,10 @@ import re
 import shlex
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hook_output
@@ -57,6 +61,12 @@ HEREDOC_RE = re.compile(r"<<(-?)\s*\\?(['\"]?)([A-Za-z_][\w.-]*)\2")
 VAR_RE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
 # Marker groups split_subcommands emits around a `( ... )` subshell or `$(...)`.
 PUSH, POP = "\0(", "\0)"
+# Marker groups split_subcommands emits for `&&`, `||` and the end of a list.
+AND, OR, SEP = "\0&&", "\0||", "\0;"
+# A value this check cannot know, as a variable's value: it names no repo and no folder.
+UNKNOWN = "\0?"
+# One control operator; shlex joins a run of them into one token (`);`, `&&\n`).
+OPERATOR_RE = re.compile(r"\|\||&&|\|&|;;&?|;&|[;&|()\n]")
 
 # Global git options that take the next token as their value.
 GIT_GLOBAL_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
@@ -164,6 +174,9 @@ GH_ITEM_URL_RE = re.compile(r"^https?://[^/\s]+/[^/\s]+/[^/\s]+/(?:pull|issues)/
 # gh api fills these from the resolved repo; a request with fields or --input is a POST.
 GH_API_PLACEHOLDER_RE = re.compile(r"\{owner\}|\{repo\}|:owner\b|:repo\b")
 GH_API_FIELDS = {"-f", "--raw-field", "-F", "--field", "--input"}
+# A GraphQL document that only reads: it opens with `query` or `{` and holds no mutation and
+# no command substitution (`$name` is a GraphQL variable).
+GH_GRAPHQL_READ_RE = re.compile(r"^\s*(?:query\b|\{)(?!.*\bmutation\b)(?!.*(?:\$\(|`))", re.S)
 SCHEME_URL_RE = re.compile(r"^[A-Za-z][\w+.-]*://(?:[^@/]*@)?([^/:]+)(?::\d*)?/(.*)$")
 SCP_URL_RE = re.compile(r"^(?:[^@/:]*@)?([^/:]+):(?!//)(.*)$")
 # A remote URL that is a local path or file://, which gh skips.
@@ -253,26 +266,7 @@ DECLARERS = {"export", "declare", "local", "typeset", "readonly"}
 # An expansion this check cannot know, in a `gh api` path.
 UNKNOWN_PART_RE = re.compile(r"\$\([^()]*\)|\$\{[^}]*\}|\$\w+|\$$|`")
 GH_BODY_FILE = {"-F", "--body-file"}
-# gh api flags that take a value, and the REST paths whose `body` field is an issue, PR or comment.
-GH_API_VALUE = {
-    "-X",
-    "--method",
-    "-H",
-    "--header",
-    "-q",
-    "--jq",
-    "-t",
-    "--template",
-    "--hostname",
-    "-p",
-    "--preview",
-    "--cache",
-    "-f",
-    "--raw-field",
-    "-F",
-    "--field",
-    "--input",
-}
+# The gh api REST paths whose `body` field is an issue, PR or comment.
 GH_API_KINDS = (
     (
         re.compile(r"repos/[^/\s]+/[^/\s]+/(?:issues|pulls)/(?:\d+/comments|comments/\d+)/?$"),
@@ -333,13 +327,14 @@ def run_git(
     repo_args: list[str],
     *args: str,
     check: bool = True,
-    env: dict[str, str] | None = None,
+    env: Mapping[str, str | None] | None = None,
     timeout: float = GIT_TIMEOUT,
 ) -> str | None:
     """Stdout of a git call, or None when git exits non-zero; `check=False` keeps stdout on any
-    exit; `env` adds variables such as GIT_INDEX_FILE. Raises GitUnavailable when git cannot
-    start or times out, so the check fails closed. A call given its own `timeout` (a replayed
-    add, whose clean filters may be slow) does not mark git down for the calls after it."""
+    exit; `env` adds variables such as GIT_INDEX_FILE, and removes those set to None. Raises
+    GitUnavailable when git cannot start or times out, so the check fails closed. A call given
+    its own `timeout` (a replayed add, whose clean filters may be slow) does not mark git down
+    for the calls after it."""
     global _git_down
     if _git_down is not None:
         raise GitUnavailable(_git_down)
@@ -350,14 +345,15 @@ def run_git(
     except TimeoutError as exc:
         raise GitUnavailable(str(exc)) from exc
 
-    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", **(env or {})}
+    given = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", **(env or {})}
+    full = {k: v for k, v in given.items() if v is not None}
     try:
         proc = subprocess.run(
             [*GIT_BASE, "-C", str(cwd), *repo_args, *args],
             capture_output=True,
             text=True,
             timeout=limit,
-            env=env,
+            env=full,
         )
     except subprocess.TimeoutExpired as exc:
         why = f"git {args[0] if args else ''} timed out after {limit:g}s"
@@ -620,17 +616,65 @@ def rough_tokenize(text: str) -> list[str]:
 
 
 def split_subcommands(tokens: list[str]) -> list[list[str]]:
-    """Split at control operators; each `(` and `)` becomes a PUSH or POP marker group."""
-    commands: list[list[str]] = [[]]
+    """Split at control operators. Each `(` and `)` becomes a PUSH or POP marker group, and so
+    does each stage of a pipeline and each list a lone `&` sends to the background, since bash
+    runs those in subshells too. `&&` and `||` become AND and OR marker groups, and the end of
+    a list (`;`, a newline, `&`) a SEP group."""
+    out: list[list[str]] = []
+    cur: list[str] = []
+    stage = start = 0  # where the current pipeline stage and and-or list begin in out
+    piped = False  # the current stage follows a pipe
+    stack: list[tuple[int, int, bool]] = []
+
+    def flush() -> None:
+        if cur:
+            out.append(cur.copy())
+            cur.clear()
+
+    def subshell(at: int) -> None:
+        if len(out) > at:
+            out.insert(at, [PUSH])
+            out.append([POP])
+
     for tok in tokens:
-        if SEPARATOR_RE.match(tok):
-            for ch in tok:
-                if ch in "()":
-                    commands.append([PUSH if ch == "(" else POP])
-            commands.append([])
-        else:
-            commands[-1].append(tok)
-    return [c for c in commands if c]
+        if not SEPARATOR_RE.match(tok):
+            cur.append(tok)
+            continue
+        for op in OPERATOR_RE.findall(tok):
+            if op == "(":
+                stack.append((stage, start, piped))
+                flush()
+                out.append([PUSH])
+                stage = start = len(out)
+                piped = False
+                continue
+            flush()
+            if op == ")":
+                if piped:
+                    subshell(stage)
+                while out and out[-1] == [SEP]:  # `$(cat <<EOF ... EOF\n)` ends a list too
+                    out.pop()
+                out.append([POP])
+                if stack:  # the group, or the command `$(...)` sits in, goes on
+                    stage, start, piped = stack.pop()
+                continue
+            pipe = op in ("|", "|&")
+            if pipe or piped:
+                subshell(stage)
+            piped = pipe
+            if op == "&":
+                subshell(start)
+            if op in ("&&", "||"):
+                out.append([AND if op == "&&" else OR])
+            elif not pipe:
+                if out and out[-1] not in ([SEP], [PUSH], [AND], [OR]):
+                    out.append([SEP])
+                start = len(out)
+            stage = len(out)
+    flush()
+    if piped:
+        subshell(stage)
+    return out
 
 
 def drop_redirections(argv: list[str]) -> list[str]:
@@ -675,7 +719,8 @@ def unwrap(argv: list[str]) -> tuple[list[str], list[str]]:
 
 def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[str, list[str]]]]:
     """As unwrap, and each wrapper it stripped: its name and the words it took (its options and
-    their values, and for `timeout` its duration, last)."""
+    their values, and for `timeout` its duration, last); a `NAME=value` word comes in its place
+    as ("=", [word])."""
     out = list(argv)
     chdirs: list[str] = []
     wrappers: list[tuple[str, list[str]]] = []
@@ -683,12 +728,16 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
         ASSIGNMENT_RE.match(out[0]) or wrapper_name(out[0]) in WRAPPERS or out[0] in RESERVED
     ):
         word = out.pop(0)
-        if ASSIGNMENT_RE.match(word) or wrapper_name(word) not in WRAPPERS:
+        if ASSIGNMENT_RE.match(word):
+            wrappers.append(("=", [word]))
+            continue
+        if wrapper_name(word) not in WRAPPERS:
             continue
         word = wrapper_name(word)
         value_flags, chdir_flags = WRAPPERS[word]
         took: list[str] = []
-        while out and out[0].startswith("-") and out[0] != "-":
+        # `env -` is `env -i`: an option, never the command.
+        while out and out[0].startswith("-") and (out[0] != "-" or word == "env"):
             took.append(out.pop(0))
             flag, eq, value = took[-1].partition("=")
             if flag == "--":
@@ -701,6 +750,42 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
             took.append(out.pop(0))
         wrappers.append((word, took))
     return out, chdirs, wrappers
+
+
+SUDO_KEEP = {"-E", "--preserve-env"}
+# Besides GIT_*, the variables that decide which config (url.*.insteadOf) git reads.
+GIT_HOME_VARS = {"HOME", "XDG_CONFIG_HOME"}
+
+
+def prefix_env(
+    wrappers: list[tuple[str, list[str]]],
+) -> tuple[dict[str, str | None], frozenset[str] | None]:
+    """The environment the words before a command give it, from unwrap_wrappers' list: the
+    variables they set (None for one `env -u` removes, UNKNOWN for a `NAME+=value`), and,
+    when they clear the rest (`env -i`, `env -`, or `sudo` and `doas`, which start from a
+    reset environment unless sudo's -E or --preserve-env keeps it), the names still passed
+    on (none, or those `--preserve-env=LIST` lists); None when nothing is cleared."""
+    changes: dict[str, str | None] = {}
+    kept: frozenset[str] | None = None
+    for name, took in wrappers:
+        if name == "=":
+            key, _, value = took[0].partition("=")
+            changes[key.rstrip("+")] = UNKNOWN if key.endswith("+") else value
+        elif name == "env":
+            values = WRAPPERS["env"][0] | WRAPPERS["env"][1]
+            for flag, value in pflag_options(took, values):
+                if flag in ("-i", "--ignore-environment") or (flag is None and value == "-"):
+                    changes, kept = {}, frozenset()
+                elif flag in ("-u", "--unset") and value:
+                    changes[value] = None
+        elif name in ("sudo", "doas"):
+            options = list(pflag_options(took, WRAPPERS[name][0] | WRAPPERS[name][1]))
+            lists = [v for f, v in options if f == "--preserve-env" and v]
+            if name == "sudo" and any(f in SUDO_KEEP and not v for f, v in options):
+                continue
+            changes = {}
+            kept = frozenset(n for v in lists for n in v.split(","))
+    return changes, kept
 
 
 def expand(text: str, env: dict[str, str], unknown: str | None = "") -> str:
@@ -1023,21 +1108,48 @@ def remote_repo(url: str) -> str | None:
     return f"{host}/{'/'.join(parts).lower()}"
 
 
+def ssh_host(alias: str) -> str | None:
+    """The host ssh connects to for ALIAS (`ssh -G`, which reads ssh config and never
+    connects), as gh resolves an ssh remote's host; a github.com subdomain reads as
+    github.com. None when ssh cannot say."""
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            ["ssh", "-G", "--", alias], capture_output=True, text=True, timeout=5, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in proc.stdout.splitlines() if proc.returncode == 0 else []:
+        key, _, value = line.partition(" ")
+        if key == "hostname" and value.strip():
+            host = value.strip().lower()
+            return "github.com" if host.endswith(".github.com") else host
+    return None
+
+
 def repo_flag(repo: str) -> str:
     """A repo key as `-R` takes it: HOST/OWNER/NAME, so gh does not read it on its default
-    host; OWNER/NAME for an ssh alias, which gh cannot take as a host."""
+    host. An ssh remote's host is the one ssh config maps it to, as gh maps it; HOST/OWNER/NAME
+    with the alias named when ssh cannot say."""
     host, _, rest = repo.partition("/")
-    return rest if host.startswith("ssh:") else repo
+    if not host.startswith("ssh:"):
+        return repo
+    real = ssh_host(host[4:])
+    return f"{real}/{rest}" if real else f"HOST/{rest} (HOST: where ssh host {host[4:]} goes)"
 
 
-def implicit_repo(cwd: Path) -> tuple[str | None, str, str]:
+def implicit_repo(
+    cwd: Path, env: Mapping[str, str | None] | None = None
+) -> tuple[str | None, str, str]:
     """The one repo a gh command naming none can act on in `cwd`, read from git config alone:
     every remote gh can read names it, and no `gh repo set-default` mark names another. gh
     picks among several remotes by an order, a mark only some commands read and the hosts it
     is signed in to, so several repos, or a remote this check cannot read, refuse instead of
-    a guess. Returns that repo ("" when no remote is readable: gh stops on its own), or None,
-    why, and the repo to suggest (origin's, else "")."""
-    listing = run_git(cwd, [], "remote", "-v") or ""
+    a guess. ENV is what gh's git calls get beyond this hook's environment (`GIT_DIR`).
+    Returns that repo ("" when no remote is readable: gh stops on its own), or None, why, and
+    the repo to suggest (origin's, else "")."""
+    listing = run_git(cwd, [], "remote", "-v", env=env) or ""
     urls: dict[str, dict[str, str]] = {}
     for line in listing.splitlines():
         name, _, rest = line.partition("\t")
@@ -1063,7 +1175,7 @@ def implicit_repo(cwd: Path) -> tuple[str | None, str, str]:
     if not repos:
         return "", "", ""
     repo = repos[0]
-    marks = run_git(cwd, [], "config", "--get-regexp", r"^remote\..*\.gh-resolved$") or ""
+    marks = run_git(cwd, [], "config", "--get-regexp", r"^remote\..*\.gh-resolved$", env=env) or ""
     for line in marks.splitlines():
         key, _, value = line.partition(" ")
         name, value = key[len("remote.") : -len(".gh-resolved")], value.strip()
@@ -1178,24 +1290,17 @@ def gh_command(
 
 
 def parse_gh_api(args: list[str]) -> tuple[str | None, list[tuple[str, str]]]:
-    """A `gh api` command's endpoint (its first plain word) and its value options in order,
-    as (name, value): `--name=value`, `--name value`, `-Xvalue` and `-X value` alike."""
+    """A `gh api` command's endpoint (its first argument) and its value options in order, as
+    (name, value), read as gh's flag parser reads them (pflag_options) with the options gh's
+    own help lists for `gh api`: `--name=value`, `--name value`, `-Xvalue`, `-iXPOST` alike."""
+    values = gh_values(gh_table()["commands"].get("api"))
     endpoint = None
     options: list[tuple[str, str]] = []
-    i = 0
-    while i < len(args):
-        tok = args[i]
-        name, eq, value = tok.partition("=") if tok.startswith("--") else (tok, "", "")
-        if not tok.startswith("--") and len(tok) > 2 and tok[:2] in GH_API_VALUE:
-            name, eq, value = tok[:2], "=", tok[2:]
-        if name in GH_API_VALUE:
-            if not eq:
-                value = args[i + 1] if i + 1 < len(args) else ""
-                i += 1
-            options.append((name, value))
-        elif endpoint is None and not tok.startswith("-"):
-            endpoint = tok
-        i += 1
+    for flag, value in pflag_options(args, values):
+        if flag is None:
+            endpoint = value if endpoint is None else endpoint
+        elif flag in values and value is not None:
+            options.append((flag, value))
     return endpoint, options
 
 
@@ -1239,10 +1344,15 @@ class Guards:
         self.stdin_redirects = 0
         # The variables as written, before heredocs and files (`run`'s `raw`).
         self.raw: dict[str, str] = {}
-        self.prefix: dict[str, str] = {}
+        # The subcommand's own environment changes (prefix_env): set or removed variables,
+        # and the names it keeps when it clears the rest (None: it clears nothing).
+        self.prefix: dict[str, str | None] = {}
+        self.kept: frozenset[str] | None = None
         # What this command changed in the environment of what it runs: a value an `export`
         # set or an assignment to an exported name changed, or None for an `unset`.
         self.child_env: dict[str, str | None] = {}
+        # Names a command bash may have skipped set (`false && R=x`): unknown to repo decisions.
+        self.doubtful: set[str] = set()
         # Each file's text as `resolve` read it, which READ_RE sentinels name.
         self.captured: list[str] = []
         # The agent the call came from ("" for the main thread), for the catch log.
@@ -1259,6 +1369,8 @@ class Guards:
         self.errors: list[str] = []
         self.verdict = Verdict()
         self._repo_off: dict[tuple[str, tuple[str, ...]], set[str]] = {}
+        # implicit_repo's answer per folder and git environment, for a command of several gh.
+        self._implicit: dict[tuple, tuple[str | None, str, str]] = {}
 
     def enabled(self, key: str, cmd: Command, local: bool = True) -> bool:
         """Whether guard `key` checks this command. A folder that is not there (a removed
@@ -1622,16 +1734,28 @@ class Guards:
         # Each variable as written before its heredocs are filled in and its files read,
         # for the body check alone (`raw_value`); `env` holds what bash would.
         raw: dict[str, str] = {}
-        stack: list[tuple[Path, dict[str, str], dict[str, str], dict[str, str | None]]] = []
+        stack: list[tuple[Path, dict, dict, dict, set[str], str, set[str]]] = []
         dirstack: list[Path] = []
+        # The operator before this command in its and-or list ("" for the first), and the
+        # names an export after `&&` set in it: bash ran that export only if the commands
+        # after it, up to the next `||` or the list's end, run at all.
+        cond, chain = "", set()
         for k, (argv, chdirs) in enumerate(unwrapped):
             group = groups[k]
             if group == [PUSH]:
-                stack.append((cwd, dict(env), dict(raw), dict(self.child_env)))
+                saved = (dict(self.child_env), set(self.doubtful), cond, chain)
+                stack.append((cwd, dict(env), dict(raw), *saved))
+                cond, chain = "", set()
                 continue
             if group == [POP]:
                 if stack:
-                    cwd, env, raw, self.child_env = stack.pop()
+                    cwd, env, raw, self.child_env, self.doubtful, cond, chain = stack.pop()
+                continue
+            if group in ([AND], [OR], [SEP]):
+                if group != [AND]:
+                    self.doubt(chain)
+                    chain = set()
+                cond = "" if group == [SEP] else group[0]
                 continue
             words = group[group[0] in DECLARERS :] if group else []
             if words and all(ASSIGNMENT_RE.match(t) for t in words):
@@ -1656,6 +1780,8 @@ class Guards:
                     )
                     if group[0] == "export" or held_export:
                         self.child_env[name] = written
+                    refs = {m.group(1) or m.group(2) for m in VAR_RE.finditer(value)}
+                    self.settle(name, cond, chain, bool(refs & self.doubtful))
                     env[name] = self.fill(written)
                 continue
             if not argv:
@@ -1666,15 +1792,17 @@ class Guards:
             run_cwd = cwd
             for target in chdirs:
                 run_cwd = resolve_dir(run_cwd, target, env)
-            if name == "export":  # `export NAME`, naming a variable set earlier
+            if name in ("export", "unset"):
+                # `export NAME` exports a variable set earlier; `export -n NAME` and `unset
+                # NAME` take NAME from what this command runs.
+                drop = name == "unset" or any(
+                    a.startswith("-") and "n" in a[1:] for a in argv[1:] if a != "--"
+                )
                 for a in argv[1:]:
-                    if a in raw:
-                        self.child_env[a] = raw[a]
-                continue
-            if name == "unset":
-                for a in argv[1:]:
-                    if not a.startswith("-"):
-                        self.child_env[a] = None
+                    if a.startswith("-") or not (drop or a in raw):
+                        continue
+                    self.child_env[a] = None if drop else raw[a]
+                    self.settle(a, cond, chain, a in self.doubtful)
                 continue
             if name in {"cd", "pushd", "popd"}:
                 args = [a for a in argv[1:] if a not in CD_FLAGS]
@@ -1712,11 +1840,8 @@ class Guards:
                 and self.stdin_other[1][:1] in {"<", "&", "("}
             )
             self.raw = raw
-            # The `NAME=value` words before the command: its environment, not this shell's.
-            plain = drop_redirections(group)
-            self.prefix = dict(
-                t.split("=", 1) for t in plain[: len(plain) - len(argv)] if ASSIGNMENT_RE.match(t)
-            )
+            # What the words before the command do to its environment, not this shell's.
+            self.prefix, self.kept = prefix_env(unwrap_wrappers(drop_redirections(group))[2])
             try:
                 if name == "git":
                     self.check_git(argv, run_cwd, env)
@@ -1893,11 +2018,7 @@ class Guards:
             return False  # a group alone prints its help
         path = key.split()
         if path[0] == "api":
-            endpoint, options = parse_gh_api(argv[at[0] + 1 :])
-            methods = [v.upper() for n, v in options if n in ("-X", "--method")]
-            fields = any(n in GH_API_FIELDS for n, _ in options)
-            writes = methods[-1] != "GET" if methods else fields
-            if not (endpoint and writes and GH_API_PLACEHOLDER_RE.search(endpoint)):
+            if not self.api_writes_resolved(argv[at[0] + 1 :], env):
                 return False
         elif len(path) < 2:
             return True  # an alias or an extension: any subcommand
@@ -1924,31 +2045,111 @@ class Guards:
             return path[2] not in GH_NESTED_READS
         return path[1] not in GH_REPO_READS.get(path[0], set())
 
+    def api_writes_resolved(self, args: list[str], env: dict[str, str]) -> bool:
+        """Whether `gh api ARGS` may write with a value gh fills from the resolved repo: a
+        method other than GET (or fields, which make it a POST) and an {owner} or {repo}
+        placeholder in the endpoint or in a `-F` value (gh fills those, not `-f` ones). A
+        method or endpoint this check cannot know counts as one; a GraphQL call writes unless
+        its query is spelled out as a query."""
+        known_env = self.known_vars(env)
+        endpoint, options = parse_gh_api([expand(a, known_env, unknown=None) for a in args])
+        if not endpoint:
+            return False
+        methods = [v.upper() for n, v in options if n in ("-X", "--method")]
+        fields = [(n, v) for n, v in options if n in GH_API_FIELDS]
+        writes = methods[-1] != "GET" if methods else bool(fields)
+        if writes and endpoint == "graphql":
+            queries = [v.partition("=")[2] for n, v in fields if v.partition("=")[0] == "query"]
+            writes = not queries or not all(GH_GRAPHQL_READ_RE.match(q) for q in queries)
+        if not writes:
+            return False
+        if UNKNOWN_PART_RE.search(endpoint):
+            return True
+        filled = [v.partition("=")[2] for n, v in fields if n in ("-F", "--field")]
+        texts = [endpoint, *(t for t in filled if not t.startswith("@"))]
+        return any(GH_API_PLACEHOLDER_RE.search(t) for t in texts)
+
+    def git_env(self, env: dict[str, str]) -> dict[str, str | None] | None:
+        """The variables gh's git calls get unlike this hook's own: GIT_* (GIT_DIR, the
+        GIT_CONFIG_* family), HOME and XDG_CONFIG_HOME (where git finds its global config) as
+        gh's process gets them, None for a removed one; None when one is a value this check
+        cannot know."""
+        known = self.known_vars(env)
+        names = {*self.prefix, *self.child_env, *os.environ}
+        out: dict[str, str | None] = {}
+        for name in names:
+            if not (name.startswith("GIT_") or name in GIT_HOME_VARS):
+                continue
+            value = self.gh_repo_value(name)
+            if value is not None:
+                value = expand(value, known, unknown=None)
+                if "$" in value or "`" in value or "\0" in value:
+                    return None
+            if value != os.environ.get(name):
+                out[name] = value
+        return out
+
     def gh_args(self, argv: list[str], at: list[int], env: dict[str, str]) -> list[str]:
         """ARGV without gh and its command words, as cobra hands the rest to pflag, each word
         as bash hands it to gh (`D=-d; ... "$D" -Rme/tool` is `-d -Rme/tool`). A word this
         check cannot know may be an option that takes the next word (`-fRme/tool` too), so the
-        words end there, with "\0" in its place."""
-        known_env = {**env, **self.raw}
+        words end there, with "\0" in its place. A word with a space or a newline in it was
+        quoted, so it stays one word whatever it holds (a `"$(cat <<'EOF' ...)"` body)."""
+        known_env = self.known_vars(env)
         rest = []
         for j, a in enumerate(argv):
             if not j or j in at:
                 continue
+            quoted = any(c.isspace() for c in a)
             if "$" in a or "`" in a:
                 a = expand(a, known_env, unknown=None)
-                if "$" in a or "`" in a:
-                    rest.append("\0")
-                    break
+            unknown = "$" in a or "`" in a
+            if unknown and not quoted:
+                rest.append("\0")
+                break
             # An option word with a space in it (`"-R x y"`) names no repo and takes no next
             # word, so it reads as an argument.
-            rest.append("_" if a.startswith("-") and any(c.isspace() for c in a) else a)
+            if a.startswith("-") and any(c.isspace() for c in a):
+                rest.append("_")
+            else:
+                rest.append("\0" if unknown else a)
         return rest
 
+    def settle(self, name: str, cond: str, chain: set[str], doubtful: bool) -> None:
+        """Record that the command being read set NAME. After `||`, or from a value bash may
+        not have set, NAME is unknown from here on; after `&&` it holds while the commands
+        after it run only if it ran (`run` keeps CHAIN); else it is known again."""
+        if cond == OR or doubtful:
+            self.doubt({name})
+        elif cond == AND:
+            chain.add(name)
+        else:
+            self.doubtful.discard(name)
+
+    def doubt(self, names: set[str]) -> None:
+        """NAMES were set by a command bash may have skipped: every repo decision from here
+        reads them as values it cannot know."""
+        self.doubtful |= names
+        self.child_env.update({n: UNKNOWN for n in names if n in self.child_env})
+
+    def known_vars(self, env: dict[str, str]) -> dict[str, str]:
+        """The variables a repo decision may expand: the shell's, less those doubt marks."""
+        known = {**env, **self.raw}
+        for name in self.doubtful:
+            known.pop(name, None)
+        return known
+
     def gh_repo_value(self, name: str) -> str | None:
-        """NAME as gh's process would get it: a `NAME=value` prefix, else what this command
-        exported, assigned to an exported name or unset, else this hook's environment."""
+        """NAME as gh's process would get it: what the words before it set or remove (a
+        `NAME=value` prefix, `env -u`), else None when they clear the environment (`env -i`,
+        `sudo`) and keep no NAME, else what this command exported, assigned to an exported
+        name or unset, else this hook's environment."""
         if name in self.prefix:
             return self.prefix[name]
+        if self.kept is not None and name not in self.kept:
+            return None
+        if name in self.doubtful:
+            return UNKNOWN
         if name in self.child_env:
             return self.child_env[name]
         return os.environ.get(name)
@@ -1972,7 +2173,7 @@ class Guards:
                 return bool(GH_REPO_RE.match(repo))
         if spec["R"] or key == "api":
             value = self.gh_repo_value("GH_REPO")
-            if value and GH_REPO_RE.match(expand(value, {**env, **self.raw})):
+            if value and GH_REPO_RE.match(expand(value, self.known_vars(env))):
                 return True
         path = key.split()
         first = argv[at[-1] + 1] if at[-1] + 1 < len(argv) else ""
@@ -2007,7 +2208,19 @@ class Guards:
                 )
                 return
             where = Path(os.path.normpath(cwd / os.path.expanduser(folder))) if folder else cwd
-        repo, why, home = implicit_repo(where)
+        git_env = self.git_env(env)
+        if git_env is None:
+            self.verdict.deny(
+                IMPLICIT_REPO,
+                f"phylax: `gh {cmd}` names no repo, and it runs git with a GIT_*, HOME or "
+                "XDG_CONFIG_HOME value this check cannot know, so it cannot tell which remotes "
+                f"gh reads. Name the repo with `-R HOST/OWNER/NAME`, or write the value out.",
+            )
+            return
+        key_env = (str(where), tuple(sorted(git_env.items(), key=lambda kv: kv[0])))
+        if key_env not in self._implicit:
+            self._implicit[key_env] = implicit_repo(where, git_env)
+        repo, why, home = self._implicit[key_env]
         if repo is not None:
             return
         meant = repo_flag(home) if home else "HOST/OWNER/NAME"
