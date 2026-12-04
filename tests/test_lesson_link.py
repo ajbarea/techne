@@ -670,3 +670,16 @@ def test_each_aside_is_read_on_its_own(ll):
 def test_a_crlf_lesson_line_names_its_slug(ll):
     text = "## Decision\r\n\r\nLesson: connected-paragraphs\r\n\r\n## Reviews\r\n\r\nTwo.\r\n"
     assert [f.where for f in ll.check_text(text, "VENUE.md", SLUGS)] == ["VENUE.md:5"]
+
+
+@pytest.mark.parametrize(
+    ("text", "where"),
+    [
+        ("```\ncode\n```\nDecision\n---\n\nRejected.\n", "VENUE.md:4"),
+        ("Intro\n\n```\ncode\n```\nReviews\n-------\n\nR1 said no.\n", "VENUE.md:6"),
+    ],
+)
+def test_a_setext_heading_right_after_a_fence_is_read(ll, text, where):
+    assert [(f.severity, f.where) for f in ll.check_text(text, "VENUE.md", SLUGS)] == [
+        ("BLOCK", where)
+    ]
