@@ -388,3 +388,35 @@ why = "cleanup_section: last_key starts below -1, so it never equals i - 1 befor
 [[mutant]]
 hash = "219d4694eadb1eb1252d88fdeaa7d10d48109d2dabe6c692354459797b9b6c6d"
 why = "cleanup_section: None never equals the int i - 1, so a start of None, like -2, lets no indented line through before a key line is read"
+
+[[mutant]]
+hash = "0b6410caf875f8f4e1a58757d114d6374a93648b68df2b4a6b6ca954c26363b7"
+why = "cohesion_check.envelope: encoding=None is the locale's, UTF-8 on every runner"
+
+[[mutant]]
+hash = "072d5820558d7a477cc2998ef2fef64b5335d5f3ad86a3ae68a5d6dcabe4c947"
+why = "cohesion_check.envelope: codec names are case-insensitive"
+
+[[mutant]]
+hash = "f8d585415b99c979e77758388349b13ff193226d8c2486987f5fa0b4a1fd04b2"
+why = "cohesion_check.parse: text[None:i] is text[0:i]"
+
+[[mutant]]
+hash = "e88e210fa788f17f02186382938f2a3362f46b36a5a5a846aa99b2506bb93885"
+why = "lesson_link.check_dir: encoding=None is the locale's, UTF-8 on every runner"
+
+[[mutant]]
+hash = "da3cfb68c30ad445387f7ba875d5b6104046868b26fab3bd314f8b4301809212"
+why = "lesson_link.check_dir: no encoding is the locale's, UTF-8 on every runner"
+
+[[mutant]]
+hash = "e02c484bf10ce7bf8a5bd2bb999248ec8f30d638fe9b6066cfa4129322b0288f"
+why = "lesson_link.check_dir: codec names are case-insensitive"
+
+[[mutant]]
+hash = "02e4cfb3310c40e38a7b95ebc40ebaaa8ce64beac893a08fd48e20f920d481d7"
+why = "lesson_link.known_slugs: encoding=None is the locale's, UTF-8 on every runner"
+
+[[mutant]]
+hash = "b81d5f78259ad0b2bea23c6e555b63d978ec33da2f4b9e1fd2cb505b14b89b51"
+why = "lesson_link.known_slugs: codec names are case-insensitive"
