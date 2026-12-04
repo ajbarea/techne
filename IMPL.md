@@ -10,32 +10,21 @@ cleanup check holds this file to 50 lines.
 clone's remotes name more than one. Per-command facts come from `hooks/gh_commands.json`
 (`scripts/gh_commands.py` reads gh's own help); every decision goes through `pflag_options`.
 
-**Done:** rounds 9-10 (git log 5bedb85, 64f4672). Round 11 (12-04 pm, new Opus author): bench
-past marker groups; skipped cd leaves alt folders; UNKNOWN_DIR refuses (unknown cd target,
-`cd -`/popd after a maybe-skipped cd, source); case patterns; function-only `{ }`; eval
-re-parsed; exec -c; `-f`; mapfile/getopts/let; ~90 survivor tests, 4 implicit_repo
-equivalents. Round 12: a loop, function or case line with any cd or variable change needs a
-literal -R (`shape_names`); case head at command start only; eval after `then` and wrappers;
-activate exempt by content; dirstack restored after `( )`; last --org/--user; `export $(...)`;
-CDPATH, `cd -P ..`; `gh api $OPTS`; HEAD/OPTIONS read; bare `gh repo delete NAME`. gh table
-load 173 µs (kept). parse_gh_pr's own parser: #512. Local mutation times out at 60 min: CI's
-`changed` shards are the full check. Round 13: the shape rule counts a change in a body for gh
-in a body (any) or after it (bodies before only), checks every folder the cds reach (a clone of
-one repo stays quiet); `{ }`/if/time count as bodies; cd reads its own HOME=/OLDPWD=/CDPATH=;
-trap (not EXIT)/alias read as setting anything, with their own refusal; bash -c spliced as a
-child shell; gh behind find/xargs/parallel/`$GH`/coproc checked; -R after an unknown word
-read both ways (gone, or an option awaiting a value). Round 14: bash -c options read as bash
-does (`-lc`, `-o pipefail -c`, `-c -e`); an unknown word in a value's place is that value;
-cd unknown-test shared (shape_cd_target); read_shape only on lines naming gh; table-key test;
-scope written down (module docstring, docs): gh run from other text is not seen. Round 14
-reader: `function f {`, find -exec/-execdir and parallel commands spliced as child shells,
-trap ERR/DEBUG/RETURN text as a function body (EXIT/INT/TERM quiet), `coproc NAME {`, -euo,
-folders the line creates, OLDPWD/DIRSTACK, pushd -n, plain `for` variables before -R,
-deduped cd targets (400-loop line stays fast).
+**Done:** rounds 9-14 (git log 5bedb85..29ba55d; each commit message lists its fixes):
+gh's option table, bash's environment as gh gets it, unknown folders refuse, a loop,
+function or case line with a change needs a literal -R (`shape_names`), eval/bash -c/trap/
+find/xargs/parallel/coproc read as commands, scope written down in the module docstring
+and docs (gh run from other text is not seen). Local mutation times out at 60 min: CI's
+`changed` shards are the full check. parse_gh_pr's own parser: #512.
+Round 15 (12-04 eve, third Opus author): the predecessor's uncommitted fixes (`gh repo
+fork` a write, any trap text, every find -exec, parallel options/--wd, busybox/ash, `-oc`,
+`declare -n`, `wait -p`, for/select set NAME) got tests; tokenize keeps a quoted or escaped
+operator character a Word (`find -exec a \; -exec gh ...` was one command split in two, for
+every phylax guard), with a bash differential test of the splitter.
 
-**Next:** round 15 (code-review medium + Opus reader); fold in, push
-`HEAD:fix/phylax-fork-guard`, CI green, verify pass, merge. Before merge: `git checkout
-origin/main -- IMPL.md` so the squash keeps main's.
+**Next:** push `HEAD:fix/phylax-fork-guard`, round 16 review (code-review medium + Opus
+reader, judged against the scope in the module docstring), CI green, verify pass, merge.
+Before merge: `git checkout origin/main -- IMPL.md` so the squash keeps main's.
 
 **Deferred (#306, safe side: refuses a valid command):** any `source` but a plain venv
 activate before an implicit-repo write, `if cd X; then gh ...; fi`, `gh api "$EP"` (quoting

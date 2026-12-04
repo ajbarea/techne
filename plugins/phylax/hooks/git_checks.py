@@ -6,8 +6,9 @@ body_gate, secret_scan, shutil, subprocess and tempfile load in the checks that 
 a command that runs no git and commits, pushes or posts nothing does not pay for them.
 
 Parsing is best effort: a command run from text other than the line's own words is not seen
-(`$(...)` as a command word, `su -c`, `script -c`, `watch`, `env -S`, a shell string that
-find or xargs runs); `eval` and `bash -c` strings are read as commands.
+(`$(...)` as a command word, `su -c`, `script -c`, `watch`, `env -S`, a shell fed on stdin:
+`bash <<EOF`, `... | bash`, `source <(...)`); `eval`, `bash -c`, trap texts and the commands
+find -exec, xargs and parallel run are read as commands.
 Runs on the system python3, so it stays compatible with 3.9 (macOS's).
 """
 
@@ -76,6 +77,18 @@ HOLE = "\0h"
 MAX_HOLES = 4
 # One control operator; shlex joins a run of them into one token (`);`, `&&\n`).
 OPERATOR_RE = re.compile(r"\|\||&&|\|&|;;&?|;&|[;&|()\n]")
+# A quoted or backslash-escaped piece of a command, and the stand-ins tokenize gives the
+# operator characters in it so shlex keeps them in a word (`find -exec cmd \;`, `-b ';'`).
+QUOTED_RE = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.", re.DOTALL)
+OP_MARKS = str.maketrans({c: chr(0xE000 + i) for i, c in enumerate(";&|()<>\n")})
+OP_UNMARKS = str.maketrans({chr(0xE000 + i): c for i, c in enumerate(";&|()<>\n")})
+OP_MARK_RE = re.compile("[\ue000-\ue007]")
+
+
+class Word(str):
+    """A token holding a quoted or escaped operator character: always a word, never an
+    operator, though it compares equal to one (find's `\\;` is still its `;`)."""
+
 
 # Global git options that take the next token as their value.
 GIT_GLOBAL_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
@@ -168,7 +181,7 @@ GH_REPO_READS = {
         "list", "ls", "mark-template", "view",
     },
     "repo": {
-        "view", "list", "ls", "clone", "fork", "create", "new", "set-default", "sync",
+        "view", "list", "ls", "clone", "create", "new", "set-default", "sync",
         "license", "gitignore", "credits", "garden", "read-file", "read-dir",
     },
 }  # fmt: skip
@@ -604,6 +617,9 @@ def stdin_redirect(group: list[str]) -> tuple[str, str] | None:
 
 
 def tokenize(text: str) -> list[str] | None:
+    """The words and operators of TEXT. A token with a quoted or escaped operator character
+    in it is a Word, so `find . -exec true \\; -exec gh ...` stays one command."""
+    text = QUOTED_RE.sub(lambda m: m.group(0).translate(OP_MARKS), text)
     lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>\n")
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
@@ -616,7 +632,9 @@ def tokenize(text: str) -> list[str] | None:
     # as `(` does, then redirect; a separator run (`);`) is split at its parens later.
     out: list[str] = []
     for tok in tokens:
-        if len(tok) > 1 and set(tok) <= set("()<>") and set(tok) & set("()"):
+        if OP_MARK_RE.search(tok):
+            out.append(Word(tok.translate(OP_UNMARKS)))
+        elif len(tok) > 1 and set(tok) <= set("()<>") and set(tok) & set("()"):
             out.extend(re.findall(r"[()]|[<>]+", tok))
         else:
             out.append(tok)
@@ -660,7 +678,7 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
             out.append([POP])
 
     for tok in tokens:
-        if not SEPARATOR_RE.match(tok):
+        if isinstance(tok, Word) or not SEPARATOR_RE.match(tok):
             if tok == "esac" and cases and (cases[-1] or not cur):
                 cases.pop()  # where a pattern or a command may start
             elif cases and cases[-1]:
@@ -719,12 +737,11 @@ def splice_evals(groups: list[list[str]]) -> list[list[str]]:
     reserved words before it); a `bash -c TEXT` (sh, dash, zsh, ksh) as TEXT's in a child
     shell with the words before it as its environment; the command `find -exec` or
     `-execdir` runs (in an unknown folder for -execdir) and the one `parallel` runs, each in a
-    child shell with the words it is fed after it; a `trap TEXT SIGNAL` for a signal that
-    fires while the line runs (ERR, DEBUG, RETURN) as a function's body, which may run any
-    time; and `coproc NAME { ...; }` without NAME. An eval behind a wrapper or a `NAME=value`,
-    or with a `$` or backtick its second expansion may turn into anything, also leaves a bare
-    `eval` group, which set_names reads as setting anything. Text that does not parse stays
-    as it is."""
+    child shell with the words it is fed after it; a `trap TEXT SIGNAL` as a function's body,
+    which may run any time after it; and `coproc NAME { ...; }` without NAME. An eval behind
+    a wrapper or a `NAME=value`, or with a `$` or backtick its second expansion may turn into
+    anything, also leaves a bare `eval` group, which set_names reads as setting anything.
+    Text that does not parse stays as it is."""
     if not any(t in SPLICED or Path(t).name in SHELLS for g in groups for t in g):
         return groups
     out: list[list[str]] = []
@@ -737,10 +754,11 @@ def splice_evals(groups: list[list[str]]) -> list[list[str]]:
         name = Path(command[0]).name if command else ""
         ran = ran_command(name, command)
         if ran is not None:
-            before, sub, unknown_dir = ran
+            before, subs = ran
             out.append([*argv[: len(argv) - len(command)], *before])
-            body = [["cd", "$FIND_DIR"]] if unknown_dir else []
-            out.extend([[PUSH], *body, *splice_evals([sub]), [POP]])
+            for sub, unknown_dir in subs:
+                body = [["cd", "$RUN_DIR"]] if unknown_dir else []
+                out.extend([[PUSH], *body, *splice_evals([sub]), [POP]])
             continue
         if name == "trap":
             trap = trap_text(command)
@@ -771,72 +789,82 @@ def splice_evals(groups: list[list[str]]) -> list[list[str]]:
 
 # Command words splice_evals reads the text or command of.
 SPLICED = {"eval", "find", "parallel", "trap", "coproc"}
-# The signals whose trap runs while the line runs; others fire on exit or from outside.
-LIVE_SIGNALS = {"ERR", "DEBUG", "RETURN"}
-QUIET_SIGNALS = {"EXIT", "0", "INT", "TERM", "HUP", "QUIT", "2", "15", "1", "3"}
-PARALLEL_VALUES = {"-j", "-S", "-a", "-d", "-I", "--jobs", "--arg-file", "--delimiter"}
 
 
-def ran_command(name: str, command: list[str]) -> tuple[list[str], list[str], bool] | None:
-    """For find -exec/-execdir/-ok/-okdir and parallel: the words before the command it runs,
-    that command (with a word for what it is fed), and whether it runs in a folder unknown
-    here (-execdir); else None."""
+def ran_command(
+    name: str, command: list[str]
+) -> tuple[list[str], list[tuple[list[str], bool]]] | None:
+    """For find's -exec, -execdir, -ok and -okdir actions and for parallel: the words before
+    the first command run, and each command (with a word for what it is fed) with whether it
+    runs in a folder unknown here (-execdir, --wd); else None."""
     if name == "find":
-        at = next((j for j, w in enumerate(command) if w in FIND_EXEC), None)
-        if at is None or at + 1 >= len(command):
-            return None
-        sub = command[at + 1 :]
-        end = next((j for j, w in enumerate(sub) if w in (";", "+", "{}+")), len(sub))
-        return command[:at], [*sub[:end], "$FOUND"], command[at] in ("-execdir", "-okdir")
-    if name == "parallel":
+        subs = []
+        first = None
         j = 1
-        while j < len(command) and command[j].startswith("-"):
-            j += 2 if command[j] in PARALLEL_VALUES else 1
+        while j < len(command):
+            if command[j] in FIND_EXEC:
+                first = j if first is None else first
+                end = next(
+                    (k for k in range(j + 1, len(command)) if command[k] in (";", "+", "{}+")),
+                    len(command),
+                )
+                if end > j + 1:
+                    subs.append(([*command[j + 1 : end], "$FOUND"], command[j] in FIND_DIRS))
+                j = end + 1
+            else:
+                j += 1
+        return (command[:first], subs) if first is not None and subs else None
+    if name == "parallel":
+        # Its options are many; the command starts at the first word naming gh or a shell.
+        j = next((k for k, w in enumerate(command) if k and Path(w).name in RUNS_GH), None)
+        if j is None:
+            return None
         sub = command[j:]
         end = next((k for k, w in enumerate(sub) if w in (":::", "::::", ":::+")), len(sub))
-        return (command[:j], [*sub[:end], "$INPUT"], False) if sub[:end] else None
+        return command[:j], [([*sub[:end], "$INPUT"], "--wd" in command[:j])]
     return None
 
 
 FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}
+FIND_DIRS = {"-execdir", "-okdir"}
 
 
-def trap_text(command: list[str]) -> str | None:
-    """The text of `trap TEXT SIGNAL...` when a signal fires while the line runs; "" for a
-    trap on exit or an outside signal only (or a reset, or a listing); None when a signal
-    is not one this check knows."""
+def trap_text(command: list[str]) -> str:
+    """The text of `trap TEXT SIGNAL...`, which bash may run at any point after it (EXIT at
+    the end of the line, a signal from a timeout, ERR or DEBUG on the next command); "" for a
+    reset (`trap - SIG`), a listing or a trap with no signal."""
     words = [w for w in command[1:] if w != "--"]
     if words[:1] in ([], ["-"], ["-p"], ["-l"]) or len(words) < 2:
         return ""
-    signals = {w.upper().removeprefix("SIG") for w in words[1:]}
-    if signals <= QUIET_SIGNALS:
-        return ""
-    if signals <= QUIET_SIGNALS | LIVE_SIGNALS:
-        return words[0]
-    return None
+    return words[0]
 
 
-SHELLS = {"sh", "bash", "dash", "zsh", "ksh"}
+SHELLS = {"sh", "bash", "dash", "zsh", "ksh", "ash", "mksh", "posh", "yash"}
+RUNS_GH = SHELLS | {"gh", "env", "eval"}
 
 
 def shell_c_text(command: list[str]) -> str | None:
     """The TEXT of `bash -c TEXT` (sh, dash, zsh, ksh too): with -c among the options (`-lc`,
     `-o pipefail -c`, `-c -e`), the first word that is no option; else None."""
+    if command[:1] and Path(command[0]).name == "busybox":
+        command = command[1:]
     if not command or Path(command[0]).name not in SHELLS:
         return None
     given_c = False
     words = iter(command[1:])
     for word in words:
-        if word in ("--rcfile", "--init-file") or (
-            word[:1] in ("-", "+") and word[1:2] != "-" and word[-1:] in ("o", "O")
-        ):
+        if word in ("--rcfile", "--init-file"):
+            next(words, None)
+        elif word[:1] in ("-", "+") and word[1:2] != "-" and len(word) > 1:
+            # A short cluster: each o or O takes the next word as its value (`-oc pipefail`).
             given_c = given_c or "c" in word[1:]
-            next(words, None)  # `-o`, `-euo`: the next word is the option's value
+            for _ in range(word.count("o") + word.count("O")):
+                next(words, None)
         elif word == "--":
             text = next(words, None)
             return text if given_c else None
-        elif word[:1] in ("-", "+") and len(word) > 1:
-            given_c = given_c or (word[:2] != "--" and "c" in word[1:])
+        elif word[:2] == "--":
+            pass  # a long option, `--norc`
         else:
             return word if given_c else None
     return None
@@ -1019,6 +1047,10 @@ def set_names(argv: list[str]) -> set[str]:
         return {"GH_REPO", ANY_NAME}
     if name == "alias" and any("=" in a for a in argv[1:]):
         return {"GH_REPO", ANY_NAME}  # with expand_aliases on, a later word may run any text
+    if name in ("for", "select"):  # each pass sets NAME
+        return {argv[1]} if argv[1:2] and NAME_WORD_RE.match(argv[1]) else set()
+    if name == "wait":
+        return {v for f, v in pflag_options(argv[1:], {"-p"}) if f == "-p" and v}
     if name == "trap" and trap_text(argv) != "":
         return {"GH_REPO", ANY_NAME}  # text that did not parse, or a signal this check lacks
     if name == "read":
@@ -1073,6 +1105,23 @@ def cd_target_known(target: str, env: dict[str, str]) -> bool:
     if expanded.startswith("~") and expanded != "~" and not expanded.startswith("~/"):
         return False  # `~-`, `~+`, `~user`
     return "$" not in expanded and "`" not in expanded
+
+
+class Frame(NamedTuple):
+    """The shell state Guards.run saves at a `(` and restores at its `)`."""
+
+    cwd: Path
+    env: dict[str, str]
+    raw: dict[str, str]
+    child_env: dict[str, str | None]
+    doubtful: set[str]
+    cond: str
+    chain: set[str]
+    depth: int
+    alts: set[Path]
+    chain_dirs: set[Path]
+    dirstack: list[Path]
+    moved_maybe: bool
 
 
 class Shape(NamedTuple):
@@ -2053,7 +2102,7 @@ class Guards:
         unwrapped = [unwrap_wrappers(drop_redirections(g)) for g in groups]
         self.shape = (
             self.read_shape(groups, unwrapped, cwd)
-            if option_on(IMPLICIT_REPO) and any("gh" in t for g in groups for t in g)
+            if option_on(IMPLICIT_REPO) and any(Path(t).name == "gh" for g in groups for t in g)
             else None
         )
         for k, (argv, _, _) in enumerate(unwrapped):
@@ -2068,7 +2117,7 @@ class Guards:
         # Each variable as written before its heredocs are filled in and its files read,
         # for the body check alone (`raw_value`); `env` holds what bash would.
         raw: dict[str, str] = {}
-        stack: list[tuple] = []
+        stack: list[Frame] = []
         dirstack: list[Path] = []
         # The operator before this command in its and-or list ("" for the first), and the
         # names an export after `&&` set in it: bash ran that export only if the commands
@@ -2091,25 +2140,37 @@ class Guards:
         for k, (argv, chdirs, wrappers) in enumerate(unwrapped):
             group = groups[k]
             if group == [PUSH]:
-                saved = (dict(self.child_env), set(self.doubtful), cond, chain, depth)
                 stack.append(
-                    (
-                        cwd,
-                        dict(env),
-                        dict(raw),
-                        *saved,
-                        set(alts),
-                        chain_dirs,
-                        list(dirstack),
-                        moved_maybe,
+                    Frame(
+                        cwd=cwd,
+                        env=dict(env),
+                        raw=dict(raw),
+                        child_env=dict(self.child_env),
+                        doubtful=set(self.doubtful),
+                        cond=cond,
+                        chain=chain,
+                        depth=depth,
+                        alts=set(alts),
+                        chain_dirs=chain_dirs,
+                        dirstack=list(dirstack),
+                        moved_maybe=moved_maybe,
                     )
                 )
                 cond, chain, chain_dirs = "", set(), set()
                 continue
             if group == [POP]:
                 if stack:
-                    (cwd, env, raw, self.child_env, self.doubtful, cond, chain, depth, alts,
-                     chain_dirs, dirstack, moved_maybe) = stack.pop()  # fmt: skip
+                    f = stack.pop()
+                    cwd, env, raw, cond, chain, depth = (
+                        f.cwd,
+                        f.env,
+                        f.raw,
+                        f.cond,
+                        f.chain,
+                        f.depth,
+                    )
+                    self.child_env, self.doubtful, alts = f.child_env, f.doubtful, f.alts
+                    chain_dirs, dirstack, moved_maybe = f.chain_dirs, f.dirstack, f.moved_maybe
                 continue
             if group in ([AND], [OR], [SEP]):
                 if group != [AND]:
@@ -2186,6 +2247,12 @@ class Guards:
                 opts = [a[1:] for a in argv[1:] if a[:1] == "-" and a != "--"]
                 if any("f" in o for o in opts):
                     continue  # `-f`: shell functions, not variables
+                if name != "export" and any("n" in o for o in opts):
+                    # `declare -n R=GH_REPO`: R names GH_REPO from here, so both are unknown.
+                    self.doubt(
+                        {w for a in argv[1:] for w in a.split("=", 1) if NAME_WORD_RE.match(w)}
+                    )
+                    continue
                 drop = name == "unset" or any("n" in o for o in opts)
                 for a in argv[1:]:
                     var, eq, _ = a.partition("=")
@@ -2636,6 +2703,8 @@ class Guards:
             if name == "mkdir" or argv[:2] in (["git", "clone"], ["gh", "repo"]):
                 made |= {Path(a).name for a in argv[1:] if not a.startswith("-")}
             names = set_names(argv)
+            if name == "for" and argv[1:2] and argv[1] in loops:
+                names.discard(argv[1])  # a plain loop's words: read as one word each in gh
             if names or name in STATE_CHANGERS or any(w == "=" for w, _ in wrappers):
                 words = [t for w, took in wrappers if w == "=" for t in took]
                 if name in DECLARERS or name == "unset":

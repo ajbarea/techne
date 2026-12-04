@@ -1553,3 +1553,124 @@ def test_a_long_line_of_loops_that_cd_stays_fast(tmp_path):
     start = time.monotonic()
     assert refusal(line, one) is None
     assert time.monotonic() - start < 20
+
+
+@pytest.mark.parametrize(
+    ("command", "where", "env", "refused"),
+    [
+        ("gh repo fork", "fork", {}, True),  # forks the repo gh picks
+        ("gh repo fork me/tool", "fork", {}, False),
+        ("trap 'cd {fork}' INT; gh pr create -t T -b B", "one", {}, True),
+        ("trap 'cd {fork}' EXIT; gh pr create -t T -b B", "one", {}, True),
+        ("find . -maxdepth 0 -exec true \\; -exec gh pr comment 1 -b hi \\;", "fork", {}, True),
+        ("find . -maxdepth 0 -exec true ';' -exec gh pr comment 1 -b hi ';'", "fork", {}, True),
+        ("find . -exec true \\; -exec gh pr comment 1 -R me/tool -b hi \\;", "fork", {}, False),
+        ("ls | parallel --wd {fork} gh pr comment {} -b hi", "one", {}, True),
+        ("ls | parallel --colsep , gh pr comment {1} -b hi", "fork", {}, True),
+        ("ls | parallel --colsep , gh pr comment {1} -R me/tool -b hi", "fork", {}, False),
+        ("busybox sh -c 'gh pr create -t T -b B'", "fork", {}, True),
+        ("ash -c 'gh pr create -t T -b B'", "fork", {}, True),
+        ("bash -oc pipefail 'gh pr create -t T -b B'", "fork", {}, True),
+        (
+            "declare -n R=GH_REPO; unset R; gh pr create -t T -b B",
+            "fork",
+            {"GH_REPO": "me/tool"},
+            True,
+        ),
+        ("wait -p GH_REPO; gh pr create -t T -b B", "fork", {"GH_REPO": "me/tool"}, True),
+        (
+            "for GH_REPO in x; do :; done; gh pr create -t T -b B",
+            "fork",
+            {"GH_REPO": "me/tool"},
+            True,
+        ),
+        (
+            "select GH_REPO in x; do break; done; gh pr create -t T -b B",
+            "fork",
+            {"GH_REPO": "me/tool"},
+            True,
+        ),
+        ("gh pr create -t T -b B", "fork", {"GH_REPO": "me/tool"}, False),
+        ("gh pr comment 1 -b ';' -R me/tool", "fork", {}, False),
+        ("echo ';'; gh pr comment 1 -b hi", "fork", {}, True),
+    ],
+)
+def test_round_15_shapes(tmp_path, command, where, env, refused):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    cwd = fork if where == "fork" else one
+    assert bool(refusal(command.replace("{fork}", str(fork)), cwd, **env)) is refused
+
+
+@pytest.mark.parametrize(
+    ("command", "text"),
+    [
+        (["bash", "-oc", "pipefail", "x"], "x"),
+        (["bash", "-co", "pipefail", "x"], "x"),
+        (["bash", "-oo", "pipefail", "errexit", "-c", "x"], "x"),
+        (["busybox", "sh", "-c", "x"], "x"),
+        (["busybox", "ls", "-c", "x"], None),
+        (["ash", "-c", "x"], "x"),
+        (["bash", "--login", "-c", "x"], "x"),
+        (["bash", "--noprofile", "script.sh"], None),
+    ],
+)
+def test_shell_c_text_reads_option_values_and_more_shells(monkeypatch, command, text):
+    assert hooks(monkeypatch).shell_c_text(command) == text
+
+
+@pytest.mark.parametrize(
+    ("line", "groups"),
+    [
+        ("find . -exec a \\; -exec b \\;", [["find", ".", "-exec", "a", ";", "-exec", "b", ";"]]),
+        ("echo ';' '&&' \"|\"", [["echo", ";", "&&", "|"]]),
+        ("echo 'a;b' && ls", [["echo", "a;b"], ["\0&&"], ["ls"]]),
+        ('echo "x\\"y;" ; ls', [["echo", 'x"y;'], ["\0;"], ["ls"]]),
+        ("echo a; ls", [["echo", "a"], ["\0;"], ["ls"]]),
+    ],
+)
+def test_a_quoted_or_escaped_operator_is_a_word(monkeypatch, line, groups):
+    git_checks = hooks(monkeypatch)
+    tokens = git_checks.tokenize(line)
+    assert git_checks.split_subcommands(tokens) == groups
+    if "\\;" in line:  # find's escaped terminators stay words
+        assert [isinstance(t, git_checks.Word) for t in tokens if t == ";"] == [True, True]
+
+
+def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
+    # Generated lines of a logging command `c` whose words hold quoted and escaped operator
+    # characters, joined by real operators: each line's commands, as bash runs them, match
+    # the groups split_subcommands reads.
+    git_checks = hooks(monkeypatch)
+    words = ["x", "';'", r"\;", '"a;b"', "'&&'", '"|"', "'('", r"\&", r"\|", r'"x\"y;"']
+    words += ["'it''s;'", r"\(", r"\)", "'a b;'", '";"', '"&&;"']
+    rng = random.Random(15)
+    lines = []
+    for _ in range(200):
+        parts = []
+        for k in range(rng.randint(1, 4)):
+            if k:
+                parts.append(rng.choice([";", "&&", "|", "\n"]))
+            parts.append(" ".join(["c", *rng.choices(words, k=rng.randint(0, 4))]))
+        lines.append(" ".join(parts))
+    log = tmp_path / "log"
+    # One write per command, so pipeline stages logging at once never interleave.
+    script = 'c() { local s; s=$(printf \'%s\\037\' c "$@"); printf \'%s\\036\' "$s" >>"$LOG"; }\n'
+    script += "".join(f"{line}\nprintf '\\035' >>\"$LOG\"\n" for line in lines)
+    subprocess.run(["bash", "-c", script], env={**os.environ, "LOG": str(log)}, check=True)
+    ran = [
+        sorted(tuple(cmd.split("\x1f")[:-1]) for cmd in chunk.split("\x1e")[:-1])
+        for chunk in log.read_text().split("\x1d")[:-1]
+    ]
+    read = [
+        sorted(
+            tuple(g)
+            for g in git_checks.split_subcommands(git_checks.tokenize(line) or [])
+            if g[:1] == ["c"]
+        )
+        for line in lines
+    ]
+    wrong = [(line, r, b) for line, r, b in zip(lines, read, ran, strict=True) if r != b]
+    assert not wrong, wrong[:3]
