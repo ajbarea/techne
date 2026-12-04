@@ -827,3 +827,33 @@ def test_the_command_table_is_what_the_installed_gh_says():
         check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        ("cd ../one && gh pr create -t T -b B", False),  # gh runs only where the cd took it
+        ("cd ../one; gh pr create -t T -b B", False),  # a cd into a folder that exists runs
+        ("cd ../one || true; gh pr create -t T -b B", False),
+        ("false && cd ../one; gh pr create -t T -b B", True),  # a skipped cd
+        ("true || cd ../one; gh pr create -t T -b B", True),
+        ("cd . && false && cd ../one; gh pr create -t T -b B", True),
+        ("cd ../one && cd . ; gh pr create -t T -b B", False),
+        ("if true; then cd ../one; fi; gh pr create -t T -b B", True),
+        ("{ cd ../one; }; gh pr create -t T -b B", True),
+        ("cd ../one || exit; cd ../one && gh pr create -t T -b B", False),
+        ("cd ../one && (gh pr create -t T -b B)", False),
+    ],
+)
+def test_a_cd_bash_may_skip_leaves_the_fork_clone_checked(tmp_path, command, refused):
+    fork = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    one = tmp_path / "one"
+    one.mkdir()
+    _git(one, "init", "-q")
+    _git(one, "remote", "add", "origin", FORK)
+    assert bool(refusal(command, fork)) is refused
+
+
+def test_a_set_in_a_brace_group_or_function_body_is_doubted(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    assert refusal("f() { export GH_REPO=me/tool; }; gh pr create -t T -b B", repo)

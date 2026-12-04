@@ -789,8 +789,8 @@ def prefix_env(
 
 
 # The words that open and close a compound command's body, as the first words of a command.
-COMPOUND_OPEN = {"if", "while", "until", "for", "case", "select"}
-COMPOUND_CLOSE = {"fi", "done", "esac"}
+COMPOUND_OPEN = {"if", "while", "until", "for", "case", "select", "{"}
+COMPOUND_CLOSE = {"fi", "done", "esac", "}"}
 READ_VALUES = {"-a", "-d", "-i", "-n", "-N", "-p", "-t", "-u"}
 
 
@@ -1385,6 +1385,8 @@ class Guards:
         self.child_env: dict[str, str | None] = {}
         # Names a command bash may have skipped set (`false && R=x`): unknown to repo decisions.
         self.doubtful: set[str] = set()
+        # Other folders the subcommand being checked may run in (a cd bash may have skipped).
+        self.alt_cwds: set[Path] = set()
         # Each file's text as `resolve` read it, which READ_RE sentinels name.
         self.captured: list[str] = []
         # The agent the call came from ("" for the main thread), for the catch log.
@@ -1772,28 +1774,37 @@ class Guards:
         # names an export after `&&` set in it: bash ran that export only if the commands
         # after it, up to the next `||` or the list's end, run at all.
         cond, chain = "", set()
-        # How many `if`, `while`, `until`, `for`, `case` or `select` bodies the command being
-        # read sits in: what it sets may never be set.
+        # How many `if`, `while`, `until`, `for`, `case`, `select` or `{ }` bodies (a
+        # function's too) the command being read sits in: what it sets may never be set.
         depth = 0
+        # The folders, besides cwd, the shell may be in: where a cd that may not have run
+        # left it. `chain_dirs` holds those of the cds after `&&` in this list, as `chain`.
+        alts: set[Path] = set()
+        chain_dirs: set[Path] = set()
         for k, (argv, chdirs) in enumerate(unwrapped):
             group = groups[k]
             if group == [PUSH]:
                 saved = (dict(self.child_env), set(self.doubtful), cond, chain, depth)
-                stack.append((cwd, dict(env), dict(raw), *saved))
-                cond, chain = "", set()
+                stack.append((cwd, dict(env), dict(raw), *saved, set(alts), chain_dirs))
+                cond, chain, chain_dirs = "", set(), set()
                 continue
             if group == [POP]:
                 if stack:
-                    cwd, env, raw, self.child_env, self.doubtful, cond, chain, depth = stack.pop()
+                    (cwd, env, raw, self.child_env, self.doubtful, cond, chain, depth, alts) = (
+                        stack.pop()[:9]
+                    )
+                    chain_dirs = set()
                 continue
             if group in ([AND], [OR], [SEP]):
                 if group != [AND]:
                     self.doubt(chain)
-                    chain = set()
+                    alts |= chain_dirs
+                    chain, chain_dirs = set(), set()
                 cond = "" if group == [SEP] else group[0]
                 continue
             depth = compound_depth(group, depth)
-            words = group[group[0] in DECLARERS :] if group else []
+            body = group[next((j for j, t in enumerate(group) if t not in RESERVED), len(group)) :]
+            words = body[body[0] in DECLARERS :] if body else []
             if words and all(ASSIGNMENT_RE.match(t) for t in words):
                 for tok in words:
                     name, _, value = tok.partition("=")
@@ -1814,7 +1825,7 @@ class Guards:
                         if name in self.child_env
                         else name in os.environ
                     )
-                    if group[0] == "export" or held_export:
+                    if body[0] == "export" or held_export:
                         self.child_env[name] = written
                     refs = {m.group(1) or m.group(2) for m in VAR_RE.finditer(value)}
                     self.settle(name, cond, chain, bool(refs & self.doubtful) or depth > 0)
@@ -1826,8 +1837,10 @@ class Guards:
             if name not in {"git", "gh"}:
                 self.note_created(group, argv, cwd)
             run_cwd = cwd
+            self.alt_cwds = set(alts)
             for target in chdirs:
                 run_cwd = resolve_dir(run_cwd, target, env)
+                self.alt_cwds = {resolve_dir(a, target, env) for a in self.alt_cwds}
             if name == "unset" or name in DECLARERS:
                 # `export NAME` exports a variable set earlier; `export -n NAME` and `unset
                 # NAME` take NAME from what this command runs, and unset from the shell too.
@@ -1855,6 +1868,7 @@ class Guards:
                 args = [a for a in argv[1:] if a not in CD_FLAGS]
                 args = args[1:] if args[:1] == ["--"] else args
                 old = cwd
+                before = {old, *alts}
                 if name == "popd":
                     cwd = dirstack.pop() if dirstack else cwd
                 elif args[:1] == ["-"]:
@@ -1862,10 +1876,18 @@ class Guards:
                 elif name == "pushd" and not args:
                     continue
                 else:
-                    cwd = resolve_dir(cwd, args[0] if args else "~", env)
+                    target = args[0] if args else "~"
+                    cwd = resolve_dir(cwd, target, env)
+                    alts = {resolve_dir(a, target, env) for a in alts}
                 if name == "pushd":
                     dirstack.append(old)
                 env["OLDPWD"], env["PWD"] = str(old), str(cwd)
+                # A cd bash may skip leaves the shell where it was, as an export does.
+                if cond == OR or depth > 0:
+                    alts |= before
+                elif cond == AND:
+                    chain_dirs |= before
+                alts.discard(cwd)
                 continue
             self.stdin_heredoc = stdin_heredoc(group)
             self.stdin_other = stdin_redirect(group)
@@ -2242,7 +2264,7 @@ class Guards:
             return
         if not self.enabled(IMPLICIT_REPO, Command(cwd)):
             return
-        where = cwd
+        folder = ""
         cmd = " ".join(words)
         if key == "skill publish":
             # It reads the remotes of the folder it is given, not the current one.
@@ -2256,7 +2278,6 @@ class Guards:
                     "cannot tell which repo it publishes to. Write the folder out.",
                 )
                 return
-            where = Path(os.path.normpath(cwd / os.path.expanduser(folder))) if folder else cwd
         git_env = self.git_env(env)
         if git_env is None:
             self.verdict.deny(
@@ -2266,11 +2287,16 @@ class Guards:
                 f"gh reads. Name the repo with `-R HOST/OWNER/NAME`, or write the value out.",
             )
             return
-        key_env = (str(where), tuple(sorted(git_env.items(), key=lambda kv: kv[0])))
-        if key_env not in self._implicit:
-            self._implicit[key_env] = implicit_repo(where, git_env)
-        repo, why, home = self._implicit[key_env]
-        if repo is not None:
+        # Each folder the shell may be in: a cd bash may have skipped leaves it where it was.
+        for run_cwd in [cwd, *sorted(self.alt_cwds - {cwd})]:
+            where = Path(os.path.normpath(run_cwd / os.path.expanduser(folder)))
+            key_env = (str(where), tuple(sorted(git_env.items())))
+            if key_env not in self._implicit:
+                self._implicit[key_env] = implicit_repo(where, git_env)
+            repo, why, home = self._implicit[key_env]
+            if repo is None:
+                break
+        else:
             return
         meant = repo_flag(home) if home else "HOST/OWNER/NAME"
         if spec is None:
