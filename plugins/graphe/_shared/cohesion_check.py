@@ -33,11 +33,19 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import length_budget
 
 RUN_IN = ("paragraph", "subparagraph")
-# A paragraph that opens with a short bold or italic run ending in `.` or `:` is a run-in head
-# too, written by hand: \textbf{Context.} The study... The calibration reads LaTeXML pages by
-# the same rule (cohesion_calibrate.py), so a draft and an accepted paper are measured alike.
+# A paragraph (not a list item) that opens with a short bold, italic or small-caps run ending in
+# `.` or `:` is a run-in head: \textbf{Context.} The study..., {\bf Context.}, or a heading macro
+# whose body is such a run (\newcommand{\head}[1]{\textit{#1:}}). The calibration writes a
+# LaTeXML page's font runs back as \textbf{...} and reads them with this same rule.
 LEAD_FONTS = ("textbf", "textit", "emph", "textsc")
 LEAD_MAX_WORDS = 8
+# Spacing that may come before a run-in head.
+_PREFIX = re.compile(
+    r"^(?:\s*(?:\\(?:noindent|indent|par|smallskip|medskip|bigskip|looseness=-?\d+)(?![A-Za-z])"
+    r"|\\[vh]space\*?\{[^}]*\}))+"
+)
+# {\bf Context.} and its kin: a group opened by a font switch.
+_FONT_GROUP = re.compile(r"\{\\(?:bf|it|em|sc|sl|bfseries|itshape|scshape|slshape)(?![A-Za-z])")
 LISTS = ("itemize", "enumerate", "description", "compactitem", "compactenum", "inparaenum")
 # Environments that hold no running prose; their bodies are dropped.
 SKIP_ENVS = (
@@ -70,7 +78,7 @@ MATH_ENVS = (
     "eqnarray",
 )
 END_OF_BODY = re.compile(
-    r"\\(?:appendix|bibliography\{|printbibliography|begin\{thebibliography\}|end\{document\})"
+    r"\\(?:appendix(?![A-Za-z])|bibliography\{|printbibliography|begin\{thebibliography\}|end\{document\})"
 )
 
 # no-opening: an opening shorter than this cannot say what the section is for and how its
@@ -128,9 +136,27 @@ def expand(path: pathlib.Path) -> str:
         return ""
 
 
-def heading_macros(source: str) -> set[str]:
-    """Macros defined as a font command around their one argument: run-in heads."""
-    return {m["name"] for m in _NEWCOMMAND.finditer(source) if _HEADING_BODY.match(m["body"])}
+def heading_macros(source: str) -> dict[str, str]:
+    """{name: body} of macros defined as a font command around their one argument."""
+    return {
+        m["name"]: m["body"] for m in _NEWCOMMAND.finditer(source) if _HEADING_BODY.match(m["body"])
+    }
+
+
+def expand_macros(text: str, macros: dict[str, str]) -> str:
+    """`text` with each heading macro replaced by its body around its argument, so
+    \\head{Step one} reads as \\textit{Step one:} and meets the same lead-in rule."""
+    if not macros:
+        return text
+    call = re.compile(r"\\(?P<name>" + "|".join(map(re.escape, macros)) + r")(?![A-Za-z])\s*\{")
+    out, pos = [], 0
+    for m in call.finditer(text):
+        if m.start() < pos:
+            continue
+        end = _braced(text, m.end())
+        out += [text[pos : m.start()], macros[m["name"]].replace("#1", text[m.end() : end - 1])]
+        pos = end
+    return "".join(out) + text[pos:]
 
 
 def _braced(text: str, start: int) -> int:
@@ -235,19 +261,16 @@ class Section(NamedTuple):
     blocks: list[Block]
 
 
-def _run_in(paragraph: str, heads: set[str]) -> tuple[str, str] | None:
-    """(heading, rest) when the paragraph opens with a run-in heading macro."""
-    stripped = re.sub(
-        r"^(?:\s*\\(?:noindent|looseness=-?\d+|smallskip|medskip)\b\s*)+", "", paragraph
+def _run_in(paragraph: str) -> tuple[str, str] | None:
+    """(heading, rest) when the paragraph opens with a short font run that ends in a stop."""
+    stripped = _PREFIX.sub("", paragraph).lstrip()
+    m = re.match(r"\\(?:" + "|".join(LEAD_FONTS) + r")\s*\{", stripped) or _FONT_GROUP.match(
+        stripped
     )
-    m = re.match(r"\s*\\(?P<name>[A-Za-z]+)\s*\{", stripped)
-    if not m or m["name"] not in (*heads, *LEAD_FONTS):
+    if not m:
         return None
     end = _braced(stripped, m.end())
-    heading, rest = plain(stripped[m.end() : end - 1]), stripped[end:]
-    if m["name"] in heads:
-        return heading, rest
-    return lead_in(heading, rest)
+    return lead_in(plain(stripped[m.end() : end - 1]), stripped[end:])
 
 
 def lead_in(lead: str, rest: str) -> tuple[str, str] | None:
@@ -264,8 +287,7 @@ def lead_in(lead: str, rest: str) -> tuple[str, str] | None:
 
 
 def parse(source: str) -> list[Section]:
-    heads = heading_macros(source)
-    text = body(source)
+    text = expand_macros(body(source), heading_macros(source))
     sections: list[Section] = []
     blocks: list[Block] = []
     title = "(before the first section)"
@@ -277,7 +299,7 @@ def parse(source: str) -> list[Section]:
         raw = raw.strip()
         if not raw:
             return
-        if list_depth == 0 and (run := _run_in(raw, heads)):
+        if list_depth == 0 and (run := _run_in(raw)):
             close_block()
             kind, heading = "head", run[0]
             raw = run[1]
@@ -482,12 +504,18 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("path", type=pathlib.Path, help="the root .tex of a document")
     ap.add_argument(
-        "--profile", action="store_true", help="print the three list-profile measures as a CSV row"
+        "--profile",
+        action="store_true",
+        help="print a cohesion-calibration.csv row: name, sections, the three measures",
     )
     args = ap.parse_args()
+    if not args.path.is_file():
+        print(f"cohesion_check: not a .tex file: {args.path}", file=sys.stderr)
+        return 2
     if args.profile:
         found = profile(body_sections(expand(args.path)))
-        print(",".join([args.path.stem, *(f"{getattr(found, m):.3f}" for m in MEASURES)]))
+        values = (f"{getattr(found, m):.3f}" for m in MEASURES)
+        print(",".join([args.path.stem, str(found.sections), *values]))
         return 0
     found = check_file(args.path)
     for f in found:

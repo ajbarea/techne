@@ -119,7 +119,7 @@ def test_the_rewritten_section_passes(cc):
 
 def test_a_heading_macro_is_a_font_command_around_its_argument(cc):
     source = PREAMBLE + r"\newcommand{\retracted}[1]{\emph{#1}}" + "\n"
-    assert cc.heading_macros(source) == {"head", "retracted"}
+    assert cc.heading_macros(source) == {"head": r"\textit{#1:}", "retracted": r"\emph{#1}"}
 
 
 def test_run_in_heads_and_paragraph_heads_open_blocks(cc):
@@ -128,7 +128,7 @@ def test_run_in_heads_and_paragraph_heads_open_blocks(cc):
     assert [(b.kind, b.heading) for b in blocks] == [
         ("prose", ""),
         ("head", "One"),
-        ("head", "Two"),
+        ("head", "Two:"),
     ]
     assert blocks[2].paragraphs == ["Text.", "More."]
 
@@ -494,8 +494,8 @@ def test_parse_reads_run_in_heads_after_spacing_commands(cc):
         (
             "S",
             [
-                ("head", "One bold", ["First."]),
-                ("head", "Two", ["Second.", "Three not a head."]),
+                ("head", "One bold:", ["First."]),
+                ("head", "Two:", ["Second.", "Three not a head."]),
             ],
         )
     ]
@@ -680,7 +680,7 @@ def test_main_profile_prints_a_csv_row(cc, monkeypatch, capsys, tmp_path):
         doc("\\section{A}\nOne 1 two 2 three.\n\n\\head{X} Four 4.\n\n\\head{Y} Five.\n")
     )
     code, out = run_main(cc, monkeypatch, capsys, "--profile", str(tmp_path / "paper.tex"))
-    assert (code, out) == (0, "paper,1.000,0.667,1.000\n")
+    assert (code, out) == (0, "paper,1,1.000,0.667,1.000\n")
 
 
 def test_main_help_names_its_arguments(cc, monkeypatch, capsys):
@@ -690,11 +690,14 @@ def test_main_help_names_its_arguments(cc, monkeypatch, capsys):
     assert " [-h] [--profile] path " in out
     assert "Flag a LaTeX document that reads as lists of statements instead of connected" in out
     assert "path the root .tex of a document" in out
-    assert "--profile print the three list-profile measures as a CSV row" in out
+    assert (
+        "--profile print a cohesion-calibration.csv row: name, sections, the three measures" in out
+    )
 
 
 DRAFT = r"""\documentclass{article}
 \newcommand{\head}[1]{\textit{#1:}}
+\newcommand{\sys}[1]{\textsc{#1}}
 \begin{document}
 \section{Method}
 We open the section with two sentences. They say what follows.
@@ -707,7 +710,15 @@ We open the section with two sentences. They say what follows.
 
 \emph{A long italic opening that runs well past eight words} is prose.
 
-\textbf{No stop} is prose too.
+\textbf{No stop} is prose too, and so is a \textbf{bold word.} mid-sentence.
+
+\sys{Pharos} is a testbed.
+
+\vspace{2pt}\noindent{\bf Speed.} It is fast.
+
+\begin{itemize}
+\item \textbf{Listed:} an item keeps its lead.
+\end{itemize}
 \end{document}
 """
 
@@ -726,29 +737,44 @@ runs first.</p>
 <div class="ltx_para"><p class="ltx_p"><em class="ltx_emph ltx_font_italic">A long italic
 opening that runs well past eight words</em> is prose.</p></div>
 <div class="ltx_para"><p class="ltx_p"><span class="ltx_text ltx_font_bold">No stop</span> is
-prose too.</p></div>
+prose too, and so is a <span class="ltx_text ltx_font_bold">bold word.</span>
+mid-sentence.</p></div>
+<div class="ltx_para"><p class="ltx_p"><span class="ltx_text ltx_font_smallcaps">Pharos</span> is
+a testbed.</p></div>
+<div class="ltx_para"><p class="ltx_p"><span class="ltx_text ltx_font_bold">Speed.</span> It is
+fast.</p></div>
+<ul class="ltx_itemize"><li class="ltx_item"><div class="ltx_para"><p class="ltx_p"><span
+class="ltx_text ltx_font_bold">Listed:</span> an item keeps its lead.</p></div></li></ul>
 </section></body></html>"""
+
+SAME_BLOCKS = [
+    ("prose", ""),
+    ("head", "Context."),
+    ("head", "Data:"),
+    ("head", "Step one:"),
+    ("head", "Speed."),
+    ("item", ""),
+]
 
 
 def test_a_draft_and_its_latexml_page_are_read_alike(cal, cc):
     """The calibration measures accepted papers from LaTeXML; the check measures drafts from
-    source. The same paper must give the same blocks and profile both ways."""
+    source. The same paper must give the same blocks and profile both ways: a lead inside a
+    list item, a font macro with no stop, and bold mid-sentence are not heads on either side."""
     from_tex = cc.body_sections(DRAFT)
     from_html = cc.body_sections(cal.latex_of_html(LATEXML))
-    kinds_of = lambda sections: [(b.kind, b.heading) for b in sections[0].blocks]  # noqa: E731
-    assert kinds_of(from_tex) == [
-        ("prose", ""),
-        ("head", "Context."),
-        ("head", "Data:"),
-        ("head", "Step one"),
-    ]
-    assert kinds_of(from_html) == [
-        ("prose", ""),
-        ("head", "Context."),
-        ("head", "Data:"),
-        ("head", "Step one:"),
-    ]
+    for sections in (from_tex, from_html):
+        assert [(b.kind, b.heading) for b in sections[0].blocks] == SAME_BLOCKS
     assert cc.profile(from_tex) == cc.profile(from_html)
+
+
+def test_page_text_cannot_open_math_or_hide_a_line(cal, cc):
+    page = (
+        '<section class="ltx_section"><h2 class="ltx_title ltx_title_section">1 A</h2>'
+        '<p class="ltx_p">Costs $5 and 10% {more} of a_b &amp; c#.</p></section>'
+    )
+    (section_a,) = cc.body_sections(cal.latex_of_html(page))
+    assert section_a.blocks[0].paragraphs == ["Costs 5 and 10% more of a_b & c ."]
 
 
 @pytest.mark.parametrize(
@@ -769,3 +795,16 @@ def test_a_draft_and_its_latexml_page_are_read_alike(cal, cc):
 )
 def test_a_lead_in_is_short_and_ends_in_a_stop(cc, lead, rest, head):
     assert cc.lead_in(lead, rest) == head
+
+
+@pytest.mark.parametrize("name", ["absent.tex", "."])
+def test_main_refuses_a_path_that_is_not_a_tex_file(cc, monkeypatch, capsys, tmp_path, name):
+    target = tmp_path / name
+    monkeypatch.setattr("sys.argv", ["cohesion_check.py", str(target)])
+    assert cc.main() == 2
+    assert capsys.readouterr().err == f"cohesion_check: not a .tex file: {target}\n"
+
+
+def test_appendixname_does_not_end_the_body(cc):
+    text = doc("\\section{A}\nSee \\appendixname{} B.\n\\section{B}\nText.\n")
+    assert [s.title for s in cc.body_sections(text)] == ["A", "B"]

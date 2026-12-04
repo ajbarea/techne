@@ -47,7 +47,7 @@ Read with `plain-prose.md` and `paper-quality.md`, which hold the sentence-level
 
 ### harvest-names-a-lesson: Every outside judgment names its lesson
 
-- **Rule:** A decision, review or grade copied into `VENUE.md` or `FEEDBACK.md` names its lesson (`Lesson: <slug>`), `Lesson: pending (repo#N)` while it is in review, or `Lesson: none (why)`.
+- **Rule:** A decision, review or grade copied into `VENUE.md` or `FEEDBACK.md` names its lesson (`Lesson: <slug>`), `Lesson: pending <slug> (owner/repo#N)` while it is in review, or `Lesson: none (why)`.
 - **Why:** Feedback filed without a lesson is read once and then repeated by the next paper.
 - **Since:** 2026-12-03
 - **Check:** gate: plugins/graphe/_shared/lesson_link.py#def check_text, test: test_a_harvested_decision_without_a_lesson_blocks

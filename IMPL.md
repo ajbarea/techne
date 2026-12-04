@@ -4,14 +4,16 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## MSR desk rejection -> graphe gates (12-03, branch `feat/graphe-cohesion-gate`, #494)
+## MSR desk rejection -> graphe gates (12-03, branch `feat/graphe-cohesion-gate`, #494, PR #495)
 
-**Done:** `_shared/cohesion_check.py` (REVIEW sections, WARN `list-profile` vs
-`cohesion-calibration.csv`, 15 accepted MSR papers), `lesson_link.py` (BLOCK a harvested
-judgment with no `Lesson:`), plain-prose "Paragraphs and sections", 3 lessons in paper.md.
-**Next:** review to clean (elenchus), merge; then papers `test/cohesion-section6`, claude-prefs
-`docs/plain-prose-paragraphs`. #264 keeps the slop-rate gate and venue checklist.
-**Verify:** `uv run pytest -q tests/test_cohesion_check.py tests/test_lesson_link.py tests/test_lessons.py`.
+**Done:** cohesion check (REVIEW sections, WARN `list-profile`; lead-ins read as heads in drafts
+and in the LaTeXML calibration alike, CSV re-derived), lessons gate (BLOCK; `pending (repo#N)`
+accepted), shared source reader (`length_budget.printed_source`), plain-prose "Paragraphs and
+sections", 3 lessons. Mutation: 293 survivors -> 19 -> rerun on cb77d9a. Review r1: 5 Should-fix,
+all fixed (ledger); r2 reader running.
+**Next:** equivalents into `mutation/equivalent.toml`, push, r2 to clean, merge; then papers
+`test/cohesion-section6` (commit ad590e4, push after merge), claude-prefs#63 merge.
+**Verify:** `uv run pytest -q tests/test_cohesion_check.py tests/test_lesson_link.py tests/test_latex_gates.py`.
 
 ## Backlog burn-down (12-03): klepsydra + techne, resume state
 

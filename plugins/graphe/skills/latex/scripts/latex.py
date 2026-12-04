@@ -375,7 +375,12 @@ def lesson_findings(tex: pathlib.Path) -> list[Finding]:
     except (OSError, ValueError) as exc:
         return [Finding(INFO, "lessons", f"lesson check skipped: {exc}")]
     return [
-        Finding(BLOCK if hit.severity == "BLOCK" else INFO, "lessons", hit.message, hit.where)
+        Finding(
+            {"BLOCK": BLOCK, "REVIEW": REVIEW}.get(hit.severity, INFO),
+            "lessons",
+            hit.message,
+            hit.where,
+        )
         for hit in hits
     ]
 

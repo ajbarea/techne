@@ -123,8 +123,8 @@ def test_the_missing_lesson_finding_names_the_heading_and_the_fix(ll):
         ll.Finding(
             "BLOCK",
             "'Decision' records an outside judgment with no `Lesson:` line; name the lesson it "
-            "taught (`/techne:lessons`), `Lesson: pending (repo#N)` while it is in review, or "
-            "`Lesson: none (why)`",
+            "taught (`/techne:lessons`), `Lesson: pending <slug> (owner/repo#N)` while it is in "
+            "review, or `Lesson: none (why)`",
             "VENUE.md:1",
         )
     ]
@@ -145,7 +145,7 @@ def test_the_unknown_lesson_finding_names_what_is_wrong(ll, line, named):
         ll.Finding(
             "BLOCK",
             f"'Reviews': `Lesson: {value}` names no lesson in _shared/lessons/ ({named}); a "
-            "`pending` needs an issue or PR (repo#N), and a `none` a reason of 10 or more "
+            "`pending` names its slug and owner/repo#N, and a `none` a reason of 10 or more "
             "characters",
             "VENUE.md:1",
         )
@@ -219,8 +219,8 @@ def test_main_blocks_with_exit_1_and_prints_each_finding(ll, monkeypatch, capsys
     assert code == 1
     assert out == (
         "BLOCK  lessons  'Decision' records an outside judgment with no `Lesson:` line; name the "
-        "lesson it taught (`/techne:lessons`), `Lesson: pending (repo#N)` while it is in "
-        "review, or `Lesson: none (why)`  [VENUE.md:1]\n"
+        "lesson it taught (`/techne:lessons`), `Lesson: pending <slug> (owner/repo#N)` while it "
+        "is in review, or `Lesson: none (why)`  [VENUE.md:1]\n"
     )
 
 
@@ -255,8 +255,6 @@ def test_main_help_names_the_folder_argument(ll, monkeypatch, capsys):
         "Lesson: connected-paragraphs and budget-before-drafting",
         "Lesson: `connected-paragraphs`, [budget-before-drafting](x).",
         "Lesson: none (the chairs (both) restated the call)",
-        "Lesson: pending (ajbarea/techne#495)",
-        "Lesson: pending (#12).",
     ],
 )
 def test_markdown_ways_of_writing_a_lesson_pass(ll, line):
@@ -268,6 +266,10 @@ def test_markdown_ways_of_writing_a_lesson_pass(ll, line):
     [
         "Lesson: pending",
         "Lesson: pending (later)",
+        "Lesson: pending (#12)",
+        "Lesson: pending (ajbarea/techne#495)",
+        "Lesson: pending new-rule (#12)",
+        "Lesson: pending New-Rule (ajbarea/techne#495)",
         "Lesson: none (short)",
         "Lesson: [no-such](x)",
         "Lesson: connected-paragraphs or none",
@@ -287,3 +289,81 @@ def test_more_judgment_headings_are_harvested(ll, title):
 
 def test_the_document_title_is_not_a_section(ll):
     assert ll.harvested_sections("# Reviews of X\n\ntext\n") == []
+
+
+def test_a_pending_lesson_is_a_review_line_until_it_ships(ll):
+    text = "## Decision\n\nLesson: pending `new-rule` (ajbarea/techne#495).\n"
+    assert ll.check_text(text, "VENUE.md", SLUGS) == [
+        ll.Finding(
+            "REVIEW", "'Decision': lesson new-rule is pending in ajbarea/techne#495", "VENUE.md:1"
+        )
+    ]
+    shipped = text.replace("new-rule", "connected-paragraphs")
+    assert ll.check_text(shipped, "VENUE.md", SLUGS) == [
+        ll.Finding(
+            "BLOCK",
+            "'Decision': lesson connected-paragraphs has shipped; replace `pending` with the slug",
+            "VENUE.md:1",
+        )
+    ]
+
+
+def test_a_pending_lesson_is_not_an_all_clear_and_does_not_fail_main(
+    ll, monkeypatch, capsys, tmp_path
+):
+    (tmp_path / "VENUE.md").write_text("## Decision\n\nLesson: pending new-rule (o/r#1)\n")
+    code, out = run_main(ll, monkeypatch, capsys, str(tmp_path))
+    assert (code, out) == (
+        0,
+        "REVIEW lessons  'Decision': lesson new-rule is pending in o/r#1  [VENUE.md:1]\n",
+    )
+
+
+def test_feedback_with_no_judgment_heading_is_one_judgment(ll, tmp_path):
+    (tmp_path / "FEEDBACK.md").write_text("# A3 feedback\n\n18/20. Too long.\n")
+    assert [(f.severity, f.where) for f in ll.check_dir(tmp_path)] == [("BLOCK", "FEEDBACK.md:1")]
+    (tmp_path / "FEEDBACK.md").write_text(
+        "# A3 feedback\n\n18/20.\n\n```\nLesson: fenced-does-not-count\n```\n"
+        "Lesson: budget-before-drafting\n"
+    )
+    assert ll.check_dir(tmp_path) == [
+        ll.Finding("INFO", "1 harvested judgment(s), each with its lesson", "")
+    ]
+
+
+def test_a_venue_file_with_no_judgment_heading_has_nothing_to_check(ll):
+    assert ll.check_text("# Venue\n\n## Dates\n\nSoon.\n", "VENUE.md", SLUGS) == []
+
+
+def test_a_lesson_line_inside_a_fence_does_not_count(ll):
+    text = "## Decision\n\n```\nLesson: connected-paragraphs\n```\n"
+    assert len(blocks(ll.check_text(text, "VENUE.md", SLUGS))) == 1
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Review process",
+        "Review criteria",
+        "Decision dates",
+        "Design decisions",
+        "Grading rubric",
+        "Peer review policy",
+        "How reviews are scored",
+        "Reviewing guidelines and form",
+        "Feedback deadline",
+    ],
+)
+def test_headings_about_how_judging_works_are_not_judgments(ll, title):
+    assert ll.harvested_sections(f"## {title}\n\ntext\n") == []
+
+
+def test_main_refuses_a_path_that_is_not_a_folder(ll, monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr("sys.argv", ["lesson_link.py", str(tmp_path / "absent")])
+    assert ll.main() == 2
+    assert capsys.readouterr().err == f"lesson_link: not a folder: {tmp_path / 'absent'}\n"
+
+
+def test_latex_reports_a_pending_lesson_for_review(lx, tmp_path, gates):
+    (tmp_path / "VENUE.md").write_text("## Decision\n\nLesson: pending new-rule (o/r#1)\n")
+    assert gates(lx.lesson_findings(tmp_path / "main.tex")) == {("REVIEW", "lessons")}
