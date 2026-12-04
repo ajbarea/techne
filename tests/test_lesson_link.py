@@ -599,3 +599,18 @@ def test_the_real_venue_file_has_two_possible_judgments(ll):
     )
     text = "\n\ntext\n\n".join(headings) + "\n\ntext\n"
     assert [s.title for s in ll.sections(text)] == ["What reviewers score", "Outcomes"]
+
+
+def test_a_byte_order_mark_does_not_hide_the_first_heading(ll, tmp_path):
+    (tmp_path / "VENUE.md").write_bytes(b"\xef\xbb\xbf## Stage 1 decision\n\nRejected.\n")
+    assert [(f.severity, f.where) for f in ll.check_dir(tmp_path)] == [("BLOCK", "VENUE.md:1")]
+
+
+def test_a_comment_opener_inside_a_fence_pairs_with_no_later_closer(ll):
+    text = "## Notes\n\n```\n<!-- in code\n```\n\n## Decision\n\nRejected.\n\n<!-- note -->\n"
+    assert [f.where for f in ll.check_text(text, "VENUE.md", SLUGS)] == ["VENUE.md:7"]
+
+
+def test_an_indented_heading_and_a_capital_pending_are_read(ll):
+    text = "   ## Decision\n\nLesson: Pending new-rule (o/r#1)\n"
+    assert [f.severity for f in ll.check_text(text, "VENUE.md", SLUGS)] == ["REVIEW"]

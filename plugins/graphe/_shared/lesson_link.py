@@ -59,7 +59,7 @@ PROCESS_HEADING = re.compile(
     re.I,
 )
 _PARENTHETICAL = re.compile(r"\([^()]*\)")
-_HEADING = re.compile(r"^(?P<hashes>#{1,6})\s+(?P<title>.+?)\s*#*\s*$")
+_HEADING = re.compile(r"^ {0,3}(?P<hashes>#{1,6})\s+(?P<title>.+?)\s*#*\s*$")
 _SETEXT = re.compile(r"^(?P<bar>=+|-+)\s*$")
 _HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
 # Typographic quotes and dashes read as the ASCII a pattern names.
@@ -70,7 +70,7 @@ _LESSON_LINE = re.compile(
 )
 _NONE = re.compile(r"^none\s*\((?P<why>.{10,})\)\.?$", re.I)
 _PENDING = re.compile(
-    r"^pending\s+`?(?P<slug>[a-z0-9]+(?:-[a-z0-9]+)*)`?\s*\((?P<ref>[\w.-]+/[\w.-]+#\d+)\)\.?$"
+    r"^(?i:pending)\s+`?(?P<slug>[a-z0-9]+(?:-[a-z0-9]+)*)`?\s*\((?P<ref>[\w.-]+/[\w.-]+#\d+)\)\.?$"
 )
 # A slug as written in markdown: `slug`, [slug](link), a trailing period.
 _SLUG_MARKUP = re.compile(r"^\[([^\]]*)\]\([^)]*\)$|^`([^`]*)`$")
@@ -121,15 +121,17 @@ def _headings(lines: list[str]) -> list[tuple[int, int, str]]:
 
 
 def _prose_lines(text: str) -> list[str]:
-    """The lines of a markdown file with HTML comments and fenced code blanked, so neither a
-    heading nor a `Lesson:` line inside them counts, and line numbers hold."""
-    text = _HTML_COMMENT.sub(lambda m: "\n" * m[0].count("\n"), text)
-    lines = [line.rstrip("\r") for line in text.split("\n")]
+    """The lines of a markdown file with fenced code, then HTML comments, blanked (prose_check's
+    order), so neither a heading nor a `Lesson:` line inside them counts, and line numbers hold.
+    A leading byte-order mark is dropped."""
+    text = text.removeprefix("\ufeff")
+    lines = text.split("\n")
     for fence in prose_check.MD_FENCE.finditer(text):
         first = text.count("\n", 0, fence.start())
         for i in range(first, first + fence[0].count("\n") + 1):
             lines[i] = ""
-    return lines
+    text = _HTML_COMMENT.sub(lambda m: "\n" * m[0].count("\n"), "\n".join(lines))
+    return [line.rstrip("\r") for line in text.split("\n")]
 
 
 def sections(text: str, whole: str = "") -> list[Section]:
