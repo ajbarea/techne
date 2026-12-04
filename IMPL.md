@@ -22,17 +22,20 @@ mixed export, declare -x, read, printf -v, source/eval read as unknown, ✅ empt
 GH_REPO, ✅ first argument from the pflag pass, ✅ gh parse only while the guard is on, ✅ table
 check compares content, not version. Rebased on be7212a (main had conflicted: no CI ran).
 
-Round 11 (12-04 pm, new Opus author): ✅ bench reads commands past the marker groups, ✅ a cd
-bash may skip (after `||`, a broken `&&` list, an if/`{ }` body) leaves gh checked in the old
-folder too (`alt_cwds`), ✅ `( )` restores the and-list's cd state, ✅ ~60 tests for the CI
-survivors (run 47331731492). Local targeted mutation: `scripts/mutation.py` via a driver that
-limits `changed_functions` to the survivor functions; equivalents go to mutation/equivalent.toml.
+Round 11 (12-04 pm, new Opus author): ✅ bench past marker groups, ✅ cd bash may skip (alt
+folders), ✅ a folder it cannot know (UNKNOWN_DIR: unknown cd target, `cd -`/popd after a
+maybe-skipped cd, a sourced file) refuses, ✅ case patterns, function-only `{ }` depth, literal
+eval re-parsed, exec -c, `-f`, mapfile/getopts/let, secret/variable --org needs a value, ✅
+wrappers parsed once, ✅ ~90 survivor tests + 4 implicit_repo equivalents. parse_gh_pr's own
+parser: #512. Local mutation (driver limiting `changed_functions`) times out at 60 min: CI's
+`changed` shards are the full check.
 
-**Next:** finish survivors (local run), fold in round-11 code-review medium + Opus reader, push
+**Next:** round 12 (code-review medium + Opus reader) running on 02c5662; fold in, push
 `HEAD:fix/phylax-fork-guard`, CI green, verify pass, merge. Before merge: `git checkout
 origin/main -- IMPL.md` so the squash keeps main's.
 
-**Deferred (#306, safe side: refuses a valid command):** `declare -x GH_REPO=...`, `-R "$(...)"`,
+**Deferred (#306, safe side: refuses a valid command):** any `source` but a venv activate
+before an implicit-repo write, `if cd X; then gh ...; fi`, `declare -x GH_REPO=...`, `-R "$(...)"`,
 `-R git@...` URL, a first-ranked remote gh drops, an unquoted unknown word before -R (it may
 vanish, so reading stops there).
 
