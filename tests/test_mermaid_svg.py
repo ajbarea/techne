@@ -342,7 +342,7 @@ def test_after_the_renderer_fails_the_rest_of_the_build_falls_back_at_once(m, mo
     first = m.fence("graph LR\n A-->B\n", "mermaid", "mermaid", {}, None)
     second = m.fence("graph LR\n B-->C\n", "mermaid", "mermaid", {}, None)
     assert len(calls) == 1  # the second diagram never waits on the renderer
-    assert 'class="mermaid mermaid-pending"' in first and 'mermaid-pending' in second
+    assert 'class="mermaid mermaid-pending"' in first and "mermaid-pending" in second
 
 
 REAL_HOOKS = HOOKS / "node_modules" / "@mermaid-js" / "mermaid-cli" / "package.json"
