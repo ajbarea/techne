@@ -5,12 +5,14 @@ Shared by every sister docs site. The canonical copy is in techne
 sync, never in a site.
 
 zensical.toml names fence() as the mermaid fence's format, and the site builds with
-`python -m zensical build` so this directory imports. Each diagram is drawn once by the
-Mermaid CLI pinned in package-lock.json (the Mermaid release Zensical loads in the browser),
-with Zensical's own diagram styles (mermaid.css), so it looks as it did when the browser
-drew it and follows the site's light and dark colours through CSS variables. Drawings are
-cached under .cache/mermaid-svg/ by a hash of the source, the styles and the lockfile, so
-an unchanged diagram never starts a browser again.
+`python -m zensical build` so this directory imports. Diagrams are drawn by render.mjs, one
+Node process and one Chrome for the whole build, with the Mermaid CLI pinned in
+package-lock.json (the Mermaid release Zensical loads in the browser) and Zensical's own
+diagram styles (mermaid.css), so a diagram looks as it did when the browser drew it and
+follows the site's light and dark colours through CSS variables. The site's text font is
+loaded before Mermaid measures a label, so each label fits the font the page paints.
+Drawings are cached under .cache/mermaid-svg/ by a hash of the source, the styles, the
+renderer, the font and the lockfile, so an unchanged diagram never starts a browser.
 
 When Node or Chrome is missing the fence falls back to Zensical's browser rendering, with a
 warning; MERMAID_SVG_REQUIRED=1 (set in CI) turns that into a build error. A diagram
@@ -19,25 +21,34 @@ Mermaid cannot parse is always a build error.
 
 from __future__ import annotations
 
+import atexit
+import functools
 import glob
 import hashlib
 import html
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import tomllib
+import urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 STYLES = HERE / "mermaid.css"
 LOCK = HERE / "package-lock.json"
-MMDC = HERE / "node_modules" / ".bin" / "mmdc"
+RENDERER = HERE / "render.mjs"
+INSTALLED = HERE / "node_modules" / "@mermaid-js" / "mermaid-cli" / "package.json"
 RENDER_TIMEOUT = 180
+GOOGLE_FONTS = "https://fonts.googleapis.com/css?family={family}:300,400,500,700&display=block"
+# Zensical's fallbacks after the text font (--md-text-font-family).
+SYSTEM_FONTS = "-apple-system,BlinkMacSystemFont,Helvetica,Arial,sans-serif"
 # Zensical's browser config (its bundle's mermaid.initialize call), plus its styles.
 CONFIG = {
     "startOnLoad": False,
@@ -99,6 +110,8 @@ def _key(source: str) -> str:
     for part in (
         LOCK.read_bytes(),
         STYLES.read_bytes(),
+        RENDERER.read_bytes(),
+        str(site_font()).encode(),
         json.dumps(CONFIG).encode(),
         source.encode(),
     ):
@@ -126,7 +139,7 @@ def _chrome() -> str | None:
 def _install() -> None:
     """npm ci the pinned Mermaid CLI beside this file, once."""
     with _install_lock:
-        if MMDC.exists():
+        if INSTALLED.exists():
             return
         npm = shutil.which("npm")
         if not npm:
@@ -141,58 +154,126 @@ def _install() -> None:
             timeout=600,
             check=False,
         )
-        if result.returncode != 0 or not MMDC.exists():
+        if result.returncode != 0 or not INSTALLED.exists():
             raise Unavailable(f"npm ci failed in {HERE}: {result.stderr.strip()[-400:]}")
 
 
-def _draw(source: str, svg_id: str) -> str:
-    chrome = _chrome()
-    if not chrome:
-        raise Unavailable("no Chrome or Chromium found (set MERMAID_SVG_CHROME)")
-    _install()
-    with tempfile.TemporaryDirectory(prefix="mermaid-svg-") as tmp:
-        work = Path(tmp)
-        (work / "in.mmd").write_text(source, encoding="utf-8")
-        (work / "config.json").write_text(json.dumps(CONFIG))
-        # The diagram source is the repo's own; Mermaid's default strict security level
-        # still applies. Chrome's sandbox needs user namespaces that CI runners and WSL
-        # often lack.
-        (work / "puppeteer.json").write_text(
-            json.dumps({"executablePath": chrome, "args": ["--no-sandbox"]})
-        )
-        result = subprocess.run(
-            [
-                str(MMDC),
-                "--quiet",
-                "--input",
-                str(work / "in.mmd"),
-                "--output",
-                str(work / "out.svg"),
-                "--configFile",
-                str(work / "config.json"),
-                "--cssFile",
-                str(STYLES),
-                "--puppeteerConfigFile",
-                str(work / "puppeteer.json"),
-                "--backgroundColor",
-                "transparent",
-                "--svgId",
-                svg_id,
-                "--no-font-embed",
-            ],
-            capture_output=True,
+@functools.cache
+def site_font() -> str | None:
+    """The site's text font from zensical.toml, as Zensical resolves it; None for font = false."""
+    try:
+        theme = tomllib.loads(Path("zensical.toml").read_text(encoding="utf-8"))["project"]
+        theme = theme.get("theme", {})
+    except (OSError, KeyError, tomllib.TOMLDecodeError):
+        theme = {}
+    font = theme.get("font", {})
+    if font is False:
+        return None
+    default = "Inter" if theme.get("variant", "modern") == "modern" else "Roboto"
+    return (font.get("text") if isinstance(font, dict) else None) or default
+
+
+def _font_css(font: str | None) -> list[str]:
+    """Stylesheets that give the render page the font the site paints labels in.
+
+    The web font comes from the same Google Fonts URL Zensical links, and the
+    --md-mermaid-font-family variable mermaid.css uses gets Zensical's stack.
+    """
+    stack = (f'"{font}",' if font else "") + SYSTEM_FONTS
+    sheets = [] if not font else [GOOGLE_FONTS.format(family=urllib.parse.quote_plus(font))]
+    rule = f":root{{--md-mermaid-font-family:{stack}}}"
+    return [*sheets, "data:text/css," + urllib.parse.quote(rule)]
+
+
+class _Renderer:
+    """One Node process, and so one Chrome, that draws every diagram of the build."""
+
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen[str] | None = None
+        self.log = None
+        self.tmp: tempfile.TemporaryDirectory[str] | None = None
+
+    def _start(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            raise Unavailable("node not found (Node.js 22.13 or later is needed)")
+        chrome = _chrome()
+        if not chrome:
+            raise Unavailable("no Chrome or Chromium found (set MERMAID_SVG_CHROME)")
+        _install()
+        self.tmp = tempfile.TemporaryDirectory(prefix="mermaid-svg-")
+        init = Path(self.tmp.name) / "init.json"
+        config = {**CONFIG, "themeCSS": STYLES.read_text(encoding="utf-8")}
+        fonts = _font_css(site_font())
+        init.write_text(json.dumps({"chrome": chrome, "mermaidConfig": config, "fontCss": fonts}))
+        self.log = open(Path(self.tmp.name) / "node.log", "w+", encoding="utf-8")
+        self.proc = subprocess.Popen(
+            [node, str(RENDERER), str(init)],
+            cwd=HERE,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=self.log,
             text=True,
-            timeout=RENDER_TIMEOUT,
-            check=False,
+            encoding="utf-8",
         )
-        out = work / "out.svg"
-        if result.returncode != 0 or not out.exists():
-            detail = "; ".join((result.stderr or result.stdout).strip().splitlines()[-6:])
-            detail = detail or f"mmdc exited {result.returncode}"
-            if re.search(r"Failed to launch|Browser was not found|ECONNREFUSED|ENOENT", detail):
-                raise Unavailable(detail)
-            raise MermaidError(detail)
-        return out.read_text(encoding="utf-8")
+        hello = self._read()
+        if not hello.get("ready"):
+            self.close()
+            raise Unavailable(hello.get("error") or "the renderer did not start")
+
+    def _read(self) -> dict:
+        assert self.proc and self.proc.stdout
+        ready, _, _ = select.select([self.proc.stdout], [], [], RENDER_TIMEOUT)
+        line = self.proc.stdout.readline() if ready else ""
+        if not line:
+            tail = self._log_tail()
+            self.close()
+            raise Unavailable(f"the renderer stopped or timed out{': ' + tail if tail else ''}")
+        return json.loads(line)
+
+    def _log_tail(self) -> str:
+        if not self.log:
+            return ""
+        self.log.flush()
+        self.log.seek(0)
+        return "; ".join(self.log.read().strip().splitlines()[-4:])
+
+    def draw(self, source: str, svg_id: str) -> str:
+        if self.proc is None or self.proc.poll() is not None:
+            self._start()
+        assert self.proc and self.proc.stdin
+        self.proc.stdin.write(json.dumps({"source": source, "svgId": svg_id}) + "\n")
+        self.proc.stdin.flush()
+        reply = self._read()
+        if "svg" in reply:
+            return reply["svg"]
+        if reply.get("kind") == "unavailable":
+            raise Unavailable(reply["error"])
+        raise MermaidError(reply.get("error") or "Mermaid returned nothing")
+
+    def close(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            if self.proc.stdin:
+                self.proc.stdin.close()
+            try:
+                self.proc.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+        self.proc = None
+        if self.log:
+            self.log.close()
+            self.log = None
+        if self.tmp:
+            self.tmp.cleanup()
+            self.tmp = None
+
+
+_renderer = _Renderer()
+atexit.register(_renderer.close)
+
+
+def _draw(source: str, svg_id: str) -> str:
+    return _renderer.draw(source, svg_id)
 
 
 def render(source: str) -> str:

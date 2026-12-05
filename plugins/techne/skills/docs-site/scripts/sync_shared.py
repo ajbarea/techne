@@ -39,6 +39,7 @@ FILES = (
     NAV_TEST,
     HOOKS / "mermaid_svg.py",
     HOOKS / "mermaid.css",
+    HOOKS / "render.mjs",
     HOOKS / "package.json",
     HOOKS / "package-lock.json",
 )

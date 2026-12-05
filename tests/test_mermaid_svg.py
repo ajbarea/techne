@@ -10,7 +10,9 @@ from __future__ import annotations
 import html
 import importlib.util
 import re
+import shutil
 import subprocess
+import urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -165,3 +167,99 @@ def test_a_failed_draw_leaves_no_cache_entry(m, monkeypatch, tmp_path):
         m.render(KERYX)
     cache = tmp_path / "cache"
     assert not cache.exists() or not any(cache.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("toml", "font"),
+    [
+        ('[project.theme.font]\ntext = "Fira Sans"\n', "Fira Sans"),
+        ("[project.theme]\nfont = false\n", None),
+        ('[project.theme]\nvariant = "classic"\n', "Roboto"),
+        ("[project]\n", "Inter"),
+        (None, "Inter"),
+    ],
+    ids=["named", "off", "classic", "default", "no-file"],
+)
+def test_the_site_font_is_read_as_zensical_resolves_it(m, monkeypatch, tmp_path, toml, font):
+    monkeypatch.chdir(tmp_path)
+    if toml is not None:
+        (tmp_path / "zensical.toml").write_text(toml)
+    m.site_font.cache_clear()
+    assert m.site_font() == font
+
+
+def test_the_render_page_gets_the_site_font_and_its_variable(m):
+    sheets = m._font_css("Fira Sans")
+    assert sheets[0].startswith("https://fonts.googleapis.com/css?family=Fira+Sans:")
+    rule = urllib.parse.unquote(sheets[1].removeprefix("data:text/css,"))
+    assert rule == f':root{{--md-mermaid-font-family:"Fira Sans",{m.SYSTEM_FONTS}}}'
+    # font = false: no web font, the system stack alone.
+    assert [s[:13] for s in m._font_css(None)] == ["data:text/css"]
+
+
+def test_the_cache_key_follows_the_font(m, monkeypatch):
+    base = m._key(KERYX)
+    monkeypatch.setattr(m, "site_font", lambda: "Fira Sans")
+    assert m._key(KERYX) != base
+
+
+FAKE_RENDERER = r"""
+import { createInterface } from "node:readline";
+const say = (o) => process.stdout.write(JSON.stringify(o) + "\n");
+if (process.env.FAKE_NO_START) {
+  say({ error: "Chrome would not start", kind: "unavailable" });
+  process.exit(3);
+}
+say({ ready: true });
+for await (const line of createInterface({ input: process.stdin })) {
+  const { source, svgId } = JSON.parse(line);
+  if (source.includes("BAD")) say({ error: "Parse error on line 1", kind: "mermaid" });
+  else if (source.includes("FONT"))
+    say({ error: "Failed to load stylesheet", kind: "unavailable" });
+  else if (source.includes("DIE")) process.exit(1);
+  else say({ svg: `<svg id="${svgId}">${process.pid}</svg>` });
+}
+"""
+
+
+@pytest.fixture
+def fake(m, monkeypatch, tmp_path):
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    script = tmp_path / "render.mjs"
+    script.write_text(FAKE_RENDERER)
+    monkeypatch.setattr(m, "RENDERER", script)
+    monkeypatch.setattr(m, "_chrome", lambda: "/no/chrome")
+    monkeypatch.setattr(m, "_install", lambda: None)
+    monkeypatch.chdir(tmp_path)
+    renderer = m._Renderer()
+    yield renderer
+    renderer.close()
+
+
+def test_one_renderer_process_draws_every_diagram(m, fake):
+    first = fake.draw("graph LR\n A-->B\n", "d1")
+    second = fake.draw("graph LR\n B-->C\n", "d2")
+    assert first.startswith('<svg id="d1">') and second.startswith('<svg id="d2">')
+    assert first.split(">")[1] == second.split(">")[1]  # the same process (pid) drew both
+
+
+def test_renderer_errors_map_to_a_bad_diagram_or_an_unusable_renderer(m, fake):
+    with pytest.raises(m.MermaidError, match="Parse error"):
+        fake.draw("BAD", "d1")
+    with pytest.raises(m.Unavailable, match="stylesheet"):
+        fake.draw("FONT", "d2")
+    assert fake.draw("graph LR\n A-->B\n", "d3").startswith('<svg id="d3">')
+
+
+def test_a_renderer_that_dies_is_reported_and_restarted(m, fake):
+    pid = fake.draw("ok", "d1").split(">")[1]
+    with pytest.raises(m.Unavailable, match="stopped"):
+        fake.draw("DIE", "d2")
+    assert fake.draw("ok", "d3").split(">")[1] != pid
+
+
+def test_a_renderer_that_cannot_start_is_unavailable(m, fake, monkeypatch):
+    monkeypatch.setenv("FAKE_NO_START", "1")
+    with pytest.raises(m.Unavailable, match="Chrome would not start"):
+        fake.draw("ok", "d1")
