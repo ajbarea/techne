@@ -51,6 +51,8 @@ python3 plugins/techne/skills/docs-site/scripts/sync_shared.py --check <repo>
 
 `--check` writes nothing and exits 1 on drift; [`techne:sisters`](sisters.md) runs it across the fleet. A site's own hand-written copy of a shared file is refused unless you pass `--force`. A site sets `extra.og_image` in `zensical.toml` for its card artwork; the footer's brand mark comes from the shared stylesheet, and its GitHub icon from `extra.social`. The shared stylesheet and script give every site the same table rules (code in a table never splits; a wide table scrolls inside its box), a 1440px layout on wide screens, and a header button that hides the side panels.
 
+A site with a ```mermaid diagram also gets `docs_hooks/`, which draws each diagram to inline SVG while the site builds, so the page never shows the diagram's source and nothing moves when it appears. The SVG follows the site's light and dark colours and reads as a named image to a screen reader. Building it needs Node and Chrome; without them a local build leaves the diagram to the browser, and CI refuses to (`MERMAID_SVG_REQUIRED=1`). The skill's page lists the `zensical.toml` and workflow lines a site needs.
+
 ## Prerequisites
 
 This skill reads the `## docs_site` section of `.claude/skill-context.md` for repo-specific CSS file list, JS file list, build command, site URL, and expected action pins. Without that section the skill falls back to generic defaults.

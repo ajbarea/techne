@@ -235,6 +235,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   else if (source.includes("FONT"))
     say({ error: "Failed to load stylesheet", kind: "unavailable" });
   else if (source.includes("DIE")) process.exit(1);
+  else if (source.includes("CRASH")) {
+    say({ error: "Chrome stopped: Connection closed.", kind: "unavailable" });
+    process.exit(4);
+  }
   else say({ svg: `<svg id="${svgId}">${process.pid}</svg>` });
 }
 """
@@ -281,3 +285,44 @@ def test_a_renderer_that_cannot_start_is_unavailable(m, fake, monkeypatch):
     monkeypatch.setenv("FAKE_NO_START", "1")
     with pytest.raises(m.Unavailable, match="Chrome would not start"):
         fake.draw("ok", "d1")
+
+
+def test_a_chrome_crash_is_unavailable_and_the_next_diagram_gets_a_fresh_renderer(m, fake):
+    pid = fake.draw("ok", "d1").split(">")[1]
+    with pytest.raises(m.Unavailable, match="Chrome stopped"):
+        fake.draw("CRASH", "d2")
+    assert fake.draw("ok", "d3").split(">")[1] != pid
+
+
+def test_a_lockfile_bump_reinstalls_the_renderer(m, monkeypatch, tmp_path):
+    lock = tmp_path / "package-lock.json"
+    lock.write_text('{"v": 1}')
+    installed = tmp_path / "node_modules" / "cli" / "package.json"
+    monkeypatch.setattr(m, "LOCK", lock)
+    monkeypatch.setattr(m, "INSTALLED", installed)
+    monkeypatch.setattr(m, "STAMP", tmp_path / "node_modules" / ".stamp")
+    monkeypatch.setattr(m.shutil, "which", lambda name: "/usr/bin/npm")
+    runs = []
+
+    def npm_ci(*args, **kwargs):
+        runs.append(args[0])
+        installed.parent.mkdir(parents=True, exist_ok=True)
+        installed.write_text("{}")
+        return subprocess.CompletedProcess(args[0], 0, "", "")
+
+    monkeypatch.setattr(m.subprocess, "run", npm_ci)
+    m._install()
+    m._install()
+    assert len(runs) == 1  # an unchanged lockfile installs once
+    lock.write_text('{"v": 2}')
+    m._install()
+    assert len(runs) == 2  # a bumped lockfile installs again
+
+
+def test_the_cache_key_follows_the_font_stylesheets(m, monkeypatch):
+    keys = {m._key("graph LR\n A-->B\n")}
+    monkeypatch.setattr(m, "SYSTEM_FONTS", "Georgia,serif")
+    keys.add(m._key("graph LR\n A-->B\n"))
+    monkeypatch.setattr(m, "GOOGLE_FONTS", m.GOOGLE_FONTS.replace("300,", ""))
+    keys.add(m._key("graph LR\n A-->B\n"))
+    assert len(keys) == 3

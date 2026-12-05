@@ -20,7 +20,8 @@ eye misses:
 - a table that scrolls sideways at 1920 or 1280 wide (at phone width that is expected)
 - Mermaid source a reader sees before the diagram: the page is loaded once more with
   Zensical's script blocked, which is what the first paint shows, and any `pre.mermaid`
-  whose text is visible fails (docs_hooks/mermaid_svg.py draws diagrams at build time)
+  whose text is visible fails (docs_hooks/mermaid_svg.py draws diagrams at build time),
+  as does a diagram shipped as the browser fallback (`pre.mermaid-pending`)
 - layout shift: cumulative layout shift (PerformanceObserver, layout-shift entries without
   recent input) from load until the page settles, over 0.1 fails (web.dev's "good" bound),
   in both schemes at every width; the summary lists it for each page with a diagram
@@ -213,14 +214,17 @@ def capture(page: Page, url: str, scheme: str, errors: list[str]) -> dict:
     return found
 
 
-def first_paint_source(browser, url: str) -> list[str]:
-    """Mermaid source visible at first paint: the page with Zensical's bundle blocked."""
+def first_paint_source(browser, url: str) -> tuple[list[str], int]:
+    """Mermaid source visible at first paint (the page with Zensical's bundle blocked), and
+    how many diagrams shipped as the browser fallback rather than drawn at build time."""
     ctx = browser.new_context(viewport={"width": 1920, "height": 1080})
     page = ctx.new_page()
     page.route(re.compile(r".*/assets/javascripts/bundle\.[^/]*\.js(\?.*)?$"), lambda r: r.abort())
     try:
         page.goto(url, wait_until="load", timeout=45000)
-        return page.evaluate(MERMAID_SOURCE)
+        return page.evaluate(MERMAID_SOURCE), page.evaluate(
+            "document.querySelectorAll('pre.mermaid-pending').length"
+        )
     finally:
         ctx.close()
 
@@ -270,9 +274,12 @@ def main() -> int:
             probe.goto(base + path, wait_until="domcontentloaded")
             offered = schemes_offered(probe)
             probe.close()
-            flash = first_paint_source(browser, base + path)
-            if flash:
-                report[f"{path or '/'} first paint"] = {"mermaidSource": flash}
+            flash, pending = first_paint_source(browser, base + path)
+            if flash or pending:
+                report[f"{path or '/'} first paint"] = {
+                    "mermaidSource": flash,
+                    "mermaidPending": pending,
+                }
             for scheme in offered:
                 for device, (w, h) in VIEWPORTS.items():
                     ctx = browser.new_context(
@@ -341,6 +348,11 @@ def main() -> int:
             issues.append(f"{f['hiddenSections']} sections left hidden")
         if f.get("mermaidSource"):
             issues.append(f"Mermaid source visible before the diagram {f['mermaidSource'][:3]}")
+        if f.get("mermaidPending"):
+            issues.append(
+                f"{f['mermaidPending']} diagram(s) left to the browser: build with Node and "
+                "Chrome (MERMAID_SVG_REQUIRED=1) so they are drawn at build time"
+            )
         if (f.get("cls") or 0) > CLS_LIMIT:
             issues.append(f"layout shift {f['cls']} (over {CLS_LIMIT})")
         if issues:

@@ -120,10 +120,26 @@ A site with a diagram needs, beyond the sync:
   [templates/markdown_extensions.toml](templates/markdown_extensions.toml) whole.
 - The build runs as `python -m zensical build` (and `python -m zensical serve`), which puts
   the repo root on the import path; plain `zensical build` cannot import `docs_hooks`.
-- `docs.yml`: `actions/setup-node` (Node 22.13+), an `actions/cache` step for
-  `.cache/mermaid-svg` and `docs_hooks/node_modules`, and `MERMAID_SVG_REQUIRED: "1"` on the
-  build step, so a diagram the runner cannot draw fails the build rather than shipping the
-  browser fallback. The runner's own Chrome draws it. keryx's workflow is the reference.
+- `docs.yml`: `actions/setup-node` (Node 22.13+), two `actions/cache` steps, and
+  `MERMAID_SVG_REQUIRED: "1"` on the build step, so a diagram the runner cannot draw fails the
+  build rather than shipping the browser fallback. The runner's own Chrome draws it. Keep the
+  caches apart: the drawings are small and keyed on the docs, while `node_modules` (about
+  460 MB) is keyed on the lockfile alone with no `restore-keys`, so a docs edit never saves
+  another copy of it. keryx's workflow is the reference:
+
+  ```yaml
+  - name: Cache Mermaid drawings
+    uses: actions/cache@<pinned sha> # v6
+    with:
+      path: .cache/mermaid-svg
+      key: mermaid-svg-${{ hashFiles('docs/**/*.md', 'docs_hooks/*') }}
+      restore-keys: mermaid-svg-
+  - name: Cache the Mermaid CLI
+    uses: actions/cache@<pinned sha> # v6
+    with:
+      path: docs_hooks/node_modules
+      key: mermaid-cli-${{ runner.os }}-${{ hashFiles('docs_hooks/package-lock.json') }}
+  ```
 - `.gitignore`: `docs_hooks/node_modules/` and `.cache/mermaid-svg/`.
 
 Without Node or Chrome, a local build warns and leaves the diagram to the browser

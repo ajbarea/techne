@@ -45,6 +45,9 @@ STYLES = HERE / "mermaid.css"
 LOCK = HERE / "package-lock.json"
 RENDERER = HERE / "render.mjs"
 INSTALLED = HERE / "node_modules" / "@mermaid-js" / "mermaid-cli" / "package.json"
+# The lockfile's hash, written after npm ci: a lockfile bump reinstalls instead of reusing
+# the old Mermaid (and caching its drawings under the new lockfile's key).
+STAMP = HERE / "node_modules" / ".mermaid-svg-lock"
 RENDER_TIMEOUT = 180
 GOOGLE_FONTS = "https://fonts.googleapis.com/css?family={family}:300,400,500,700&display=block"
 # Zensical's fallbacks after the text font (--md-text-font-family).
@@ -111,7 +114,7 @@ def _key(source: str) -> str:
         LOCK.read_bytes(),
         STYLES.read_bytes(),
         RENDERER.read_bytes(),
-        str(site_font()).encode(),
+        json.dumps(_font_css(site_font())).encode(),
         json.dumps(CONFIG).encode(),
         source.encode(),
     ):
@@ -136,10 +139,21 @@ def _chrome() -> str | None:
     return builds[-1] if builds else None
 
 
+def _lock_digest() -> str:
+    return hashlib.sha256(LOCK.read_bytes()).hexdigest()
+
+
+def _installed() -> bool:
+    try:
+        return INSTALLED.exists() and STAMP.read_text().strip() == _lock_digest()
+    except OSError:
+        return False
+
+
 def _install() -> None:
-    """npm ci the pinned Mermaid CLI beside this file, once."""
+    """npm ci the pinned Mermaid CLI beside this file, once per lockfile."""
     with _install_lock:
-        if INSTALLED.exists():
+        if _installed():
             return
         npm = shutil.which("npm")
         if not npm:
@@ -156,6 +170,7 @@ def _install() -> None:
         )
         if result.returncode != 0 or not INSTALLED.exists():
             raise Unavailable(f"npm ci failed in {HERE}: {result.stderr.strip()[-400:]}")
+        STAMP.write_text(_lock_digest() + "\n")
 
 
 @functools.cache
@@ -248,6 +263,7 @@ class _Renderer:
         if "svg" in reply:
             return reply["svg"]
         if reply.get("kind") == "unavailable":
+            self.close()  # the next diagram starts a fresh renderer and Chrome
             raise Unavailable(reply["error"])
         raise MermaidError(reply.get("error") or "Mermaid returned nothing")
 
@@ -258,7 +274,12 @@ class _Renderer:
             try:
                 self.proc.wait(timeout=20)
             except subprocess.TimeoutExpired:
-                self.proc.kill()
+                # SIGTERM lets puppeteer close its Chrome; SIGKILL would orphan it.
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
         self.proc = None
         if self.log:
             self.log.close()

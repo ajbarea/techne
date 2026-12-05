@@ -47,10 +47,15 @@ for await (const line of lines) {
     say({ svg: new TextDecoder().decode(data) });
   } catch (err) {
     const text = String(err?.message ?? err);
-    const kind = /Failed to load stylesheet|Target closed|Protocol error/.test(text)
-      ? "unavailable"
-      : "mermaid";
-    say({ error: text.split("\n").slice(0, 6).join("; "), kind });
+    // A dead Chrome is the renderer failing, not the diagram: say so and exit, so the
+    // build starts a fresh renderer (or falls back) instead of blaming every diagram.
+    const dead = !browser.connected;
+    const kind =
+      dead || /Failed to load stylesheet|Target closed|Protocol error|Connection closed|Session closed/.test(text)
+        ? "unavailable"
+        : "mermaid";
+    say({ error: (dead ? "Chrome stopped: " : "") + text.split("\n").slice(0, 6).join("; "), kind });
+    if (dead) process.exit(4);
   }
 }
 await browser.close();
