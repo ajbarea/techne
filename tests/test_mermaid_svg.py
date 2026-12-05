@@ -28,9 +28,28 @@ def load():
     spec = importlib.util.spec_from_file_location(
         "mermaid_svg_under_test", HOOKS / "mermaid_svg.py"
     )
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def svg_id_of(svg: str) -> str:
+    match = re.search(r'<svg id="([^"]+)"', svg)
+    assert match is not None, "no <svg id> in the drawing"
+    return match.group(1)
+
+
+def child(root: ET.Element, tag: str) -> ET.Element:
+    found = root.find(f"{{http://www.w3.org/2000/svg}}{tag}")
+    assert found is not None, f"no <{tag}>"
+    return found
+
+
+def text_of(root: ET.Element, tag: str) -> str:
+    text = child(root, tag).text
+    assert text is not None, f"<{tag}> is empty"
+    return text
 
 
 @pytest.fixture
@@ -43,20 +62,19 @@ def m(tmp_path, monkeypatch):
 
 def fixture(name: str) -> tuple[str, str]:
     svg = (FIXTURES / name).read_text()
-    return svg, re.search(r'<svg id="([^"]+)"', svg).group(1)
+    return svg, svg_id_of(svg)
 
 
 def test_keryx_flowchart_is_one_named_image(m):
     svg, svg_id = fixture("keryx-flowchart.svg")
     out = m.accessible(svg, svg_id)
     root = ET.fromstring(out)
-    ns = "{http://www.w3.org/2000/svg}"
     assert root.get("role") == "img"
     assert root.get("aria-roledescription") is None
     assert root.get("aria-labelledby") == f"{svg_id}-title"
     assert root.get("aria-describedby") == f"{svg_id}-desc"
-    assert root.find(f"{ns}title").text == "Flowchart"
-    assert root.find(f"{ns}desc").text == (
+    assert text_of(root, "title") == "Flowchart"
+    assert text_of(root, "desc") == (
         "Hook to Daemon; Daemon to Shorten; Shorten to Speak; Speak to Play."
     )
     # Edited as text: the label HTML keeps plain tag names (no html: prefix).
@@ -66,7 +84,7 @@ def test_keryx_flowchart_is_one_named_image(m):
 
 def test_edge_labels_and_line_breaks_read_as_words(m):
     svg, svg_id = fixture("pharos-flowchart.svg")
-    desc = ET.fromstring(m.accessible(svg, svg_id)).find("{http://www.w3.org/2000/svg}desc").text
+    desc = text_of(ET.fromstring(m.accessible(svg, svg_id)), "desc")
     assert "Synthetic Event Generator to 🛡️ Label Lattice Algebra (Reproducible Seed)" in desc
     assert "(Surface AUC < 0.72)" in desc
     assert desc.count(" to ") == 6
@@ -89,7 +107,7 @@ def test_an_authors_title_and_description_are_kept(m):
     ns = "{http://www.w3.org/2000/svg}"
     assert [t.text for t in root.iter(f"{ns}title")] == ["Voice pipeline"]
     assert [d.text for d in root.iter(f"{ns}desc")] == ["Five stages."]
-    assert root.find(f"{ns}title").get("id") == f"{svg_id}-title"
+    assert child(root, "title").get("id") == f"{svg_id}-title"
     assert root.get("aria-labelledby") == f"{svg_id}-title"
 
 
@@ -107,7 +125,7 @@ def test_a_cached_drawing_never_starts_the_renderer(m, monkeypatch):
     assert len(calls) == 1
     assert first.startswith('<figure class="mermaid-svg" style="--mermaid-width: ')
     # The same diagram twice on a page gets its own ids the second time.
-    ids = [re.search(r'<svg id="([^"]+)"', h).group(1) for h in (first, second)]
+    ids = [svg_id_of(h) for h in (first, second)]
     assert ids[0] != ids[1]
     assert ids[1] == f"{ids[0]}-1"
     assert f'id="{ids[0]}-title"' not in second
