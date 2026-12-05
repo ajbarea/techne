@@ -33,7 +33,9 @@ Measure script: scratchpad m/measure.py pattern (PerformanceObserver with source
 PR [#522](https://github.com/ajbarea/techne/pull/522) open. Elenchus r1: 3 Should-fix (stale
 node_modules on a lockfile bump, dead Chrome blamed on the diagram, 460 MB CI cache per docs
 edit) + 4 Minor, all fixed in 1 commit with mutation-checked tests; sisters synced + pushed
-(bioradio keeps only docs_hooks, not the shared theme). r2 (fresh Opus reader) running.
+(bioradio keeps only docs_hooks, not the shared theme). r2: 2 Should-fix (font failure
+blamed on the diagram; hanging font host ~194 s per diagram): fixed structurally (only parse
+errors blame a diagram, bounded warm-up, per-build breaker), real-Chrome test. r3 running.
 Gotcha: fleet-guard refuses `git add` in a loop over `$d`: use one literal cd per repo.
 
 **Next:** fix round-1 findings, re-review to clean (ceiling 5); merge #522; sister PRs
