@@ -30,7 +30,11 @@ bioradio needs `uv run --no-project --with zensical==0.1.3`, no pyproject). Befo
 measured (PR #522 body; shots in fleet-briefing shots/2026-12-05): source never shows, diagram
 at 0.2 s, diagram shift 0. Remaining ~0.14 CLS on keryx/pharos = web-font swap, #521.
 Measure script: scratchpad m/measure.py pattern (PerformanceObserver with sources).
-PR [#522](https://github.com/ajbarea/techne/pull/522) open; elenchus round 1 (Opus reader) running.
+PR [#522](https://github.com/ajbarea/techne/pull/522) open. Elenchus r1: 3 Should-fix (stale
+node_modules on a lockfile bump, dead Chrome blamed on the diagram, 460 MB CI cache per docs
+edit) + 4 Minor, all fixed in 1 commit with mutation-checked tests; sisters synced + pushed
+(bioradio keeps only docs_hooks, not the shared theme). r2 (fresh Opus reader) running.
+Gotcha: fleet-guard refuses `git add` in a loop over `$d`: use one literal cd per repo.
 
 **Next:** fix round-1 findings, re-review to clean (ceiling 5); merge #522; sister PRs
 (rebase each feat/mermaid-build-svg on main, re-sync docs_hooks), merge, deploy, live-measure.
