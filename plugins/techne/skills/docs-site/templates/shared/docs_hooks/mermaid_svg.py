@@ -131,9 +131,19 @@ def _chrome() -> str | None:
         found = shutil.which(name)
         if found:
             return found
-    pattern = str(Path.home() / ".cache/ms-playwright/chromium-*/chrome-linux*/chrome")
+    mac = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    if os.path.isfile(mac):
+        return mac
     builds = sorted(
-        glob.glob(pattern),
+        [
+            *glob.glob(str(Path.home() / ".cache/ms-playwright/chromium-*/chrome-linux*/chrome")),
+            *glob.glob(
+                str(
+                    Path.home() / "Library/Caches/ms-playwright/chromium-*/chrome-mac*/"
+                    "Chromium.app/Contents/MacOS/Chromium"
+                )
+            ),
+        ],
         key=lambda p: int(re.sub(r"\D", "", p.split("chromium-")[1].split("/")[0]) or 0),
     )
     return builds[-1] if builds else None
@@ -297,6 +307,11 @@ def _draw(source: str, svg_id: str) -> str:
     return _renderer.draw(source, svg_id)
 
 
+# Why the renderer could not run, once it has failed in this build: every later diagram
+# falls back at once rather than paying another start-up and timeout.
+_broken: str | None = None
+
+
 def render(source: str) -> str:
     """The SVG for one diagram, from the cache or freshly drawn.
 
@@ -310,7 +325,14 @@ def render(source: str) -> str:
     with _render_lock:
         if hit.is_file():
             return hit.read_text(encoding="utf-8")
-        svg = _draw(source, f"mermaid-{key[:12]}")
+        global _broken
+        if _broken:
+            raise Unavailable(f"skipped, the renderer already failed in this build ({_broken})")
+        try:
+            svg = _draw(source, f"mermaid-{key[:12]}")
+        except Unavailable as exc:
+            _broken = str(exc)
+            raise
         cache.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=cache, suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:

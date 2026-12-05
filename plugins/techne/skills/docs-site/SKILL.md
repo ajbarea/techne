@@ -132,7 +132,7 @@ A site with a diagram needs, beyond the sync:
     uses: actions/cache@<pinned sha> # v6
     with:
       path: .cache/mermaid-svg
-      key: mermaid-svg-${{ hashFiles('docs/**/*.md', 'docs_hooks/*') }}
+      key: mermaid-svg-${{ hashFiles('docs/**/*.md', 'docs_hooks/*.py', 'docs_hooks/*.mjs', 'docs_hooks/*.css', 'docs_hooks/package-lock.json') }}
       restore-keys: mermaid-svg-
   - name: Cache the Mermaid CLI
     uses: actions/cache@<pinned sha> # v6

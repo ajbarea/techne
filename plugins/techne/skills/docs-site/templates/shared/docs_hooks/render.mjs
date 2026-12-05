@@ -30,6 +30,37 @@ try {
   say({ error: `Chrome would not start: ${err.message}`, kind: "unavailable" });
   process.exit(3);
 }
+
+const options = (svgId) => ({
+  backgroundColor: "transparent",
+  mermaidConfig: init.mermaidConfig,
+  customFontCSS,
+  fontEmbed: false,
+  svgId,
+});
+// Only Mermaid's own rejections of a diagram are the diagram's fault. Anything else (a dead
+// Chrome, a font or stylesheet that will not load, a protocol error) is the renderer's.
+const DIAGRAM_ERROR =
+  /Parse error|Parsing failed|Lexical error|UnknownDiagramError|No diagram type detected|Syntax error/;
+const WARMUP_MS = 20000;
+
+// One trivial diagram before saying ready, bounded in time: a font or stylesheet that fails
+// or hangs shows up here once, as the renderer being unusable, not on every diagram.
+try {
+  let timer;
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`the site font did not load within ${WARMUP_MS / 1000} s (${init.fontCss[0] ?? "no web font"})`)),
+      WARMUP_MS,
+    );
+  });
+  await Promise.race([renderMermaid(browser, "graph LR\n  a --> b", "svg", options("warmup")), limit]);
+  clearTimeout(timer);
+} catch (err) {
+  say({ error: `warm-up drawing failed: ${String(err?.message ?? err).split("\n")[0]}`, kind: "unavailable" });
+  await browser.close().catch(() => {});
+  process.exit(3);
+}
 say({ ready: true });
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -37,23 +68,13 @@ for await (const line of lines) {
   if (!line.trim()) continue;
   const { source, svgId } = JSON.parse(line);
   try {
-    const { data } = await renderMermaid(browser, source, "svg", {
-      backgroundColor: "transparent",
-      mermaidConfig: init.mermaidConfig,
-      customFontCSS,
-      fontEmbed: false,
-      svgId,
-    });
+    const { data } = await renderMermaid(browser, source, "svg", options(svgId));
     say({ svg: new TextDecoder().decode(data) });
   } catch (err) {
     const text = String(err?.message ?? err);
-    // A dead Chrome is the renderer failing, not the diagram: say so and exit, so the
-    // build starts a fresh renderer (or falls back) instead of blaming every diagram.
+    // A dead Chrome exits, so the build does not send it more diagrams.
     const dead = !browser.connected;
-    const kind =
-      dead || /Failed to load stylesheet|Target closed|Protocol error|Connection closed|Session closed/.test(text)
-        ? "unavailable"
-        : "mermaid";
+    const kind = !dead && DIAGRAM_ERROR.test(text) ? "mermaid" : "unavailable";
     say({ error: (dead ? "Chrome stopped: " : "") + text.split("\n").slice(0, 6).join("; "), kind });
     if (dead) process.exit(4);
   }

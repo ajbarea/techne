@@ -269,9 +269,12 @@ def test_one_renderer_process_draws_every_diagram(m, fake):
 def test_renderer_errors_map_to_a_bad_diagram_or_an_unusable_renderer(m, fake):
     with pytest.raises(m.MermaidError, match="Parse error"):
         fake.draw("BAD", "d1")
+    pid = fake.draw("ok", "d2").split(">")[1]  # a bad diagram keeps the renderer
     with pytest.raises(m.Unavailable, match="stylesheet"):
-        fake.draw("FONT", "d2")
-    assert fake.draw("graph LR\n A-->B\n", "d3").startswith('<svg id="d3">')
+        fake.draw("FONT", "d3")
+    after = fake.draw("graph LR\n A-->B\n", "d4")
+    assert after.startswith('<svg id="d4">')
+    assert after.split(">")[1] != pid  # an unusable renderer is replaced, not reused
 
 
 def test_a_renderer_that_dies_is_reported_and_restarted(m, fake):
@@ -326,3 +329,38 @@ def test_the_cache_key_follows_the_font_stylesheets(m, monkeypatch):
     monkeypatch.setattr(m, "GOOGLE_FONTS", m.GOOGLE_FONTS.replace("300,", ""))
     keys.add(m._key("graph LR\n A-->B\n"))
     assert len(keys) == 3
+
+
+def test_after_the_renderer_fails_the_rest_of_the_build_falls_back_at_once(m, monkeypatch):
+    calls = []
+
+    def draw(source, svg_id):
+        calls.append(svg_id)
+        raise m.Unavailable("the site font did not load")
+
+    monkeypatch.setattr(m, "_draw", draw)
+    first = m.fence("graph LR\n A-->B\n", "mermaid", "mermaid", {}, None)
+    second = m.fence("graph LR\n B-->C\n", "mermaid", "mermaid", {}, None)
+    assert len(calls) == 1  # the second diagram never waits on the renderer
+    assert 'class="mermaid mermaid-pending"' in first and 'mermaid-pending' in second
+
+
+REAL_HOOKS = HOOKS / "node_modules" / "@mermaid-js" / "mermaid-cli" / "package.json"
+
+
+@pytest.mark.skipif(
+    not (shutil.which("node") and REAL_HOOKS.exists()), reason="needs node + the Mermaid CLI"
+)
+def test_a_font_that_will_not_load_is_the_renderer_not_the_diagram(m, monkeypatch, tmp_path):
+    if not m._chrome():
+        pytest.skip("no Chrome")
+    monkeypatch.setattr(m, "_install", lambda: None)
+    # Port 9 (discard) refuses connections, the way a blocked font host does.
+    monkeypatch.setattr(m, "_font_css", lambda font: ["http://127.0.0.1:9/font.css"])
+    monkeypatch.chdir(tmp_path)
+    renderer = m._Renderer()
+    try:
+        with pytest.raises(m.Unavailable):
+            renderer.draw("graph LR\n A-->B\n", "d1")
+    finally:
+        renderer.close()
