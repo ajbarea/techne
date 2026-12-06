@@ -1,0 +1,459 @@
+"""docs-site docs_hooks/mermaid_svg.py: cache, accessible SVG, fallback and errors.
+
+The fixtures are real Mermaid CLI output (keryx's and pharos's architecture diagrams, drawn
+by the pinned CLI), so the parsing is checked against what the renderer emits. Drawing a
+diagram needs Node and Chrome; the build of each sister site does that.
+"""
+
+from __future__ import annotations
+
+import html
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import urllib.parse
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+HOOKS = ROOT / "plugins/techne/skills/docs-site/templates/shared/docs_hooks"
+FIXTURES = Path(__file__).parent / "fixtures" / "mermaid"
+KERYX = "graph LR\n  A[Hook] --> B[Daemon]\n  B --> C[Shorten]\n  C --> D[Speak]\n  D --> E[Play]\n"
+
+
+def load(hooks: Path = HOOKS):
+    spec = importlib.util.spec_from_file_location(
+        "mermaid_svg_under_test", hooks / "mermaid_svg.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def svg_id_of(svg: str) -> str:
+    match = re.search(r'<svg id="([^"]+)"', svg)
+    assert match is not None, "no <svg id> in the drawing"
+    return match.group(1)
+
+
+def child(root: ET.Element, tag: str) -> ET.Element:
+    found = root.find(f"{{http://www.w3.org/2000/svg}}{tag}")
+    assert found is not None, f"no <{tag}>"
+    return found
+
+
+def text_of(root: ET.Element, tag: str) -> str:
+    text = child(root, tag).text
+    assert text is not None, f"<{tag}> is empty"
+    return text
+
+
+@pytest.fixture
+def m(tmp_path, monkeypatch):
+    module = load()
+    monkeypatch.setenv("MERMAID_SVG_CACHE", str(tmp_path / "cache"))
+    monkeypatch.delenv("MERMAID_SVG_REQUIRED", raising=False)
+    return module
+
+
+def fixture(name: str) -> tuple[str, str]:
+    svg = (FIXTURES / name).read_text()
+    return svg, svg_id_of(svg)
+
+
+def test_keryx_flowchart_is_one_named_image(m):
+    svg, svg_id = fixture("keryx-flowchart.svg")
+    out = m.accessible(svg, svg_id)
+    root = ET.fromstring(out)
+    assert root.get("role") == "img"
+    assert root.get("aria-roledescription") is None
+    assert root.get("aria-labelledby") == f"{svg_id}-title"
+    assert root.get("aria-describedby") == f"{svg_id}-desc"
+    assert text_of(root, "title") == "Flowchart"
+    assert text_of(root, "desc") == (
+        "Hook to Daemon; Daemon to Shorten; Shorten to Speak; Speak to Play."
+    )
+    # Edited as text: the label HTML keeps plain tag names (no html: prefix).
+    assert "html:" not in out
+    assert out.count("<svg") == 1
+
+
+def test_edge_labels_and_line_breaks_read_as_words(m):
+    svg, svg_id = fixture("pharos-flowchart.svg")
+    desc = text_of(ET.fromstring(m.accessible(svg, svg_id)), "desc")
+    assert "Synthetic Event Generator to 🛡️ Label Lattice Algebra (Reproducible Seed)" in desc
+    assert "(Surface AUC < 0.72)" in desc
+    assert desc.count(" to ") == 6
+
+
+def test_an_authors_title_and_description_are_kept(m):
+    svg, svg_id = fixture("keryx-flowchart.svg")
+    authored = svg.replace(
+        f'<svg id="{svg_id}"',
+        f'<svg id="{svg_id}" aria-labelledby="chart-title-x"',
+        1,
+    )
+    authored = re.sub(
+        r"(<svg\b[^>]*>)",
+        r'\1<title id="chart-title-x">Voice pipeline</title><desc>Five stages.</desc>',
+        authored,
+        count=1,
+    )
+    root = ET.fromstring(m.accessible(authored, svg_id))
+    ns = "{http://www.w3.org/2000/svg}"
+    assert [t.text for t in root.iter(f"{ns}title")] == ["Voice pipeline"]
+    assert [d.text for d in root.iter(f"{ns}desc")] == ["Five stages."]
+    assert child(root, "title").get("id") == f"{svg_id}-title"
+    assert root.get("aria-labelledby") == f"{svg_id}-title"
+
+
+def test_a_cached_drawing_never_starts_the_renderer(m, monkeypatch):
+    svg, drawn_id = fixture("keryx-flowchart.svg")
+    calls = []
+
+    def draw(source, svg_id):
+        calls.append(svg_id)
+        return svg.replace(drawn_id, svg_id)
+
+    monkeypatch.setattr(m, "_draw", draw)
+    first = m.figure(KERYX)
+    second = m.figure(KERYX)
+    assert len(calls) == 1
+    assert first.startswith('<figure class="mermaid-svg" style="--mermaid-width: ')
+    # The same diagram twice on a page gets its own ids the second time.
+    ids = [svg_id_of(h) for h in (first, second)]
+    assert ids[0] != ids[1]
+    assert ids[1] == f"{ids[0]}-1"
+    assert f'id="{ids[0]}-title"' not in second
+
+
+def test_the_cache_key_follows_source_styles_and_lockfile(m, monkeypatch, tmp_path):
+    base = m._key(KERYX)
+    assert m._key(KERYX + "  F[Done]\n") != base
+    styles = tmp_path / "mermaid.css"
+    styles.write_text(m.STYLES.read_text() + "\n.x{}")
+    monkeypatch.setattr(m, "STYLES", styles)
+    assert m._key(KERYX) != base
+
+
+def test_without_node_or_chrome_the_fence_falls_back_to_the_browser(m, monkeypatch, capsys):
+    def unavailable(source, svg_id):
+        raise m.Unavailable("no Chrome or Chromium found")
+
+    monkeypatch.setattr(m, "_draw", unavailable)
+    out = m.fence(KERYX, "mermaid", "mermaid", {}, None)
+    assert out == f'<pre class="mermaid mermaid-pending"><code>{html.escape(KERYX)}</code></pre>'
+    assert "drawn in the browser instead" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "error", ["unavailable", "timeout", "oserror"], ids=["unavailable", "timeout", "oserror"]
+)
+def test_ci_requires_the_build_time_drawing(m, monkeypatch, error):
+    def fail(source, svg_id):
+        if error == "unavailable":
+            raise m.Unavailable("npm not found")
+        if error == "timeout":
+            raise subprocess.TimeoutExpired("mmdc", 180)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(m, "_draw", fail)
+    monkeypatch.setenv("MERMAID_SVG_REQUIRED", "1")
+    with pytest.raises((m.Unavailable, subprocess.TimeoutExpired, OSError)):
+        m.fence(KERYX, "mermaid", "mermaid", {}, None)
+
+
+def test_a_diagram_mermaid_rejects_fails_the_build(m, monkeypatch):
+    def reject(source, svg_id):
+        raise m.MermaidError("Parse error on line 2")
+
+    monkeypatch.setattr(m, "_draw", reject)
+    with pytest.raises(m.MermaidError, match="Parse error"):
+        m.fence("graph LR\n  A -->\n", "mermaid", "mermaid", {}, None)
+
+
+def test_a_failed_draw_leaves_no_cache_entry(m, monkeypatch, tmp_path):
+    def reject(source, svg_id):
+        raise m.MermaidError("Parse error")
+
+    monkeypatch.setattr(m, "_draw", reject)
+    with pytest.raises(m.MermaidError):
+        m.render(KERYX)
+    cache = tmp_path / "cache"
+    assert not cache.exists() or not any(cache.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("toml", "font"),
+    [
+        ('[project.theme.font]\ntext = "Fira Sans"\n', "Fira Sans"),
+        ("[project.theme]\nfont = false\n", None),
+        ('[project.theme]\nvariant = "classic"\n', "Roboto"),
+        ("[project]\n", "Inter"),
+        (None, "Inter"),
+    ],
+    ids=["named", "off", "classic", "default", "no-file"],
+)
+def test_the_site_font_is_read_as_zensical_resolves_it(m, monkeypatch, tmp_path, toml, font):
+    monkeypatch.chdir(tmp_path)
+    if toml is not None:
+        (tmp_path / "zensical.toml").write_text(toml)
+    m.site_font.cache_clear()
+    assert m.site_font() == font
+
+
+def test_the_render_page_gets_the_site_font_and_its_variable(m):
+    sheets = m._font_css("Fira Sans")
+    assert sheets[0].startswith("https://fonts.googleapis.com/css?family=Fira+Sans:")
+    rule = urllib.parse.unquote(sheets[1].removeprefix("data:text/css,"))
+    assert rule == f':root{{--md-mermaid-font-family:"Fira Sans",{m.SYSTEM_FONTS}}}'
+    # font = false: no web font, the system stack alone.
+    assert [s[:13] for s in m._font_css(None)] == ["data:text/css"]
+
+
+def test_the_cache_key_follows_the_font(m, monkeypatch):
+    base = m._key(KERYX)
+    monkeypatch.setattr(m, "site_font", lambda: "Fira Sans")
+    assert m._key(KERYX) != base
+
+
+FAKE_RENDERER = r"""
+import { createInterface } from "node:readline";
+const say = (o) => process.stdout.write(JSON.stringify(o) + "\n");
+if (process.env.FAKE_NO_START) {
+  say({ error: "Chrome would not start", kind: "unavailable" });
+  process.exit(3);
+}
+say({ ready: true });
+for await (const line of createInterface({ input: process.stdin })) {
+  const { source, svgId } = JSON.parse(line);
+  if (source.includes("BAD")) say({ error: "Parse error on line 1", kind: "mermaid" });
+  else if (source.includes("FONT"))
+    say({ error: "Failed to load stylesheet", kind: "unavailable" });
+  else if (source.includes("DIE")) process.exit(1);
+  else if (source.includes("CRASH")) {
+    say({ error: "Chrome stopped: Connection closed.", kind: "unavailable" });
+    process.exit(4);
+  }
+  else say({ svg: `<svg id="${svgId}">${process.pid}</svg>` });
+}
+"""
+
+
+@pytest.fixture
+def fake(m, monkeypatch, tmp_path):
+    if not shutil.which("node"):
+        pytest.skip("node not installed")
+    script = tmp_path / "render.mjs"
+    script.write_text(FAKE_RENDERER)
+    monkeypatch.setattr(m, "RENDERER", script)
+    monkeypatch.setattr(m, "_chrome", lambda: "/no/chrome")
+    monkeypatch.setattr(m, "_install", lambda: None)
+    monkeypatch.chdir(tmp_path)
+    renderer = m._Renderer()
+    yield renderer
+    renderer.close()
+
+
+def test_one_renderer_process_draws_every_diagram(m, fake):
+    first = fake.draw("graph LR\n A-->B\n", "d1")
+    second = fake.draw("graph LR\n B-->C\n", "d2")
+    assert first.startswith('<svg id="d1">') and second.startswith('<svg id="d2">')
+    assert first.split(">")[1] == second.split(">")[1]  # the same process (pid) drew both
+
+
+def test_renderer_errors_map_to_a_bad_diagram_or_an_unusable_renderer(m, fake):
+    with pytest.raises(m.MermaidError, match="Parse error"):
+        fake.draw("BAD", "d1")
+    pid = fake.draw("ok", "d2").split(">")[1]  # a bad diagram keeps the renderer
+    with pytest.raises(m.Unavailable, match="stylesheet"):
+        fake.draw("FONT", "d3")
+    after = fake.draw("graph LR\n A-->B\n", "d4")
+    assert after.startswith('<svg id="d4">')
+    assert after.split(">")[1] != pid  # an unusable renderer is replaced, not reused
+
+
+def test_a_renderer_that_dies_is_reported_and_restarted(m, fake):
+    pid = fake.draw("ok", "d1").split(">")[1]
+    with pytest.raises(m.Unavailable, match="stopped"):
+        fake.draw("DIE", "d2")
+    assert fake.draw("ok", "d3").split(">")[1] != pid
+
+
+def test_a_renderer_that_cannot_start_is_unavailable(m, fake, monkeypatch):
+    monkeypatch.setenv("FAKE_NO_START", "1")
+    with pytest.raises(m.Unavailable, match="Chrome would not start"):
+        fake.draw("ok", "d1")
+
+
+def test_a_chrome_crash_is_unavailable_and_the_next_diagram_gets_a_fresh_renderer(m, fake):
+    pid = fake.draw("ok", "d1").split(">")[1]
+    with pytest.raises(m.Unavailable, match="Chrome stopped"):
+        fake.draw("CRASH", "d2")
+    assert fake.draw("ok", "d3").split(">")[1] != pid
+
+
+def test_a_lockfile_bump_reinstalls_the_renderer(m, monkeypatch, tmp_path):
+    lock = tmp_path / "package-lock.json"
+    lock.write_text('{"v": 1}')
+    installed = tmp_path / "node_modules" / "cli" / "package.json"
+    monkeypatch.setattr(m, "LOCK", lock)
+    monkeypatch.setattr(m, "INSTALLED", installed)
+    monkeypatch.setattr(m, "STAMP", tmp_path / "node_modules" / ".stamp")
+    monkeypatch.setattr(m.shutil, "which", lambda name: "/usr/bin/npm")
+    runs = []
+
+    def npm_ci(*args, **kwargs):
+        runs.append(args[0])
+        installed.parent.mkdir(parents=True, exist_ok=True)
+        installed.write_text("{}")
+        return subprocess.CompletedProcess(args[0], 0, "", "")
+
+    monkeypatch.setattr(m.subprocess, "run", npm_ci)
+    m._install()
+    m._install()
+    assert len(runs) == 1  # an unchanged lockfile installs once
+    lock.write_text('{"v": 2}')
+    m._install()
+    assert len(runs) == 2  # a bumped lockfile installs again
+
+
+def test_the_cache_key_follows_the_font_stylesheets(m, monkeypatch):
+    keys = {m._key("graph LR\n A-->B\n")}
+    monkeypatch.setattr(m, "SYSTEM_FONTS", "Georgia,serif")
+    keys.add(m._key("graph LR\n A-->B\n"))
+    monkeypatch.setattr(m, "GOOGLE_FONTS", m.GOOGLE_FONTS.replace("300,", ""))
+    keys.add(m._key("graph LR\n A-->B\n"))
+    assert len(keys) == 3
+
+
+def test_after_the_renderer_fails_the_rest_of_the_build_falls_back_at_once(m, monkeypatch):
+    calls = []
+
+    def draw(source, svg_id):
+        calls.append(svg_id)
+        raise m.Unavailable("the site font did not load")
+
+    monkeypatch.setattr(m, "_draw", draw)
+    first = m.fence("graph LR\n A-->B\n", "mermaid", "mermaid", {}, None)
+    second = m.fence("graph LR\n B-->C\n", "mermaid", "mermaid", {}, None)
+    assert len(calls) == 1  # the second diagram never waits on the renderer
+    assert 'class="mermaid mermaid-pending"' in first and "mermaid-pending" in second
+
+
+# A folder holding `npm ci` of docs_hooks/package-lock.json, outside the repo: installed in
+# the template, its packages would meet every tool that walks the repo. validate.yml sets it.
+CLI_DIR = os.environ.get("MERMAID_SVG_CLI_DIR")
+
+
+def need_real_renderer(m) -> None:
+    """Skip without node, the Mermaid CLI or Chrome locally; on CI (which installs them in
+    validate.yml) fail instead, so the real render.mjs is always exercised there."""
+    missing = [
+        what
+        for what, ok in (
+            ("node", shutil.which("node")),
+            ("the Mermaid CLI (MERMAID_SVG_CLI_DIR)", m.INSTALLED.exists()),
+            ("Chrome", m._chrome()),
+        )
+        if not ok
+    ]
+    if missing:
+        if os.environ.get("CI"):
+            pytest.fail(f"CI must run the real renderer; missing {', '.join(missing)}")
+        pytest.skip(f"needs {', '.join(missing)}")
+
+
+@pytest.fixture
+def real(monkeypatch, tmp_path):
+    """The real render.mjs and Chrome, from a copy of docs_hooks linked to the installed CLI;
+    no web font (no network), in an empty site dir."""
+    hooks = tmp_path / "docs_hooks"
+    hooks.mkdir()
+    for name in ("mermaid_svg.py", "render.mjs", "mermaid.css", "package.json"):
+        shutil.copy(HOOKS / name, hooks / name)
+    shutil.copy(HOOKS / "package-lock.json", hooks / "package-lock.json")
+    if CLI_DIR:
+        (hooks / "node_modules").symlink_to(Path(CLI_DIR).resolve() / "node_modules")
+    module = load(hooks)
+    need_real_renderer(module)
+    monkeypatch.setenv("MERMAID_SVG_CACHE", str(tmp_path / "cache"))
+    monkeypatch.delenv("MERMAID_SVG_REQUIRED", raising=False)
+    monkeypatch.setattr(module, "_install", lambda: None)
+    site = tmp_path / "site"
+    site.mkdir()
+    monkeypatch.chdir(site)
+    (site / "zensical.toml").write_text("[project.theme]\nfont = false\n")
+    yield module
+    module._renderer.close()
+
+
+BAD_DIAGRAMS = {
+    # A syntax error Mermaid throws.
+    "flowchart parse error": "graph LR\n  a --> --> b",
+    # Semantic errors whose messages name no parse error.
+    "gantt invalid date": "gantt\n  dateFormat YYYY-MM-DD\n  section S\n  t1 :a1, notadate, 3d",
+    "gitGraph unknown branch": "gitGraph\n  commit\n  merge nosuchbranch",
+    # Answered with Mermaid's error picture instead of an exception.
+    "pie syntax error": 'pie title P\n  "a" 1 2 3',
+}
+
+
+@pytest.mark.parametrize("source", BAD_DIAGRAMS.values(), ids=BAD_DIAGRAMS.keys())
+def test_a_bad_diagram_fails_as_the_diagrams_and_is_never_cached(real, source):
+    with pytest.raises(real.MermaidError):
+        real.render(source)
+    cache = real._cache_dir()
+    assert not cache.exists() or not list(cache.glob("*.svg"))
+
+
+def test_the_renderer_survives_bad_diagrams_and_draws_the_next_good_one(real):
+    good = "graph LR\n  A --> B"
+    assert "<svg" in real.render(good)
+    pid = real._renderer.proc.pid
+    for source in BAD_DIAGRAMS.values():
+        with pytest.raises(real.MermaidError):
+            real.render(source)
+    assert "<svg" in real.render("graph LR\n  B --> C")
+    assert real._renderer.proc.pid == pid  # one renderer throughout
+
+
+def test_a_label_naming_the_error_attribute_is_still_a_drawing(real):
+    svg = real.render('graph LR\n  A["aria-roledescription=#quot;error#quot;"] --> B')
+    assert 'aria-roledescription="flowchart-v2"' in svg
+
+
+def test_a_font_that_will_not_load_is_the_renderer_not_the_diagram(real, monkeypatch):
+    # Port 9 (discard) refuses connections, the way a blocked font host does.
+    monkeypatch.setattr(real, "_font_css", lambda font: ["http://127.0.0.1:9/font.css"])
+    renderer = real._Renderer()
+    try:
+        with pytest.raises(real.Unavailable):
+            renderer.draw("graph LR\n A-->B\n", "d1")
+    finally:
+        renderer.close()
+
+
+def test_a_hung_install_trips_the_breaker_and_drawing_is_retried_after_a_minute(m, monkeypatch):
+    calls = []
+    clock = [1000.0]
+
+    def draw(source, svg_id):
+        calls.append(svg_id)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired("npm ci", 600)
+        return f'<svg id="{svg_id}" xmlns="http://www.w3.org/2000/svg"></svg>'
+
+    monkeypatch.setattr(m, "_draw", draw)
+    monkeypatch.setattr(m.time, "monotonic", lambda: clock[0])
+    m.fence("graph LR\n A-->B\n", "mermaid", "mermaid", {}, None)
+    m.fence("graph LR\n B-->C\n", "mermaid", "mermaid", {}, None)
+    assert len(calls) == 1  # a timeout trips the breaker like any fallback error
+    clock[0] += m.RETRY_AFTER + 1
+    out = m.fence("graph LR\n C-->D\n", "mermaid", "mermaid", {}, None)
+    assert len(calls) == 2 and "mermaid-pending" not in out  # a minute on, drawing resumes

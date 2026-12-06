@@ -7,7 +7,9 @@ Standard library only, so it runs with any python3 >= 3.10 without the repo's en
 The canonical files live in ../templates/shared/, laid out as they sit in a site. The nav
 test goes to tests/unit/ when the repo has it, else tests/; it is skipped in a repo with no
 pytest suite, and in one whose build prunes unlisted pages (scripts/prune_site.py), where an
-unlisted page never deploys.
+unlisted page never deploys. The Mermaid renderer (docs_hooks/) goes only to a site whose
+docs/ has a ```mermaid block or whose zensical.toml already names it; --check also reports
+such a site whose zensical.toml does not point the mermaid fence at it.
 
 Every shared file names techne as its canonical home, and a sync only replaces a file that
 does: a site's own hand-written version is refused unless --force is given, so its
@@ -18,12 +20,16 @@ from __future__ import annotations
 
 import argparse
 import filecmp
+import json
+import re
 import shutil
 import sys
 from pathlib import Path
 
 SHARED = Path(__file__).resolve().parents[1] / "templates" / "shared"
 NAV_TEST = Path("tests") / "test_docs_nav.py"
+HOOKS = Path("docs_hooks")
+FORMAT = "docs_hooks.mermaid_svg.fence"
 FILES = (
     Path("overrides") / "main.html",
     Path("overrides") / "partials" / "copyright.html",
@@ -31,12 +37,27 @@ FILES = (
     Path("docs") / "javascripts" / "shared.js",
     Path("docs") / "stylesheets" / "shared.css",
     NAV_TEST,
+    HOOKS / "mermaid_svg.py",
+    HOOKS / "mermaid.css",
+    HOOKS / "render.mjs",
+    HOOKS / "package.json",
+    HOOKS / "package-lock.json",
 )
 MARKER = "canonical copy is in techne"
 
 
+def uses_mermaid(repo: Path) -> bool:
+    """The site draws Mermaid diagrams, or is already set up to."""
+    if FORMAT in (repo / "zensical.toml").read_text(errors="replace"):
+        return True
+    fence = re.compile(r"^\s*(```|~~~)\s*mermaid\b", re.M)
+    return any(fence.search(md.read_text(errors="replace")) for md in (repo / "docs").rglob("*.md"))
+
+
 def destination(repo: Path, rel: Path) -> Path | None:
     """Where a shared file goes in this repo, or None when it does not apply."""
+    if rel.parts[0] == HOOKS.name:
+        return repo / rel if uses_mermaid(repo) else None
     if rel != NAV_TEST:
         return repo / rel
     if not (repo / "tests").is_dir() or (repo / "scripts" / "prune_site.py").is_file():
@@ -58,6 +79,11 @@ def plan(repo: Path) -> list[tuple[Path, Path]]:
 
 
 def is_synced_copy(path: Path) -> bool:
+    if path.name == "package-lock.json":  # a lockfile has no room for the marker
+        try:
+            return json.loads(path.read_text()).get("name") == "docs-hooks"
+        except ValueError:
+            return False
     return MARKER in " ".join(path.read_text(errors="replace").lower().split())
 
 
@@ -96,6 +122,12 @@ def main() -> int:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(src, dest)
                 print(f"{repo.name}: {rel} {'updated' if state == 'differs' else 'added'}")
+        if uses_mermaid(repo) and FORMAT not in (repo / "zensical.toml").read_text():
+            drift += 1
+            print(
+                f"{repo.name}: zensical.toml does not point the mermaid fence at {FORMAT} "
+                "(see the docs-site skill, Mermaid diagrams)"
+            )
     if args.check and not drift:
         print("shared docs-site files match")
     return 1 if drift else 0

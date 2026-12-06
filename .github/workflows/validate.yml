@@ -64,6 +64,25 @@ jobs:
       - name: Install gitleaks for the secret guard tests
         run: bash scripts/install_gitleaks.sh
 
+      # docs-site's Mermaid renderer: its tests drive the real render.mjs with the pinned
+      # Mermaid CLI and the runner's Chrome, and fail rather than skip on CI. The CLI is
+      # installed outside the repo, so no repo-walking check meets its packages.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: plugins/techne/skills/docs-site/templates/shared/docs_hooks/package-lock.json
+      - name: Install the Mermaid CLI for the docs-site renderer tests
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "1"
+          HOOKS: plugins/techne/skills/docs-site/templates/shared/docs_hooks
+        run: |
+          cli="$RUNNER_TEMP/mermaid-cli"
+          mkdir -p "$cli"
+          cp "$HOOKS/package.json" "$HOOKS/package-lock.json" "$cli/"
+          npm ci --prefix "$cli" --ignore-scripts --no-audit --no-fund --loglevel=error
+          echo "MERMAID_SVG_CLI_DIR=$cli" >> "$GITHUB_ENV"
+
       - name: Structural checks + pytest
         run: make test
         env:
