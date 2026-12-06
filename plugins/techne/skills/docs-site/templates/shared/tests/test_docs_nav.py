@@ -6,7 +6,8 @@ those settings, so working notes belong outside docs/.
 
 A ```mermaid block left to Zensical's browser renderer shows its source until the
 library loads, then the page jumps; docs_hooks/mermaid_svg.py draws it while the
-site builds instead.
+site builds instead. Pointing the fence there means restating Zensical's default
+extension list, so the restated list is held to the installed Zensical's defaults.
 
 Shared by every sister docs site; the canonical copy is in techne
 (plugins/techne/skills/docs-site/templates/shared/).
@@ -15,6 +16,8 @@ Shared by every sister docs site; the canonical copy is in techne
 import re
 import tomllib
 from pathlib import Path
+
+import pytest
 
 HERE = Path(__file__).resolve()
 ROOT = next(p for p in HERE.parents if (p / "zensical.toml").is_file())
@@ -55,3 +58,30 @@ def test_mermaid_is_drawn_at_build() -> None:
         f"docs/ has a mermaid block, but zensical.toml does not draw it with {FORMAT}"
     )
     assert (ROOT / "docs_hooks" / "mermaid_svg.py").is_file(), "docs_hooks/ is not synced"
+
+
+def _dotted(value: object) -> object:
+    """A callable in Zensical's defaults is written in zensical.toml as its dotted path."""
+    if callable(value):
+        return f"{value.__module__}.{value.__name__}"
+    return value
+
+
+def test_restated_extensions_keep_zensicals_defaults() -> None:
+    project = tomllib.loads((ROOT / "zensical.toml").read_text())["project"]
+    restated = project.get("markdown_extensions")
+    if not restated:
+        return  # Zensical's own defaults apply
+    defaults = pytest.importorskip("zensical.config").DEFAULT_MARKDOWN_EXTENSIONS
+    flat = {k: v for k, v in restated.items() if k != "pymdownx"}
+    flat |= {f"pymdownx.{k}": v for k, v in restated.get("pymdownx", {}).items()}
+    for name, config in defaults.items():
+        assert name in flat, f"zensical.toml drops Zensical's default extension {name}"
+        mine = dict(flat[name] or {})
+        if name == "pymdownx.superfences":
+            mine["custom_fences"] = [
+                {k: v for k, v in f.items() if not (k == "format" and v == FORMAT)}
+                for f in mine.get("custom_fences", [])
+            ]
+        expected = {k: _dotted(v) for k, v in (config or {}).items()}
+        assert mine == expected, f"zensical.toml changes Zensical's default {name}"

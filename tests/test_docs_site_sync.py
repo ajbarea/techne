@@ -297,9 +297,14 @@ def test_the_shared_site_test_requires_build_time_mermaid(tmp_path: Path) -> Non
     failed = pytest_run()
     assert failed.returncode == 1
     assert "does not draw it with docs_hooks.mermaid_svg.fence" in failed.stdout
-    (repo / "zensical.toml").write_text(
-        '[project]\nnav = [{ "Home" = "index.md" }]\n' + FORMAT_LINE
-    )
+    nav = '[project]\nnav = [{ "Home" = "index.md" }]\n'
     (repo / "docs_hooks").mkdir()
     (repo / "docs_hooks" / "mermaid_svg.py").write_text("")
-    assert pytest_run().returncode == 0
+    # The fence alone would replace Zensical's whole extension list.
+    (repo / "zensical.toml").write_text(nav + FORMAT_LINE)
+    dropped = pytest_run()
+    assert dropped.returncode == 1
+    assert "drops Zensical's default extension" in dropped.stdout
+    template = (SKILL / "templates" / "markdown_extensions.toml").read_text()
+    (repo / "zensical.toml").write_text(nav + "\n" + template)
+    assert pytest_run().returncode == 0, pytest_run().stdout
