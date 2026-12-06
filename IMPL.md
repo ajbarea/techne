@@ -11,11 +11,13 @@ reports a ruff config (`.ruff.toml` > `ruff.toml` > `pyproject.toml`, ruff's pre
 that would lint it on a site with a diagram; SKILL.md says to `extend-exclude` it.
 
 **Done:** check + 2 tests (6/6 mutants killed); keryx and pharos already exclude it;
-bioradio-music has no ruff config.
+bioradio-music has no ruff config. Shared site test now holds a restated extension list to
+the installed Zensical's defaults (sister review Should-fix; 3/3 mutants killed), synced to
+keryx + pharos; bioradio: publish rights on the deploy job only, Zensical pinned 0.1.5.
 
 **#488 overall:** techne#522 merged (build-time SVG renderer, template, visual_qa guard).
 Sister PRs keryx#122, pharos#115, bioradio-music#2 open: copies byte-equal, config reviewed
-by one Opus reader; pharos took filelock 4.3.3 for new pip-audit advisories; bioradio now
+by one Opus reader (2 Should-fix, both fixed; verify pass next); pharos took filelock 4.3.3 for new pip-audit advisories; bioradio now
 builds docs on PRs. Live before numbers in each PR (diagram shift up to 0.12 today).
 
 **Next:** (1) merge the three sister PRs once the config review is clean and CI is green;
