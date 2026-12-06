@@ -25,7 +25,7 @@ no source flashes and nothing shifts; ship it in the docs-site template; guard i
 
 **12-05 later:** pharos + bioradio strict cold builds clean (pharos 5.6 s for 3 diagrams;
 bioradio needs `uv run --no-project --with zensical==0.1.3`, no pyproject). Before/after
-measured (PR #522 body; shots in fleet-briefing shots/2026-12-05): source never shows, diagram
+measured (PR #522 body; shots in the private briefing repo, shots/2026-12-05): source never shows, diagram
 at 0.2 s, diagram shift 0. Remaining ~0.14 CLS on keryx/pharos = web-font swap, #521.
 PR [#522](https://github.com/ajbarea/techne/pull/522) open. Elenchus r1: 3 Should-fix (stale
 node_modules on a lockfile bump, dead Chrome blamed on the diagram, 460 MB CI cache per docs

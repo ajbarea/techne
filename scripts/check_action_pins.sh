@@ -24,7 +24,10 @@ TEMPLATES="$ROOT/.github-template/workflows"
 SKILL_TEMPLATES=()
 if [[ -d "$ROOT/plugins" ]]; then
     while IFS= read -r -d '' f; do SKILL_TEMPLATES+=("$f"); done < <(
-        find "$ROOT/plugins" -path '*/skills/*/templates/*' \( -name '*.yml' -o -name '*.yaml' \) -print0
+        # node_modules: a template's installed npm packages (docs-site's Mermaid CLI) carry
+        # their own upstream CI files, which are not ours to pin.
+        find "$ROOT/plugins" -name node_modules -prune -o \
+            -path '*/skills/*/templates/*' \( -name '*.yml' -o -name '*.yaml' \) -print0
     )
 fi
 
