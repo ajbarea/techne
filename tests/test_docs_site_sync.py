@@ -376,9 +376,8 @@ def test_the_extension_guard_allows_choices_and_catches_losses(tmp_path: Path) -
     assert obj != template
     assert verdict(obj).returncode == 0, verdict(obj).stdout
     fence = '{ name = "mermaid", class = "mermaid", format = "docs_hooks.mermaid_svg.fence" }'
-    as_list = verdict(
-        f'markdown_extensions = [{names}, {{ "pymdownx.superfences" = {{ custom_fences = [{fence}] }} }}]\n'
-    )
+    superfences = f'{{ "pymdownx.superfences" = {{ custom_fences = [{fence}] }} }}'
+    as_list = verdict(f"markdown_extensions = [{names}, {superfences}]\n")
     assert "AttributeError" not in as_list.stdout
     assert "does not draw it with docs_hooks.mermaid_svg.fence" not in as_list.stdout
     # Without the fence, the same list form is caught.
