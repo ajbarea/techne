@@ -38,24 +38,29 @@ const options = (svgId) => ({
   fontEmbed: false,
   svgId,
 });
-// Only Mermaid's own rejections of a diagram are the diagram's fault. Anything else (a dead
-// Chrome, a font or stylesheet that will not load, a protocol error) is the renderer's.
-const DIAGRAM_ERROR =
-  /Parse error|Parsing failed|Lexical error|UnknownDiagramError|No diagram type detected|Syntax error/;
+const WARMUP = "graph LR\n  a --> b";
 const WARMUP_MS = 20000;
 
-// One trivial diagram before saying ready, bounded in time: a font or stylesheet that fails
-// or hangs shows up here once, as the renderer being unusable, not on every diagram.
-try {
+// The known-good diagram, bounded in time. Resolves true when it draws.
+async function rendererWorks() {
   let timer;
   const limit = new Promise((_, reject) => {
     timer = setTimeout(
-      () => reject(new Error(`the site font did not load within ${WARMUP_MS / 1000} s (${init.fontCss[0] ?? "no web font"})`)),
+      () => reject(new Error(`the site font did not load within ${WARMUP_MS / 1000} s (${init.fontCss.join(", ") || "no web font"})`)),
       WARMUP_MS,
     );
   });
-  await Promise.race([renderMermaid(browser, "graph LR\n  a --> b", "svg", options("warmup")), limit]);
-  clearTimeout(timer);
+  try {
+    await Promise.race([renderMermaid(browser, WARMUP, "svg", options("warmup")), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Drawn once before saying ready: a font or stylesheet that fails or hangs shows up here,
+// once, as the renderer being unusable, rather than on every diagram.
+try {
+  await rendererWorks();
 } catch (err) {
   say({ error: `warm-up drawing failed: ${String(err?.message ?? err).split("\n")[0]}`, kind: "unavailable" });
   await browser.close().catch(() => {});
@@ -63,20 +68,35 @@ try {
 }
 say({ ready: true });
 
+// Some diagram types answer a syntax error with an SVG that draws the error instead of
+// throwing; that SVG is a rejected diagram, never a drawing to publish.
+const ERROR_SVG = /aria-roledescription="error"/;
+const errorText = (svg) =>
+  [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1].trim()).filter(Boolean).join(" ") ||
+  "Mermaid drew its error picture";
+
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 for await (const line of lines) {
   if (!line.trim()) continue;
   const { source, svgId } = JSON.parse(line);
   try {
     const { data } = await renderMermaid(browser, source, "svg", options(svgId));
-    say({ svg: new TextDecoder().decode(data) });
+    const svg = new TextDecoder().decode(data);
+    if (ERROR_SVG.test(svg)) say({ error: errorText(svg), kind: "mermaid" });
+    else say({ svg });
   } catch (err) {
-    const text = String(err?.message ?? err);
-    // A dead Chrome exits, so the build does not send it more diagrams.
-    const dead = !browser.connected;
-    const kind = !dead && DIAGRAM_ERROR.test(text) ? "mermaid" : "unavailable";
-    say({ error: (dead ? "Chrome stopped: " : "") + text.split("\n").slice(0, 6).join("; "), kind });
-    if (dead) process.exit(4);
+    const text = String(err?.message ?? err).split("\n").slice(0, 6).join("; ");
+    // Whose fault, decided by experiment rather than by the message: if the known-good
+    // diagram still draws, the renderer is fine and this diagram is at fault.
+    let works = browser.connected;
+    if (works) works = await rendererWorks().then(() => true, () => false);
+    if (works) {
+      say({ error: text, kind: "mermaid" });
+    } else {
+      say({ error: `the renderer stopped working: ${text}`, kind: "unavailable" });
+      await browser.close().catch(() => {});
+      process.exit(4);
+    }
   }
 }
 await browser.close();

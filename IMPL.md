@@ -22,23 +22,25 @@ no source flashes and nothing shifts; ship it in the docs-site template; guard i
   flow, mmdflux failed it.
 - Sisters keryx, pharos, bioradio-music: branch `feat/mermaid-build-svg` pushed (worktrees
   `.claude/worktrees/mermaid-svg`), docs_hooks synced byte-equal to this branch.
-- 12-05 checks: tests/test_mermaid_svg.py + test_docs_site_sync.py pass (38); keryx strict
-  build (`MERMAID_SVG_REQUIRED=1`) clean, architecture page has SVG and no `pre.mermaid`.
 
 **12-05 later:** pharos + bioradio strict cold builds clean (pharos 5.6 s for 3 diagrams;
 bioradio needs `uv run --no-project --with zensical==0.1.3`, no pyproject). Before/after
 measured (PR #522 body; shots in fleet-briefing shots/2026-12-05): source never shows, diagram
 at 0.2 s, diagram shift 0. Remaining ~0.14 CLS on keryx/pharos = web-font swap, #521.
-Measure script: scratchpad m/measure.py pattern (PerformanceObserver with sources).
 PR [#522](https://github.com/ajbarea/techne/pull/522) open. Elenchus r1: 3 Should-fix (stale
 node_modules on a lockfile bump, dead Chrome blamed on the diagram, 460 MB CI cache per docs
 edit) + 4 Minor, all fixed in 1 commit with mutation-checked tests; sisters synced + pushed
 (bioradio keeps only docs_hooks, not the shared theme). r2: 2 Should-fix (font failure
 blamed on the diagram; hanging font host ~194 s per diagram): fixed structurally (only parse
-errors blame a diagram, bounded warm-up, per-build breaker), real-Chrome test. r3 running.
+errors blame a diagram, bounded warm-up, per-build breaker), real-Chrome test. r3: message
+matching fails both ways (gantt Invalid date / gitGraph semantic errors blamed on the
+renderer; pie/packet/radar/... return Mermaid's error SVG, which got cached and published),
+breaker outlived a serve session, npm timeout bypassed it. Redesigned: whose fault is decided
+by redrawing the known-good warm-up diagram; error SVG = diagram error; breaker expires after
+60 s and trips on every fallback error. r3 harness: scratchpad r3/drive.py + matrix.json.
 Gotcha: fleet-guard refuses `git add` in a loop over `$d`: use one literal cd per repo.
 
-**Next:** fix round-1 findings, re-review to clean (ceiling 5); merge #522; sister PRs
+**Next:** round 4 = fresh Opus reader over the redesign (ceiling 5); merge #522; sister PRs
 (rebase each feat/mermaid-build-svg on main, re-sync docs_hooks), merge, deploy, live-measure.
 Then sisters check 14 drift + scaffold default; phase 2 per the 12-02 brief.
 

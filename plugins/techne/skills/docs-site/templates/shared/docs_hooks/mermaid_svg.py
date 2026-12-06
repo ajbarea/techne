@@ -35,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tomllib
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -307,9 +308,13 @@ def _draw(source: str, svg_id: str) -> str:
     return _renderer.draw(source, svg_id)
 
 
-# Why the renderer could not run, once it has failed in this build: every later diagram
-# falls back at once rather than paying another start-up and timeout.
-_broken: str | None = None
+# When and why the renderer last failed. For a minute after, a diagram falls back at once
+# rather than paying another start-up and timeout; then drawing is tried again, so a
+# long-running `zensical serve` recovers once the cause is fixed.
+RETRY_AFTER = 60
+_broken: tuple[float, str] | None = None
+# The errors fence() turns into the browser fallback; each one also trips the breaker.
+FALLBACK_ERRORS = (Unavailable, OSError, subprocess.TimeoutExpired)
 
 
 def render(source: str) -> str:
@@ -326,13 +331,14 @@ def render(source: str) -> str:
         if hit.is_file():
             return hit.read_text(encoding="utf-8")
         global _broken
-        if _broken:
-            raise Unavailable(f"skipped, the renderer already failed in this build ({_broken})")
+        if _broken and time.monotonic() - _broken[0] < RETRY_AFTER:
+            raise Unavailable(f"skipped, the renderer failed under a minute ago ({_broken[1]})")
         try:
             svg = _draw(source, f"mermaid-{key[:12]}")
-        except Unavailable as exc:
-            _broken = str(exc)
+        except FALLBACK_ERRORS as exc:
+            _broken = (time.monotonic(), f"{exc.__class__.__name__}: {exc}")
             raise
+        _broken = None
         cache.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=cache, suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -448,7 +454,7 @@ def fence(source, language, class_name, options, md, **kwargs):
     """pymdownx.superfences format function for ```mermaid."""
     try:
         return figure(source)
-    except (Unavailable, OSError, subprocess.TimeoutExpired) as exc:
+    except FALLBACK_ERRORS as exc:
         if _required():
             raise
         _warn(f"{exc.__class__.__name__}: {exc}; this diagram is drawn in the browser instead")

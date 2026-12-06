@@ -364,3 +364,23 @@ def test_a_font_that_will_not_load_is_the_renderer_not_the_diagram(m, monkeypatc
             renderer.draw("graph LR\n A-->B\n", "d1")
     finally:
         renderer.close()
+
+
+def test_a_hung_install_trips_the_breaker_and_drawing_is_retried_after_a_minute(m, monkeypatch):
+    calls = []
+    clock = [1000.0]
+
+    def draw(source, svg_id):
+        calls.append(svg_id)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired("npm ci", 600)
+        return f'<svg id="{svg_id}" xmlns="http://www.w3.org/2000/svg"></svg>'
+
+    monkeypatch.setattr(m, "_draw", draw)
+    monkeypatch.setattr(m.time, "monotonic", lambda: clock[0])
+    m.fence("graph LR\n A-->B\n", "mermaid", "mermaid", {}, None)
+    m.fence("graph LR\n B-->C\n", "mermaid", "mermaid", {}, None)
+    assert len(calls) == 1  # a timeout trips the breaker like any fallback error
+    clock[0] += m.RETRY_AFTER + 1
+    out = m.fence("graph LR\n C-->D\n", "mermaid", "mermaid", {}, None)
+    assert len(calls) == 2 and "mermaid-pending" not in out  # a minute on, drawing resumes
