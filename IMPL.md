@@ -37,7 +37,8 @@ matching fails both ways (gantt Invalid date / gitGraph semantic errors blamed o
 renderer; pie/packet/radar/... return Mermaid's error SVG, which got cached and published),
 breaker outlived a serve session, npm timeout bypassed it. Redesigned: whose fault is decided
 by redrawing the known-good warm-up diagram; error SVG = diagram error; breaker expires after
-60 s and trips on every fallback error. r3 harness: scratchpad r3/drive.py + matrix.json.
+60 s and trips on every fallback error (461a961; 30-case real-Chrome matrix all classed
+right, harness scratchpad r3/drive.py + matrix.json). r4 (fresh Opus reader) running.
 Gotcha: fleet-guard refuses `git add` in a loop over `$d`: use one literal cd per repo.
 
 **Next:** round 4 = fresh Opus reader over the redesign (ceiling 5); merge #522; sister PRs
