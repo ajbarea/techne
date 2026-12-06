@@ -215,6 +215,15 @@ def test_check_reports_a_ruff_config_that_lints_the_synced_renderer(tmp_path: Pa
     # ruff.toml outranks pyproject.toml, so its exclude list is the one that counts.
     (repo / "ruff.toml").write_text('exclude = ["build"]\n')
     assert "ruff.toml lints docs_hooks/" in run("--check", repo).stdout
+    # A pattern naming another folder does not exclude this one.
+    (repo / "ruff.toml").write_text('extend-exclude = ["docs_hooks_old"]\n')
+    assert "ruff.toml lints docs_hooks/" in run("--check", repo).stdout
+    for pattern in ("./docs_hooks/", "**/docs_hooks", "docs_hooks/**"):
+        (repo / "ruff.toml").write_text(f'extend-exclude = ["{pattern}"]\n')
+        assert run("--check", repo).returncode == 0, pattern
+    # A config ruff cannot read is reported, not passed.
+    (repo / "ruff.toml").write_text("exclude = [\n")
+    assert "ruff.toml (does not parse) lints docs_hooks/" in run("--check", repo).stdout
 
 
 def test_a_site_without_a_diagram_is_not_asked_to_exclude_the_renderer(tmp_path: Path) -> None:
@@ -313,4 +322,53 @@ def test_the_shared_site_test_requires_build_time_mermaid(tmp_path: Path) -> Non
     (repo / "zensical.toml").write_text(nav + "\n" + div)
     changed = pytest_run()
     assert changed.returncode == 1
-    assert "changes Zensical's default pymdownx.superfences" in changed.stdout
+    assert "drops Zensical's mermaid fence or changes its formatter" in changed.stdout
+
+
+def test_the_extension_guard_allows_choices_and_catches_losses(tmp_path: Path) -> None:
+    import tomllib
+
+    from zensical.config import DEFAULT_MARKDOWN_EXTENSIONS
+
+    repo = tmp_path / "site"
+    (repo / "docs").mkdir(parents=True)
+    (repo / "docs" / "index.md").write_text("# Home\n")
+    (repo / "tests").mkdir()
+    shutil.copyfile(SHARED / "tests/test_docs_nav.py", repo / "tests/test_docs_nav.py")
+    nav = '[project]\nnav = [{ "Home" = "index.md" }]\n'
+    template = (SKILL / "templates" / "markdown_extensions.toml").read_text()
+    assert "anchor_linenums = true" in template and "permalink = true" in template
+
+    def verdict(extensions: str) -> subprocess.CompletedProcess[str]:
+        (repo / "zensical.toml").write_text(nav + extensions)
+        tomllib.loads(nav + extensions)  # the case itself is valid TOML
+        return subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", repo / "tests"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    # A site's own value, its own extension, its own extra fence: all allowed.
+    own = template.replace("anchor_linenums = true", "anchor_linenums = false")
+    own += "[project.markdown_extensions.pymdownx.snippets]\n"
+    own = own.replace(
+        'custom_fences = [{ name = "mermaid"',
+        'custom_fences = [{ name = "math", class = "arithmatex" }, { name = "mermaid"',
+    )
+    assert verdict(own).returncode == 0, verdict(own).stdout
+    # The list form, with Zensical's defaults and no settings, keeps every extension
+    # but leaves out their default settings.
+    names = ", ".join(f'"{name}"' for name in DEFAULT_MARKDOWN_EXTENSIONS)
+    listed = verdict(f"markdown_extensions = [{names}]\n")
+    assert listed.returncode == 1
+    assert "leaves out Zensical's default" in listed.stdout
+    assert "AttributeError" not in listed.stdout
+    # An empty table loads none of the defaults.
+    empty = verdict("markdown_extensions = {}\n")
+    assert empty.returncode == 1
+    assert "drops Zensical's default extension" in empty.stdout
+    # A default setting left out.
+    lost = verdict(template.replace("permalink = true\n", ""))
+    assert lost.returncode == 1
+    assert "toc leaves out Zensical's default ['permalink']" in lost.stdout

@@ -36,6 +36,8 @@ SHARED = Path(__file__).resolve().parents[1] / "templates" / "shared"
 NAV_TEST = Path("tests") / "test_docs_nav.py"
 HOOKS = Path("docs_hooks")
 FORMAT = "docs_hooks.mermaid_svg.fence"
+# A ruff exclude pattern naming docs_hooks itself: docs_hooks, ./docs_hooks/, **/docs_hooks.
+EXCLUDES_HOOKS = re.compile(r"(\./|\*\*/)?docs_hooks(/\*\*)?/?")
 FILES = (
     Path("overrides") / "main.html",
     Path("overrides") / "partials" / "copyright.html",
@@ -71,12 +73,13 @@ def lints_hooks(repo: Path) -> str | None:
         try:
             data = tomllib.loads(path.read_text(errors="replace"))
         except tomllib.TOMLDecodeError:
-            return None
+            return f"{name} (does not parse)"
         ruff = data.get("tool", {}).get("ruff") if name == "pyproject.toml" else data
         if ruff is None:
             continue
+        # Top-level exclude only: lint.exclude would still let ruff format the copy.
         patterns = [*ruff.get("exclude", []), *ruff.get("extend-exclude", [])]
-        return None if any(HOOKS.name in str(p) for p in patterns) else name
+        return None if any(EXCLUDES_HOOKS.fullmatch(str(p)) for p in patterns) else name
     return None
 
 

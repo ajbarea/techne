@@ -25,7 +25,8 @@ ROOT = next(p for p in HERE.parents if (p / "zensical.toml").is_file())
 UNLISTED = "published but not in the nav; list it or move it out of docs/"
 MISSING = "in the nav but missing from docs/"
 FORMAT = "docs_hooks.mermaid_svg.fence"
-SAME_FORMAT = {FORMAT, "pymdownx.superfences.fence_code_format"}
+FENCE_CODE = "pymdownx.superfences.fence_code_format"  # superfences' default formatter
+SAME_FORMAT = {FORMAT, FENCE_CODE}
 MERMAID = re.compile(r"^\s*(```|~~~)\s*mermaid\b", re.MULTILINE)
 
 
@@ -69,23 +70,53 @@ def _dotted(value: object) -> object:
     return value
 
 
+def _extensions(restated: object) -> dict:
+    """zensical.toml's extensions, from its table or its list form."""
+    if isinstance(restated, list):
+        table: dict = {}
+        for entry in restated:
+            table |= {entry: {}} if isinstance(entry, str) else entry
+        return table
+    return restated if isinstance(restated, dict) else {}
+
+
+def _lookup(table: dict, name: str) -> tuple[bool, object]:
+    """An extension by dotted name, written flat ("pymdownx.caret") or nested."""
+    if name in table:
+        return True, table[name]
+    node: object = table
+    for part in name.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return False, None
+        node = node[part]
+    return True, node
+
+
+def _same_fence(default: dict, fence: dict) -> bool:
+    """Same fence, and a formatter superfences treats as the default's."""
+    if (fence.get("name"), fence.get("class")) != (default.get("name"), default.get("class")):
+        return False
+    theirs = _dotted(default.get("format", FENCE_CODE))
+    mine = fence.get("format", FENCE_CODE)
+    return mine == theirs or {mine, theirs} <= SAME_FORMAT
+
+
 def test_restated_extensions_keep_zensicals_defaults() -> None:
+    """Every default extension, setting and fence is still there; a site may set its own
+    values and add its own extensions and fences, so a deliberate choice stays allowed."""
     project = tomllib.loads((ROOT / "zensical.toml").read_text())["project"]
-    restated = project.get("markdown_extensions")
-    if not restated:
+    if "markdown_extensions" not in project:
         return  # Zensical's own defaults apply
     defaults = pytest.importorskip("zensical.config").DEFAULT_MARKDOWN_EXTENSIONS
-    flat = {k: v for k, v in restated.items() if k != "pymdownx"}
-    flat |= {f"pymdownx.{k}": v for k, v in restated.get("pymdownx", {}).items()}
+    table = _extensions(project["markdown_extensions"])
     for name, config in defaults.items():
-        assert name in flat, f"zensical.toml drops Zensical's default extension {name}"
-        mine = dict(flat[name] or {})
-        if name == "pymdownx.superfences":
-            # superfences reads a missing format as fence_code_format, so naming that
-            # formatter (or this renderer) is the default, and any other one is a change.
-            mine["custom_fences"] = [
-                {k: v for k, v in f.items() if not (k == "format" and v in SAME_FORMAT)}
-                for f in mine.get("custom_fences", [])
-            ]
-        expected = {k: _dotted(v) for k, v in (config or {}).items()}
-        assert mine == expected, f"zensical.toml changes Zensical's default {name}"
+        found, mine = _lookup(table, name)
+        assert found, f"zensical.toml drops Zensical's default extension {name}"
+        mine = mine if isinstance(mine, dict) else {}
+        missing = sorted(set(config or {}) - set(mine))
+        assert not missing, f"zensical.toml's {name} leaves out Zensical's default {missing}"
+        for fence in (config or {}).get("custom_fences", []):
+            assert any(_same_fence(fence, f) for f in mine.get("custom_fences", [])), (
+                f"zensical.toml's {name} drops Zensical's {fence.get('name')} fence or changes "
+                "its formatter"
+            )
