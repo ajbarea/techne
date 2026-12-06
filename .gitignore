@@ -43,5 +43,5 @@ bench/results/
 mutants/
 
 # docs-site Mermaid renderer, if run in place
-docs_hooks/node_modules/
+**/docs_hooks/node_modules/
 .cache/mermaid-svg/

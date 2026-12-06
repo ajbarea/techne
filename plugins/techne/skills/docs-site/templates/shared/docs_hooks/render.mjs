@@ -70,7 +70,8 @@ say({ ready: true });
 
 // Some diagram types answer a syntax error with an SVG that draws the error instead of
 // throwing; that SVG is a rejected diagram, never a drawing to publish.
-const ERROR_SVG = /aria-roledescription="error"/;
+// Only the root tag: a label in a valid diagram may contain the same words.
+const ERROR_SVG = /^\s*(?:<\?xml[^>]*>\s*)?<svg\b[^>]*\baria-roledescription="error"/;
 const errorText = (svg) =>
   [...svg.matchAll(/<text[^>]*>([^<]*)<\/text>/g)].map((m) => m[1].trim()).filter(Boolean).join(" ") ||
   "Mermaid drew its error picture";
@@ -79,19 +80,25 @@ const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 for await (const line of lines) {
   if (!line.trim()) continue;
   const { source, svgId } = JSON.parse(line);
-  try {
+  const draw = async () => {
     const { data } = await renderMermaid(browser, source, "svg", options(svgId));
     const svg = new TextDecoder().decode(data);
-    if (ERROR_SVG.test(svg)) say({ error: errorText(svg), kind: "mermaid" });
-    else say({ svg });
+    return ERROR_SVG.test(svg) ? { error: errorText(svg), kind: "mermaid" } : { svg };
+  };
+  try {
+    say(await draw());
   } catch (err) {
     const text = String(err?.message ?? err).split("\n").slice(0, 6).join("; ");
     // Whose fault, decided by experiment rather than by the message: if the known-good
-    // diagram still draws, the renderer is fine and this diagram is at fault.
+    // diagram still draws, the renderer is fine, and the diagram is at fault when it fails
+    // a second time too (once is a crashed page, not a bad diagram).
     let works = browser.connected;
     if (works) works = await rendererWorks().then(() => true, () => false);
     if (works) {
-      say({ error: text, kind: "mermaid" });
+      say(await draw().catch((again) => ({
+        error: String(again?.message ?? again).split("\n").slice(0, 6).join("; ") || text,
+        kind: "mermaid",
+      })));
     } else {
       say({ error: `the renderer stopped working: ${text}`, kind: "unavailable" });
       await browser.close().catch(() => {});

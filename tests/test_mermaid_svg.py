@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import importlib.util
+import os
 import re
 import shutil
 import subprocess
@@ -348,19 +349,77 @@ def test_after_the_renderer_fails_the_rest_of_the_build_falls_back_at_once(m, mo
 REAL_HOOKS = HOOKS / "node_modules" / "@mermaid-js" / "mermaid-cli" / "package.json"
 
 
-@pytest.mark.skipif(
-    not (shutil.which("node") and REAL_HOOKS.exists()), reason="needs node + the Mermaid CLI"
-)
-def test_a_font_that_will_not_load_is_the_renderer_not_the_diagram(m, monkeypatch, tmp_path):
-    if not m._chrome():
-        pytest.skip("no Chrome")
+def need_real_renderer(m) -> None:
+    """Skip without node, the Mermaid CLI or Chrome locally; on CI (which installs them in
+    validate.yml) fail instead, so the real render.mjs is always exercised there."""
+    missing = [
+        what
+        for what, ok in (
+            ("node", shutil.which("node")),
+            ("the Mermaid CLI (npm ci in docs_hooks)", REAL_HOOKS.exists()),
+            ("Chrome", m._chrome()),
+        )
+        if not ok
+    ]
+    if missing:
+        if os.environ.get("CI"):
+            pytest.fail(f"CI must run the real renderer; missing {', '.join(missing)}")
+        pytest.skip(f"needs {', '.join(missing)}")
+
+
+@pytest.fixture
+def real(m, monkeypatch, tmp_path):
+    """The real render.mjs and Chrome, no web font (no network), in an empty site dir."""
+    need_real_renderer(m)
     monkeypatch.setattr(m, "_install", lambda: None)
-    # Port 9 (discard) refuses connections, the way a blocked font host does.
-    monkeypatch.setattr(m, "_font_css", lambda font: ["http://127.0.0.1:9/font.css"])
     monkeypatch.chdir(tmp_path)
-    renderer = m._Renderer()
+    (tmp_path / "zensical.toml").write_text("[project.theme]\nfont = false\n")
+    m.site_font.cache_clear()
+    yield m
+    m._renderer.close()
+
+
+BAD_DIAGRAMS = {
+    # A syntax error Mermaid throws.
+    "flowchart parse error": "graph LR\n  a --> --> b",
+    # Semantic errors whose messages name no parse error.
+    "gantt invalid date": "gantt\n  dateFormat YYYY-MM-DD\n  section S\n  t1 :a1, notadate, 3d",
+    "gitGraph unknown branch": "gitGraph\n  commit\n  merge nosuchbranch",
+    # Answered with Mermaid's error picture instead of an exception.
+    "pie syntax error": 'pie title P\n  "a" 1 2 3',
+}
+
+
+@pytest.mark.parametrize("source", BAD_DIAGRAMS.values(), ids=BAD_DIAGRAMS.keys())
+def test_a_bad_diagram_fails_as_the_diagrams_and_is_never_cached(real, source):
+    with pytest.raises(real.MermaidError):
+        real.render(source)
+    cache = real._cache_dir()
+    assert not cache.exists() or not list(cache.glob("*.svg"))
+
+
+def test_the_renderer_survives_bad_diagrams_and_draws_the_next_good_one(real):
+    good = "graph LR\n  A --> B"
+    assert "<svg" in real.render(good)
+    pid = real._renderer.proc.pid
+    for source in BAD_DIAGRAMS.values():
+        with pytest.raises(real.MermaidError):
+            real.render(source)
+    assert "<svg" in real.render("graph LR\n  B --> C")
+    assert real._renderer.proc.pid == pid  # one renderer throughout
+
+
+def test_a_label_naming_the_error_attribute_is_still_a_drawing(real):
+    svg = real.render('graph LR\n  A["aria-roledescription=#quot;error#quot;"] --> B')
+    assert 'aria-roledescription="flowchart-v2"' in svg
+
+
+def test_a_font_that_will_not_load_is_the_renderer_not_the_diagram(real, monkeypatch):
+    # Port 9 (discard) refuses connections, the way a blocked font host does.
+    monkeypatch.setattr(real, "_font_css", lambda font: ["http://127.0.0.1:9/font.css"])
+    renderer = real._Renderer()
     try:
-        with pytest.raises(m.Unavailable):
+        with pytest.raises(real.Unavailable):
             renderer.draw("graph LR\n A-->B\n", "d1")
     finally:
         renderer.close()
