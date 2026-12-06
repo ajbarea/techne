@@ -364,17 +364,17 @@ def test_the_extension_guard_allows_choices_and_catches_losses(tmp_path: Path) -
     assert listed.returncode == 1
     assert "leaves out Zensical's default" in listed.stdout
     assert "AttributeError" not in listed.stdout
-    # A formatter written as { object = ... } is the same formatter.
+    # The list form with a mermaid block: the fence is found, not an AttributeError.
+    (repo / "docs" / "index.md").write_text("# Home\n\n```mermaid\ngraph LR\n  A --> B\n```\n")
+    (repo / "docs_hooks").mkdir()
+    (repo / "docs_hooks" / "mermaid_svg.py").write_text("")
+    # A formatter written as { object = ... } is the same formatter, to both tests.
     obj = template.replace(
         'format = "docs_hooks.mermaid_svg.fence"',
         'format = { object = "docs_hooks.mermaid_svg.fence" }',
     )
     assert obj != template
     assert verdict(obj).returncode == 0, verdict(obj).stdout
-    # The list form with a mermaid block: the fence is found, not an AttributeError.
-    (repo / "docs" / "flow.md").write_text("```mermaid\ngraph LR\n  A --> B\n```\n")
-    (repo / "docs_hooks").mkdir()
-    (repo / "docs_hooks" / "mermaid_svg.py").write_text("")
     fence = '{ name = "mermaid", class = "mermaid", format = "docs_hooks.mermaid_svg.fence" }'
     as_list = verdict(
         f'markdown_extensions = [{names}, {{ "pymdownx.superfences" = {{ custom_fences = [{fence}] }} }}]\n'
@@ -384,7 +384,7 @@ def test_the_extension_guard_allows_choices_and_catches_losses(tmp_path: Path) -
     # Without the fence, the same list form is caught.
     caught = verdict(f"markdown_extensions = [{names}]\n")
     assert "does not draw it with docs_hooks.mermaid_svg.fence" in caught.stdout
-    (repo / "docs" / "flow.md").unlink()
+    (repo / "docs" / "index.md").write_text("# Home\n")
     # An empty table loads none of the defaults.
     empty = verdict("markdown_extensions = {}\n")
     assert empty.returncode == 1
