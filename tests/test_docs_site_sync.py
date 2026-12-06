@@ -197,6 +197,33 @@ def test_the_mermaid_renderer_goes_only_to_a_site_with_a_diagram(tmp_path: Path)
     assert run("--check", repo).returncode == 0
 
 
+def test_check_reports_a_ruff_config_that_lints_the_synced_renderer(tmp_path: Path) -> None:
+    repo = site(tmp_path)
+    (repo / "docs" / "flow.md").write_text("```mermaid\ngraph LR\n  A --> B\n```\n")
+    with (repo / "zensical.toml").open("a") as toml:
+        toml.write(FORMAT_LINE)
+    run(repo)
+    pyproject = repo / "pyproject.toml"
+    # No ruff config: nothing to report.
+    assert run("--check", repo).returncode == 0
+    pyproject.write_text(pyproject.read_text() + '[tool.ruff]\nline-length = 100\n')
+    result = run("--check", repo)
+    assert result.returncode == 1
+    assert "pyproject.toml lints docs_hooks/" in result.stdout
+    pyproject.write_text(pyproject.read_text() + 'extend-exclude = ["docs_hooks"]\n')
+    assert run("--check", repo).returncode == 0
+    # ruff.toml outranks pyproject.toml, so its exclude list is the one that counts.
+    (repo / "ruff.toml").write_text('exclude = ["build"]\n')
+    assert "ruff.toml lints docs_hooks/" in run("--check", repo).stdout
+
+
+def test_a_site_without_a_diagram_is_not_asked_to_exclude_the_renderer(tmp_path: Path) -> None:
+    repo = site(tmp_path)
+    (repo / "ruff.toml").write_text("line-length = 100\n")
+    run(repo)
+    assert run("--check", repo).returncode == 0
+
+
 def test_a_tilde_fence_counts_as_a_diagram(tmp_path: Path) -> None:
     repo = site(tmp_path)
     (repo / "docs" / "flow.md").write_text("~~~ mermaid\ngraph LR\n  A --> B\n~~~\n")
