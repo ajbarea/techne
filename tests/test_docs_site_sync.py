@@ -322,7 +322,7 @@ def test_the_shared_site_test_requires_build_time_mermaid(tmp_path: Path) -> Non
     (repo / "zensical.toml").write_text(nav + "\n" + div)
     changed = pytest_run()
     assert changed.returncode == 1
-    assert "drops Zensical's mermaid fence or changes its formatter" in changed.stdout
+    assert "superfences drops Zensical's mermaid fence" in changed.stdout
 
 
 def test_the_extension_guard_allows_choices_and_catches_losses(tmp_path: Path) -> None:
@@ -367,7 +367,11 @@ def test_the_extension_guard_allows_choices_and_catches_losses(tmp_path: Path) -
     # An empty table loads none of the defaults.
     empty = verdict("markdown_extensions = {}\n")
     assert empty.returncode == 1
-    assert "drops Zensical's default extension" in empty.stdout
+    assert "drops Zensical's default extension abbr" in empty.stdout
+    # The mermaid fence renamed is Zensical's mermaid fence dropped.
+    renamed = verdict(template.replace('name = "mermaid"', 'name = "diagram"'))
+    assert renamed.returncode == 1
+    assert "drops Zensical's mermaid fence" in renamed.stdout
     # A default setting left out.
     lost = verdict(template.replace("permalink = true\n", ""))
     assert lost.returncode == 1
