@@ -17,6 +17,7 @@ import re
 import tomllib
 import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -72,7 +73,7 @@ def _dotted(value: object) -> object:
     return value
 
 
-def _formatter(fence: dict) -> object:
+def _formatter(fence: dict[str, Any]) -> object:
     """A fence's formatter as a dotted path; missing means superfences' default. Zensical
     reads { object, kwds } as a factory it calls to build the formatter, so that form is
     never the same formatter as a dotted path."""
@@ -82,17 +83,17 @@ def _formatter(fence: dict) -> object:
     return _dotted(value)
 
 
-def _extensions(restated: object) -> dict:
+def _extensions(restated: object) -> dict[str, Any]:
     """zensical.toml's extensions, from its table or its list form."""
     if isinstance(restated, list):
-        table: dict = {}
+        table: dict[str, Any] = {}
         for entry in restated:
             table |= {entry: {}} if isinstance(entry, str) else entry
         return table
     return restated if isinstance(restated, dict) else {}
 
 
-def _lookup(table: dict, name: str) -> tuple[bool, object]:
+def _lookup(table: dict[str, Any], name: str) -> tuple[bool, object]:
     """An extension by dotted name, written flat ("pymdownx.caret") or nested."""
     if name in table:
         return True, table[name]
@@ -104,7 +105,7 @@ def _lookup(table: dict, name: str) -> tuple[bool, object]:
     return True, node
 
 
-def _same_fence(default: dict, fence: dict) -> bool:
+def _same_fence(default: dict[str, Any], fence: dict[str, Any]) -> bool:
     """Same fence, and a formatter superfences treats as the default's."""
     if (fence.get("name"), fence.get("class")) != (default.get("name"), default.get("class")):
         return False
