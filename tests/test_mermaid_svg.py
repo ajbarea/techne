@@ -25,9 +25,9 @@ FIXTURES = Path(__file__).parent / "fixtures" / "mermaid"
 KERYX = "graph LR\n  A[Hook] --> B[Daemon]\n  B --> C[Shorten]\n  C --> D[Speak]\n  D --> E[Play]\n"
 
 
-def load():
+def load(hooks: Path = HOOKS):
     spec = importlib.util.spec_from_file_location(
-        "mermaid_svg_under_test", HOOKS / "mermaid_svg.py"
+        "mermaid_svg_under_test", hooks / "mermaid_svg.py"
     )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -346,7 +346,9 @@ def test_after_the_renderer_fails_the_rest_of_the_build_falls_back_at_once(m, mo
     assert 'class="mermaid mermaid-pending"' in first and "mermaid-pending" in second
 
 
-REAL_HOOKS = HOOKS / "node_modules" / "@mermaid-js" / "mermaid-cli" / "package.json"
+# A folder holding `npm ci` of docs_hooks/package-lock.json, outside the repo: installed in
+# the template, its packages would meet every tool that walks the repo. validate.yml sets it.
+CLI_DIR = os.environ.get("MERMAID_SVG_CLI_DIR")
 
 
 def need_real_renderer(m) -> None:
@@ -356,7 +358,7 @@ def need_real_renderer(m) -> None:
         what
         for what, ok in (
             ("node", shutil.which("node")),
-            ("the Mermaid CLI (npm ci in docs_hooks)", REAL_HOOKS.exists()),
+            ("the Mermaid CLI (MERMAID_SVG_CLI_DIR)", m.INSTALLED.exists()),
             ("Chrome", m._chrome()),
         )
         if not ok
@@ -368,15 +370,27 @@ def need_real_renderer(m) -> None:
 
 
 @pytest.fixture
-def real(m, monkeypatch, tmp_path):
-    """The real render.mjs and Chrome, no web font (no network), in an empty site dir."""
-    need_real_renderer(m)
-    monkeypatch.setattr(m, "_install", lambda: None)
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "zensical.toml").write_text("[project.theme]\nfont = false\n")
-    m.site_font.cache_clear()
-    yield m
-    m._renderer.close()
+def real(monkeypatch, tmp_path):
+    """The real render.mjs and Chrome, from a copy of docs_hooks linked to the installed CLI;
+    no web font (no network), in an empty site dir."""
+    hooks = tmp_path / "docs_hooks"
+    hooks.mkdir()
+    for name in ("mermaid_svg.py", "render.mjs", "mermaid.css", "package.json"):
+        shutil.copy(HOOKS / name, hooks / name)
+    shutil.copy(HOOKS / "package-lock.json", hooks / "package-lock.json")
+    if CLI_DIR:
+        (hooks / "node_modules").symlink_to(Path(CLI_DIR).resolve() / "node_modules")
+    module = load(hooks)
+    need_real_renderer(module)
+    monkeypatch.setenv("MERMAID_SVG_CACHE", str(tmp_path / "cache"))
+    monkeypatch.delenv("MERMAID_SVG_REQUIRED", raising=False)
+    monkeypatch.setattr(module, "_install", lambda: None)
+    site = tmp_path / "site"
+    site.mkdir()
+    monkeypatch.chdir(site)
+    (site / "zensical.toml").write_text("[project.theme]\nfont = false\n")
+    yield module
+    module._renderer.close()
 
 
 BAD_DIAGRAMS = {
