@@ -141,6 +141,9 @@ A site with a diagram needs, beyond the sync:
       key: mermaid-cli-${{ runner.os }}-${{ hashFiles('docs_hooks/package-lock.json') }}
   ```
 - `.gitignore`: `docs_hooks/node_modules/` and `.cache/mermaid-svg/`.
+- Ruff config: `extend-exclude = ["docs_hooks"]`. techne lints the canonical copy, and a site's
+  own rules (such as `S`, `N`, `PTH`) would otherwise fail on a file it must not edit.
+  `sync_shared.py --check` reports a site that still lints it.
 
 Without Node or Chrome, a local build warns and leaves the diagram to the browser
 (`pre.mermaid-pending`, whose source `shared.css` keeps hidden while scripts run). A diagram

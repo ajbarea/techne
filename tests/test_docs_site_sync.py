@@ -206,7 +206,7 @@ def test_check_reports_a_ruff_config_that_lints_the_synced_renderer(tmp_path: Pa
     pyproject = repo / "pyproject.toml"
     # No ruff config: nothing to report.
     assert run("--check", repo).returncode == 0
-    pyproject.write_text(pyproject.read_text() + '[tool.ruff]\nline-length = 100\n')
+    pyproject.write_text(pyproject.read_text() + "[tool.ruff]\nline-length = 100\n")
     result = run("--check", repo)
     assert result.returncode == 1
     assert "pyproject.toml lints docs_hooks/" in result.stdout
