@@ -4,31 +4,31 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## Branch feat/docs-hooks-lint-exclude (techne#488 follow-up)
+## Branch feat/docs-hooks-lint-exclude (techne#488 follow-up, PR #525)
 
-**Slice:** a site's linter leaves the synced `docs_hooks/` to techne. `sync_shared.py --check`
-reports a ruff config (`.ruff.toml` > `ruff.toml` > `pyproject.toml`, ruff's precedence)
-that would lint it on a site with a diagram; SKILL.md says to `extend-exclude` it.
+**Slice:** sites leave the synced `docs_hooks/` to techne's linter, and a site's restated
+Markdown extension list is held to Zensical's defaults.
 
-**Done:** check + 2 tests (6/6 mutants killed); keryx and pharos already exclude it;
-bioradio-music has no ruff config. Shared site test now holds a restated extension list to
-the installed Zensical's defaults (sister review Should-fix; 3/3 mutants killed), synced to
-keryx + pharos; bioradio: publish rights on the deploy job only, Zensical pinned 0.1.5.
+**Done:** `sync_shared.py --check` reports a ruff config (`.ruff.toml` > `ruff.toml` >
+`pyproject.toml`) whose top-level exclude does not name docs_hooks, or that does not parse.
+Shared `test_docs_nav.py`: every default extension, setting and fence present (a site's own
+values, extras and the list form allowed; `{ object }` formats are Zensical factories, not
+the same formatter). Reviewed 5 rounds, last clean; 16 mutants killed. Synced to keryx and
+pharos; myo-lever's real config passes.
 
-**#488 overall:** techne#522 merged (build-time SVG renderer, template, visual_qa guard).
-Sister PRs keryx#122, pharos#115, bioradio-music#2 open: copies byte-equal, config reviewed
-by one Opus reader (2 Should-fix, both fixed; verify pass next); pharos took filelock 4.3.3 for new pip-audit advisories; bioradio now
-builds docs on PRs. Live before numbers in each PR (diagram shift up to 0.12 today).
+**#488 overall:** techne#522 merged. bioradio-music#2 merged + deployed, live: source never
+shows, diagram at 0.25-0.34 s (was 1.2-1.3 s), diagram shift 0. keryx#122, pharos#115:
+config reviewed, merge after this PR.
 
-**Next:** (1) merge the three sister PRs once the config review is clean and CI is green;
-(2) watch each Pages deploy; (3) live after-measure with the scratchpad measure.py method
-(Playwright, 1920 + 390, light + dark; source-visible window, diagram time, layout shift
-after 600 ms) and replace "pending" in each PR table; first-paint shots to the briefing
-shots/2026-12-05; (4) phase 2 per the 12-02 brief. Phase 2 lead: D2's dark theme follows
-`prefers-color-scheme` only, not Zensical's palette toggle (d2lang.com/blog/dark-mode,
-terrastruct/d2#1803), so post-process the Mermaid SVG (site `--md-mermaid-*` tokens) rather
-than switch languages; motion = stroke-dashoffset on a `view()` timeline behind `@supports`,
-final state with no motion under reduced-motion (webkit.org/blog/17101).
+**Next:** (1) merge this PR, then keryx#122 + pharos#115 on green; (2) watch each Pages
+deploy; (3) live after-measure with the scratchpad measure.py method (Playwright, 1920 +
+390, light + dark; source-visible window, diagram time, layout shift after 600 ms) and fill
+each PR table; shots to the briefing shots/2026-12-05; (4) phase 2 per the 12-02 brief.
+Phase 2 lead: D2's dark theme follows `prefers-color-scheme` only, not Zensical's palette
+toggle (d2lang.com/blog/dark-mode, terrastruct/d2#1803), so post-process the Mermaid SVG
+with each site's `--md-mermaid-*` tokens; motion = stroke-dashoffset on a `view()` timeline
+behind `@supports`, final state with no motion under reduced-motion (webkit.org/blog/17101).
+bioradio's edge crosses the "Real-time Bridge" cluster title (Mermaid layout): fix in phase 2.
 
-**Verify:** `uv run pytest -q tests/test_docs_site_sync.py`; `make lint`;
-`python3 plugins/techne/skills/docs-site/scripts/sync_shared.py --check <site>`.
+**Verify:** `uv run pytest -q tests/test_docs_nav.py tests/test_docs_site_sync.py
+tests/test_techne_config.py`; `make lint`; `sync_shared.py --check <site>`.
