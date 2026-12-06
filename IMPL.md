@@ -27,23 +27,22 @@ no source flashes and nothing shifts; ship it in the docs-site template; guard i
 bioradio needs `uv run --no-project --with zensical==0.1.3`, no pyproject). Before/after
 measured (PR #522 body; shots in the private briefing repo, shots/2026-12-05): source never shows, diagram
 at 0.2 s, diagram shift 0. Remaining ~0.14 CLS on keryx/pharos = web-font swap, #521.
-PR [#522](https://github.com/ajbarea/techne/pull/522) open. Elenchus r1: 3 Should-fix (stale
-node_modules on a lockfile bump, dead Chrome blamed on the diagram, 460 MB CI cache per docs
-edit) + 4 Minor, all fixed in 1 commit with mutation-checked tests; sisters synced + pushed
-(bioradio keeps only docs_hooks, not the shared theme). r2: 2 Should-fix (font failure
-blamed on the diagram; hanging font host ~194 s per diagram): fixed structurally (only parse
-errors blame a diagram, bounded warm-up, per-build breaker), real-Chrome test. r3: message
-matching fails both ways (gantt Invalid date / gitGraph semantic errors blamed on the
-renderer; pie/packet/radar/... return Mermaid's error SVG, which got cached and published),
-breaker outlived a serve session, npm timeout bypassed it. Redesigned: whose fault is decided
-by redrawing the known-good warm-up diagram; error SVG = diagram error; breaker expires after
-60 s and trips on every fallback error (461a961; 30-case real-Chrome matrix all classed
-right, harness scratchpad r3/drive.py + matrix.json). r4: new render.mjs branches untested ->
-CI installs the CLI, real-renderer tests fail-not-skip on CI, 3 mutants killed (16208cb). r5 running.
+PR [#522](https://github.com/ajbarea/techne/pull/522). Elenchus r1-r5 done (ceiling 5); every
+Should-fix fixed with tests: stale CLI on lockfile bump (stamp), 460 MB CI cache (split),
+error fault decided by redrawing the warm-up diagram (not by message), Mermaid's error SVG
+rejected, breaker expires 60 s, real-renderer tests fail-not-skip on CI. r5 Blocking: the
+in-template npm ci broke repo walkers -> CLI now installed in RUNNER_TEMP
+(MERMAID_SVG_CLI_DIR), ff140ce; locally CI=1 34/34, guards + doctor tests green. Minors
+ledgered in the PR body. Sisters keryx/pharos/bioradio feat/mermaid-build-svg synced+pushed.
 
-**Next:** round 4 = fresh Opus reader over the redesign (ceiling 5); merge #522; sister PRs
-(rebase each feat/mermaid-build-svg on main, re-sync docs_hooks), merge, deploy, live-measure.
-Then sisters check 14 drift + scaffold default; phase 2 per the 12-02 brief.
+**Next:** (1) check CI on ff140ce is green; (2) one fresh Opus verify reader over ff140ce
+only (skill: fixes after the last round get one verify pass); (3) squash-merge #522; (4) per
+sister: rebase feat/mermaid-build-svg on origin/main, sync_shared check, open PR (engine:opus,
+assignee ajbarea, closes nothing, links techne#488, before/after table from #522 body),
+merge, watch Pages deploy, live-measure first paint + CLS (scratchpad pattern: Playwright
+PerformanceObserver layout-shift with sources, 1920+390, both schemes); (5) sisters check 14
+drift + scaffold default; (6) phase 2 per the 12-02 brief. Local CLI for real tests: npm ci
+of the template lockfile in any out-of-repo dir, then MERMAID_SVG_CLI_DIR=<dir>.
 
 **Verify:** `uv run pytest -q tests/test_mermaid_svg.py tests/test_docs_site_sync.py`;
 `make lint`; sister: `MERMAID_SVG_REQUIRED=1 fleet heavy uv run python -m zensical build`
