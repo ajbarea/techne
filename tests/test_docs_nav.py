@@ -25,6 +25,7 @@ ROOT = next(p for p in HERE.parents if (p / "zensical.toml").is_file())
 UNLISTED = "published but not in the nav; list it or move it out of docs/"
 MISSING = "in the nav but missing from docs/"
 FORMAT = "docs_hooks.mermaid_svg.fence"
+SAME_FORMAT = {FORMAT, "pymdownx.superfences.fence_code_format"}
 MERMAID = re.compile(r"^\s*(```|~~~)\s*mermaid\b", re.MULTILINE)
 
 
@@ -80,8 +81,10 @@ def test_restated_extensions_keep_zensicals_defaults() -> None:
         assert name in flat, f"zensical.toml drops Zensical's default extension {name}"
         mine = dict(flat[name] or {})
         if name == "pymdownx.superfences":
+            # superfences reads a missing format as fence_code_format, so naming that
+            # formatter (or this renderer) is the default, and any other one is a change.
             mine["custom_fences"] = [
-                {k: v for k, v in f.items() if not (k == "format" and v == FORMAT)}
+                {k: v for k, v in f.items() if not (k == "format" and v in SAME_FORMAT)}
                 for f in mine.get("custom_fences", [])
             ]
         expected = {k: _dotted(v) for k, v in (config or {}).items()}

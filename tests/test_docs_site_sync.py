@@ -308,3 +308,9 @@ def test_the_shared_site_test_requires_build_time_mermaid(tmp_path: Path) -> Non
     template = (SKILL / "templates" / "markdown_extensions.toml").read_text()
     (repo / "zensical.toml").write_text(nav + "\n" + template)
     assert pytest_run().returncode == 0, pytest_run().stdout
+    # Another formatter on the mermaid fence is a change to Zensical's default.
+    div = template.replace("docs_hooks.mermaid_svg.fence", "pymdownx.superfences.fence_div_format")
+    (repo / "zensical.toml").write_text(nav + "\n" + div)
+    changed = pytest_run()
+    assert changed.returncode == 1
+    assert "changes Zensical's default pymdownx.superfences" in changed.stdout

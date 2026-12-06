@@ -144,11 +144,13 @@ def test_no_other_techne_script_parses_toml_itself():
     """Every reader of techne.toml goes through techne_config, so the failure rules stay one: no
     other script parses TOML, or builds a path to techne.toml (as a line-scanning reader would)."""
     # logcheck.py parses a checked repo's pyproject.toml, ruff.toml and Cargo.toml, not techne.toml;
-    # mermaid_svg.py reads a docs site's own zensical.toml for its text font.
+    # mermaid_svg.py reads a docs site's own zensical.toml for its text font; sync_shared.py
+    # reads a docs site's ruff config.
     allowed = {
         TC,
         ROOT / "plugins/techne/skills/docs-site/templates/shared/tests/test_docs_nav.py",
         ROOT / "plugins/techne/skills/docs-site/templates/shared/docs_hooks/mermaid_svg.py",
+        ROOT / "plugins/techne/skills/docs-site/scripts/sync_shared.py",
         ROOT / "plugins/techne/skills/logging/scripts/logcheck.py",
     }
     offenders = [
