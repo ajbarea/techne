@@ -368,13 +368,16 @@ def test_the_extension_guard_allows_choices_and_catches_losses(tmp_path: Path) -
     (repo / "docs" / "index.md").write_text("# Home\n\n```mermaid\ngraph LR\n  A --> B\n```\n")
     (repo / "docs_hooks").mkdir()
     (repo / "docs_hooks" / "mermaid_svg.py").write_text("")
-    # A formatter written as { object = ... } is the same formatter, to both tests.
+    # Zensical calls { object = ... } as a factory for the formatter, so that form is not
+    # the renderer: both tests refuse it.
     obj = template.replace(
         'format = "docs_hooks.mermaid_svg.fence"',
         'format = { object = "docs_hooks.mermaid_svg.fence" }',
     )
     assert obj != template
-    assert verdict(obj).returncode == 0, verdict(obj).stdout
+    factory = verdict(obj)
+    assert "does not draw it with docs_hooks.mermaid_svg.fence" in factory.stdout
+    assert "superfences drops Zensical's mermaid fence" in factory.stdout
     fence = '{ name = "mermaid", class = "mermaid", format = "docs_hooks.mermaid_svg.fence" }'
     superfences = f'{{ "pymdownx.superfences" = {{ custom_fences = [{fence}] }} }}'
     as_list = verdict(f"markdown_extensions = [{names}, {superfences}]\n")

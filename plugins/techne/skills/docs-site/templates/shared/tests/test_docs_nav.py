@@ -73,11 +73,12 @@ def _dotted(value: object) -> object:
 
 
 def _formatter(fence: dict) -> object:
-    """A fence's formatter as a dotted path: missing means superfences' default, and
-    Zensical also accepts { object = "<dotted path>" }."""
+    """A fence's formatter as a dotted path; missing means superfences' default. Zensical
+    reads { object, kwds } as a factory it calls to build the formatter, so that form is
+    never the same formatter as a dotted path."""
     value = fence.get("format", FENCE_CODE)
     if isinstance(value, dict):
-        value = value.get("object", FENCE_CODE)
+        return ("factory", str(value.get("object", FENCE_CODE)), repr(value.get("kwds", {})))
     return _dotted(value)
 
 
