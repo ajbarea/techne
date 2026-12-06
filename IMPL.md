@@ -4,39 +4,44 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## MSR desk rejection -> graphe gates (12-03/04, #494, PR #495)
+## Branch feat/docs-site-mermaid-svg (techne#488)
 
-**Done:** graphe:latex `cohesion` (REVIEW sections, WARN `list-profile` against 15 accepted MSR
-papers, INFO `no-sections`; one parser for drafts, macros and the LaTeXML calibration) and
-`lessons` (BLOCK a harvested judgment with no `Lesson:`; REVIEW a possible one or a `pending`);
-plain-prose "Paragraphs and sections"; 3 lessons. Review: 6 rounds + 2 verify passes, findings in
-the elenchus ledger; mutation 293 survivors -> 0 (7 equivalents). claude-prefs#63 merged.
-**Next:** after #495 merges, push papers `test/cohesion-section6` (ae12ab5: Section VI fixture,
-rewrite, VENUE.md Lesson lines) and merge it. Open: #498 (judgment wordings outside the word
-list), #264 (slop-rate gate, venue checklist).
-**Verify:** `uv run pytest -q tests/test_cohesion_check.py tests/test_lesson_link.py tests/test_latex_gates.py`.
+**Slice:** draw ```mermaid fences to inline SVG at build time on every Zensical docs site, so
+no source flashes and nothing shifts; ship it in the docs-site template; guard it.
 
-## Backlog burn-down (12-03): klepsydra + techne, resume state
+**Done (committed + pushed 12-05; 12-02 work plus the one-Chrome renderer):**
+- `templates/shared/docs_hooks/`: `mermaid_svg.py` (superfences `format`, content-hash cache in
+  `.cache/mermaid-svg/`, role=img + title/desc, `pre.mermaid-pending` browser fallback unless
+  `MERMAID_SVG_REQUIRED=1`), `render.mjs` (one Node + one Chrome per build, site text font
+  loaded before labels are measured), `mermaid.css` (Zensical themeCSS via `--md-mermaid-*`),
+  Mermaid CLI 12.2.0 pinned in package-lock.
+- `templates/markdown_extensions.toml`; sync_shared.py ships docs_hooks only to sites with a
+  diagram; shared.css hides pending source under JS; shared.js makes wide diagrams focusable
+  scroll regions; visual_qa.py fails on visible `pre.mermaid` at first paint and CLS > 0.1.
+- Renderer: Mermaid CLI drew all seven fleet diagrams; beautiful-mermaid misdrew the state
+  flow, mmdflux failed it.
+- Sisters keryx, pharos, bioradio-music: branch `feat/mermaid-build-svg` pushed (worktrees
+  `.claude/worktrees/mermaid-svg`), docs_hooks synced byte-equal to this branch.
+- 12-05 checks: tests/test_mermaid_svg.py + test_docs_site_sync.py pass (38); keryx strict
+  build (`MERMAID_SVG_REQUIRED=1`) clean, architecture page has SVG and no `pre.mermaid`.
 
-**Brief:** `~/.local/state/fleet-orchestrator/task-backlog-1203.src`. Then klepsydra#715 (Athena).
+**12-05 later:** pharos + bioradio strict cold builds clean (pharos 5.6 s for 3 diagrams;
+bioradio needs `uv run --no-project --with zensical==0.1.3`, no pyproject). Before/after
+measured (PR #522 body; shots in fleet-briefing shots/2026-12-05): source never shows, diagram
+at 0.2 s, diagram shift 0. Remaining ~0.14 CLS on keryx/pharos = web-font swap, #521.
+Measure script: scratchpad m/measure.py pattern (PerformanceObserver with sources).
+PR [#522](https://github.com/ajbarea/techne/pull/522) open. Elenchus r1: 3 Should-fix (stale
+node_modules on a lockfile bump, dead Chrome blamed on the diagram, 460 MB CI cache per docs
+edit) + 4 Minor, all fixed in 1 commit with mutation-checked tests; sisters synced + pushed
+(bioradio keeps only docs_hooks, not the shared theme). r2: 2 Should-fix (font failure
+blamed on the diagram; hanging font host ~194 s per diagram): fixed structurally (only parse
+errors blame a diagram, bounded warm-up, per-build breaker), real-Chrome test. r3 running.
+Gotcha: fleet-guard refuses `git add` in a loop over `$d`: use one literal cd per repo.
 
-**Closed with evidence (11):** klepsydra #490 #578 (dup #266), #30 #162 #227 (superseded);
-techne #277 #316 #449 (done), #373 (dup #329), #434 (dup #306), #470 (dup #236).
-**Kept open (lead wrong or partial):** klepsydra #150, #237, #349 (open PR #514 links it).
-**Idea bucket, no `idea` label in either repo, left open:** klepsydra #157 #163 #272 #419 #435
-#436 #452 #584 #657 #691; techne #228 #254 #320 #321 #362 #364 #365 #471.
+**Next:** fix round-1 findings, re-review to clean (ceiling 5); merge #522; sister PRs
+(rebase each feat/mermaid-build-svg on main, re-sync docs_hooks), merge, deploy, live-measure.
+Then sisters check 14 drift + scaffold default; phase 2 per the 12-02 brief.
 
-**Fixed via PR:** merged techne#490 (fa6cc4a, closes #208). Open:
-
-| PR | Closes | Review | Next |
-|---|---|---|---|
-| techne#489 (`bl-dokimasia`) | #118 | final verify clean; brace pin + main merged (b8a48ca) | CI `validate`, merge |
-| klepsydra#716 (`bl-stage`) | #576 | r3 Blocking (SIGPIPE in a piped check) fixed structurally in b7f3cfe | r4 reader running; CI; merge |
-| klepsydra `bl-retire` (no PR yet) | #715 | shard green; mutants running | PR (body drafted), reader |
-
-**Open notes:** #490's reader found two more git calls that pass the caller's `GIT_*`
-(`catchup/scripts/sweep.py:174`, `dokimasia.py:249`): a repo-wide test that every git
-subprocess strips repo overrides would guard the class (unmirrored-parallel-guard, 4th time).
-A reviewer asked to `rm` `bl-dokimasia/*`; refused. Reviewers reproduce in /tmp only.
-
-**Verify:** `uv run pytest -q tests/test_dokimasia.py`; `make lint`; `gh pr checks 489`.
+**Verify:** `uv run pytest -q tests/test_mermaid_svg.py tests/test_docs_site_sync.py`;
+`make lint`; sister: `MERMAID_SVG_REQUIRED=1 fleet heavy uv run python -m zensical build`
+then visual_qa.py (SKILL.md, Visual QA).

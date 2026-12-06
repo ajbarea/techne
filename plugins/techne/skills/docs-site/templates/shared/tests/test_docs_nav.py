@@ -1,13 +1,18 @@
-"""Every page under docs/ is in the zensical.toml nav.
+"""Every page under docs/ is in the zensical.toml nav, and Mermaid is drawn at build time.
 
 A page the nav leaves out still deploys, unreachable from the site. Zensical
 0.0.70+ can hold pages back (exclude_docs, not_in_nav); this check does not read
 those settings, so working notes belong outside docs/.
 
+A ```mermaid block left to Zensical's browser renderer shows its source until the
+library loads, then the page jumps; docs_hooks/mermaid_svg.py draws it while the
+site builds instead.
+
 Shared by every sister docs site; the canonical copy is in techne
 (plugins/techne/skills/docs-site/templates/shared/).
 """
 
+import re
 import tomllib
 from pathlib import Path
 
@@ -15,6 +20,8 @@ HERE = Path(__file__).resolve()
 ROOT = next(p for p in HERE.parents if (p / "zensical.toml").is_file())
 UNLISTED = "published but not in the nav; list it or move it out of docs/"
 MISSING = "in the nav but missing from docs/"
+FORMAT = "docs_hooks.mermaid_svg.fence"
+MERMAID = re.compile(r"^\s*(```|~~~)\s*mermaid\b", re.MULTILINE)
 
 
 def nav_pages(entries: object) -> set[str]:
@@ -35,3 +42,16 @@ def test_every_docs_page_is_in_the_nav() -> None:
     sources = {p.relative_to(docs).as_posix() for p in docs.rglob("*.md")}
     assert sources - listed == set(), UNLISTED
     assert listed - sources == set(), MISSING
+
+
+def test_mermaid_is_drawn_at_build() -> None:
+    docs = ROOT / "docs"
+    if not any(MERMAID.search(p.read_text(errors="replace")) for p in docs.rglob("*.md")):
+        return
+    project = tomllib.loads((ROOT / "zensical.toml").read_text())["project"]
+    superfences = project.get("markdown_extensions", {}).get("pymdownx", {}).get("superfences")
+    fences = (superfences or {}).get("custom_fences", [])
+    assert any(f.get("name") == "mermaid" and f.get("format") == FORMAT for f in fences), (
+        f"docs/ has a mermaid block, but zensical.toml does not draw it with {FORMAT}"
+    )
+    assert (ROOT / "docs_hooks" / "mermaid_svg.py").is_file(), "docs_hooks/ is not synced"

@@ -62,6 +62,31 @@
   }
 }
 
+/* Mermaid diagrams are drawn at build time (docs_hooks/mermaid_svg.py), and each SVG
+   carries its own layout rules. A diagram the build could not draw goes to Zensical's
+   browser renderer as pre.mermaid-pending. While scripts run, its source stays hidden in
+   a quiet box instead of flashing before the picture replaces it; after 8 s (no network,
+   say) the source shows. Readers without scripts see the source at once. The reveal is a
+   single step, not motion. */
+@media (scripting: enabled) {
+  .md-typeset pre.mermaid-pending {
+    min-height: 8rem;
+    background-color: var(--md-code-bg-color);
+    border-radius: 0.1rem;
+  }
+
+  .md-typeset pre.mermaid-pending > code {
+    visibility: hidden;
+    animation: mermaid-source 0s 8s forwards;
+  }
+}
+
+@keyframes mermaid-source {
+  to {
+    visibility: visible;
+  }
+}
+
 /* Side panels toggle (javascripts/shared.js): hides the navigation and the
    table of contents on screens wide enough to show them, so the page takes the
    full width. Below 76.25em Zensical turns the navigation into its drawer, so the
