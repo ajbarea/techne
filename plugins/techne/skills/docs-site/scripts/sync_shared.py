@@ -9,7 +9,8 @@ test goes to tests/unit/ when the repo has it, else tests/; it is skipped in a r
 pytest suite, and in one whose build prunes unlisted pages (scripts/prune_site.py), where an
 unlisted page never deploys. The Mermaid renderer (docs_hooks/) goes only to a site whose
 docs/ has a ```mermaid block or whose zensical.toml already names it; --check also reports
-such a site whose zensical.toml does not point the mermaid fence at it.
+such a site whose zensical.toml does not point the mermaid fence at it, and one whose ruff
+config would lint docs_hooks/ under the site's own rules (techne lints the canonical copy).
 
 Every shared file names techne as its canonical home, and a sync only replaces a file that
 does: a site's own hand-written version is refused unless --force is given, so its
@@ -26,10 +27,17 @@ import shutil
 import sys
 from pathlib import Path
 
+try:
+    import tomllib
+except ImportError:  # Python 3.10: the ruff check is skipped
+    tomllib = None
+
 SHARED = Path(__file__).resolve().parents[1] / "templates" / "shared"
 NAV_TEST = Path("tests") / "test_docs_nav.py"
 HOOKS = Path("docs_hooks")
 FORMAT = "docs_hooks.mermaid_svg.fence"
+# A ruff exclude pattern naming docs_hooks itself: docs_hooks, ./docs_hooks/, **/docs_hooks.
+EXCLUDES_HOOKS = re.compile(r"(\./|\*\*/)?docs_hooks(/\*{1,2})?/?")
 FILES = (
     Path("overrides") / "main.html",
     Path("overrides") / "partials" / "copyright.html",
@@ -52,6 +60,27 @@ def uses_mermaid(repo: Path) -> bool:
         return True
     fence = re.compile(r"^\s*(```|~~~)\s*mermaid\b", re.M)
     return any(fence.search(md.read_text(errors="replace")) for md in (repo / "docs").rglob("*.md"))
+
+
+def lints_hooks(repo: Path) -> str | None:
+    """The ruff config that would lint the synced docs_hooks/, or None."""
+    if tomllib is None:
+        return None
+    for name in (".ruff.toml", "ruff.toml", "pyproject.toml"):  # ruff's precedence
+        path = repo / name
+        if not path.is_file():
+            continue
+        try:
+            data = tomllib.loads(path.read_text(errors="replace"))
+        except tomllib.TOMLDecodeError:
+            return f"{name} (does not parse)"
+        ruff = data.get("tool", {}).get("ruff") if name == "pyproject.toml" else data
+        if ruff is None:
+            continue
+        # Top-level exclude only: lint.exclude would still let ruff format the copy.
+        patterns = [*ruff.get("exclude", []), *ruff.get("extend-exclude", [])]
+        return None if any(EXCLUDES_HOOKS.fullmatch(str(p)) for p in patterns) else name
+    return None
 
 
 def destination(repo: Path, rel: Path) -> Path | None:
@@ -127,6 +156,13 @@ def main() -> int:
             print(
                 f"{repo.name}: zensical.toml does not point the mermaid fence at {FORMAT} "
                 "(see the docs-site skill, Mermaid diagrams)"
+            )
+        config = lints_hooks(repo) if uses_mermaid(repo) else None
+        if config:
+            drift += 1
+            print(
+                f'{repo.name}: {config} lints docs_hooks/; add extend-exclude = ["docs_hooks"] '
+                "to its ruff config (techne lints the canonical copy)"
             )
     if args.check and not drift:
         print("shared docs-site files match")

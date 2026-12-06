@@ -197,6 +197,42 @@ def test_the_mermaid_renderer_goes_only_to_a_site_with_a_diagram(tmp_path: Path)
     assert run("--check", repo).returncode == 0
 
 
+def test_check_reports_a_ruff_config_that_lints_the_synced_renderer(tmp_path: Path) -> None:
+    repo = site(tmp_path)
+    (repo / "docs" / "flow.md").write_text("```mermaid\ngraph LR\n  A --> B\n```\n")
+    with (repo / "zensical.toml").open("a") as toml:
+        toml.write(FORMAT_LINE)
+    run(repo)
+    pyproject = repo / "pyproject.toml"
+    # No ruff config: nothing to report.
+    assert run("--check", repo).returncode == 0
+    pyproject.write_text(pyproject.read_text() + "[tool.ruff]\nline-length = 100\n")
+    result = run("--check", repo)
+    assert result.returncode == 1
+    assert "pyproject.toml lints docs_hooks/" in result.stdout
+    pyproject.write_text(pyproject.read_text() + 'extend-exclude = ["docs_hooks"]\n')
+    assert run("--check", repo).returncode == 0
+    # ruff.toml outranks pyproject.toml, so its exclude list is the one that counts.
+    (repo / "ruff.toml").write_text('exclude = ["build"]\n')
+    assert "ruff.toml lints docs_hooks/" in run("--check", repo).stdout
+    # A pattern naming another folder does not exclude this one.
+    (repo / "ruff.toml").write_text('extend-exclude = ["docs_hooks_old"]\n')
+    assert "ruff.toml lints docs_hooks/" in run("--check", repo).stdout
+    for pattern in ("./docs_hooks/", "**/docs_hooks", "docs_hooks/**", "docs_hooks/*"):
+        (repo / "ruff.toml").write_text(f'extend-exclude = ["{pattern}"]\n')
+        assert run("--check", repo).returncode == 0, pattern
+    # A config ruff cannot read is reported, not passed.
+    (repo / "ruff.toml").write_text("exclude = [\n")
+    assert "ruff.toml (does not parse) lints docs_hooks/" in run("--check", repo).stdout
+
+
+def test_a_site_without_a_diagram_is_not_asked_to_exclude_the_renderer(tmp_path: Path) -> None:
+    repo = site(tmp_path)
+    (repo / "ruff.toml").write_text("line-length = 100\n")
+    run(repo)
+    assert run("--check", repo).returncode == 0
+
+
 def test_a_tilde_fence_counts_as_a_diagram(tmp_path: Path) -> None:
     repo = site(tmp_path)
     (repo / "docs" / "flow.md").write_text("~~~ mermaid\ngraph LR\n  A --> B\n~~~\n")
@@ -270,9 +306,96 @@ def test_the_shared_site_test_requires_build_time_mermaid(tmp_path: Path) -> Non
     failed = pytest_run()
     assert failed.returncode == 1
     assert "does not draw it with docs_hooks.mermaid_svg.fence" in failed.stdout
-    (repo / "zensical.toml").write_text(
-        '[project]\nnav = [{ "Home" = "index.md" }]\n' + FORMAT_LINE
-    )
+    nav = '[project]\nnav = [{ "Home" = "index.md" }]\n'
     (repo / "docs_hooks").mkdir()
     (repo / "docs_hooks" / "mermaid_svg.py").write_text("")
-    assert pytest_run().returncode == 0
+    # The fence alone would replace Zensical's whole extension list.
+    (repo / "zensical.toml").write_text(nav + FORMAT_LINE)
+    dropped = pytest_run()
+    assert dropped.returncode == 1
+    assert "drops Zensical's default extension" in dropped.stdout
+    template = (SKILL / "templates" / "markdown_extensions.toml").read_text()
+    (repo / "zensical.toml").write_text(nav + "\n" + template)
+    assert pytest_run().returncode == 0, pytest_run().stdout
+    # Another formatter on the mermaid fence is a change to Zensical's default.
+    div = template.replace("docs_hooks.mermaid_svg.fence", "pymdownx.superfences.fence_div_format")
+    (repo / "zensical.toml").write_text(nav + "\n" + div)
+    changed = pytest_run()
+    assert changed.returncode == 1
+    assert "superfences drops Zensical's mermaid fence" in changed.stdout
+
+
+def test_the_extension_guard_allows_choices_and_catches_losses(tmp_path: Path) -> None:
+    import tomllib
+
+    from zensical.config import DEFAULT_MARKDOWN_EXTENSIONS
+
+    repo = tmp_path / "site"
+    (repo / "docs").mkdir(parents=True)
+    (repo / "docs" / "index.md").write_text("# Home\n")
+    (repo / "tests").mkdir()
+    shutil.copyfile(SHARED / "tests/test_docs_nav.py", repo / "tests/test_docs_nav.py")
+    nav = '[project]\nnav = [{ "Home" = "index.md" }]\n'
+    template = (SKILL / "templates" / "markdown_extensions.toml").read_text()
+    assert "anchor_linenums = true" in template and "permalink = true" in template
+
+    def verdict(extensions: str) -> subprocess.CompletedProcess[str]:
+        (repo / "zensical.toml").write_text(nav + extensions)
+        tomllib.loads(nav + extensions)  # the case itself is valid TOML
+        return subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", repo / "tests"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    # A site's own value, its own extension, its own extra fence: all allowed.
+    own = template.replace("anchor_linenums = true", "anchor_linenums = false")
+    own += "[project.markdown_extensions.pymdownx.snippets]\n"
+    own = own.replace(
+        'custom_fences = [{ name = "mermaid"',
+        'custom_fences = [{ name = "math", class = "arithmatex" }, { name = "mermaid"',
+    )
+    assert verdict(own).returncode == 0, verdict(own).stdout
+    # The list form, with Zensical's defaults and no settings, keeps every extension
+    # but leaves out their default settings.
+    names = ", ".join(f'"{name}"' for name in DEFAULT_MARKDOWN_EXTENSIONS)
+    listed = verdict(f"markdown_extensions = [{names}]\n")
+    assert listed.returncode == 1
+    assert "leaves out Zensical's default" in listed.stdout
+    assert "AttributeError" not in listed.stdout
+    # The list form with a mermaid block: the fence is found, not an AttributeError.
+    (repo / "docs" / "index.md").write_text("# Home\n\n```mermaid\ngraph LR\n  A --> B\n```\n")
+    (repo / "docs_hooks").mkdir()
+    (repo / "docs_hooks" / "mermaid_svg.py").write_text("")
+    # Zensical calls { object = ... } as a factory for the formatter, so that form is not
+    # the renderer: both tests refuse it.
+    obj = template.replace(
+        'format = "docs_hooks.mermaid_svg.fence"',
+        'format = { object = "docs_hooks.mermaid_svg.fence" }',
+    )
+    assert obj != template
+    factory = verdict(obj)
+    assert "does not draw it with docs_hooks.mermaid_svg.fence" in factory.stdout
+    assert "superfences drops Zensical's mermaid fence" in factory.stdout
+    fence = '{ name = "mermaid", class = "mermaid", format = "docs_hooks.mermaid_svg.fence" }'
+    superfences = f'{{ "pymdownx.superfences" = {{ custom_fences = [{fence}] }} }}'
+    as_list = verdict(f"markdown_extensions = [{names}, {superfences}]\n")
+    assert "AttributeError" not in as_list.stdout
+    assert "does not draw it with docs_hooks.mermaid_svg.fence" not in as_list.stdout
+    # Without the fence, the same list form is caught.
+    caught = verdict(f"markdown_extensions = [{names}]\n")
+    assert "does not draw it with docs_hooks.mermaid_svg.fence" in caught.stdout
+    (repo / "docs" / "index.md").write_text("# Home\n")
+    # An empty table loads none of the defaults.
+    empty = verdict("markdown_extensions = {}\n")
+    assert empty.returncode == 1
+    assert "drops Zensical's default extension abbr" in empty.stdout
+    # The mermaid fence renamed is Zensical's mermaid fence dropped.
+    renamed = verdict(template.replace('name = "mermaid"', 'name = "diagram"'))
+    assert renamed.returncode == 1
+    assert "drops Zensical's mermaid fence" in renamed.stdout
+    # A default setting left out.
+    lost = verdict(template.replace("permalink = true\n", ""))
+    assert lost.returncode == 1
+    assert "toc leaves out Zensical's default ['permalink']" in lost.stdout
