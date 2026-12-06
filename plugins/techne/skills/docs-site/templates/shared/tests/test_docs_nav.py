@@ -15,6 +15,7 @@ Shared by every sister docs site; the canonical copy is in techne
 
 import re
 import tomllib
+import types
 from pathlib import Path
 
 import pytest
@@ -61,8 +62,8 @@ def test_mermaid_is_drawn_at_build() -> None:
 
 
 def _dotted(value: object) -> object:
-    """A callable in Zensical's defaults is written in zensical.toml as its dotted path."""
-    if callable(value):
+    """A function in Zensical's defaults is written in zensical.toml as its dotted path."""
+    if isinstance(value, types.FunctionType):
         return f"{value.__module__}.{value.__name__}"
     return value
 
