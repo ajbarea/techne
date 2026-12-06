@@ -59,7 +59,7 @@ def test_mermaid_is_drawn_at_build() -> None:
         _extensions(project.get("markdown_extensions")), "pymdownx.superfences"
     )
     fences = superfences.get("custom_fences", []) if isinstance(superfences, dict) else []
-    assert any(f.get("name") == "mermaid" and _formatter(f) == FORMAT for f in fences), (
+    assert any(f.get("name") == "mermaid" and f.get("format") == FORMAT for f in fences), (
         f"docs/ has a mermaid block, but zensical.toml does not draw it with {FORMAT}"
     )
     assert (ROOT / "docs_hooks" / "mermaid_svg.py").is_file(), "docs_hooks/ is not synced"
