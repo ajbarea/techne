@@ -37,7 +37,7 @@ NAV_TEST = Path("tests") / "test_docs_nav.py"
 HOOKS = Path("docs_hooks")
 FORMAT = "docs_hooks.mermaid_svg.fence"
 # A ruff exclude pattern naming docs_hooks itself: docs_hooks, ./docs_hooks/, **/docs_hooks.
-EXCLUDES_HOOKS = re.compile(r"(\./|\*\*/)?docs_hooks(/\*\*)?/?")
+EXCLUDES_HOOKS = re.compile(r"(\./|\*\*/)?docs_hooks(/\*{1,2})?/?")
 FILES = (
     Path("overrides") / "main.html",
     Path("overrides") / "partials" / "copyright.html",

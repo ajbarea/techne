@@ -218,7 +218,7 @@ def test_check_reports_a_ruff_config_that_lints_the_synced_renderer(tmp_path: Pa
     # A pattern naming another folder does not exclude this one.
     (repo / "ruff.toml").write_text('extend-exclude = ["docs_hooks_old"]\n')
     assert "ruff.toml lints docs_hooks/" in run("--check", repo).stdout
-    for pattern in ("./docs_hooks/", "**/docs_hooks", "docs_hooks/**"):
+    for pattern in ("./docs_hooks/", "**/docs_hooks", "docs_hooks/**", "docs_hooks/*"):
         (repo / "ruff.toml").write_text(f'extend-exclude = ["{pattern}"]\n')
         assert run("--check", repo).returncode == 0, pattern
     # A config ruff cannot read is reported, not passed.
@@ -364,6 +364,27 @@ def test_the_extension_guard_allows_choices_and_catches_losses(tmp_path: Path) -
     assert listed.returncode == 1
     assert "leaves out Zensical's default" in listed.stdout
     assert "AttributeError" not in listed.stdout
+    # A formatter written as { object = ... } is the same formatter.
+    obj = template.replace(
+        'format = "docs_hooks.mermaid_svg.fence"',
+        'format = { object = "docs_hooks.mermaid_svg.fence" }',
+    )
+    assert obj != template
+    assert verdict(obj).returncode == 0, verdict(obj).stdout
+    # The list form with a mermaid block: the fence is found, not an AttributeError.
+    (repo / "docs" / "flow.md").write_text("```mermaid\ngraph LR\n  A --> B\n```\n")
+    (repo / "docs_hooks").mkdir()
+    (repo / "docs_hooks" / "mermaid_svg.py").write_text("")
+    fence = '{ name = "mermaid", class = "mermaid", format = "docs_hooks.mermaid_svg.fence" }'
+    as_list = verdict(
+        f'markdown_extensions = [{names}, {{ "pymdownx.superfences" = {{ custom_fences = [{fence}] }} }}]\n'
+    )
+    assert "AttributeError" not in as_list.stdout
+    assert "does not draw it with docs_hooks.mermaid_svg.fence" not in as_list.stdout
+    # Without the fence, the same list form is caught.
+    caught = verdict(f"markdown_extensions = [{names}]\n")
+    assert "does not draw it with docs_hooks.mermaid_svg.fence" in caught.stdout
+    (repo / "docs" / "flow.md").unlink()
     # An empty table loads none of the defaults.
     empty = verdict("markdown_extensions = {}\n")
     assert empty.returncode == 1

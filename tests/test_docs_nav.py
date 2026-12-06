@@ -55,9 +55,11 @@ def test_mermaid_is_drawn_at_build() -> None:
     if not any(MERMAID.search(p.read_text(errors="replace")) for p in docs.rglob("*.md")):
         return
     project = tomllib.loads((ROOT / "zensical.toml").read_text())["project"]
-    superfences = project.get("markdown_extensions", {}).get("pymdownx", {}).get("superfences")
-    fences = (superfences or {}).get("custom_fences", [])
-    assert any(f.get("name") == "mermaid" and f.get("format") == FORMAT for f in fences), (
+    _, superfences = _lookup(
+        _extensions(project.get("markdown_extensions")), "pymdownx.superfences"
+    )
+    fences = superfences.get("custom_fences", []) if isinstance(superfences, dict) else []
+    assert any(f.get("name") == "mermaid" and _formatter(f) == FORMAT for f in fences), (
         f"docs/ has a mermaid block, but zensical.toml does not draw it with {FORMAT}"
     )
     assert (ROOT / "docs_hooks" / "mermaid_svg.py").is_file(), "docs_hooks/ is not synced"
@@ -68,6 +70,15 @@ def _dotted(value: object) -> object:
     if isinstance(value, types.FunctionType):
         return f"{value.__module__}.{value.__name__}"
     return value
+
+
+def _formatter(fence: dict) -> object:
+    """A fence's formatter as a dotted path: missing means superfences' default, and
+    Zensical also accepts { object = "<dotted path>" }."""
+    value = fence.get("format", FENCE_CODE)
+    if isinstance(value, dict):
+        value = value.get("object", FENCE_CODE)
+    return _dotted(value)
 
 
 def _extensions(restated: object) -> dict:
@@ -96,8 +107,7 @@ def _same_fence(default: dict, fence: dict) -> bool:
     """Same fence, and a formatter superfences treats as the default's."""
     if (fence.get("name"), fence.get("class")) != (default.get("name"), default.get("class")):
         return False
-    theirs = _dotted(default.get("format", FENCE_CODE))
-    mine = fence.get("format", FENCE_CODE)
+    theirs, mine = _formatter(default), _formatter(fence)
     return mine == theirs or {mine, theirs} <= SAME_FORMAT
 
 
