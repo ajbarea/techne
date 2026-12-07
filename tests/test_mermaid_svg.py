@@ -61,6 +61,13 @@ def m(tmp_path, monkeypatch):
     return module
 
 
+def found(pattern: str, text: str, flags: int = 0, group: int = 1) -> str:
+    """The first match's group, failing the test when nothing matches."""
+    m = re.search(pattern, text, flags)
+    assert m is not None, f"no match for {pattern!r}"
+    return m.group(group)
+
+
 def fixture(name: str) -> tuple[str, str]:
     svg = (FIXTURES / name).read_text()
     return svg, svg_id_of(svg)
@@ -474,7 +481,7 @@ def drawing_of(m, monkeypatch, name: str):
     """Make every draw return this fixture (its ids renamed to the asked-for id); a source
     turned top to bottom draws at half the width, as a left-to-right chain does."""
     svg, drawn_id = fixture(name)
-    width = float(re.search(r"max-width: ([\d.]+)px", svg).group(1))
+    width = float(found(r"max-width: ([\d.]+)px", svg))
     turned = re.sub(r"max-width: [\d.]+px", f"max-width: {width / 2:.0f}px", svg, count=1)
     calls = []
 
@@ -515,14 +522,12 @@ def test_role_nodes_are_marked_for_the_figure_styles(m):
     svg, svg_id = fixture("roles-flowchart.svg")
     out = m.tag_roles(svg, svg_id, {"S": "device", "C": "model"})
     classes = {
-        g.get("id"): g.get("class")
+        g.get("id"): g.get("class") or ""
         for g in ET.fromstring(out).iter("{http://www.w3.org/2000/svg}g")
         if "node" in (g.get("class") or "").split()
     }
     assert classes[f"{svg_id}-flowchart-S-0"].endswith(" fig-device")
-    assert [c for c in classes.values() if "fig-" in c] and sum(
-        "fig-" in c for c in classes.values()
-    ) == 2
+    assert sum("fig-" in c for c in classes.values()) == 2
 
 
 def test_a_diagram_that_is_not_a_flowchart_gets_no_roles_or_pulse(m, monkeypatch):
@@ -548,7 +553,7 @@ def test_a_diagram_that_is_not_a_flowchart_gets_no_roles_or_pulse(m, monkeypatch
 
 def test_a_turned_drawing_that_comes_out_wider_is_not_used(m, monkeypatch):
     wide, wide_id = fixture("keryx-flowchart.svg")
-    width = float(re.search(r"max-width: ([\d.]+)px", wide).group(1))
+    width = float(found(r"max-width: ([\d.]+)px", wide))
     wider = re.sub(r"max-width: [\d.]+px", f"max-width: {width * 1.5:.0f}px", wide, count=1)
 
     def draw(source, svg_id):
@@ -652,7 +657,7 @@ def test_slim_drops_what_the_drawing_never_uses(m):
     svg, _ = fixture("pharos-flowchart.svg")
     out = m.slim(svg)
     assert len(out) < len(svg) * 0.75
-    style = re.search(r"<style>(.*?)</style>", out, re.S).group(1)
+    style = found(r"<style>(.*?)</style>", out, re.S)
     assert ".flowchart-link" in style and ".nodeLabel" in style
     assert "classGroup" not in style and "messageLine0" not in style
     assert "data-points=" not in out
@@ -665,7 +670,7 @@ def test_slim_drops_what_the_drawing_never_uses(m):
 def test_a_role_figure_names_each_role_in_its_legend_and_description(m, monkeypatch):
     drawing_of(m, monkeypatch, "roles-flowchart.svg")
     out = m.figure(ROLES_SOURCE)
-    legend = re.search(r'<figcaption class="fig-legend">(.*?)</figcaption>', out).group(1)
+    legend = found(r'<figcaption class="fig-legend">(.*?)</figcaption>', out)
     assert re.findall(r"</svg>([^<]+)</li>", legend) == [
         "Device",
         "Process",
@@ -673,7 +678,7 @@ def test_a_role_figure_names_each_role_in_its_legend_and_description(m, monkeypa
         "Data",
         "Output",
     ]
-    desc = re.search(r"<desc[^>]*>([^<]*)</desc>", out).group(1)
+    desc = found(r"<desc[^>]*>([^<]*)</desc>", out)
     assert "EMG sensor (device) to Bandpass filter;" in desc
     assert "Classifier (model) to Gesture log (data)" in desc
     assert out.count('class="fig-pulse"') == 8  # four links, in the wide and narrow drawings
@@ -692,7 +697,7 @@ def test_a_wide_left_to_right_figure_swaps_to_its_narrow_twin_by_width(m, monkey
     assert [c.splitlines()[0] for c in calls] == ["graph LR", "graph TB"]
     wide, narrow = re.findall(r'<svg id="([^"]+)"[^>]*class="(fig-\w+)', out)
     assert [wide[1], narrow[1]] == ["fig-wide", "fig-narrow"]
-    width = float(re.search(r"--mermaid-width: (\d+)", out).group(1))
+    width = float(found(r"--mermaid-width: (\d+)", out))
     threshold = int(width * m.MIN_SCALE + 0.999)
     assert f"#{narrow[0]}{{display:none}}" in out
     assert (
@@ -716,5 +721,5 @@ def test_a_figure_too_wide_for_a_phone_warns(m, monkeypatch, capsys):
 
 def test_a_role_shape_draws_small_with_the_real_renderer(real):
     svg = real.render("flowchart LR\n  A[a]:::output --> B[b]\n  A@{ shape: lean-r }\n")
-    node = re.search(r'<g class="node default output".*?</g>', svg, re.S).group(0)
+    node = found(r'<g class="node default output".*?</g>', svg, re.S, group=0)
     assert len(node) < 2000
