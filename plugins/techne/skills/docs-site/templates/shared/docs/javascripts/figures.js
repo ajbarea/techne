@@ -8,8 +8,8 @@
 (function () {
   "use strict";
   var observer = null;
-  // Every 5%: a figure taller than the viewport never reaches a ratio of 0.6, so its
-  // callback has to fire on the way for the fill check to see it.
+  // Every 5%, so the height check runs often as a drawing comes in: a tall or a clipped
+  // drawing never reaches a visible area of 60%.
   var STEPS = [];
   for (var t = 0; t <= 20; t++) STEPS.push(t / 20);
 
@@ -43,10 +43,11 @@
     }
   }
 
-  // A drawing plays when most of it is in view, or when it fills most of the viewport (a
-  // figure taller than the screen), and resets once none of it is. Each drawing is watched
-  // on its own: the twin a resize reveals then plays too, and a drawing that is not shown
-  // (display:none, a closed details or tab) never counts as seen.
+  // A drawing plays once 60% of its height is in view (60% of the viewport's, for one taller
+  // than the screen), and resets once none of it is. Height alone counts: a drawing wider
+  // than its column scrolls sideways inside the figure, so its visible area may never reach
+  // 60%. Each drawing is watched on its own: the twin a resize reveals then plays too, and
+  // a drawing that is not shown (display:none, a closed details or tab) never counts.
   function init() {
     if (observer) observer.disconnect();
     observer = null;
@@ -59,8 +60,8 @@
         for (var i = 0; i < entries.length; i++) {
           var e = entries[i];
           var height = e.rootBounds ? e.rootBounds.height : window.innerHeight;
-          var shown = e.isIntersecting && height > 0 && e.intersectionRect.height > 0;
-          if (shown && (e.intersectionRatio >= 0.6 || e.intersectionRect.height >= 0.6 * height)) {
+          var need = 0.6 * Math.min(e.boundingClientRect.height, height);
+          if (e.isIntersecting && need > 0 && e.intersectionRect.height >= need) {
             play(e.target);
           } else if (!e.isIntersecting) {
             reset(e.target);

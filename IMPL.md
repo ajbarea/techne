@@ -23,6 +23,10 @@ legend, a phone twin, one pulse; then bioradio-music, pharos, keryx redesigned t
   per-drawing observer that never plays a hidden figure, starter docs.yml pins (CI red).
 - ✅ motion: figures.js drives the pulse in every browser; the CSS trigger only under
   `@media (scripting: none)` (it re-checks on scroll alone, so tab/details reveals waited).
-- 📋 r3 fresh verify reader; merge techne then sites; live measure (#522 method).
+- ✅ r3 fixes: subgraph membership from the drawing (members()), all nine direction tokens
+  (differential test vs Mermaid), height-only visibility (clipped drawings), twin-only
+  size containers, inline author shapes, no re-render for process roles; five motion
+  guards mutation-checked.
+- 📋 r4 fresh verify reader; merge techne then sites; live measure (#522 method).
 Verify: `uv run pytest tests/test_mermaid_svg.py tests/test_docs_site_sync.py tests/test_lessons.py`;
 browser: `fleet heavy env TECHNE_NO_BROWSER=0 uv run --with playwright==1.63.0 --with axe-playwright-python==0.1.8 --with pillow pytest tests/test_visual_qa.py`.

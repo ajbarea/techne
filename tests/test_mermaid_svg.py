@@ -753,16 +753,19 @@ def test_a_node_id_inside_a_label_is_not_an_authors_shape(m):
         ("%%{init: {\n  'theme': 'base'\n}}%%\nflowchart LR\n  A --> B", "LR"),
         ("---\nconfig:\n  flowchart:\n    curve: basis\n---\nflowchart LR\n  A --> B", "LR"),
         ("---\ntitle: Pipeline\n---\ngraph TB\n  A --> B", "TB"),
+        ("graph >\n  A --> B", ">"),
+        ("graph <\n  A --> B", "<"),
+        ("graph v\n  A --> B", "v"),
+        ("graph ^\n  A --> B", "^"),
     ],
 )
 def test_the_flowchart_header_is_read_where_mermaid_reads_it(m, source, direction):
     head = m.header(source)
     assert head is not None and head.group(1) == direction
     turned = m.flipped(source)
-    if direction in ("LR", "RL"):
-        assert (
-            turned is not None and m.header(turned).group(1) == {"LR": "TB", "RL": "BT"}[direction]
-        )
+    if direction in m.TURN:
+        assert turned is not None
+        assert m.header(turned).group(1) == m.TURN[direction]
         assert turned.count("curve") == source.count("curve")  # front matter untouched
 
 
@@ -797,15 +800,19 @@ STAGES = """flowchart TD
 """
 
 
-def test_a_subgraph_lists_the_ids_written_inside_it(m):
-    found = m.subgraphs(STAGES)
-    assert found["capture"] == {"BR", "GUI"}
-    assert found["bridge"] == {"CR", "SP", "PP", "RF"}
-    assert found["audio"] == {"MC", "FS", "SPK"}
-    nested = (
-        "flowchart TB\n  subgraph outer\n    subgraph inner\n      X --> Y\n    end\n    Z\n  end\n"
-    )
-    assert m.subgraphs(nested) == {"outer": {"inner", "X", "Y", "Z"}, "inner": {"X", "Y"}}
+SUBGRAPH_SVG = """<svg xmlns="http://www.w3.org/2000/svg" id="s">
+<g class="cluster" id="s-outer"><rect x="0" y="0" width="400" height="300"/></g>
+<g transform="translate(10, 10)"><g class="cluster" id="s-inner">
+<rect x="10" y="10" width="150" height="120"/></g></g>
+<g class="node default" id="s-flowchart-X-0" transform="translate(80, 70)"/>
+<g class="node default" id="s-flowchart-Z-1" transform="translate(300, 200)"/>
+<g class="node default" id="s-flowchart-OUT-2" transform="translate(600, 50)"/>
+</svg>"""
+
+
+def test_a_subgraph_holds_the_nodes_drawn_inside_its_box(m):
+    found = m.members(ET.fromstring(SUBGRAPH_SVG), "s")
+    assert found == {"outer": {"inner", "X", "Z"}, "inner": {"X"}}
 
 
 def test_links_between_subgraphs_pulse_after_the_links_inside_them(m):
@@ -820,7 +827,12 @@ def test_links_between_subgraphs_pulse_after_the_links_inside_them(m):
         ("bridge", "audio"),
     ]
     edges = [(f"L_{a}_{b}_0", a, b, "") for a, b in pairs]
-    at = m.steps(STAGES, edges)
+    inside = {
+        "capture": {"BR", "GUI"},
+        "bridge": {"CR", "SP", "PP", "RF"},
+        "audio": {"MC", "FS", "SPK"},
+    }
+    at = m.steps(STAGES, edges, inside)
     order = [f"{a}-{b}" for a, b in sorted(pairs, key=lambda p: at[f"L_{p[0]}_{p[1]}_0"])]
     assert order == [
         "BR-GUI",
@@ -838,12 +850,58 @@ def test_links_between_subgraphs_pulse_after_the_links_inside_them(m):
 def test_the_turned_twin_reuses_the_roles_already_read(m, monkeypatch):
     calls = drawing_of(m, monkeypatch, "roles-flowchart.svg")
     out = m.figure(ROLES_SOURCE)
-    # The first draw reads roles, the second carries their shapes, the third is the twin.
-    assert len(calls) == 3 and calls[2].startswith("flowchart TB")
-    assert calls[2].endswith("  F@{ shape: rect }\n")  # the shape lines come along
+    # The first draw reads roles; every role node here already has its shape (F is the
+    # plain rectangle a process draws), so the only other draw is the turned twin.
+    assert len(calls) == 2 and calls[1].startswith("flowchart TB")
+    assert "@{" not in calls[1]
     assert out.count(m.FIGURE_CSS) == 1  # the twin does not repeat the page-wide rules
 
 
 def test_figure_css_keeps_an_unstyled_pulse_unseen_and_follows_the_shrink_floor(m):
     assert ".fig-pulse{fill:none;opacity:0}" in m.FIGURE_CSS
     assert f"*{m.MIN_SCALE}px)" in m.FIGURE_CSS
+
+
+def test_an_inline_shape_the_author_wrote_is_kept(m):
+    source = 'flowchart LR\n  IN --> BR@{ shape: rect }\n  class BR device\n  X["say BR@{ hi }"]\n'
+    assert m.with_shapes(source, {"BR": "device"}, {"IN", "BR", "X"}) == source
+    quoted = 'flowchart LR\n  X["say BR@{ hi }"] --> BR\n'
+    assert "BR@{ shape: notch-rect }" in m.with_shapes(quoted, {"BR": "device"}, {"X", "BR"})
+
+
+def test_a_process_node_drawn_plain_needs_no_second_draw(m):
+    source = "flowchart LR\n  A:::process --> B\n"
+    assert m.with_shapes(source, {"A": "process"}, {"A", "B"}) == source
+
+
+def test_only_a_figure_with_a_twin_is_a_size_container(m, monkeypatch):
+    drawing_of(m, monkeypatch, "keryx-flowchart.svg")
+    assert m.figure(KERYX).startswith('<figure class="mermaid-svg fig-twin"')
+    drawing_of(m, monkeypatch, "pharos-flowchart.svg")
+    assert m.figure("flowchart TB\n  a --> b\n").startswith('<figure class="mermaid-svg"')
+    assert "container-type" not in m.FIGURE_CSS.split("fig-twin")[0]
+
+
+@pytest.mark.parametrize("token", ["LR", "RL", "TB", "TD", "BT", ">", "<", "v", "^"])
+def test_the_header_reads_each_direction_as_mermaid_draws_it(real, token):
+    """Differential: Mermaid's own drawing says whether a direction runs across the page."""
+    source = f"graph {token}\n  A[one] --> B[two] --> C[three] --> D[four]\n"
+    head = real.header(source)
+    assert head is not None and head.group(1) == token
+    view = found(r'viewBox="([^"]+)"', real.render(source)).split()
+    across = float(view[2]) > float(view[3])
+    assert across == (token in real.TURN), f"graph {token} drew {view}"
+    turned = real.flipped(source)
+    if across:
+        view = found(r'viewBox="([^"]+)"', real.render(turned)).split()
+        assert float(view[2]) < float(view[3]), f"turned graph {token} drew {view}"
+
+
+def test_subgraph_members_come_from_the_real_drawing(real):
+    svg = real.render(STAGES)
+    found_members = real.members(ET.fromstring(svg), svg_id_of(svg))
+    assert found_members == {
+        "capture": {"BR", "GUI"},
+        "bridge": {"CR", "SP", "PP", "RF"},
+        "audio": {"MC", "FS", "SPK"},
+    }

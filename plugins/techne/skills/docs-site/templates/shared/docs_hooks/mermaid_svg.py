@@ -74,16 +74,18 @@ CONFIG = {
 }
 # The figure's layout, carried in each SVG's own <style> so the renderer needs no site CSS.
 # The SVG is sized from its viewBox before first paint, so nothing moves as the page
-# loads. A wide diagram shrinks to fit only down to 75% of its drawn size (16px labels
-# stay 12px); past that its figure scrolls sideways. Zensical's figure rule (centred,
-# fit-content) would collapse a 100%-wide SVG. The pulse paths stay unfilled and unseen
-# here even when the site has not loaded figures.css, which draws and runs them.
+# loads. A wide diagram shrinks to fit only down to MIN_SCALE of its drawn size; past that
+# its figure scrolls sideways. Zensical's figure rule (centred, fit-content) would collapse a
+# 100%-wide SVG. Only a figure with a twin is a size container: containment would collapse
+# a figure in a shrink-to-fit box (a table cell, a card) to no width. The pulse paths stay
+# unfilled and unseen here even when the site has not loaded figures.css, which runs them.
 # A diagram shrinks to fit its column down to this share of its drawn size, so a 16 px
 # label stays 12 px; past that the figure scrolls sideways.
 MIN_SCALE = 0.75
 FIGURE_CSS = (
     ".md-typeset figure.mermaid-svg{display:block;width:auto;max-width:none;margin:1em 0;"
-    "overflow-x:auto;line-height:normal;container-type:inline-size}"
+    "overflow-x:auto;line-height:normal}"
+    ".md-typeset figure.mermaid-svg.fig-twin{container-type:inline-size}"
     ".md-typeset figure.mermaid-svg>svg{display:block;height:auto;margin-inline:auto;"
     f"min-width:calc(var(--mermaid-width,0)*{MIN_SCALE}px)}}"
     ".md-typeset figure.mermaid-svg:focus-visible{outline:.1rem solid var(--md-accent-fg-color);"
@@ -103,9 +105,10 @@ ROLES = {
     "model": ("fr-rect", "Model"),
     "data": ("cyl", "Data"),
     "output": ("lean-r", "Output"),
-    "good": ("rounded", "Allowed"),
-    "warning": ("rounded", "Needs approval"),
-    "critical": ("rounded", "Refused"),
+    # Outcomes name themselves in their label, so they have no legend word.
+    "good": ("rounded", ""),
+    "warning": ("rounded", ""),
+    "critical": ("rounded", ""),
 }
 # The legend's small drawing of each shape, in a 24 x 16 box.
 SWATCHES = {
@@ -124,7 +127,11 @@ STEP_MAX = 0.6
 # %% comments and %%{ }%% directives. Its direction is optional (top to bottom when left out).
 FRONT_MATTER = re.compile(r"\A[ \t]*---[ \t]*\n.*?\n[ \t]*---[ \t]*(?:\n|\Z)", re.S)
 SKIP = re.compile(r"\s+|%%\{.*?\}%%|%%[^\n]*", re.S)
-HEADER = re.compile(r"(?:flowchart|graph)(?:-elk)?(?:[ \t]+(LR|RL|TB|TD|BT))?(?=[\s;]|\Z)")
+HEADER = re.compile(r"(?:flowchart|graph)(?:-elk)?(?:[ \t]+(LR|RL|TB|TD|BT|>|<|\^|v))?(?=[\s;]|\Z)")
+# Each left-to-right direction and the one that runs down the page instead (Mermaid's
+# arrow tokens: > left to right, < right to left, v top to bottom, ^ bottom to top).
+TURN = {"LR": "TB", "RL": "BT", ">": "v", "<": "^"}
+TRANSLATE = re.compile(r"\s*translate\(\s*([-\d.e]+)[\s,]+([-\d.e]+)\s*\)")
 DIRECTION = re.compile(r"^([ \t]*direction[ \t]+)(LR|RL)\b", re.M)
 MOTION = re.compile(r"^[ \t]*%%[ \t]*motion:[ \t]*(.*?)[ \t]*$", re.M)
 SVG_NS = "http://www.w3.org/2000/svg"
@@ -586,13 +593,15 @@ def with_shapes(source: str, roles: dict[str, str], plain: set[str] | None = Non
     """The flowchart source with each role node given its role's shape, unless the author
     chose one: an `A@{ ... }` line, or a drawing other than the plain rectangle (`plain`,
     when known, lists the nodes drawn plain)."""
+    unquoted = re.sub(r'"[^"]*"', '""', source)
     lines = []
     for nid, role in roles.items():
-        if plain is not None and nid not in plain:
+        shape = ROLES[role][0]
+        if plain is not None and (nid not in plain or shape == "rect"):
+            continue  # the author's own shape, or already the rectangle the role draws
+        if re.search(rf"(?<![\w-]){re.escape(nid)}[ \t]*@\{{", unquoted):
             continue
-        if re.search(rf"^[ \t]*{re.escape(nid)}[ \t]*@\{{", source, re.M):
-            continue
-        lines.append(f"  {nid}@{{ shape: {ROLES[role][0]} }}")
+        lines.append(f"  {nid}@{{ shape: {shape} }}")
     return source.rstrip("\n") + "\n" + "\n".join(lines) + "\n" if lines else source
 
 
@@ -613,15 +622,18 @@ def flipped(source: str) -> str | None:
     head = header(source)
     if not head:
         return None
-    turn = {"LR": "TB", "RL": "BT"}
     out = source
-    if head.group(1) in turn:
-        out = source[: head.start(1)] + turn[head.group(1)] + source[head.end(1) :]
-    out = DIRECTION.sub(lambda m: m.group(1) + turn[m.group(2)], out)
+    if head.group(1) in TURN:
+        out = source[: head.start(1)] + TURN[head.group(1)] + source[head.end(1) :]
+    out = DIRECTION.sub(lambda m: m.group(1) + TURN[m.group(2)], out)
     return out if out != source else None
 
 
-def steps(source: str, edges: list[tuple[str, str, str, str]]) -> dict[str, int]:
+def steps(
+    source: str,
+    edges: list[tuple[str, str, str, str]],
+    inside: dict[str, set[str]] | None = None,
+) -> dict[str, int]:
     """When the pulse runs along each link: link data-id to its step, counted from 0.
 
     By default every link runs at the depth of the node it leaves (the longest path from a
@@ -629,7 +641,8 @@ def steps(source: str, edges: list[tuple[str, str, str, str]]) -> dict[str, int]
     links inside it, and a link out of one after them. `%% motion: A B C` runs only the
     links A to B and B to C, one after another; a subgraph id there stands for the subgraph
     as one end of a subgraph-to-subgraph link, and a pair with no link between them is
-    passed over. `%% motion: none` runs none.
+    passed over. `%% motion: none` runs none. `inside` is each subgraph's members, read from
+    the drawing (members()).
     """
     if not header(source) or not edges:
         return {}
@@ -645,7 +658,7 @@ def steps(source: str, edges: list[tuple[str, str, str, str]]) -> dict[str, int]
         if not found:
             _warn(f"motion route {' '.join(route)} follows no link; that figure has no pulse")
         return _consecutive(found)
-    inside = subgraphs(source)
+    inside = inside or {}
     # A subgraph that is a link's end splits in two: its way in comes before its members,
     # its way out after them.
     entered = {b for _, _, b, _ in edges if b in inside}
@@ -693,30 +706,48 @@ def steps(source: str, edges: list[tuple[str, str, str, str]]) -> dict[str, int]
     return _consecutive({e: depth[a] for e, a, _ in links})
 
 
-def subgraphs(source: str) -> dict[str, set[str]]:
-    """Each subgraph's id and the ids written inside it (nested subgraphs included, as an
-    id and through their members). Labels and link texts are left out, so a word in a label
-    never counts as a member."""
-    found: dict[str, set[str]] = {}
-    stack: list[str] = []
-    for line in source.splitlines():
-        bare = re.sub(r'"[^"]*"|\[[^\]]*\]|\([^)]*\)|\{[^}]*\}|\|[^|]*\||%%.*', " ", line)
-        opened = re.match(r"\s*subgraph\s+([^\s\[]+)", line)
-        if opened:
-            sub = opened.group(1)
-            for outer in stack:
-                found.setdefault(outer, set()).add(sub)
-            stack.append(sub)
-            found.setdefault(sub, set())
-            continue
-        if re.fullmatch(r"\s*end\s*;?\s*", line) and stack:
-            stack.pop()
-            continue
-        if not stack or re.match(r"\s*(?:direction|class|classDef|style|linkStyle|click)\b", bare):
-            continue
-        ids = set(re.findall(r"(?<![\w-])([A-Za-z_][\w-]*)(?=\s*(?:-|=|\.|&|:::|@|$|\s|;))", bare))
-        for sub in stack:
-            found[sub] |= ids
+def _offset(element: ET.Element, parent: dict[ET.Element, ET.Element]) -> tuple[float, float]:
+    """Where an element's own origin sits in the drawing: its and its ancestors' translates."""
+    x = y = 0.0
+    node: ET.Element | None = element
+    while node is not None:
+        m = TRANSLATE.match(node.get("transform") or "")
+        if m:
+            x, y = x + float(m.group(1)), y + float(m.group(2))
+        node = parent.get(node)
+    return x, y
+
+
+def members(root: ET.Element, svg_id: str) -> dict[str, set[str]]:
+    """Each subgraph's members, read from the drawing: the nodes, and the subgraphs, whose
+    centre lies inside its box. Mermaid placed them; no reading of its grammar is needed."""
+    parent = {child: el for el in root.iter() for child in el}
+    prefix = f"{svg_id}-"
+    pattern = re.compile(rf"^{re.escape(svg_id)}-flowchart-(.+)-\d+$")
+    boxes: dict[str, tuple[float, float, float, float]] = {}
+    centres: dict[str, tuple[float, float]] = {}
+    for g in root.iter(f"{{{SVG_NS}}}g"):
+        classes = (g.get("class") or "").split()
+        gid = g.get("id") or ""
+        if "cluster" in classes and gid.startswith(prefix):
+            rect = g.find(f"{{{SVG_NS}}}rect")
+            if rect is None:
+                continue
+            ox, oy = _offset(g, parent)
+            x, y = ox + float(rect.get("x") or 0), oy + float(rect.get("y") or 0)
+            w, h = float(rect.get("width") or 0), float(rect.get("height") or 0)
+            boxes[gid[len(prefix) :]] = (x, y, x + w, y + h)
+        elif "node" in classes and (m := pattern.match(gid)):
+            centres[m.group(1)] = _offset(g, parent)
+    for cid, (x0, y0, x1, y1) in boxes.items():
+        centres[cid] = ((x0 + x1) / 2, (y0 + y1) / 2)
+    found = {}
+    for cid, (x0, y0, x1, y1) in boxes.items():
+        found[cid] = {
+            other
+            for other, (cx, cy) in centres.items()
+            if other != cid and x0 < cx < x1 and y0 < cy < y1
+        }
     return found
 
 
@@ -840,7 +871,11 @@ def _drawing(source: str, known: dict[str, str] | None = None) -> Drawing:
     # Tagged before slim(), which keeps only the style rules whose classes appear.
     svg, svg_id = _unique(slim(tag_roles(svg, svg_id, roles)), svg_id)
     root = ET.fromstring(svg)
-    at = steps(source, _edges(root, {**_clusters(root, svg_id), **_nodes(root, svg_id)}))
+    at = steps(
+        source,
+        _edges(root, {**_clusters(root, svg_id), **_nodes(root, svg_id)}),
+        members(root, svg_id),
+    )
     svg = accessible(svg, svg_id, roles)
     if at:
         svg = with_pulse(svg, at)
@@ -910,7 +945,8 @@ def figure(source: str) -> str:
         body += _sized(n_svg.replace(FIGURE_CSS, "", 1), n_width, "fig-narrow")
         count = max(count, len(set(n_at.values())))
     motion = f' data-motion="pulse" style="--fig-step: {step_seconds(count)}s"' if count else ""
-    return f'<figure class="mermaid-svg"{motion}>{body}{_legend(set(roles.values()))}</figure>'
+    kind = "mermaid-svg fig-twin" if narrow else "mermaid-svg"
+    return f'<figure class="{kind}"{motion}>{body}{_legend(set(roles.values()))}</figure>'
 
 
 def fence(source, language, class_name, options, md, **kwargs):

@@ -191,6 +191,9 @@ POSITIONS = {
     "figure in a hidden tab, then shown": (1500, 3000, 120, "tab"),
     "figure on screen in a tab hidden from the start, then shown": (0, 3000, 120, "tab at load"),
 }
+# Each position again with a drawing wider than the column (it scrolls sideways inside the
+# figure, so only part of its width is ever in view).
+DRAWING_WIDTHS = {"fits": 300, "scrolls sideways": 1400}
 # How each hidden figure is wrapped, and the script that reveals it once centred.
 WRAPS = {
     "details": ("<details open><summary>More</summary>{}</details>", "d.open = true"),
@@ -209,7 +212,12 @@ def test_the_pulse_starts_wherever_the_figure_sits(scripts):
     stuck = []
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        for name, (above, below, tall, *hidden) in POSITIONS.items():
+        cells = [
+            (f"{name}, {fit}", spec, drawn)
+            for name, spec in POSITIONS.items()
+            for fit, drawn in DRAWING_WIDTHS.items()
+        ]
+        for name, (above, below, tall, *hidden), drawn in cells:
             if hidden and not scripts:
                 continue
             for width, height in ((1920, 1080), (390, 844)):
@@ -219,8 +227,9 @@ def test_the_pulse_starts_wherever_the_figure_sits(scripts):
                 page = ctx.new_page()
                 figure = (
                     "<figure class='mermaid-svg' data-motion='pulse' "
-                    "style='--fig-step: 0.3s; margin: 0'>"
-                    f"<svg viewBox='0 0 300 {tall}' width='300' height='{tall}'>"
+                    "style='--fig-step: 0.3s; margin: 0; overflow-x: auto'>"
+                    f"<svg viewBox='0 0 {drawn} {tall}' width='{drawn}' height='{tall}' "
+                    f"style='display: block; min-width: {drawn}px'>"
                     "<path d='M10 60H200' stroke='#000'/><path class='fig-pulse' "
                     "d='M10 60H200' pathLength='1' style='--fig-i:0'/></svg></figure>"
                 )
@@ -265,6 +274,48 @@ def test_the_pulse_starts_wherever_the_figure_sits(scripts):
                 )
                 if not started:
                     stuck.append(f"{name} at {width}")
+                # With scripts the CSS trigger must stay off, or two controllers fight.
+                trigger = page.evaluate(
+                    "getComputedStyle(document.querySelector('.fig-pulse')).animationTrigger"
+                )
+                if scripts and trigger not in (None, "", "none"):
+                    stuck.append(f"{name} at {width}: CSS trigger on beside the script")
                 ctx.close()
         browser.close()
     assert stuck == [], f"the pulse never started: {stuck}"
+
+
+TWIN = (
+    "<style>.md-typeset figure.mermaid-svg.fig-twin{container-type:inline-size}"
+    "#wide{display:block}#narrow{display:none}"
+    "@container (width < 600px){#wide{display:none}#narrow{display:block}}</style>"
+    "<div class='md-typeset'><div style='height:300px'></div>"
+    "<figure class='mermaid-svg fig-twin' data-motion='pulse' "
+    "style='--fig-step: 0.3s; margin: 0'>"
+    "<svg id='wide' viewBox='0 0 700 120' width='700' height='120'>"
+    "<path class='fig-pulse' d='M10 60H600' pathLength='1' style='--fig-i:0'/></svg>"
+    "<svg id='narrow' viewBox='0 0 300 300' width='300' height='300'>"
+    "<path class='fig-pulse' d='M150 10V280' pathLength='1' style='--fig-i:0'/></svg>"
+    "</figure><div style='height:3000px'></div></div>"
+)
+
+
+@needs_browser
+def test_a_twin_a_resize_reveals_plays_its_pulse():
+    from playwright.sync_api import sync_playwright  # ty: ignore[import-not-found]
+
+    css = (TEMPLATE / "stylesheets/figures.css").read_text()
+    js = (TEMPLATE / "javascripts/figures.js").read_text()
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1920, "height": 1080})
+        page.set_content(PAGE.format(f"<style>{css}</style><script>{js}</script>", TWIN))
+        page.wait_for_timeout(1500)  # the wide drawing plays and finishes
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.wait_for_timeout(800)
+        states = page.evaluate(
+            "document.querySelector('#narrow').getAnimations({ subtree: true })"
+            ".map((a) => a.playState)"
+        )
+        browser.close()
+    assert states and set(states) <= {"running", "finished"}, states

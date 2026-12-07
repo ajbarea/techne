@@ -99,7 +99,7 @@ def unloaded_figures(repo: Path) -> list[str]:
     try:
         project = tomllib.loads((repo / "zensical.toml").read_text(errors="replace"))
     except tomllib.TOMLDecodeError:
-        return []
+        return ["its figure files (zensical.toml does not parse)"]
     project = project.get("project", {})
     missing = []
     for rel, key in FIGURES.items():
