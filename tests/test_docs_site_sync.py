@@ -444,3 +444,14 @@ def test_check_reports_a_mermaid_site_whose_zensical_toml_does_not_parse(tmp_pat
     result = run("--check", repo)
     assert result.returncode == 1
     assert "zensical.toml does not parse" in result.stdout
+
+
+def test_a_figure_entry_written_as_a_table_counts_as_listed(tmp_path: Path) -> None:
+    repo = site(tmp_path)
+    (repo / "docs" / "flow.md").write_text("```mermaid\ngraph LR\n  A --> B\n```\n")
+    (repo / "zensical.toml").write_text(
+        '[project]\nextra_css = ["stylesheets/figures.css"]\n'
+        'extra_javascript = [{ path = "javascripts/figures.js", defer = true }]\n' + FORMAT_LINE
+    )
+    run(repo)
+    assert "does not list" not in run("--check", repo).stdout

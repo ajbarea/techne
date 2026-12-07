@@ -104,7 +104,9 @@ def unloaded_figures(repo: Path) -> list[str]:
     missing = []
     for rel, key in FIGURES.items():
         want = rel.relative_to("docs").as_posix()
-        if want not in project.get(key, []):
+        # An entry is a path, or a table with one ({ path = "...", defer = true }).
+        listed = [e.get("path") if isinstance(e, dict) else e for e in project.get(key, [])]
+        if want not in listed:
             missing.append(f'{key} entry "{want}"')
     return missing
 

@@ -425,17 +425,25 @@ def _text(el: ET.Element) -> str:
     return " ".join(" ".join(el.itertext()).split())
 
 
-def _nodes(root: ET.Element, svg_id: str) -> dict[str, tuple[str, set[str]]]:
-    """Each node of a flowchart or state diagram, by its source id: its words and classes."""
-    nodes: dict[str, tuple[str, set[str]]] = {}
-    pattern = re.compile(rf"^{re.escape(svg_id)}-(?:flowchart-|state-)?(.+)-\d+$")
+def _node_id(gid: str, svg_id: str, flowchart: bool = True) -> str | None:
+    """A node group's source id from its element id (`<svg>-flowchart-<id>-<n>`; a state
+    diagram's `<svg>-state-<id>-<n>` too when flowchart is False)."""
+    kinds = "flowchart-" if flowchart else "(?:flowchart-|state-)?"
+    m = re.match(rf"^{re.escape(svg_id)}-{kinds}(.+)-\d+$", gid)
+    return m.group(1) if m else None
+
+
+def _node_groups(root: ET.Element, svg_id: str, flowchart: bool = True):
+    """Each node group of the drawing: (source id, group, classes)."""
     for g in root.iter(f"{{{SVG_NS}}}g"):
         classes = set((g.get("class") or "").split())
-        if "node" in classes:
-            m = pattern.match(g.get("id") or "")
-            if m:
-                nodes[m.group(1)] = (_text(g), classes)
-    return nodes
+        if "node" in classes and (nid := _node_id(g.get("id") or "", svg_id, flowchart)):
+            yield nid, g, classes
+
+
+def _nodes(root: ET.Element, svg_id: str) -> dict[str, tuple[str, set[str]]]:
+    """Each node of a flowchart or state diagram, by its source id: its words and classes."""
+    return {nid: (_text(g), c) for nid, g, c in _node_groups(root, svg_id, flowchart=False)}
 
 
 def _clusters(root: ET.Element, svg_id: str) -> dict[str, str]:
@@ -490,13 +498,12 @@ def roles_of(nodes: dict[str, tuple[str, set[str]]], source: str) -> dict[str, s
 def tag_roles(svg: str, svg_id: str, roles: dict[str, str]) -> str:
     """Mark each role node's group with fig-<role>, the class mermaid.css colours by, so
     the figure styles touch only nodes this build read as roles."""
-    pattern = re.compile(rf"^{re.escape(svg_id)}-flowchart-(.+)-\d+$")
 
     def mark(m: re.Match[str]) -> str:
         tag = m.group(0)
         gid = re.search(r'\sid="([^"]+)"', tag)
-        found = pattern.match(gid.group(1)) if gid else None
-        role = roles.get(found.group(1)) if found else None
+        nid = _node_id(gid.group(1), svg_id) if gid else None
+        role = roles.get(nid) if nid else None
         if not role:
             return tag
         return re.sub(r'\sclass="([^"]*)"', rf' class="\1 fig-{role}"', tag, count=1)
@@ -572,12 +579,8 @@ def accessible(svg: str, svg_id: str, roles: dict[str, str] | None = None) -> st
 def plain_nodes(root: ET.Element, svg_id: str) -> set[str]:
     """The nodes Mermaid drew as its plain rectangle, the [label] default: any other drawing
     is a shape the author chose."""
-    pattern = re.compile(rf"^{re.escape(svg_id)}-flowchart-(.+)-\d+$")
     plain = set()
-    for g in root.iter(f"{{{SVG_NS}}}g"):
-        m = pattern.match(g.get("id") or "")
-        if not m or "node" not in (g.get("class") or "").split():
-            continue
+    for nid, g, _ in _node_groups(root, svg_id):
         shape = next((c for c in g if c.tag != f"{{{SVG_NS}}}g"), None)
         if (
             shape is not None
@@ -585,7 +588,7 @@ def plain_nodes(root: ET.Element, svg_id: str) -> set[str]:
             and "label-container" in (shape.get("class") or "")
             and float(shape.get("rx") or 0) == 0
         ):
-            plain.add(m.group(1))
+            plain.add(nid)
     return plain
 
 
@@ -691,9 +694,9 @@ def steps(
     done: set[str] = set()
     while queue or len(done) < len(indeg):
         if not queue:  # a cycle: enter where the flow already reaches, else at the start
-            left = [n for n in indeg if n not in done]
-            reached = [n for n in left if any(n in succ.get(d, []) for d in done)]
-            queue = [min(reached or left, key=lambda n: indeg[n])]
+            pending = [n for n in indeg if n not in done]
+            reached = [n for n in pending if any(n in succ.get(d, []) for d in done)]
+            queue = [min(reached or pending, key=lambda n: indeg[n])]
         node = queue.pop(0)
         if node in done:
             continue
@@ -721,11 +724,11 @@ def _offset(element: ET.Element, parent: dict[ET.Element, ET.Element]) -> tuple[
 
 
 def members(root: ET.Element, svg_id: str) -> dict[str, set[str]]:
-    """Each subgraph's members, read from the drawing: the nodes, and the subgraphs, whose
-    centre lies inside its box. Mermaid placed them; no reading of its grammar is needed."""
+    """Each subgraph's members, read from the drawing: the nodes whose centre lies inside its
+    box, and the subgraphs whose whole box does. Mermaid placed them; no reading of its
+    grammar is needed."""
     parent = {child: el for el in root.iter() for child in el}
     prefix = f"{svg_id}-"
-    pattern = re.compile(rf"^{re.escape(svg_id)}-flowchart-(.+)-\d+$")
     boxes: dict[str, tuple[float, float, float, float]] = {}
     centres: dict[str, tuple[float, float]] = {}
     for g in root.iter(f"{{{SVG_NS}}}g"):
@@ -739,8 +742,8 @@ def members(root: ET.Element, svg_id: str) -> dict[str, set[str]]:
             x, y = ox + float(rect.get("x") or 0), oy + float(rect.get("y") or 0)
             w, h = float(rect.get("width") or 0), float(rect.get("height") or 0)
             boxes[gid[len(prefix) :]] = (x, y, x + w, y + h)
-        elif "node" in classes and (m := pattern.match(gid)):
-            centres[m.group(1)] = _offset(g, parent)
+    for nid, g, _ in _node_groups(root, svg_id):
+        centres[nid] = _offset(g, parent)
     found = {}
     for cid, (x0, y0, x1, y1) in boxes.items():
         nodes_in = {n for n, (cx, cy) in centres.items() if x0 < cx < x1 and y0 < cy < y1}
@@ -802,8 +805,24 @@ def _split_rules(css: str) -> list[str]:
 
 
 def _needs(selector: str) -> set[str]:
-    """The classes an element must have for this selector to match it."""
-    return set(re.findall(r"\.([\w-]+)", re.sub(r":not\([^)]*\)", "", selector)))
+    """The classes an element must have for this selector to match it. Attribute values and
+    pseudo-class arguments (:not(), :is()) demand nothing for sure, so they are left out."""
+    bare = re.sub(r"\[[^\]]*\]|\([^()]*\)", "", selector)
+    return set(re.findall(r"\.(-?[A-Za-z_][\w-]*)", bare))
+
+
+def _selectors(group: str) -> list[str]:
+    """A selector list split at its top-level commas, never inside (...) or [...]."""
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(group):
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(group[start:i])
+            start = i + 1
+    return [*parts, group[start:]]
 
 
 def slim(svg: str) -> str:
@@ -831,7 +850,7 @@ def slim(svg: str) -> str:
             kept.append(rule)
             continue
         selectors, body = rule.split("{", 1)
-        live = [one for one in selectors.split(",") if _needs(one) <= classes]
+        live = [one for one in _selectors(selectors) if _needs(one) <= classes]
         if live:
             kept.append(",".join(live) + "{" + body)
     return svg[: style.start(1)] + "".join(kept) + svg[style.end(1) :]
@@ -867,7 +886,7 @@ def _drawing(source: str, known: dict[str, str] | None = None) -> Drawing:
     svg_id = f"mermaid-{_key(source)[:12]}"
     first = ET.fromstring(svg)
     rough = 'class="rough-node' in svg
-    if rough:
+    if rough and known is None and _is_flowchart(first):
         _warn(
             "a flowchart drawn with look: handDrawn keeps its own drawing; role shapes, "
             "colours, the legend and the pulse need the classic or neo look"
@@ -954,7 +973,10 @@ def figure(source: str) -> str:
             f"@container (width < {threshold}px){{#{svg_id}{{display:none}}"
             f"#{n_id}{{display:block}}}}"
         )
-        body = body.replace(FIGURE_CSS + "</style>", FIGURE_CSS + swap + "</style>", 1)
+        # Its own <style> right after the wide drawing's opening tag: placed, not patched in.
+        start = re.match(r"\s*<svg\b[^>]*>", body)
+        assert start, "a drawing always opens with <svg>"
+        body = body[: start.end()] + f"<style>{swap}</style>" + body[start.end() :]
         # The wide drawing's style already carries FIGURE_CSS for the whole page.
         body += _sized(n_svg.replace(FIGURE_CSS, "", 1), n_width, "fig-narrow")
         count = max(count, len(set(n_at.values())))

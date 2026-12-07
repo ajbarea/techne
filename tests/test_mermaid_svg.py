@@ -969,3 +969,27 @@ def test_a_cycle_is_entered_where_the_flow_reaches_it(m):
     ]
     at = m.steps("flowchart TD\n", edges)
     assert at["L_A_B_0"] < at["L_B_C_0"] < at["L_C_D_0"]
+
+
+def test_slim_splits_selector_lists_only_at_top_level_commas(m):
+    assert m._selectors("#i :is(.a,.b) rect,#i .c") == ["#i :is(.a,.b) rect", "#i .c"]
+    assert m._needs('#i [stroke-width="1.5"].node rect') == {"node"}
+    assert m._needs("#i :not(.x).node") == {"node"}
+    svg = (
+        '<svg id="i"><style>#i :is(.a,.b) rect{fill:red}#i .gone{fill:blue}</style>'
+        '<g class="a"/></svg>'
+    )
+    out = m.slim(svg)
+    assert "#i :is(.a,.b) rect{fill:red}" in out and ".gone" not in out
+
+
+def test_a_wide_hand_drawn_flowchart_warns_once(m, monkeypatch, capsys):
+    svg, drawn_id = fixture("keryx-flowchart.svg")
+    rough = svg.replace('class="node default"', 'class="rough-node default"')
+
+    def draw(source, svg_id):
+        return rough.replace(drawn_id, svg_id)
+
+    monkeypatch.setattr(m, "_draw", draw)
+    m.figure(KERYX)
+    assert capsys.readouterr().err.count("look: handDrawn") == 1

@@ -32,6 +32,10 @@ legend, a phone twin, one pulse; then bioradio-music, pharos, keryx redesigned t
   warning; cycle entry; inline classDef; QA motion guarded per page and timing a live
   pulse; starter Mermaid steps conditional. Eight motion mutants each fail a test.
   Deferred: #530 (cache pruning), #531 (renderer edge cases from #522).
-- 📋 r5 (ceiling) verify; merge techne then sites; live measure (#522 method).
+- ✅ r5 clean (reader: mergeable, Minor only). Minor fixes after it: layout move re-checks
+  the pulse (observer thresholds), twin swap CSS placed as its own style, top-level selector
+  split, one node walk, handDrawn warns once, starter deploys on docs_hooks/** changes,
+  table entries in --check, bioradio description points to the table.
+- 📋 verify pass on the post-r5 fixes; merge techne then sites; live measure (#522 method).
 Verify: `uv run pytest tests/test_mermaid_svg.py tests/test_docs_site_sync.py tests/test_lessons.py`;
 browser: `fleet heavy env TECHNE_NO_BROWSER=0 uv run --with playwright==1.63.0 --with axe-playwright-python==0.1.8 --with pillow pytest tests/test_visual_qa.py`.

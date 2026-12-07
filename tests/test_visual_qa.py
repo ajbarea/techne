@@ -375,3 +375,31 @@ def test_a_twin_a_resize_reveals_plays_its_pulse():
         )
         browser.close()
     assert states and set(states) <= {"running", "finished"}, states
+
+
+@needs_browser
+def test_a_figure_moved_into_view_without_a_scroll_plays():
+    """A details above it closes: the figure moves fully into view with no scroll event."""
+    from playwright.sync_api import sync_playwright  # ty: ignore[import-not-found]
+
+    css = (TEMPLATE / "stylesheets/figures.css").read_text()
+    js = (TEMPLATE / "javascripts/figures.js").read_text()
+    body = (
+        "<div class='md-typeset'><details open><summary>More</summary>"
+        "<div style='height:700px'></div></details>"
+        "<figure class='mermaid-svg' data-motion='pulse' style='--fig-step: 0.3s; margin: 0'>"
+        "<svg viewBox='0 0 300 300' width='300' height='300'>"
+        "<path class='fig-pulse' d='M10 60H200' pathLength='1' style='--fig-i:0'/></svg>"
+        "</figure><div style='height:3000px'></div></div>"
+    )
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        page.set_content(PAGE.format(f"<style>{css}</style><script>{js}</script>", body))
+        page.wait_for_timeout(600)
+        before = page.evaluate(STATE)
+        page.evaluate("document.querySelector('details').open = false")
+        page.wait_for_timeout(800)
+        after = page.evaluate(STATE)
+        browser.close()
+    assert (before, after) == ("idle", "started")

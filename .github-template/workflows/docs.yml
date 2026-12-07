@@ -10,6 +10,7 @@ on:
     paths:
       - "docs/**"
       - "zensical.toml"
+      - "docs_hooks/**"
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/docs.yml"

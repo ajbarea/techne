@@ -11,6 +11,9 @@
   // Drawings on screen that have not played yet, measured on each scroll or resize frame.
   var watching = new Set();
   var queued = false;
+  // The observer also calls back at every 10% of a drawing's visible area, so a layout
+  // change with no scroll (a details or tab above closing, a font arriving) is measured too.
+  var STEPS = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1];
 
   // The pulse animations of one drawing (a figure holds one, or a wide one and its twin
   // turned down the page, of which the container query shows one).
@@ -93,7 +96,7 @@
         }
       }
       schedule();
-    });
+    }, { threshold: STEPS });
     for (var i = 0; i < figures.length; i++) {
       var drawings = figures[i].querySelectorAll(":scope > svg");
       for (var j = 0; j < drawings.length; j++) observer.observe(drawings[j]);
