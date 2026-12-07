@@ -163,10 +163,12 @@ The renderer draws each flowchart as a figure that explains itself (the docs pag
 live one). Author with these, and keep the rest to Mermaid:
 
 - **Roles.** `A:::device`, `process`, `model`, `data`, `output` (or `class A,B model`) give a
-  node its shape (card, rectangle, hexagon, cylinder, parallelogram) and, for device, model
+  node its shape (card, rectangle, framed box, cylinder, parallelogram) and, for device, model
   and data, a colour; `good`, `warning`, `critical` mark outcomes in the status colours,
   with a label that names the outcome. A shape the author writes is kept. Only shapes Mermaid
-  draws as one primitive are used: stadium, doc and delay come out as 20 to 40 KB paths.
+  draws as one small primitive are used (stadium, doc and delay come out as 20 to 40 KB
+  paths), and model is a framed box rather than a hexagon, which is 40 px wider and puts two
+  models side by side past a phone's column.
 - **Legend.** Two or more roles add a key under the figure; the SVG description names each
   role too.
 - **Phones.** A flowchart with a left-to-right part (header or `direction LR`) that would

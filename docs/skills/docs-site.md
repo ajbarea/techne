@@ -83,7 +83,7 @@ flowchart LR
 |------|-------|-------|--------|
 | device | `A:::device` | card, corner cut | blue |
 | process | `A:::process` | rectangle | the site's node colours |
-| model | `A:::model` | hexagon | orange |
+| model | `A:::model` | framed box (bars at each side) | orange |
 | data | `A:::data` | cylinder | green |
 | output | `A:::output` | parallelogram | the site's, heavier outline |
 | good, warning, critical | `A:::good` | rounded rectangle | status colours; the label names the outcome |

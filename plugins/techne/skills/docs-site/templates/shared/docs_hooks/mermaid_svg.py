@@ -97,7 +97,7 @@ PHONE_COLUMN = 340
 ROLES = {
     "device": ("notch-rect", "Device"),
     "process": ("rect", "Process"),
-    "model": ("hex", "Model"),
+    "model": ("fr-rect", "Model"),
     "data": ("cyl", "Data"),
     "output": ("lean-r", "Output"),
     "good": ("rounded", "Allowed"),
@@ -108,7 +108,7 @@ ROLES = {
 SWATCHES = {
     "notch-rect": "M7 2H22V14H2V7Z",
     "rect": "M2 2H22V14H2Z",
-    "hex": "M7 2H17L22 8L17 14H7L2 8Z",
+    "fr-rect": "M2 2H22V14H2ZM5 2V14M19 2V14",
     "cyl": "M2 4.5C2 1.5 22 1.5 22 4.5V11.5C22 14.5 2 14.5 2 11.5ZM2 4.5C2 7.5 22 7.5 22 4.5",
     "lean-r": "M6 2H22L18 14H2Z",
     "rounded": "M5 2H19A3 3 0 0 1 22 5V11A3 3 0 0 1 19 14H5A3 3 0 0 1 2 11V5A3 3 0 0 1 5 2Z",

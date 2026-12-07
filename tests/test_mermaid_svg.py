@@ -492,7 +492,7 @@ def test_role_nodes_get_their_shape_unless_the_author_chose_one(m):
     }
     out = m.with_shapes(ROLES_SOURCE + "  X[Plain]\n", nodes)
     assert "  S@{ shape: notch-rect }" in out
-    assert "  C@{ shape: hex }" in out
+    assert "  C@{ shape: fr-rect }" in out
     assert "L@{" not in out  # [( )] is the author's own shape
     assert "X@{" not in out  # no role
     assert m.with_shapes(ROLES_SOURCE + "  C@{ shape: diam }\n", nodes).count("C@{") == 1
@@ -505,7 +505,7 @@ def test_every_role_shape_draws_as_a_small_primitive(m):
     assert {shape for shape, _ in m.ROLES.values()} <= {
         "notch-rect",
         "rect",
-        "hex",
+        "fr-rect",
         "cyl",
         "lean-r",
         "rounded",
