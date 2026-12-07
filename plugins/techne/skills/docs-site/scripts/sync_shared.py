@@ -7,10 +7,12 @@ Standard library only, so it runs with any python3 >= 3.10 without the repo's en
 The canonical files live in ../templates/shared/, laid out as they sit in a site. The nav
 test goes to tests/unit/ when the repo has it, else tests/; it is skipped in a repo with no
 pytest suite, and in one whose build prunes unlisted pages (scripts/prune_site.py), where an
-unlisted page never deploys. The Mermaid renderer (docs_hooks/) goes only to a site whose
-docs/ has a ```mermaid block or whose zensical.toml already names it; --check also reports
-such a site whose zensical.toml does not point the mermaid fence at it, and one whose ruff
-config would lint docs_hooks/ under the site's own rules (techne lints the canonical copy).
+unlisted page never deploys. The Mermaid renderer (docs_hooks/) and the figure stylesheet
+and script (figures.css, figures.js) go only to a site whose docs/ has a ```mermaid block or
+whose zensical.toml already names the renderer; --check also reports such a site whose
+zensical.toml does not point the mermaid fence at it or does not load the figure files, and
+one whose ruff config would lint docs_hooks/ under the site's own rules (techne lints the
+canonical copy).
 
 Every shared file names techne as its canonical home, and a sync only replaces a file that
 does: a site's own hand-written version is refused unless --force is given, so its
@@ -36,6 +38,12 @@ SHARED = Path(__file__).resolve().parents[1] / "templates" / "shared"
 NAV_TEST = Path("tests") / "test_docs_nav.py"
 HOOKS = Path("docs_hooks")
 FORMAT = "docs_hooks.mermaid_svg.fence"
+# The figure stylesheet and script, needed only where diagrams are drawn: the zensical.toml
+# list that must load each.
+FIGURES = {
+    Path("docs") / "stylesheets" / "figures.css": "extra_css",
+    Path("docs") / "javascripts" / "figures.js": "extra_javascript",
+}
 # A ruff exclude pattern naming docs_hooks itself: docs_hooks, ./docs_hooks/, **/docs_hooks.
 EXCLUDES_HOOKS = re.compile(r"(\./|\*\*/)?docs_hooks(/\*{1,2})?/?")
 FILES = (
@@ -44,6 +52,7 @@ FILES = (
     Path("docs") / "javascripts" / "reveal.js",
     Path("docs") / "javascripts" / "shared.js",
     Path("docs") / "stylesheets" / "shared.css",
+    *FIGURES,
     NAV_TEST,
     HOOKS / "mermaid_svg.py",
     HOOKS / "mermaid.css",
@@ -83,9 +92,26 @@ def lints_hooks(repo: Path) -> str | None:
     return None
 
 
+def unloaded_figures(repo: Path) -> list[str]:
+    """The figure files a Mermaid site's zensical.toml does not load, as "list: path"."""
+    if tomllib is None:
+        return []
+    try:
+        project = tomllib.loads((repo / "zensical.toml").read_text(errors="replace"))
+    except tomllib.TOMLDecodeError:
+        return []
+    project = project.get("project", {})
+    missing = []
+    for rel, key in FIGURES.items():
+        want = rel.relative_to("docs").as_posix()
+        if want not in project.get(key, []):
+            missing.append(f'{key} entry "{want}"')
+    return missing
+
+
 def destination(repo: Path, rel: Path) -> Path | None:
     """Where a shared file goes in this repo, or None when it does not apply."""
-    if rel.parts[0] == HOOKS.name:
+    if rel.parts[0] == HOOKS.name or rel in FIGURES:
         return repo / rel if uses_mermaid(repo) else None
     if rel != NAV_TEST:
         return repo / rel
@@ -157,6 +183,9 @@ def main() -> int:
                 f"{repo.name}: zensical.toml does not point the mermaid fence at {FORMAT} "
                 "(see the docs-site skill, Mermaid diagrams)"
             )
+        for missing in unloaded_figures(repo) if uses_mermaid(repo) else []:
+            drift += 1
+            print(f"{repo.name}: zensical.toml does not list {missing}")
         config = lints_hooks(repo) if uses_mermaid(repo) else None
         if config:
             drift += 1

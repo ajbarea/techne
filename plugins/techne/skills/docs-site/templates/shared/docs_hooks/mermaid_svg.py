@@ -17,6 +17,16 @@ renderer, the font and the lockfile, so an unchanged diagram never starts a brow
 When Node or Chrome is missing the fence falls back to Zensical's browser rendering, with a
 warning; MERMAID_SVG_REQUIRED=1 (set in CI) turns that into a build error. A diagram
 Mermaid cannot parse is always a build error.
+
+Figures. A node tagged with a role class (`A:::device`, or `class A,B model`) gets that
+role's shape, unless the author gave it one, and the role's colour from the site's
+--md-figure-* tokens (shared.css); a legend under the figure names the roles drawn. A
+flowchart laid out left to right that would shrink its labels below 12 px on a phone is
+drawn a second time all top to bottom, and the figure shows whichever fits its width. Each
+flowchart carries one motion: a pulse that runs along its links in the order they flow,
+once each time the figure comes into view and within five seconds (WCAG 2.2.2). A
+`%% motion: A B C` line routes the pulse along those nodes only; `%% motion: none` turns it
+off. Reduced motion shows the finished figure with no pulse.
 """
 
 from __future__ import annotations
@@ -26,6 +36,7 @@ import functools
 import glob
 import hashlib
 import html
+import itertools
 import json
 import os
 import re
@@ -67,12 +78,49 @@ CONFIG = {
 # fit-content) would collapse a 100%-wide SVG.
 FIGURE_CSS = (
     ".md-typeset figure.mermaid-svg{display:block;width:auto;max-width:none;margin:1em 0;"
-    "overflow-x:auto;line-height:normal}"
+    "overflow-x:auto;line-height:normal;container-type:inline-size}"
     ".md-typeset figure.mermaid-svg>svg{display:block;height:auto;margin-inline:auto;"
-    "min-width:calc(var(--mermaid-width,0)*.7px)}"
+    "min-width:calc(var(--mermaid-width,0)*.75px)}"
     ".md-typeset figure.mermaid-svg:focus-visible{outline:.1rem solid var(--md-accent-fg-color);"
     "outline-offset:.1rem}"
 )
+# A diagram shrinks to fit its column down to this share of its drawn size, so a 16 px
+# label stays 12 px; past that the figure scrolls sideways.
+MIN_SCALE = 0.75
+# The text column on a 390 px phone (Zensical's gutters leave 350 px, measured).
+PHONE_COLUMN = 350
+# Role classes, the shape each draws as (Mermaid's flowchart shape names), and the word the
+# legend shows. Each shape draws as one small SVG primitive: Mermaid draws others (stadium,
+# doc, delay) as hand-drawn paths of 20 to 40 KB each. Process is the plain step and keeps
+# the site's own node colours; the status roles are outcomes, coloured as the dataviz status
+# palette and never alone (their label names the outcome).
+ROLES = {
+    "device": ("notch-rect", "Device"),
+    "process": ("rect", "Process"),
+    "model": ("hex", "Model"),
+    "data": ("cyl", "Data"),
+    "output": ("lean-r", "Output"),
+    "good": ("rounded", "Allowed"),
+    "warning": ("rounded", "Needs approval"),
+    "critical": ("rounded", "Refused"),
+}
+# The legend's small drawing of each shape, in a 24 x 16 box.
+SWATCHES = {
+    "notch-rect": "M7 2H22V14H2V7Z",
+    "rect": "M2 2H22V14H2Z",
+    "hex": "M7 2H17L22 8L17 14H7L2 8Z",
+    "cyl": "M2 4.5C2 1.5 22 1.5 22 4.5V11.5C22 14.5 2 14.5 2 11.5ZM2 4.5C2 7.5 22 7.5 22 4.5",
+    "lean-r": "M6 2H22L18 14H2Z",
+    "rounded": "M5 2H19A3 3 0 0 1 22 5V11A3 3 0 0 1 19 14H5A3 3 0 0 1 2 11V5A3 3 0 0 1 5 2Z",
+}
+# The pulse's time budget: every step together stays under WCAG 2.2.2's five seconds, and
+# one step never drags past STEP_MAX.
+MOTION_BUDGET = 4.5
+STEP_MAX = 0.6
+STEP_MIN = 0.25
+HEADER = re.compile(r"^(\s*(?:flowchart|graph)[ \t]+)(LR|RL|TB|TD|BT)\b", re.M)
+DIRECTION = re.compile(r"^([ \t]*direction[ \t]+)(LR|RL)\b", re.M)
+MOTION = re.compile(r"^[ \t]*%%[ \t]*motion:[ \t]*(.*?)[ \t]*$", re.M)
 SVG_NS = "http://www.w3.org/2000/svg"
 XHTML_NS = "http://www.w3.org/1999/xhtml"
 WORD_TAGS = {f"{{{SVG_NS}}}text", f"{{{XHTML_NS}}}p"}
@@ -352,35 +400,72 @@ def _text(el: ET.Element) -> str:
     return " ".join(" ".join(el.itertext()).split())
 
 
-def _summary(root: ET.Element, svg_id: str) -> tuple[str, str]:
-    """A title and a text description of the drawing, for readers who cannot see it.
-
-    A flowchart or state diagram is described link by link ("A to B (label)"); any other
-    kind lists the words drawn in it.
-    """
-    role = (root.get("aria-roledescription") or "diagram").replace("-v2", "")
-    kind = KINDS.get(role, role[:1].upper() + role[1:])
-    nodes: dict[str, str] = {}
+def _nodes(root: ET.Element, svg_id: str) -> dict[str, tuple[str, set[str]]]:
+    """Each node of a flowchart or state diagram, by its source id: its words and classes."""
+    nodes: dict[str, tuple[str, set[str]]] = {}
     pattern = re.compile(rf"^{re.escape(svg_id)}-(?:flowchart-|state-)?(.+)-\d+$")
     for g in root.iter(f"{{{SVG_NS}}}g"):
-        if "node" in (g.get("class") or "").split():
+        classes = set((g.get("class") or "").split())
+        if "node" in classes:
             m = pattern.match(g.get("id") or "")
-            if m and _text(g):
-                nodes[m.group(1)] = _text(g)
+            if m:
+                nodes[m.group(1)] = (_text(g), classes)
+    return nodes
+
+
+def _clusters(root: ET.Element, svg_id: str) -> dict[str, str]:
+    """Each subgraph of a flowchart, by its source id: its title."""
+    found = {}
+    prefix = f"{svg_id}-"
+    for g in root.iter(f"{{{SVG_NS}}}g"):
+        gid = g.get("id") or ""
+        if "cluster" in (g.get("class") or "").split() and gid.startswith(prefix):
+            found[gid[len(prefix) :]] = _text(g)
+    return found
+
+
+def _edges(root: ET.Element, nodes: dict) -> list[tuple[str, str, str, str]]:
+    """Each link as (its data-id, from, to, its label), in drawing order."""
     labels = {
         g.get("data-id"): _text(g)
         for g in root.iter(f"{{{SVG_NS}}}g")
         if "label" in (g.get("class") or "").split() and g.get("data-id")
     }
-    links = []
+    edges = []
     for path in root.iter(f"{{{SVG_NS}}}path"):
         edge = path.get("data-id") or ""
         body = re.sub(r"_\d+$", "", edge[2:]) if edge.startswith("L_") else ""
         for i, ch in enumerate(body):
             if ch == "_" and body[:i] in nodes and body[i + 1 :] in nodes:
-                link = f"{nodes[body[:i]]} to {nodes[body[i + 1 :]]}"
-                links.append(f"{link} ({labels[edge]})" if labels.get(edge) else link)
+                edges.append((edge, body[:i], body[i + 1 :], labels.get(edge, "")))
                 break
+    return edges
+
+
+def _role(classes: set[str]) -> str | None:
+    return next((role for role in ROLES if role in classes), None)
+
+
+def _summary(root: ET.Element, svg_id: str) -> tuple[str, str]:
+    """A title and a text description of the drawing, for readers who cannot see it.
+
+    A flowchart or state diagram is described link by link ("A to B (label)"), a node with
+    a role naming it ("BioRadio (device)"); any other kind lists the words drawn in it.
+    """
+    role = (root.get("aria-roledescription") or "diagram").replace("-v2", "")
+    kind = KINDS.get(role, role[:1].upper() + role[1:])
+    nodes = _nodes(root, svg_id)
+    names = {cid: words for cid, words in _clusters(root, svg_id).items() if words}
+    for nid, (words, classes) in nodes.items():
+        if words:
+            tag = _role(classes)
+            if tag in ("device", "model", "data", "output"):
+                words = f"{words} ({ROLES[tag][1].lower()})"
+            names[nid] = words
+    links = []
+    for _, a, b, label in _edges(root, names):
+        link = f"{names[a]} to {names[b]}"
+        links.append(f"{link} ({label})" if label else link)
     if links:
         return kind, "; ".join(links) + "."
     words = [_text(e) for e in root.iter() if e.tag in WORD_TAGS]
@@ -426,6 +511,215 @@ def accessible(svg: str, svg_id: str) -> str:
     return tag + extra + rest
 
 
+def with_shapes(source: str, nodes: dict[str, tuple[str, set[str]]]) -> str:
+    """The source with each role node given its role's shape, unless the author chose one.
+
+    An author's shape is an `A@{ ... }` line or a bracket other than the plain [label].
+    """
+    lines = []
+    for nid, (_, classes) in nodes.items():
+        role = _role(classes)
+        if not role:
+            continue
+        own = re.escape(nid)
+        if re.search(rf"(?<![\w-]){own}(?:\s*@\{{|\(|\[[(\[/\\]|\{{|>)", source):
+            continue
+        lines.append(f"  {nid}@{{ shape: {ROLES[role][0]} }}")
+    return source.rstrip("\n") + "\n" + "\n".join(lines) + "\n" if lines else source
+
+
+def flipped(source: str) -> str | None:
+    """A flowchart with any left-to-right part turned all top to bottom, else None.
+
+    The header's direction and each subgraph's `direction` line turn: LR to TB, RL to BT.
+    """
+    if not HEADER.search(source):
+        return None
+    turn = {"LR": "TB", "RL": "BT"}
+    out = HEADER.sub(lambda m: m.group(1) + turn.get(m.group(2), m.group(2)), source, count=1)
+    out = DIRECTION.sub(lambda m: m.group(1) + turn[m.group(2)], out)
+    return out if out != source else None
+
+
+def steps(source: str, edges: list[tuple[str, str, str, str]]) -> dict[str, int]:
+    """When the pulse runs along each link: link data-id to its step, counted from 0.
+
+    By default every link runs at the depth of the node it leaves (the longest path from a
+    start node), so a branch's links run together. `%% motion: A B C` runs only the links
+    A to B and B to C, one after another (a subgraph id names the subgraph's own links;
+    a pair with no link between them is passed over); `%% motion: none` runs none.
+    """
+    if not HEADER.search(source) or not edges:
+        return {}
+    m = MOTION.search(source)
+    if m and m.group(1).lower() == "none":
+        return {}
+    if m and m.group(1):
+        route = m.group(1).split()
+        order: dict[tuple[str, str], int] = {}
+        for i, pair in enumerate(itertools.pairwise(route)):
+            order.setdefault(pair, i)
+        found = {e: order[(a, b)] for e, a, b, _ in edges if (a, b) in order}
+        if not found:
+            _warn(f"motion route {' '.join(route)} follows no link; that figure has no pulse")
+        return _consecutive(found)
+    succ: dict[str, list[str]] = {}
+    indeg: dict[str, int] = {}
+    for _, a, b, _ in edges:
+        indeg.setdefault(a, 0)
+        indeg.setdefault(b, 0)
+        if a != b:
+            succ.setdefault(a, []).append(b)
+            indeg[b] += 1
+    depth = dict.fromkeys(indeg, 0)
+    queue = [n for n, d in indeg.items() if d == 0]
+    done: set[str] = set()
+    while queue or len(done) < len(indeg):
+        if not queue:  # a cycle: enter it at its first node in drawing order
+            queue = [next(n for n in indeg if n not in done)]
+        node = queue.pop(0)
+        if node in done:
+            continue
+        done.add(node)
+        for nxt in succ.get(node, []):
+            if nxt in done:
+                continue
+            depth[nxt] = max(depth[nxt], depth[node] + 1)
+            indeg[nxt] -= 1
+            if indeg[nxt] <= 0:
+                queue.append(nxt)
+    return _consecutive({e: depth[a] for e, a, _, _ in edges})
+
+
+def _consecutive(found: dict[str, int]) -> dict[str, int]:
+    """Steps renumbered 0, 1, 2 ... so the pulse never waits through an empty step."""
+    rank = {s: i for i, s in enumerate(sorted(set(found.values())))}
+    return {e: rank[s] for e, s in found.items()}
+
+
+def step_seconds(count: int) -> float:
+    """How long one step of the pulse takes, so all of them fit the time budget."""
+    return round(min(STEP_MAX, MOTION_BUDGET / max(count, 1)), 3)
+
+
+def with_pulse(svg: str, at: dict[str, int]) -> str:
+    """Lay a pulse path over each link that moves, right after the link it follows."""
+
+    def add(m: re.Match[str]) -> str:
+        tag = m.group(0)
+        edge = re.search(r'\bdata-id="([^"]+)"', tag)
+        d = re.search(r'\sd="([^"]+)"', tag)
+        if not edge or not d or edge.group(1) not in at:
+            return tag
+        return (
+            f'{tag}<path class="fig-pulse" d="{d.group(1)}" pathLength="1" '
+            f'style="--fig-i:{at[edge.group(1)]}"/>'
+        )
+
+    return re.sub(r'<path\b[^>]*\bdata-id="L_[^"]*"[^>]*?(?:/>|>\s*</path>)', add, svg)
+
+
+def _split_rules(css: str) -> list[str]:
+    """Top-level CSS rules, each at-rule block kept whole."""
+    rules, depth, start = [], 0, 0
+    for i, ch in enumerate(css):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                rules.append(css[start : i + 1])
+                start = i + 1
+    return rules
+
+
+def _needs(selector: str) -> set[str]:
+    """The classes an element must have for this selector to match it."""
+    return set(re.findall(r"\.([\w-]+)", re.sub(r":not\([^)]*\)", "", selector)))
+
+
+def slim(svg: str) -> str:
+    """Drop what the drawing never uses: style rules for classes it lacks, markers nothing
+    points at, and Mermaid's data-points (its own layout record, read by no browser).
+
+    Mermaid's style carries every diagram type's rules; a selector that needs a class no
+    element has cannot match, as no script adds classes inside a figure.
+    """
+    svg = re.sub(r'\sdata-points="[^"]*"', "", svg)
+    used = set(re.findall(r"url\(#([^)]+)\)", svg))
+    svg = re.sub(
+        r'<marker\b[^>]*\bid="([^"]+)"[^>]*>.*?</marker>',
+        lambda m: m.group(0) if m.group(1) in used else "",
+        svg,
+        flags=re.S,
+    )
+    classes = {c for v in re.findall(r'\bclass="([^"]*)"', svg) for c in v.split()}
+    style = re.search(r"<style>(.*?)</style>", svg, re.S)
+    if not style:
+        return svg
+    kept = []
+    for rule in _split_rules(style.group(1)):
+        if rule.lstrip().startswith("@"):
+            kept.append(rule)
+            continue
+        selectors, body = rule.split("{", 1)
+        live = [one for one in selectors.split(",") if _needs(one) <= classes]
+        if live:
+            kept.append(",".join(live) + "{" + body)
+    return svg[: style.start(1)] + "".join(kept) + svg[style.end(1) :]
+
+
+def _width(svg: str) -> float | None:
+    m = re.search(r"max-width:\s*([\d.]+)px", svg)
+    return float(m.group(1)) if m else None
+
+
+def _sized(svg: str, width: float | None, name: str) -> str:
+    """The root tag carries its drawn width (FIGURE_CSS's shrink floor) and its class."""
+    start = re.match(r"\s*<svg\b[^>]*>", svg)
+    assert start
+    tag = start.group(0)
+    if width:
+        tag = re.sub(r'\sstyle="', f' style="--mermaid-width: {width:.0f}; ', tag, count=1)
+    tag = re.sub(r'\sclass="', f' class="{name} ', tag, count=1)
+    return tag + svg[start.end() :]
+
+
+def _drawing(source: str) -> tuple[str, str, float | None, set[str], dict[str, int]]:
+    """One drawing: role shapes, ids of its own, a name, and its pulse.
+
+    Returns the SVG, its id, its drawn width, the roles drawn and each link's step.
+    """
+    svg = render(source)
+    svg_id = f"mermaid-{_key(source)[:12]}"
+    shaped = with_shapes(source, _nodes(ET.fromstring(svg), svg_id))
+    if shaped != source:
+        source, svg = shaped, render(shaped)
+        svg_id = f"mermaid-{_key(source)[:12]}"
+    svg, svg_id = _unique(slim(svg), svg_id)
+    root = ET.fromstring(svg)
+    nodes = _nodes(root, svg_id)
+    at = steps(source, _edges(root, {**_clusters(root, svg_id), **nodes}))
+    svg = accessible(svg, svg_id)
+    if at:
+        svg = with_pulse(svg, at)
+    roles = {r for _, classes in nodes.values() if (r := _role(classes))}
+    return svg, svg_id, _width(svg), roles, at
+
+
+def _legend(roles: set[str]) -> str:
+    """A key to the roles drawn, when there are two or more; status nodes name themselves."""
+    shown = [r for r in ("device", "process", "model", "data", "output") if r in roles]
+    if len(shown) < 2:
+        return ""
+    keys = "".join(
+        f'<li class="fig-key fig-key--{r}"><svg viewBox="0 0 24 16" aria-hidden="true" '
+        f'focusable="false"><path d="{SWATCHES[ROLES[r][0]]}"/></svg>{ROLES[r][1]}</li>'
+        for r in shown
+    )
+    return f'<figcaption class="fig-legend"><ul>{keys}</ul></figcaption>'
+
+
 def _unique(svg: str, svg_id: str) -> tuple[str, str]:
     """Give a repeat of the same diagram on one page its own ids."""
     seen = getattr(_page_ids, "seen", None)
@@ -440,14 +734,38 @@ def _unique(svg: str, svg_id: str) -> tuple[str, str]:
 
 
 def figure(source: str) -> str:
-    """The HTML for one diagram: a figure holding the inline SVG."""
-    svg = render(source)
-    svg_id = f"mermaid-{_key(source)[:12]}"
-    svg, svg_id = _unique(svg, svg_id)
-    svg = accessible(svg, svg_id)
-    width = re.search(r"max-width:\s*([\d.]+)px", svg)
-    style = f' style="--mermaid-width: {float(width.group(1)):.0f}"' if width else ""
-    return f'<figure class="mermaid-svg"{style}>{svg}</figure>'
+    """The HTML for one diagram: a figure holding the inline SVG, and its legend.
+
+    A flowchart with a left-to-right part too wide for a phone is drawn twice; the figure
+    shows the all top-to-bottom drawing whenever its width would shrink the wide one's
+    labels below 12 px (a container query, so it holds before any script runs and moves nothing).
+    """
+    svg, svg_id, width, roles, at = _drawing(source)
+    narrow = None
+    turned = flipped(source)
+    if turned and width and width * MIN_SCALE > PHONE_COLUMN:
+        narrow = _drawing(turned)
+    smallest = narrow[2] if narrow else width
+    if smallest and smallest * MIN_SCALE > PHONE_COLUMN:
+        _warn(
+            f"a diagram {smallest:.0f} px wide scrolls sideways on a 390 px phone, or its "
+            f"labels shrink below 12 px; draw it top to bottom or shorten its labels"
+        )
+    body = _sized(svg, width, "fig-wide" if narrow else "fig-only")
+    count = len(set(at.values()))
+    if narrow and width:
+        n_svg, n_id, n_width, _, n_at = narrow
+        threshold = int(width * MIN_SCALE + 0.999)
+        swap = (
+            f"#{n_id}{{display:none}}"
+            f"@container (width < {threshold}px){{#{svg_id}{{display:none}}"
+            f"#{n_id}{{display:block}}}}"
+        )
+        body = body.replace(FIGURE_CSS + "</style>", FIGURE_CSS + swap + "</style>", 1)
+        body += _sized(n_svg, n_width, "fig-narrow")
+        count = max(count, len(set(n_at.values())))
+    motion = f' data-motion="pulse" style="--fig-step: {step_seconds(count)}s"' if count else ""
+    return f'<figure class="mermaid-svg"{motion}>{body}{_legend(roles)}</figure>'
 
 
 def fence(source, language, class_name, options, md, **kwargs):

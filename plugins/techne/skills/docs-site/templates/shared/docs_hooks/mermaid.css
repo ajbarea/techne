@@ -76,3 +76,16 @@ rect.rect{fill:var(--md-mermaid-sequence-box-bg-color);stroke:none}
 rect.rect+text.text{fill:var(--md-mermaid-sequence-box-fg-color)}
 [id$=-sequencenumber],defs #sequencenumber{fill:var(--md-mermaid-sequence-number-bg-color)!important}
 [class^=activation]{fill:var(--md-mermaid-label-bg-color);stroke:var(--md-mermaid-label-fg-color);stroke-width:1.5px}
+/* Figure roles (techne's figure system, docs_hooks/mermaid_svg.py): a node tagged device,
+   model or data takes its role's colour from the page's --md-figure-* tokens (shared.css),
+   which follow the site's light and dark schemes; process and output keep the site's own
+   node colours and are told apart by shape. Status nodes (good, warning, critical) take
+   the status colours, and their label names the outcome. */
+.node.device rect,.node.device path,.node.device polygon{fill:var(--md-figure-device-fill,var(--md-mermaid-node-bg-color));stroke:var(--md-figure-device,var(--md-mermaid-node-fg-color));stroke-width:2px}
+.node.model rect,.node.model path,.node.model polygon{fill:var(--md-figure-model-fill,var(--md-mermaid-node-bg-color));stroke:var(--md-figure-model,var(--md-mermaid-node-fg-color));stroke-width:2px}
+.node.data rect,.node.data path,.node.data polygon{fill:var(--md-figure-data-fill,var(--md-mermaid-node-bg-color));stroke:var(--md-figure-data,var(--md-mermaid-node-fg-color));stroke-width:2px}
+.node.good rect,.node.good path,.node.good polygon{fill:var(--md-figure-good-fill,var(--md-mermaid-node-bg-color));stroke:var(--md-figure-good,var(--md-mermaid-node-fg-color));stroke-width:2px}
+.node.warning rect,.node.warning path,.node.warning polygon{fill:var(--md-figure-warning-fill,var(--md-mermaid-node-bg-color));stroke:var(--md-figure-warning,var(--md-mermaid-node-fg-color));stroke-width:2px}
+.node.critical rect,.node.critical path,.node.critical polygon{fill:var(--md-figure-critical-fill,var(--md-mermaid-node-bg-color));stroke:var(--md-figure-critical,var(--md-mermaid-node-fg-color));stroke-width:2px}
+.node.output rect,.node.output path,.node.output polygon{stroke-width:2.5px}
+.node.device path[fill=none],.node.model path[fill=none],.node.data path[fill=none],.node.good path[fill=none],.node.warning path[fill=none],.node.critical path[fill=none],.node.output path[fill=none]{fill:none}

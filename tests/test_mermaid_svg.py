@@ -123,8 +123,9 @@ def test_a_cached_drawing_never_starts_the_renderer(m, monkeypatch):
     monkeypatch.setattr(m, "_draw", draw)
     first = m.figure(KERYX)
     second = m.figure(KERYX)
-    assert len(calls) == 1
-    assert first.startswith('<figure class="mermaid-svg" style="--mermaid-width: ')
+    # The wide drawing and its top-to-bottom twin, each drawn once.
+    assert len(calls) == 2
+    assert first.startswith('<figure class="mermaid-svg" data-motion="pulse" style="--fig-step:')
     # The same diagram twice on a page gets its own ids the second time.
     ids = [svg_id_of(h) for h in (first, second)]
     assert ids[0] != ids[1]
@@ -457,3 +458,189 @@ def test_a_hung_install_trips_the_breaker_and_drawing_is_retried_after_a_minute(
     clock[0] += m.RETRY_AFTER + 1
     out = m.fence("graph LR\n C-->D\n", "mermaid", "mermaid", {}, None)
     assert len(calls) == 2 and "mermaid-pending" not in out  # a minute on, drawing resumes
+
+
+# ---- Figures: role shapes, the narrow twin, the pulse, slimming ----
+
+ROLES_SOURCE = """flowchart LR
+    S["EMG sensor"]:::device --> F["Bandpass filter"]:::process
+    F --> C["Classifier"]:::model
+    C --> L[("Gesture log")]:::data
+    C --> P["Speakers"]:::output
+"""
+
+
+def drawing_of(m, monkeypatch, name: str):
+    """Make every draw return this fixture (its ids renamed to the asked-for id)."""
+    svg, drawn_id = fixture(name)
+    calls = []
+
+    def draw(source, svg_id):
+        calls.append(source)
+        return svg.replace(drawn_id, svg_id)
+
+    monkeypatch.setattr(m, "_draw", draw)
+    return calls
+
+
+def test_role_nodes_get_their_shape_unless_the_author_chose_one(m):
+    nodes = {
+        "S": ("EMG sensor", {"node", "default", "device"}),
+        "C": ("Classifier", {"node", "default", "model"}),
+        "L": ("Gesture log", {"node", "default", "data"}),
+        "X": ("Plain", {"node", "default"}),
+    }
+    out = m.with_shapes(ROLES_SOURCE + "  X[Plain]\n", nodes)
+    assert "  S@{ shape: notch-rect }" in out
+    assert "  C@{ shape: hex }" in out
+    assert "L@{" not in out  # [( )] is the author's own shape
+    assert "X@{" not in out  # no role
+    assert m.with_shapes(ROLES_SOURCE + "  C@{ shape: diam }\n", nodes).count("C@{") == 1
+    assert m.with_shapes("flowchart LR\n  A[a]", {"A": ("a", {"node"})}) == "flowchart LR\n  A[a]"
+
+
+def test_every_role_shape_draws_as_a_small_primitive(m):
+    # Mermaid draws stadium, doc and delay as 20-40 KB hand-drawn paths; the legend's
+    # swatches name the same shapes.
+    assert {shape for shape, _ in m.ROLES.values()} <= {
+        "notch-rect",
+        "rect",
+        "hex",
+        "cyl",
+        "lean-r",
+        "rounded",
+    }
+    assert {shape for shape, _ in m.ROLES.values()} <= set(m.SWATCHES)
+
+
+def test_a_left_to_right_part_turns_top_to_bottom(m):
+    assert m.flipped("graph LR\n  a --> b") == "graph TB\n  a --> b"
+    assert m.flipped("flowchart RL\n  a --> b") == "flowchart BT\n  a --> b"
+    nested = "flowchart TD\n  subgraph s\n    direction LR\n    a --> b\n  end"
+    assert m.flipped(nested) == nested.replace("direction LR", "direction TB")
+    assert m.flipped("flowchart TD\n  a --> b") is None
+    assert m.flipped("sequenceDiagram\n  A->>B: hi") is None
+
+
+def test_the_pulse_runs_link_by_link_in_flow_order(m):
+    edges = [
+        ("L_A_B_0", "A", "B", ""),
+        ("L_B_C_0", "B", "C", ""),
+        ("L_B_D_0", "B", "D", ""),
+        ("L_D_E_0", "D", "E", ""),
+        ("L_E_B_0", "E", "B", ""),  # a loop back
+    ]
+    head = "flowchart TD\n"
+    assert m.steps(head, edges) == {
+        "L_A_B_0": 0,
+        "L_B_C_0": 1,
+        "L_B_D_0": 1,
+        "L_D_E_0": 2,
+        "L_E_B_0": 3,
+    }
+    routed = m.steps(head + "%% motion: A B D E\n", edges)
+    assert routed == {"L_A_B_0": 0, "L_B_D_0": 1, "L_D_E_0": 2}
+    # A pair with no link (here D to B) is passed over and leaves no empty step.
+    assert m.steps(head + "%% motion: A B C D B\n", edges) == {"L_A_B_0": 0, "L_B_C_0": 1}
+    assert m.steps(head + "%% motion: none\n", edges) == {}
+    assert m.steps("sequenceDiagram\n", edges) == {}
+    # A cycle with no start node still runs.
+    ring = [("L_X_Y_0", "X", "Y", ""), ("L_Y_X_0", "Y", "X", "")]
+    assert sorted(m.steps(head, ring).values()) == [0, 1]
+
+
+def test_a_route_that_follows_no_link_warns_and_runs_nothing(m, capsys):
+    assert m.steps("flowchart TD\n%% motion: Q R\n", [("L_A_B_0", "A", "B", "")]) == {}
+    assert "follows no link" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("count", [1, 2, 5, 8, 9, 20, 60])
+def test_the_whole_pulse_ends_inside_five_seconds(m, count):
+    step = m.step_seconds(count)
+    assert step <= m.STEP_MAX
+    assert step * count <= m.MOTION_BUDGET < 5  # WCAG 2.2.2: moving content over 5 s needs a pause
+
+
+def test_each_moving_link_gets_one_pulse_path_on_its_own_line(m):
+    svg, _ = fixture("keryx-flowchart.svg")
+    out = m.with_pulse(svg, {"L_A_B_0": 0, "L_C_D_0": 2})
+    root = ET.fromstring(out)
+    ns = "{http://www.w3.org/2000/svg}"
+    pulses = [p for p in root.iter(f"{ns}path") if p.get("class") == "fig-pulse"]
+    assert [p.get("style") for p in pulses] == ["--fig-i:0", "--fig-i:2"]
+    links = {p.get("data-id"): p.get("d") for p in root.iter(f"{ns}path") if p.get("data-id")}
+    assert [p.get("d") for p in pulses] == [links["L_A_B_0"], links["L_C_D_0"]]
+    assert all(p.get("pathLength") == "1" for p in pulses)
+    assert m.with_pulse(svg, {}) == svg
+
+
+def test_slim_drops_what_the_drawing_never_uses(m):
+    svg, _ = fixture("pharos-flowchart.svg")
+    out = m.slim(svg)
+    assert len(out) < len(svg) * 0.75
+    style = re.search(r"<style>(.*?)</style>", out, re.S).group(1)
+    assert ".flowchart-link" in style and ".nodeLabel" in style
+    assert "classGroup" not in style and "messageLine0" not in style
+    assert "data-points=" not in out
+    used = set(re.findall(r"url\(#([^)]+)\)", out))
+    markers = set(re.findall(r'<marker\b[^>]*\bid="([^"]+)"', out))
+    assert used and used <= markers and markers <= used
+    ET.fromstring(out)  # still one well-formed SVG
+
+
+def test_a_role_figure_names_each_role_in_its_legend_and_description(m, monkeypatch):
+    drawing_of(m, monkeypatch, "roles-flowchart.svg")
+    out = m.figure(ROLES_SOURCE)
+    legend = re.search(r'<figcaption class="fig-legend">(.*?)</figcaption>', out).group(1)
+    assert re.findall(r"</svg>([^<]+)</li>", legend) == [
+        "Device",
+        "Process",
+        "Model",
+        "Data",
+        "Output",
+    ]
+    desc = re.search(r"<desc[^>]*>([^<]*)</desc>", out).group(1)
+    assert "EMG sensor (device) to Bandpass filter;" in desc
+    assert "Classifier (model) to Gesture log (data)" in desc
+    assert out.count('class="fig-pulse"') == 8  # four links, in the wide and narrow drawings
+    assert f"--fig-step: {m.step_seconds(3)}s" in out
+
+
+def test_one_role_needs_no_legend(m):
+    assert m._legend({"process"}) == ""
+    assert m._legend({"good", "critical"}) == ""
+    assert m._legend({"device", "process"}).count("<li") == 2
+
+
+def test_a_wide_left_to_right_figure_swaps_to_its_narrow_twin_by_width(m, monkeypatch):
+    calls = drawing_of(m, monkeypatch, "keryx-flowchart.svg")
+    out = m.figure(KERYX)
+    assert [c.splitlines()[0] for c in calls] == ["graph LR", "graph TB"]
+    wide, narrow = re.findall(r'<svg id="([^"]+)"[^>]*class="(fig-\w+)', out)
+    assert [wide[1], narrow[1]] == ["fig-wide", "fig-narrow"]
+    width = float(re.search(r"--mermaid-width: (\d+)", out).group(1))
+    threshold = int(width * m.MIN_SCALE + 0.999)
+    assert f"#{narrow[0]}{{display:none}}" in out
+    assert (
+        f"@container (width < {threshold}px){{#{wide[0]}{{display:none}}"
+        f"#{narrow[0]}{{display:block}}}}"
+    ) in out
+    assert "container-type:inline-size" in out
+
+
+def test_a_figure_that_fits_a_phone_is_drawn_once(m, monkeypatch):
+    calls = drawing_of(m, monkeypatch, "pharos-flowchart.svg")
+    out = m.figure("flowchart TB\n  a --> b\n")
+    assert len(calls) == 1 and "fig-narrow" not in out and "fig-only" in out
+
+
+def test_a_figure_too_wide_for_a_phone_warns(m, monkeypatch, capsys):
+    drawing_of(m, monkeypatch, "keryx-flowchart.svg")
+    m.figure("flowchart TB\n  a --> b\n")  # cannot turn, and the drawing is wide
+    assert "scrolls sideways on a 390 px phone" in capsys.readouterr().err
+
+
+def test_a_role_shape_draws_small_with_the_real_renderer(real):
+    svg = real.render("flowchart LR\n  A[a]:::output --> B[b]\n  A@{ shape: lean-r }\n")
+    node = re.search(r'<g class="node default output".*?</g>', svg, re.S).group(0)
+    assert len(node) < 2000

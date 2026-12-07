@@ -16,10 +16,17 @@ def run(*args: object) -> subprocess.CompletedProcess[str]:
     )
 
 
+# The [project] lines a Mermaid site needs to load the figure stylesheet and script.
+FIGURE_LINES = (
+    'extra_css = ["stylesheets/figures.css"]\nextra_javascript = ["javascripts/figures.js"]\n'
+)
+
+
 def site(tmp_path: Path, *, unit: bool = True, pytest: bool = True, prune: bool = False) -> Path:
     repo = tmp_path / "site"
     (repo / "docs").mkdir(parents=True)
-    (repo / "zensical.toml").write_text('[project]\nnav = [{ "Home" = "index.md" }]\n')
+    nav = '[project]\nnav = [{ "Home" = "index.md" }]\n'
+    (repo / "zensical.toml").write_text(nav + FIGURE_LINES)
     (repo / "tests" / "unit" if unit else repo / "tests").mkdir(parents=True)
     (repo / "pyproject.toml").write_text(
         '[dependency-groups]\ndev = ["pytest"]\n' if pytest else ""
@@ -174,6 +181,8 @@ HOOK_FILES = (
     "docs_hooks/render.mjs",
     "docs_hooks/package.json",
     "docs_hooks/package-lock.json",
+    "docs/stylesheets/figures.css",
+    "docs/javascripts/figures.js",
 )
 FORMAT_LINE = (
     '[project.markdown_extensions.pymdownx.superfences]\ncustom_fences = [{ name = "mermaid",'
@@ -226,6 +235,32 @@ def test_check_reports_a_ruff_config_that_lints_the_synced_renderer(tmp_path: Pa
     assert "ruff.toml (does not parse) lints docs_hooks/" in run("--check", repo).stdout
 
 
+def test_check_reports_a_mermaid_site_that_does_not_load_the_figure_files(tmp_path: Path) -> None:
+    repo = site(tmp_path)
+    (repo / "docs" / "flow.md").write_text("```mermaid\ngraph LR\n  A --> B\n```\n")
+    (repo / "zensical.toml").write_text(
+        '[project]\nextra_css = ["stylesheets/extra.css"]\n' + FORMAT_LINE
+    )
+    run(repo)
+    result = run("--check", repo)
+    assert result.returncode == 1
+    assert 'does not list extra_css entry "stylesheets/figures.css"' in result.stdout
+    assert 'does not list extra_javascript entry "javascripts/figures.js"' in result.stdout
+    (repo / "zensical.toml").write_text(
+        '[project]\nextra_css = ["stylesheets/extra.css", "stylesheets/figures.css"]\n'
+        'extra_javascript = ["javascripts/figures.js"]\n' + FORMAT_LINE
+    )
+    assert run("--check", repo).returncode == 0
+
+
+def test_a_site_without_a_diagram_gets_no_figure_files(tmp_path: Path) -> None:
+    repo = site(tmp_path)
+    (repo / "zensical.toml").write_text("[project]\nnav = []\n")
+    assert run(repo).returncode == 0
+    assert not (repo / "docs" / "stylesheets" / "figures.css").exists()
+    assert not (repo / "docs" / "javascripts" / "figures.js").exists()
+
+
 def test_a_site_without_a_diagram_is_not_asked_to_exclude_the_renderer(tmp_path: Path) -> None:
     repo = site(tmp_path)
     (repo / "ruff.toml").write_text("line-length = 100\n")
@@ -242,7 +277,7 @@ def test_a_tilde_fence_counts_as_a_diagram(tmp_path: Path) -> None:
 
 def test_an_older_synced_lockfile_is_updated_but_a_sites_own_is_refused(tmp_path: Path) -> None:
     repo = site(tmp_path)
-    (repo / "zensical.toml").write_text("[project]\nnav = []\n" + FORMAT_LINE)
+    (repo / "zensical.toml").write_text("[project]\nnav = []\n" + FIGURE_LINES + FORMAT_LINE)
     run(repo)
     lock = repo / "docs_hooks" / "package-lock.json"
     lock.write_text('{"name": "docs-hooks", "lockfileVersion": 3}\n')

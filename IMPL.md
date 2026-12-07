@@ -4,27 +4,25 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## Next: Mermaid phase 2, talk-deck-quality figures (techne#488 follow-on)
+## Branch feat/mermaid-p2: figure system (techne#488 phase 2)
 
-**Phase 1 done 12-05:** build-time SVG renderer (#522), lint-exclude check + extension-list
-guard (#525); keryx#122 (+#124), pharos#115, bioradio-music#2 merged and deployed. Live,
-1920 + 390, both schemes: source never shows (was up to 1.4 s), diagram at 0.24-0.59 s (was
-1.1-1.3 s), diagram layout shift 0 (was up to 0.124). Remaining CLS is the web-font swap,
-#521. Shots: briefing shots/2026-12-05. pharos and bioradio-music main IMPL.md still carry
-the branch section: rewrite it in each phase-2 PR.
-
-**Phase 2 (AJ 12-02 brief, in the briefing queue line):** per-site visual system from each
-site's palette tokens, CVD-safe categorical colours, node shapes by role, labels readable at
-390, one explanatory motion per figure (CSS on the inline SVG, `view()` timeline behind
-`@supports`, else IntersectionObserver; final state with no motion under reduced-motion),
-figure system as a docs-site template + visual-QA checks (reduced-motion final state, frame
-time). Load /techne:lessons for the docs-site surface first.
-**Leads (researched 12-05):** D2's dark theme follows `prefers-color-scheme` only, not
-Zensical's palette toggle (d2lang.com/blog/dark-mode, terrastruct/d2#1803), so post-process
-the Mermaid SVG with `--md-mermaid-*` tokens rather than switch languages;
-stroke-dashoffset draw on `view()` (webkit.org/blog/17101, MDN scroll-driven timelines).
-**Figures to fix:** bioradio's edge crosses the "Real-time Bridge" cluster title; pharos's
-disclosure flow is wider than 390 and scrolls sideways (wants a phone-first layout).
-**Measure with:** Playwright PerformanceObserver layout-shift with sources, a per-frame
-source/diagram visibility log, 1920 + 390, light + dark, three loads per page (one network
-outlier seen in 12); the method is in #522's Method section.
+Slice: every Mermaid figure on the docs sites gets role shapes + CVD-safe role colours, a
+legend, a phone twin, one pulse motion; then bioradio-music, pharos, keryx redesigned to it.
+- ✅ `mermaid_svg.py`: roles (`:::device|process|model|data|output`, status good/warning/
+  critical) get shapes (primitives only: stadium/doc/delay draw 20-40 KB rough paths);
+  LR parts too wide for 350 px get an all-TB twin swapped by a container query; pulse paths
+  per link (`%% motion: A B C` / `none`), steps fit 4.5 s (WCAG 2.2.2); `slim()` prunes dead
+  style rules, unused markers, data-points (bioradio overview 163 KB -> 48 KB).
+- ✅ `figures.css` (tokens validated with the dataviz validator, legend, pulse, reduced
+  motion) + `figures.js` (IO fallback; Chrome 145+ uses `timeline-trigger`), synced only to
+  Mermaid sites; sync `--check` wants them in extra_css / extra_javascript.
+- ✅ tests: 54 Mermaid (8 real-renderer) + sync tests pass.
+- ✅ bioradio worktree (`feat/mermaid-p2`): 3 diagrams redone (overview stage rows, chord
+  map -> table, state machine), built; 16.7 ms p95 frames at 1920 and 4x-throttled phone.
+- 📋 visual_qa.py figure checks (label px at 390, reduced-motion final state, frame time);
+  example page on techne's site; SKILL.md + docs page; lesson entry; issue + PR.
+- 📋 pharos (phone-first disclosure flow), keryx; BEFORE/AFTER shots 1920+390 both schemes
+  to briefing shots/2026-12-07; elenchus review to clean; merge; live measure (#522 method).
+Verify: `uv run pytest tests/test_mermaid_svg.py tests/test_docs_site_sync.py`
+(`MERMAID_SVG_CLI_DIR=plugins/techne/skills/docs-site/templates/shared/docs_hooks` + `fleet heavy` for the real renderer).
+Scratch tools (session scratchpad): shoot.py (figure captures), motion.py (frames), replay.py.
