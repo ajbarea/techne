@@ -44,9 +44,36 @@ jobs:
       - name: Install Dependencies
         run: uv sync --group dev --frozen
 
+      # For a site with Mermaid diagrams (docs_hooks/ from the docs-site sync):
+      # docs_hooks/mermaid_svg.py draws each one to inline SVG with the Mermaid CLI (Node
+      # 22.13+, the runner's Chrome). Drawings are cached by content, so an unchanged diagram
+      # skips Node and Chrome. A site with no diagrams can drop these three steps.
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Cache Mermaid drawings
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/mermaid-svg
+          key: mermaid-svg-${{ hashFiles('docs/**/*.md', 'docs_hooks/*.py', 'docs_hooks/*.mjs', 'docs_hooks/*.css', 'docs_hooks/package-lock.json') }}
+          restore-keys: mermaid-svg-
+      # Keyed on the lockfile alone, with no restore-keys: a docs edit never saves
+      # another copy of node_modules, and a lockfile bump installs fresh.
+      - name: Cache the Mermaid CLI
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: docs_hooks/node_modules
+          key: mermaid-cli-${{ runner.os }}-${{ hashFiles('docs_hooks/package-lock.json') }}
+
+      # --strict treats Zensical warnings as errors. MERMAID_SVG_REQUIRED makes a diagram
+      # that cannot be drawn at build time one too. python -m puts the repo root on the
+      # import path, for docs_hooks.
       - name: Build Documentation
-        # --strict treats Zensical warnings as errors. Remove if you want lenient builds.
-        run: uv run zensical build --clean --strict
+        env:
+          MERMAID_SVG_REQUIRED: "1"
+        run: uv run python -m zensical build --clean --strict
 
       - name: Configure Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
