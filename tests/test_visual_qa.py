@@ -159,12 +159,14 @@ def test_visual_qa_checks_figures_and_their_pulse(tmp_path):
     report = json.loads((out / "report.json").read_text())
     good = report["good.html motion"]["motion"]
     assert good["still"] == [{"pulses": 0, "running": 0, "hidden": 0}]
-    assert good["wide"]["started"] and good["phone"]["started"]
+    assert good["wide"]["started"] == [True] and good["phone"]["started"] == [True]
     assert good["wide"]["p95"] > 0
-    assert report["good.html light phone"]["figures"] == [{"overflow": 0, "label": 16.0}]
+    assert report["good.html light phone"]["figures"] == [
+        {"overflow": 0, "label": 16.0, "motion": True}
+    ]
     bad = report["bad.html motion"]["motion"]
     assert bad["still"][0]["pulses"] == 1
-    assert not bad["wide"]["started"]
+    assert bad["wide"]["started"] == [False]
     tiny, wide = report["bad.html light wide"]["figures"]
     assert tiny["label"] == 3.2 and wide["overflow"] > 1
     good_lines = [line for line in run.stdout.splitlines() if line.startswith("good.html")]
@@ -172,4 +174,66 @@ def test_visual_qa_checks_figures_and_their_pulse(tmp_path):
     assert "labels render at 3.2px" in run.stdout
     assert "figure 2 scrolls sideways" in run.stdout
     assert "not its finished self under reduced motion" in run.stdout
-    assert "the pulse never started in view at wide width" in run.stdout
+    assert "figure 1's pulse never started in view at wide width" in run.stdout
+
+
+# Where a figure sits decides when a scroll-triggered pulse may start: (space above, space
+# below, figure height). Each must start once centred, by wheel scrolling as a reader does,
+# in both the CSS trigger path and the IntersectionObserver fallback.
+POSITIONS = {
+    "short page, figure at top": (0, 0, 120),
+    "long page, figure at top": (0, 3000, 120),
+    "figure mid-page": (1500, 3000, 120),
+    "figure at the page's end": (3000, 0, 120),
+    "figure taller than the screen": (1500, 3000, 1400),
+}
+
+
+@needs_browser
+@pytest.mark.parametrize("path", ["css", "observer"])
+def test_the_pulse_starts_wherever_the_figure_sits(path):
+    from playwright.sync_api import sync_playwright  # ty: ignore[import-not-found]
+
+    css = (TEMPLATE / "stylesheets/figures.css").read_text()
+    js = (TEMPLATE / "javascripts/figures.js").read_text()
+    if path == "observer":
+        css = css.replace("@supports (timeline-trigger: --t view())", "@supports (not-a: thing)")
+        js = "CSS.supports = () => false;\n" + js
+    stuck = []
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        for name, (above, below, tall) in POSITIONS.items():
+            for width, height in ((1920, 1080), (390, 844)):
+                ctx = browser.new_context(viewport={"width": width, "height": height})
+                page = ctx.new_page()
+                page.set_content(
+                    PAGE.format(
+                        f"<style>{css}</style><script>{js}</script>",
+                        f"<div class='md-typeset'><div style='height:{above}px'></div>"
+                        "<figure class='mermaid-svg' data-motion='pulse' "
+                        "style='--fig-step: 0.3s; margin: 0'>"
+                        f"<svg viewBox='0 0 300 {tall}' width='300' height='{tall}'>"
+                        "<path d='M10 60H200' stroke='#000'/><path class='fig-pulse' "
+                        "d='M10 60H200' pathLength='1' style='--fig-i:0'/></svg></figure>"
+                        f"<div style='height:{below}px'></div></div>",
+                    )
+                )
+                page.wait_for_timeout(400)
+                gap = page.evaluate(
+                    "(() => { const r = document.querySelector('figure').getBoundingClientRect();"
+                    " return r.top + r.height / 2 - innerHeight / 2; })()"
+                )
+                page.mouse.move(100, 100)
+                for _ in range(20):
+                    page.mouse.wheel(0, gap / 20)
+                    page.wait_for_timeout(25)
+                page.wait_for_timeout(800)
+                started = page.evaluate(
+                    "document.querySelector('figure').getAnimations({ subtree: true })"
+                    ".some((a) => ['running', 'finished'].includes(a.playState))"
+                )
+                if not started:
+                    stuck.append(f"{name} at {width}")
+                ctx.close()
+        browser.close()
+    assert stuck == [], f"the pulse never started: {stuck}"

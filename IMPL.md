@@ -4,25 +4,21 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## Branch feat/mermaid-p2: figure system (techne#488 phase 2)
+## Branch feat/mermaid-p2: figure system (#528, PR #529)
 
 Slice: every Mermaid figure on the docs sites gets role shapes + CVD-safe role colours, a
-legend, a phone twin, one pulse motion; then bioradio-music, pharos, keryx redesigned to it.
-- ✅ `mermaid_svg.py`: roles (`:::device|process|model|data|output`, status good/warning/
-  critical) get shapes (primitives only: stadium/doc/delay draw 20-40 KB rough paths);
-  LR parts too wide for 350 px get an all-TB twin swapped by a container query; pulse paths
-  per link (`%% motion: A B C` / `none`), steps fit 4.5 s (WCAG 2.2.2); `slim()` prunes dead
-  style rules, unused markers, data-points (bioradio overview 163 KB -> 48 KB).
-- ✅ `figures.css` (tokens validated with the dataviz validator, legend, pulse, reduced
-  motion) + `figures.js` (IO fallback; Chrome 145+ uses `timeline-trigger`), synced only to
-  Mermaid sites; sync `--check` wants them in extra_css / extra_javascript.
-- ✅ tests: 54 Mermaid (8 real-renderer) + sync tests pass.
-- ✅ bioradio worktree (`feat/mermaid-p2`): 3 diagrams redone (overview stage rows, chord
-  map -> table, state machine), built; 16.7 ms p95 frames at 1920 and 4x-throttled phone.
-- 📋 visual_qa.py figure checks (label px at 390, reduced-motion final state, frame time);
-  example page on techne's site; SKILL.md + docs page; lesson entry; issue + PR.
-- 📋 pharos (phone-first disclosure flow), keryx; BEFORE/AFTER shots 1920+390 both schemes
-  to briefing shots/2026-12-07; elenchus review to clean; merge; live measure (#522 method).
-Verify: `uv run pytest tests/test_mermaid_svg.py tests/test_docs_site_sync.py`
-(`MERMAID_SVG_CLI_DIR=plugins/techne/skills/docs-site/templates/shared/docs_hooks` + `fleet heavy` for the real renderer).
-Scratch tools (session scratchpad): shoot.py (figure captures), motion.py (frames), replay.py.
+legend, a phone twin, one pulse; then bioradio-music, pharos, keryx redesigned to it.
+- ✅ `mermaid_svg.py` (flowcharts only): roles read from classes (not the author's own
+  classDef names), tagged `fig-<role>`, shaped with primitives (model = fr-rect); a turned
+  twin only when narrower; pulse per link (`%% motion:`), 4.5 s budget; `slim()`.
+- ✅ `figures.css` (tokens, legend, pulse; trigger `entry 50% exit 50% / cover`) +
+  `figures.js` (IO fallback), synced to Mermaid sites only; `sync_shared --check` wants them.
+- ✅ visual_qa figure checks (scroll, 12 px labels, reduced motion, every pulse starts,
+  frame p95); techne docs page example; SKILL.md; lesson figure-explains.
+- ✅ PRs: techne#529, bioradio-music#3, pharos#116, keryx#126 (shots in a gist + briefing
+  shots/2026-12-07/mermaid-p2-figures); deferred: #530 (drawing cache never pruned).
+- ✅ review r1 (code-review medium + Opus reader): 2 Blocking + 8 fixed, with tests (state
+  diagram, author classDef, fan-out twin, no-direction header, trigger position matrix).
+- 📋 r2 fresh reader; merge techne then sites; live measure (#522 method), fill PR tables.
+Verify: `uv run pytest tests/test_mermaid_svg.py tests/test_docs_site_sync.py tests/test_lessons.py`;
+browser: `fleet heavy env TECHNE_NO_BROWSER=0 uv run --with playwright==1.63.0 --with axe-playwright-python==0.1.8 --with pillow pytest tests/test_visual_qa.py`.

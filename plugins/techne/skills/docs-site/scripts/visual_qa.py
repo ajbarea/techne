@@ -87,7 +87,8 @@ FIGURES = r"""
       if (label === null || px < label) label = px;
     }
   }
-  return { overflow: f.scrollWidth - f.clientWidth, label: label && +label.toFixed(1) };
+  return { overflow: f.scrollWidth - f.clientWidth, label: label && +label.toFixed(1),
+           motion: f.hasAttribute("data-motion") };
 })
 """
 LABEL_MIN = 11.9
@@ -119,6 +120,7 @@ async (ms) => {
 }
 """
 FRAME_LIMIT = 20.0
+CENTRE = "(f) => f.scrollIntoView({ block: 'center', behavior: 'instant' })"
 # A full-page capture of a very long page at 1920 wide passes Pillow's decompression-bomb
 # limit; the sheet uses only the top of each capture, and the checks read the DOM.
 MAX_CAPTURE_HEIGHT = 16384
@@ -284,8 +286,8 @@ def first_paint_source(browser, url: str) -> tuple[list[str], int]:
 
 
 def motion(browser, url: str) -> dict:
-    """The pulse: the finished figure under reduced motion, then that the pulse starts in view
-    and how its frames time at 1920 and at a CPU-slowed phone width."""
+    """The pulse: the finished figure under reduced motion, then that every figure's pulse
+    starts in view, and how the first one's frames time at 1920 and at a CPU-slowed phone."""
     out: dict = {}
     ctx = browser.new_context(viewport={"width": 1920, "height": 1080}, reduced_motion="reduce")
     page = ctx.new_page()
@@ -308,17 +310,27 @@ def motion(browser, url: str) -> dict:
                 "window.scrollTo({top: document.documentElement.scrollHeight, behavior: 'instant'})"
             )
             page.wait_for_timeout(300)
-            figure.evaluate("(f) => f.scrollIntoView({ block: 'center', behavior: 'instant' })")
+            figure.evaluate(CENTRE)
             seconds = figure.evaluate(
                 "(f) => parseFloat(getComputedStyle(f).getPropertyValue('--fig-step')) * "
                 "(1 + Math.max(0, ...[...f.querySelectorAll('.fig-pulse')].map("
                 "(p) => +getComputedStyle(p).getPropertyValue('--fig-i') || 0)))"
             )
             frames = page.evaluate(FRAMES, int(max(1.0, seconds) * 1000) + 300)
-            frames["started"] = figure.evaluate(
-                "(f) => f.getAnimations({ subtree: true }).some((a) => a.animationName === "
-                "'fig-pulse' && (a.playState === 'running' || a.playState === 'finished'))"
-            )
+            started = []
+            figures = page.locator("figure.mermaid-svg[data-motion]")
+            for n in range(figures.count()):
+                one = figures.nth(n)
+                if n:
+                    one.evaluate(CENTRE)
+                    page.wait_for_timeout(1200)
+                started.append(
+                    one.evaluate(
+                        "(f) => f.getAnimations({ subtree: true }).some((a) => a.animationName "
+                        "=== 'fig-pulse' && ['running', 'finished'].includes(a.playState))"
+                    )
+                )
+            frames["started"] = started
             out[device] = frames
         finally:
             ctx.close()
@@ -371,9 +383,6 @@ def main() -> int:
             offered = schemes_offered(probe)
             probe.close()
             flash, pending = first_paint_source(browser, base + path)
-            moving = motion(browser, base + path)
-            if moving:
-                report[f"{path or '/'} motion"] = {"motion": moving}
             if flash or pending:
                 report[f"{path or '/'} first paint"] = {
                     "mermaidSource": flash,
@@ -420,6 +429,14 @@ def main() -> int:
                         found = {"errors": [f"capture failed: {exc.__class__.__name__}"]}
                     report[f"{path or '/'} {scheme} {device}"] = found
                     ctx.close()
+            moves = any(
+                fig.get("motion")
+                for key, found in report.items()
+                if key.startswith(f"{path or '/'} ")
+                for fig in found.get("figures") or []
+            )
+            if moves:
+                report[f"{path or '/'} motion"] = {"motion": motion(browser, base + path)}
             if shots:
                 sheet(shots, args.out / f"{slug}-sheet.png")
         browser.close()
@@ -463,8 +480,9 @@ def main() -> int:
                 issues.append(f"figure {n} is not its finished self under reduced motion {still}")
         for device in ("wide", "phone"):
             run = moving.get(device)
-            if run and not run["started"]:
-                issues.append(f"the pulse never started in view at {device} width")
+            for n, ok in enumerate(run["started"] if run else [], 1):
+                if not ok:
+                    issues.append(f"figure {n}'s pulse never started in view at {device} width")
             if run and run["p95"] > FRAME_LIMIT:
                 issues.append(f"pulse frames at {device} width: p95 {run['p95']} ms (over 20)")
         if (f.get("cls") or 0) > CLS_LIMIT:

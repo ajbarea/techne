@@ -18,12 +18,13 @@ When Node or Chrome is missing the fence falls back to Zensical's browser render
 warning; MERMAID_SVG_REQUIRED=1 (set in CI) turns that into a build error. A diagram
 Mermaid cannot parse is always a build error.
 
-Figures. A node tagged with a role class (`A:::device`, or `class A,B model`) gets that
-role's shape, unless the author gave it one, and the role's colour from the site's
---md-figure-* tokens (shared.css); a legend under the figure names the roles drawn. A
-flowchart laid out left to right that would shrink its labels below 12 px on a phone is
-drawn a second time all top to bottom, and the figure shows whichever fits its width. Each
-flowchart carries one motion: a pulse that runs along its links in the order they flow,
+Figures. In a flowchart, a node tagged with a role class (`A:::device`, or `class A,B
+model`) gets that role's shape, unless the author gave it one, and the role's colour from
+the site's --md-figure-* tokens (figures.css); a legend under the figure names the roles
+drawn. A class the author styles with its own classDef is theirs, not a role. A flowchart
+with a left-to-right part that would shrink its labels below 12 px on a phone is drawn a
+second time all top to bottom, and the figure shows whichever fits its width. Each flowchart
+with links carries one motion: a pulse that runs along its links in the order they flow,
 once each time the figure comes into view and within five seconds (WCAG 2.2.2). A
 `%% motion: A B C` line routes the pulse along those nodes only; `%% motion: none` turns it
 off. Reduced motion shows the finished figure with no pulse.
@@ -73,9 +74,10 @@ CONFIG = {
 }
 # The figure's layout, carried in each SVG's own <style> so the renderer needs no site CSS.
 # The SVG is sized from its viewBox before first paint, so nothing moves as the page
-# loads. A wide diagram shrinks to fit only down to 70% of its drawn size (16px labels
-# stay about 11px); past that its figure scrolls sideways. Zensical's figure rule (centred,
-# fit-content) would collapse a 100%-wide SVG.
+# loads. A wide diagram shrinks to fit only down to 75% of its drawn size (16px labels
+# stay 12px); past that its figure scrolls sideways. Zensical's figure rule (centred,
+# fit-content) would collapse a 100%-wide SVG. The pulse paths stay unfilled and unseen
+# here even when the site has not loaded figures.css, which draws and runs them.
 FIGURE_CSS = (
     ".md-typeset figure.mermaid-svg{display:block;width:auto;max-width:none;margin:1em 0;"
     "overflow-x:auto;line-height:normal;container-type:inline-size}"
@@ -83,6 +85,7 @@ FIGURE_CSS = (
     "min-width:calc(var(--mermaid-width,0)*.75px)}"
     ".md-typeset figure.mermaid-svg:focus-visible{outline:.1rem solid var(--md-accent-fg-color);"
     "outline-offset:.1rem}"
+    ".fig-pulse{fill:none;opacity:0}"
 )
 # A diagram shrinks to fit its column down to this share of its drawn size, so a 16 px
 # label stays 12 px; past that the figure scrolls sideways.
@@ -117,8 +120,8 @@ SWATCHES = {
 # one step never drags past STEP_MAX.
 MOTION_BUDGET = 4.5
 STEP_MAX = 0.6
-STEP_MIN = 0.25
-HEADER = re.compile(r"^(\s*(?:flowchart|graph)[ \t]+)(LR|RL|TB|TD|BT)\b", re.M)
+# A flowchart's first line; its direction is optional (top to bottom when left out).
+HEADER = re.compile(r"^[ \t]*(?:flowchart|graph)\b(?:[ \t]+(LR|RL|TB|TD|BT)\b)?", re.M)
 DIRECTION = re.compile(r"^([ \t]*direction[ \t]+)(LR|RL)\b", re.M)
 MOTION = re.compile(r"^[ \t]*%%[ \t]*motion:[ \t]*(.*?)[ \t]*$", re.M)
 SVG_NS = "http://www.w3.org/2000/svg"
@@ -158,17 +161,29 @@ def _cache_dir() -> Path:
 
 
 def _key(source: str) -> str:
-    digest = hashlib.sha256()
-    for part in (
-        LOCK.read_bytes(),
-        STYLES.read_bytes(),
-        RENDERER.read_bytes(),
-        json.dumps(_font_css(site_font())).encode(),
-        json.dumps(CONFIG).encode(),
-        source.encode(),
-    ):
-        digest.update(hashlib.sha256(part).digest())
+    digest = hashlib.sha256(_static_digest())
+    digest.update(hashlib.sha256(source.encode()).digest())
     return digest.hexdigest()
+
+
+def _static_digest() -> bytes:
+    """What every drawing's key shares: the lockfile, styles, renderer, font and config.
+
+    Hashed once per change of those files (path, size and mtime), not once per diagram.
+    """
+    stats = [(p, p.stat()) for p in (LOCK, STYLES, RENDERER)]
+    files = tuple((str(p), st.st_size, st.st_mtime_ns) for p, st in stats)
+    return _static_for(files, json.dumps(_font_css(site_font())), json.dumps(CONFIG))
+
+
+@functools.lru_cache(maxsize=8)
+def _static_for(files: tuple, font: str, config: str) -> bytes:
+    digest = hashlib.sha256()
+    for path, _, _ in files:
+        digest.update(hashlib.sha256(Path(path).read_bytes()).digest())
+    for part in (font, config):
+        digest.update(hashlib.sha256(part.encode()).digest())
+    return digest.digest()
 
 
 def _chrome() -> str | None:
@@ -442,11 +457,44 @@ def _edges(root: ET.Element, nodes: dict) -> list[tuple[str, str, str, str]]:
     return edges
 
 
-def _role(classes: set[str]) -> str | None:
-    return next((role for role in ROLES if role in classes), None)
+def _is_flowchart(root: ET.Element) -> bool:
+    return (root.get("aria-roledescription") or "").startswith("flowchart")
 
 
-def _summary(root: ET.Element, svg_id: str) -> tuple[str, str]:
+def roles_of(nodes: dict[str, tuple[str, set[str]]], source: str) -> dict[str, str]:
+    """Each flowchart node's role, by node id. A class the source styles with its own
+    classDef belongs to the author, so it is never read as a role."""
+    own = {
+        name
+        for names in re.findall(r"^[ \t]*classDef[ \t]+([\w,-]+)", source, re.M)
+        for name in names.split(",")
+    }
+    found = {}
+    for nid, (_, classes) in nodes.items():
+        role = next((r for r in ROLES if r in classes and r not in own), None)
+        if role:
+            found[nid] = role
+    return found
+
+
+def tag_roles(svg: str, svg_id: str, roles: dict[str, str]) -> str:
+    """Mark each role node's group with fig-<role>, the class mermaid.css colours by, so
+    the figure styles touch only nodes this build read as roles."""
+    pattern = re.compile(rf"^{re.escape(svg_id)}-flowchart-(.+)-\d+$")
+
+    def mark(m: re.Match[str]) -> str:
+        tag = m.group(0)
+        gid = re.search(r'\sid="([^"]+)"', tag)
+        found = pattern.match(gid.group(1)) if gid else None
+        role = roles.get(found.group(1)) if found else None
+        if not role:
+            return tag
+        return re.sub(r'\sclass="([^"]*)"', rf' class="\1 fig-{role}"', tag, count=1)
+
+    return re.sub(r'<g\b[^>]*\bclass="[^"]*\bnode\b[^"]*"[^>]*>', mark, svg)
+
+
+def _summary(root: ET.Element, svg_id: str, roles: dict[str, str] | None = None) -> tuple[str, str]:
     """A title and a text description of the drawing, for readers who cannot see it.
 
     A flowchart or state diagram is described link by link ("A to B (label)"), a node with
@@ -456,9 +504,9 @@ def _summary(root: ET.Element, svg_id: str) -> tuple[str, str]:
     kind = KINDS.get(role, role[:1].upper() + role[1:])
     nodes = _nodes(root, svg_id)
     names = {cid: words for cid, words in _clusters(root, svg_id).items() if words}
-    for nid, (words, classes) in nodes.items():
+    for nid, (words, _) in nodes.items():
         if words:
-            tag = _role(classes)
+            tag = (roles or {}).get(nid)
             if tag in ("device", "model", "data", "output"):
                 words = f"{words} ({ROLES[tag][1].lower()})"
             names[nid] = words
@@ -473,7 +521,7 @@ def _summary(root: ET.Element, svg_id: str) -> tuple[str, str]:
     return kind, ", ".join(seen) + "." if seen else kind
 
 
-def accessible(svg: str, svg_id: str) -> str:
+def accessible(svg: str, svg_id: str, roles: dict[str, str] | None = None) -> str:
     """Name the drawing as one image: role img, with a title and a description.
 
     A title or description the author gave (accTitle, accDescr) is kept; otherwise one
@@ -482,7 +530,7 @@ def accessible(svg: str, svg_id: str) -> str:
     re-serialised, so the HTML inside its labels keeps its plain tag names.
     """
     root = ET.fromstring(svg)
-    kind, made = _summary(root, svg_id)
+    kind, made = _summary(root, svg_id, roles)
     start = re.match(r"\s*(<svg\b[^>]*>)", svg)
     if not start:
         raise MermaidError("Mermaid returned no <svg> element")
@@ -511,16 +559,11 @@ def accessible(svg: str, svg_id: str) -> str:
     return tag + extra + rest
 
 
-def with_shapes(source: str, nodes: dict[str, tuple[str, set[str]]]) -> str:
-    """The source with each role node given its role's shape, unless the author chose one.
-
-    An author's shape is an `A@{ ... }` line or a bracket other than the plain [label].
-    """
+def with_shapes(source: str, roles: dict[str, str]) -> str:
+    """The flowchart source with each role node given its role's shape, unless the author
+    chose one: an `A@{ ... }` line, or a bracket other than the plain [label]."""
     lines = []
-    for nid, (_, classes) in nodes.items():
-        role = _role(classes)
-        if not role:
-            continue
+    for nid, role in roles.items():
         own = re.escape(nid)
         if re.search(rf"(?<![\w-]){own}(?:\s*@\{{|\(|\[[(\[/\\]|\{{|>)", source):
             continue
@@ -533,10 +576,13 @@ def flipped(source: str) -> str | None:
 
     The header's direction and each subgraph's `direction` line turn: LR to TB, RL to BT.
     """
-    if not HEADER.search(source):
+    header = HEADER.search(source)
+    if not header:
         return None
     turn = {"LR": "TB", "RL": "BT"}
-    out = HEADER.sub(lambda m: m.group(1) + turn.get(m.group(2), m.group(2)), source, count=1)
+    out = source
+    if header.group(1) in turn:
+        out = source[: header.start(1)] + turn[header.group(1)] + source[header.end(1) :]
     out = DIRECTION.sub(lambda m: m.group(1) + turn[m.group(2)], out)
     return out if out != source else None
 
@@ -692,19 +738,23 @@ def _drawing(source: str) -> tuple[str, str, float | None, set[str], dict[str, i
     """
     svg = render(source)
     svg_id = f"mermaid-{_key(source)[:12]}"
-    shaped = with_shapes(source, _nodes(ET.fromstring(svg), svg_id))
+    first = ET.fromstring(svg)
+    if not _is_flowchart(first):
+        svg, svg_id = _unique(slim(svg), svg_id)
+        return accessible(svg, svg_id), svg_id, _width(svg), set(), {}
+    roles = roles_of(_nodes(first, svg_id), source)
+    shaped = with_shapes(source, roles)
     if shaped != source:
         source, svg = shaped, render(shaped)
         svg_id = f"mermaid-{_key(source)[:12]}"
-    svg, svg_id = _unique(slim(svg), svg_id)
+    # Tagged before slim(), which keeps only the style rules whose classes appear.
+    svg, svg_id = _unique(slim(tag_roles(svg, svg_id, roles)), svg_id)
     root = ET.fromstring(svg)
-    nodes = _nodes(root, svg_id)
-    at = steps(source, _edges(root, {**_clusters(root, svg_id), **nodes}))
-    svg = accessible(svg, svg_id)
+    at = steps(source, _edges(root, {**_clusters(root, svg_id), **_nodes(root, svg_id)}))
+    svg = accessible(svg, svg_id, roles)
     if at:
         svg = with_pulse(svg, at)
-    roles = {r for _, classes in nodes.values() if (r := _role(classes))}
-    return svg, svg_id, _width(svg), roles, at
+    return svg, svg_id, _width(svg), set(roles.values()), at
 
 
 def _legend(roles: set[str]) -> str:
@@ -745,6 +795,9 @@ def figure(source: str) -> str:
     turned = flipped(source)
     if turned and width and width * MIN_SCALE > PHONE_COLUMN:
         narrow = _drawing(turned)
+        # A fan-out turned top to bottom can come out wider; then the original serves all.
+        if not narrow[2] or narrow[2] >= width:
+            narrow = None
     smallest = narrow[2] if narrow else width
     if smallest and smallest * MIN_SCALE > PHONE_COLUMN:
         _warn(

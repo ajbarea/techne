@@ -471,13 +471,17 @@ ROLES_SOURCE = """flowchart LR
 
 
 def drawing_of(m, monkeypatch, name: str):
-    """Make every draw return this fixture (its ids renamed to the asked-for id)."""
+    """Make every draw return this fixture (its ids renamed to the asked-for id); a source
+    turned top to bottom draws at half the width, as a left-to-right chain does."""
     svg, drawn_id = fixture(name)
+    width = float(re.search(r"max-width: ([\d.]+)px", svg).group(1))
+    turned = re.sub(r"max-width: [\d.]+px", f"max-width: {width / 2:.0f}px", svg, count=1)
     calls = []
 
     def draw(source, svg_id):
         calls.append(source)
-        return svg.replace(drawn_id, svg_id)
+        first = source.lstrip().splitlines()[0]
+        return (turned if first.endswith(("TB", "BT")) else svg).replace(drawn_id, svg_id)
 
     monkeypatch.setattr(m, "_draw", draw)
     return calls
@@ -490,13 +494,83 @@ def test_role_nodes_get_their_shape_unless_the_author_chose_one(m):
         "L": ("Gesture log", {"node", "default", "data"}),
         "X": ("Plain", {"node", "default"}),
     }
-    out = m.with_shapes(ROLES_SOURCE + "  X[Plain]\n", nodes)
+    roles = m.roles_of(nodes, ROLES_SOURCE)
+    assert roles == {"S": "device", "C": "model", "L": "data"}
+    out = m.with_shapes(ROLES_SOURCE + "  X[Plain]\n", roles)
     assert "  S@{ shape: notch-rect }" in out
     assert "  C@{ shape: fr-rect }" in out
     assert "L@{" not in out  # [( )] is the author's own shape
     assert "X@{" not in out  # no role
-    assert m.with_shapes(ROLES_SOURCE + "  C@{ shape: diam }\n", nodes).count("C@{") == 1
-    assert m.with_shapes("flowchart LR\n  A[a]", {"A": ("a", {"node"})}) == "flowchart LR\n  A[a]"
+    assert m.with_shapes(ROLES_SOURCE + "  C@{ shape: diam }\n", roles).count("C@{") == 1
+    assert m.with_shapes("flowchart LR\n  A[a]", {}) == "flowchart LR\n  A[a]"
+
+
+def test_a_class_the_author_styles_is_not_a_role(m):
+    nodes = {"A": ("a", {"node", "warning"}), "B": ("b", {"node", "data"})}
+    source = "flowchart LR\n  classDef warning,other fill:#ffd\n  A:::warning --> B:::data\n"
+    assert m.roles_of(nodes, source) == {"B": "data"}
+
+
+def test_role_nodes_are_marked_for_the_figure_styles(m):
+    svg, svg_id = fixture("roles-flowchart.svg")
+    out = m.tag_roles(svg, svg_id, {"S": "device", "C": "model"})
+    classes = {
+        g.get("id"): g.get("class")
+        for g in ET.fromstring(out).iter("{http://www.w3.org/2000/svg}g")
+        if "node" in (g.get("class") or "").split()
+    }
+    assert classes[f"{svg_id}-flowchart-S-0"].endswith(" fig-device")
+    assert [c for c in classes.values() if "fig-" in c] and sum(
+        "fig-" in c for c in classes.values()
+    ) == 2
+
+
+def test_a_diagram_that_is_not_a_flowchart_gets_no_roles_or_pulse(m, monkeypatch):
+    svg, drawn_id = fixture("keryx-flowchart.svg")
+    state = svg.replace(
+        'aria-roledescription="flowchart-v2"', 'aria-roledescription="stateDiagram"'
+    )
+    calls = []
+
+    def draw(source, svg_id):
+        calls.append(source)
+        return state.replace(drawn_id, svg_id)
+
+    monkeypatch.setattr(m, "_draw", draw)
+    out = m.figure(
+        "stateDiagram-v2\n  classDef warning fill:#f96\n  [*] --> Busy\n  class Busy warning\n"
+    )
+    assert len(calls) == 1  # no second draw with shapes added
+    assert "@{" not in calls[0]
+    assert "data-motion" not in out and "fig-legend" not in out
+    assert 'class="fig-pulse"' not in out
+
+
+def test_a_turned_drawing_that_comes_out_wider_is_not_used(m, monkeypatch):
+    wide, wide_id = fixture("keryx-flowchart.svg")
+    width = float(re.search(r"max-width: ([\d.]+)px", wide).group(1))
+    wider = re.sub(r"max-width: [\d.]+px", f"max-width: {width * 1.5:.0f}px", wide, count=1)
+
+    def draw(source, svg_id):
+        return (wider if source.startswith("graph TB") else wide).replace(wide_id, svg_id)
+
+    monkeypatch.setattr(m, "_draw", draw)
+    out = m.figure(KERYX)
+    assert "fig-narrow" not in out and "fig-only" in out and "@container" not in out
+
+
+def test_a_flowchart_with_no_direction_still_pulses(m):
+    edges = [("L_A_B_0", "A", "B", "")]
+    assert m.steps("flowchart\n  A --> B\n", edges) == {"L_A_B_0": 0}
+    assert m.steps("graph\n  A --> B\n", edges) == {"L_A_B_0": 0}
+    assert m.flipped("flowchart\n  A --> B\n") is None
+
+
+def test_a_state_diagram_with_a_role_named_class_still_builds(real):
+    svg = real.figure(
+        "stateDiagram-v2\n  classDef warning fill:#f96\n  [*] --> Busy\n  class Busy warning\n"
+    )
+    assert "<svg" in svg and "@{" not in svg and "fig-warning" not in svg
 
 
 def test_every_role_shape_draws_as_a_small_primitive(m):
