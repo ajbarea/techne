@@ -17,8 +17,12 @@ legend, a phone twin, one pulse; then bioradio-music, pharos, keryx redesigned t
   frame p95); techne docs page example; SKILL.md; lesson figure-explains.
 - ✅ PRs: techne#529, bioradio-music#3, pharos#116, keryx#126 (shots in a gist + briefing
   shots/2026-12-07/mermaid-p2-figures); deferred: #530 (drawing cache never pruned).
-- ✅ review r1 (code-review medium + Opus reader): 2 Blocking + 8 fixed, with tests (state
-  diagram, author classDef, fan-out twin, no-direction header, trigger position matrix).
-- 📋 r2 fresh reader; merge techne then sites; live measure (#522 method), fill PR tables.
+- ✅ review r1 + r2 (code-review medium + Opus reader each): all Blocking/Should-fix fixed
+  with tests: flowchart-only roles, author classDef, narrower twin, header read past front
+  matter (structural), subgraph-aware pulse order, author shapes from the drawing,
+  per-drawing observer that never plays a hidden figure, starter docs.yml pins (CI red).
+- ✅ motion: figures.js drives the pulse in every browser; the CSS trigger only under
+  `@media (scripting: none)` (it re-checks on scroll alone, so tab/details reveals waited).
+- 📋 r3 fresh verify reader; merge techne then sites; live measure (#522 method).
 Verify: `uv run pytest tests/test_mermaid_svg.py tests/test_docs_site_sync.py tests/test_lessons.py`;
 browser: `fleet heavy env TECHNE_NO_BROWSER=0 uv run --with playwright==1.63.0 --with axe-playwright-python==0.1.8 --with pillow pytest tests/test_visual_qa.py`.

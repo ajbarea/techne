@@ -102,8 +102,7 @@
    compositor-cheap stroke-dashoffset of a path normalised to length 1 (pathLength), so no
    layout moves. At rest it sits off the end of its link, so the figure is complete without
    it; with reduced motion it is not drawn. It starts when the figure is in view and goes
-   back to its start, paused, once the figure has left: the browser does this where CSS
-   scroll-triggered animations exist, figures.js elsewhere (IntersectionObserver). */
+   back to its start, paused, once the figure has left (figures.js, IntersectionObserver). */
 .md-typeset figure.mermaid-svg .fig-pulse {
   fill: none;
   stroke: var(--md-figure-pulse);
@@ -121,19 +120,23 @@
       calc(var(--fig-i, 0) * var(--fig-step, 0.5s)) both paused;
   }
 
-  @supports (timeline-trigger: --t view()) {
-    .md-typeset figure.mermaid-svg[data-motion] {
-      /* Starts once half the figure has come in and until half has gone out, which also
-         holds for a figure already on screen at load or at the very end of a page, and for
-         one taller than the screen; resets once it has left. (cover 20%-80% missed figures
-         at a page's ends; contain missed tall ones under mobile emulation.) */
-      timeline-trigger: --fig view() entry 50% exit 50% / cover;
-      trigger-scope: --fig;
-    }
+  /* Readers without scripts, on browsers with CSS scroll-triggered animations: the
+     browser starts the pulse once half the figure has come in, until half has gone out
+     (which holds for a figure on screen at load, at a page's end, or taller than the
+     screen), and resets it once it has left. With scripts, figures.js drives the pulse
+     instead, because this trigger re-checks only on scroll and misses a figure that a tab
+     or a details reveals. */
+  @media (scripting: none) {
+    @supports (timeline-trigger: --t view()) {
+      .md-typeset figure.mermaid-svg[data-motion] {
+        timeline-trigger: --fig view() entry 50% exit 50% / cover;
+        trigger-scope: --fig;
+      }
 
-    .md-typeset figure.mermaid-svg[data-motion] .fig-pulse {
-      animation-play-state: running;
-      animation-trigger: --fig play-forwards reset;
+      .md-typeset figure.mermaid-svg[data-motion] .fig-pulse {
+        animation-play-state: running;
+        animation-trigger: --fig play-forwards reset;
+      }
     }
   }
 }

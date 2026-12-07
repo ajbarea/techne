@@ -503,12 +503,14 @@ def test_role_nodes_get_their_shape_unless_the_author_chose_one(m):
     }
     roles = m.roles_of(nodes, ROLES_SOURCE)
     assert roles == {"S": "device", "C": "model", "L": "data"}
-    out = m.with_shapes(ROLES_SOURCE + "  X[Plain]\n", roles)
+    # L was drawn as its author's cylinder, not the plain rectangle.
+    plain = {"S", "C", "X"}
+    out = m.with_shapes(ROLES_SOURCE + "  X[Plain]\n", roles, plain)
     assert "  S@{ shape: notch-rect }" in out
     assert "  C@{ shape: fr-rect }" in out
     assert "L@{" not in out  # [( )] is the author's own shape
     assert "X@{" not in out  # no role
-    assert m.with_shapes(ROLES_SOURCE + "  C@{ shape: diam }\n", roles).count("C@{") == 1
+    assert m.with_shapes(ROLES_SOURCE + "  C@{ shape: diam }\n", roles, plain).count("C@{") == 1
     assert m.with_shapes("flowchart LR\n  A[a]", {}) == "flowchart LR\n  A[a]"
 
 
@@ -723,3 +725,125 @@ def test_a_role_shape_draws_small_with_the_real_renderer(real):
     svg = real.render("flowchart LR\n  A[a]:::output --> B[b]\n  A@{ shape: lean-r }\n")
     node = found(r'<g class="node default output".*?</g>', svg, re.S, group=0)
     assert len(node) < 2000
+
+
+def test_the_nodes_drawn_plain_are_read_from_the_drawing(m):
+    svg, svg_id = fixture("roles-flowchart.svg")
+    # F has the explicit plain shape; S, C and P were given role shapes, L its author's [( )].
+    assert m.plain_nodes(ET.fromstring(svg), svg_id) == {"F"}
+    svg, svg_id = fixture("keryx-flowchart.svg")
+    assert m.plain_nodes(ET.fromstring(svg), svg_id) == {"A", "B", "C", "D", "E"}
+
+
+def test_a_node_id_inside_a_label_is_not_an_authors_shape(m):
+    source = 'flowchart LR\n  A["call RF(x)"] --> RF[Forest]:::model\n'
+    assert "  RF@{ shape: fr-rect }" in m.with_shapes(source, {"RF": "model"}, {"A", "RF"})
+
+
+@pytest.mark.parametrize(
+    ("source", "direction"),
+    [
+        ("flowchart LR\n  A --> B", "LR"),
+        ("graph LR;\n  A --> B", "LR"),
+        ("graph LR; A --> B", "LR"),
+        ("flowchart\n  A --> B", None),
+        ("flowchart-elk TD\n  A --> B", "TD"),
+        ("%% a comment\n\nflowchart RL\n  A --> B", "RL"),
+        ("%%{init: {'flowchart': {'curve': 'basis'}}}%%\nflowchart LR\n  A --> B", "LR"),
+        ("%%{init: {\n  'theme': 'base'\n}}%%\nflowchart LR\n  A --> B", "LR"),
+        ("---\nconfig:\n  flowchart:\n    curve: basis\n---\nflowchart LR\n  A --> B", "LR"),
+        ("---\ntitle: Pipeline\n---\ngraph TB\n  A --> B", "TB"),
+    ],
+)
+def test_the_flowchart_header_is_read_where_mermaid_reads_it(m, source, direction):
+    head = m.header(source)
+    assert head is not None and head.group(1) == direction
+    turned = m.flipped(source)
+    if direction in ("LR", "RL"):
+        assert (
+            turned is not None and m.header(turned).group(1) == {"LR": "TB", "RL": "BT"}[direction]
+        )
+        assert turned.count("curve") == source.count("curve")  # front matter untouched
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "stateDiagram-v2\n  [*] --> A",
+        "sequenceDiagram\n  A->>B: flowchart LR",
+        "---\nconfig:\n  flowchart:\n    curve: basis\n---\nstateDiagram-v2\n  [*] --> A",
+        "classDiagram\n  class graph",
+    ],
+)
+def test_other_diagrams_have_no_flowchart_header(m, source):
+    assert m.header(source) is None and m.flipped(source) is None
+
+
+STAGES = """flowchart TD
+    subgraph capture ["Signal capture"]
+        direction LR
+        BR["BioRadio"] -->|raw EMG| GUI["GUI (hackathon_gui.py)"]
+    end
+    subgraph bridge ["Real-time bridge"]
+        direction LR
+        CR --> SP --> PP --> RF
+    end
+    subgraph audio ["Audio output"]
+        direction LR
+        MC --> FS --> SPK
+    end
+    capture -->|"LSL stream"| bridge
+    bridge -->|"gesture"| audio
+"""
+
+
+def test_a_subgraph_lists_the_ids_written_inside_it(m):
+    found = m.subgraphs(STAGES)
+    assert found["capture"] == {"BR", "GUI"}
+    assert found["bridge"] == {"CR", "SP", "PP", "RF"}
+    assert found["audio"] == {"MC", "FS", "SPK"}
+    nested = (
+        "flowchart TB\n  subgraph outer\n    subgraph inner\n      X --> Y\n    end\n    Z\n  end\n"
+    )
+    assert m.subgraphs(nested) == {"outer": {"inner", "X", "Y", "Z"}, "inner": {"X", "Y"}}
+
+
+def test_links_between_subgraphs_pulse_after_the_links_inside_them(m):
+    pairs = [
+        ("BR", "GUI"),
+        ("CR", "SP"),
+        ("SP", "PP"),
+        ("PP", "RF"),
+        ("MC", "FS"),
+        ("FS", "SPK"),
+        ("capture", "bridge"),
+        ("bridge", "audio"),
+    ]
+    edges = [(f"L_{a}_{b}_0", a, b, "") for a, b in pairs]
+    at = m.steps(STAGES, edges)
+    order = [f"{a}-{b}" for a, b in sorted(pairs, key=lambda p: at[f"L_{p[0]}_{p[1]}_0"])]
+    assert order == [
+        "BR-GUI",
+        "capture-bridge",
+        "CR-SP",
+        "SP-PP",
+        "PP-RF",
+        "bridge-audio",
+        "MC-FS",
+        "FS-SPK",
+    ]
+    assert sorted(set(at.values())) == list(range(8))
+
+
+def test_the_turned_twin_reuses_the_roles_already_read(m, monkeypatch):
+    calls = drawing_of(m, monkeypatch, "roles-flowchart.svg")
+    out = m.figure(ROLES_SOURCE)
+    # The first draw reads roles, the second carries their shapes, the third is the twin.
+    assert len(calls) == 3 and calls[2].startswith("flowchart TB")
+    assert calls[2].endswith("  F@{ shape: rect }\n")  # the shape lines come along
+    assert out.count(m.FIGURE_CSS) == 1  # the twin does not repeat the page-wide rules
+
+
+def test_figure_css_keeps_an_unstyled_pulse_unseen_and_follows_the_shrink_floor(m):
+    assert ".fig-pulse{fill:none;opacity:0}" in m.FIGURE_CSS
+    assert f"*{m.MIN_SCALE}px)" in m.FIGURE_CSS

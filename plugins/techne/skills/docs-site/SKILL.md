@@ -179,9 +179,13 @@ live one). Author with these, and keep the rest to Mermaid:
   the box instead of crossing its title, and so each subgraph keeps its own `direction`.
 - **Motion.** One pulse runs along the links in flow order, once each time the figure comes
   into view, inside 4.5 s (WCAG 2.2.2), and resets when it leaves; `%% motion: A B C`
-  routes it (a subgraph id stands for its link), `%% motion: none` drops it. Chrome 145+
-  starts it with CSS `timeline-trigger`; other browsers with `figures.js`. Reduced motion
-  shows the finished figure. It animates `stroke-dashoffset` only, so nothing reflows.
+  routes it (a subgraph id stands for its subgraph-to-subgraph links), `%% motion: none`
+  drops it. With no route, a link into a subgraph runs before the links inside it and a
+  link out after them. `figures.js` starts and resets it (IntersectionObserver, each drawing
+  watched on its own, so a twin a resize reveals or a figure a tab reveals plays too);
+  without scripts, Chrome 145+ starts it with CSS `timeline-trigger` (`@media (scripting:
+  none)`). Reduced motion shows the finished figure. It animates `stroke-dashoffset` only,
+  so nothing reflows.
 - **Size.** The build drops the style rules, markers and `data-points` a drawing does not
   use, which roughly halves each SVG.
 - **Files.** `docs/stylesheets/figures.css` (role tokens `--md-figure-*`, legend, pulse) and
@@ -199,8 +203,11 @@ well (WCAG 1.4.1). Scroll-triggered animations shipped in Chrome 145
 ([Chrome blog](https://developer.chrome.com/blog/scroll-triggered-animations),
 [MDN](https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Animation_triggers)); a
 scroll-scrubbed `view()` timeline was rejected, as it leaves a figure half-drawn above the
-fold. An auto-playing motion over five seconds needs a pause control (WCAG 2.2.2), so the
-pulse ends inside that.
+fold. The trigger serves only readers without scripts: it re-checks on scroll alone, so a
+figure revealed without scrolling (a tab, a details) waited, measured in Chromium 153; its
+range is `entry 50% exit 50%`, since `cover 20% cover 80%` never fired for a figure at a
+page's ends and `contain` never fired for a tall one under mobile emulation. An auto-playing
+motion over five seconds needs a pause control (WCAG 2.2.2), so the pulse ends inside that.
 
 ## Visual QA
 

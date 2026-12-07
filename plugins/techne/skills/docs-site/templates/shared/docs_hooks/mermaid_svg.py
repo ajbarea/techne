@@ -78,18 +78,18 @@ CONFIG = {
 # stay 12px); past that its figure scrolls sideways. Zensical's figure rule (centred,
 # fit-content) would collapse a 100%-wide SVG. The pulse paths stay unfilled and unseen
 # here even when the site has not loaded figures.css, which draws and runs them.
+# A diagram shrinks to fit its column down to this share of its drawn size, so a 16 px
+# label stays 12 px; past that the figure scrolls sideways.
+MIN_SCALE = 0.75
 FIGURE_CSS = (
     ".md-typeset figure.mermaid-svg{display:block;width:auto;max-width:none;margin:1em 0;"
     "overflow-x:auto;line-height:normal;container-type:inline-size}"
     ".md-typeset figure.mermaid-svg>svg{display:block;height:auto;margin-inline:auto;"
-    "min-width:calc(var(--mermaid-width,0)*.75px)}"
+    f"min-width:calc(var(--mermaid-width,0)*{MIN_SCALE}px)}}"
     ".md-typeset figure.mermaid-svg:focus-visible{outline:.1rem solid var(--md-accent-fg-color);"
     "outline-offset:.1rem}"
     ".fig-pulse{fill:none;opacity:0}"
 )
-# A diagram shrinks to fit its column down to this share of its drawn size, so a 16 px
-# label stays 12 px; past that the figure scrolls sideways.
-MIN_SCALE = 0.75
 # The text column on a 390 px phone: 343 to 350 px on the sister sites (measured), so 340.
 PHONE_COLUMN = 340
 # Role classes, the shape each draws as (Mermaid's flowchart shape names), and the word the
@@ -120,8 +120,11 @@ SWATCHES = {
 # one step never drags past STEP_MAX.
 MOTION_BUDGET = 4.5
 STEP_MAX = 0.6
-# A flowchart's first line; its direction is optional (top to bottom when left out).
-HEADER = re.compile(r"^[ \t]*(?:flowchart|graph)\b(?:[ \t]+(LR|RL|TB|TD|BT)\b)?", re.M)
+# A flowchart's header, read where Mermaid reads it: past any front matter, blank lines,
+# %% comments and %%{ }%% directives. Its direction is optional (top to bottom when left out).
+FRONT_MATTER = re.compile(r"\A[ \t]*---[ \t]*\n.*?\n[ \t]*---[ \t]*(?:\n|\Z)", re.S)
+SKIP = re.compile(r"\s+|%%\{.*?\}%%|%%[^\n]*", re.S)
+HEADER = re.compile(r"(?:flowchart|graph)(?:-elk)?(?:[ \t]+(LR|RL|TB|TD|BT))?(?=[\s;]|\Z)")
 DIRECTION = re.compile(r"^([ \t]*direction[ \t]+)(LR|RL)\b", re.M)
 MOTION = re.compile(r"^[ \t]*%%[ \t]*motion:[ \t]*(.*?)[ \t]*$", re.M)
 SVG_NS = "http://www.w3.org/2000/svg"
@@ -559,30 +562,61 @@ def accessible(svg: str, svg_id: str, roles: dict[str, str] | None = None) -> st
     return tag + extra + rest
 
 
-def with_shapes(source: str, roles: dict[str, str]) -> str:
+def plain_nodes(root: ET.Element, svg_id: str) -> set[str]:
+    """The nodes Mermaid drew as its plain rectangle, the [label] default: any other drawing
+    is a shape the author chose."""
+    pattern = re.compile(rf"^{re.escape(svg_id)}-flowchart-(.+)-\d+$")
+    plain = set()
+    for g in root.iter(f"{{{SVG_NS}}}g"):
+        m = pattern.match(g.get("id") or "")
+        if not m or "node" not in (g.get("class") or "").split():
+            continue
+        shape = next((c for c in g if c.tag != f"{{{SVG_NS}}}g"), None)
+        if (
+            shape is not None
+            and shape.tag == f"{{{SVG_NS}}}rect"
+            and "label-container" in (shape.get("class") or "")
+            and float(shape.get("rx") or 0) == 0
+        ):
+            plain.add(m.group(1))
+    return plain
+
+
+def with_shapes(source: str, roles: dict[str, str], plain: set[str] | None = None) -> str:
     """The flowchart source with each role node given its role's shape, unless the author
-    chose one: an `A@{ ... }` line, or a bracket other than the plain [label]."""
+    chose one: an `A@{ ... }` line, or a drawing other than the plain rectangle (`plain`,
+    when known, lists the nodes drawn plain)."""
     lines = []
     for nid, role in roles.items():
-        own = re.escape(nid)
-        if re.search(rf"(?<![\w-]){own}(?:\s*@\{{|\(|\[[(\[/\\]|\{{|>)", source):
+        if plain is not None and nid not in plain:
+            continue
+        if re.search(rf"^[ \t]*{re.escape(nid)}[ \t]*@\{{", source, re.M):
             continue
         lines.append(f"  {nid}@{{ shape: {ROLES[role][0]} }}")
     return source.rstrip("\n") + "\n" + "\n".join(lines) + "\n" if lines else source
 
 
+def header(source: str) -> re.Match[str] | None:
+    """The flowchart header (group 1 its direction, if any), or None for another diagram."""
+    front = FRONT_MATTER.match(source)
+    pos = front.end() if front else 0
+    while (skip := SKIP.match(source, pos)) and skip.end() > pos:
+        pos = skip.end()
+    return HEADER.match(source, pos)
+
+
 def flipped(source: str) -> str | None:
-    """A flowchart with any left-to-right part turned all top to bottom, else None.
+    """A flowchart with any left-to-right part turned to run down the page, else None.
 
     The header's direction and each subgraph's `direction` line turn: LR to TB, RL to BT.
     """
-    header = HEADER.search(source)
-    if not header:
+    head = header(source)
+    if not head:
         return None
     turn = {"LR": "TB", "RL": "BT"}
     out = source
-    if header.group(1) in turn:
-        out = source[: header.start(1)] + turn[header.group(1)] + source[header.end(1) :]
+    if head.group(1) in turn:
+        out = source[: head.start(1)] + turn[head.group(1)] + source[head.end(1) :]
     out = DIRECTION.sub(lambda m: m.group(1) + turn[m.group(2)], out)
     return out if out != source else None
 
@@ -591,11 +625,13 @@ def steps(source: str, edges: list[tuple[str, str, str, str]]) -> dict[str, int]
     """When the pulse runs along each link: link data-id to its step, counted from 0.
 
     By default every link runs at the depth of the node it leaves (the longest path from a
-    start node), so a branch's links run together. `%% motion: A B C` runs only the links
-    A to B and B to C, one after another (a subgraph id names the subgraph's own links;
-    a pair with no link between them is passed over); `%% motion: none` runs none.
+    start node), so a branch's links run together; a link into a subgraph runs before the
+    links inside it, and a link out of one after them. `%% motion: A B C` runs only the
+    links A to B and B to C, one after another; a subgraph id there stands for the subgraph
+    as one end of a subgraph-to-subgraph link, and a pair with no link between them is
+    passed over. `%% motion: none` runs none.
     """
-    if not HEADER.search(source) or not edges:
+    if not header(source) or not edges:
         return {}
     m = MOTION.search(source)
     if m and m.group(1).lower() == "none":
@@ -609,9 +645,29 @@ def steps(source: str, edges: list[tuple[str, str, str, str]]) -> dict[str, int]
         if not found:
             _warn(f"motion route {' '.join(route)} follows no link; that figure has no pulse")
         return _consecutive(found)
+    inside = subgraphs(source)
+    # A subgraph that is a link's end splits in two: its way in comes before its members,
+    # its way out after them.
+    entered = {b for _, _, b, _ in edges if b in inside}
+    left = {a for _, a, _, _ in edges if a in inside}
+
+    def way_in(n: str) -> str:
+        return f"{n}\0in" if n in inside else n
+
+    def way_out(n: str) -> str:
+        return f"{n}\0out" if n in inside else n
+
+    links = [(e, way_out(a), way_in(b)) for e, a, b, _ in edges]
+    implied = []
+    for sub, members in inside.items():
+        for member in members:
+            if sub in entered:
+                implied.append((f"{sub}\0in", way_in(member)))
+            if sub in left:
+                implied.append((way_out(member), f"{sub}\0out"))
     succ: dict[str, list[str]] = {}
     indeg: dict[str, int] = {}
-    for _, a, b, _ in edges:
+    for a, b in [(a, b) for _, a, b in links] + implied:
         indeg.setdefault(a, 0)
         indeg.setdefault(b, 0)
         if a != b:
@@ -634,7 +690,34 @@ def steps(source: str, edges: list[tuple[str, str, str, str]]) -> dict[str, int]
             indeg[nxt] -= 1
             if indeg[nxt] <= 0:
                 queue.append(nxt)
-    return _consecutive({e: depth[a] for e, a, _, _ in edges})
+    return _consecutive({e: depth[a] for e, a, _ in links})
+
+
+def subgraphs(source: str) -> dict[str, set[str]]:
+    """Each subgraph's id and the ids written inside it (nested subgraphs included, as an
+    id and through their members). Labels and link texts are left out, so a word in a label
+    never counts as a member."""
+    found: dict[str, set[str]] = {}
+    stack: list[str] = []
+    for line in source.splitlines():
+        bare = re.sub(r'"[^"]*"|\[[^\]]*\]|\([^)]*\)|\{[^}]*\}|\|[^|]*\||%%.*', " ", line)
+        opened = re.match(r"\s*subgraph\s+([^\s\[]+)", line)
+        if opened:
+            sub = opened.group(1)
+            for outer in stack:
+                found.setdefault(outer, set()).add(sub)
+            stack.append(sub)
+            found.setdefault(sub, set())
+            continue
+        if re.fullmatch(r"\s*end\s*;?\s*", line) and stack:
+            stack.pop()
+            continue
+        if not stack or re.match(r"\s*(?:direction|class|classDef|style|linkStyle|click)\b", bare):
+            continue
+        ids = set(re.findall(r"(?<![\w-])([A-Za-z_][\w-]*)(?=\s*(?:-|=|\.|&|:::|@|$|\s|;))", bare))
+        for sub in stack:
+            found[sub] |= ids
+    return found
 
 
 def _consecutive(found: dict[str, int]) -> dict[str, int]:
@@ -731,22 +814,29 @@ def _sized(svg: str, width: float | None, name: str) -> str:
     return tag + svg[start.end() :]
 
 
-def _drawing(source: str) -> tuple[str, str, float | None, set[str], dict[str, int]]:
+Drawing = tuple[str, str, float | None, dict[str, str], dict[str, int], str]
+
+
+def _drawing(source: str, known: dict[str, str] | None = None) -> Drawing:
     """One drawing: role shapes, ids of its own, a name, and its pulse.
 
-    Returns the SVG, its id, its drawn width, the roles drawn and each link's step.
+    `known` is a flowchart's roles already read, with their shapes already in `source` (the
+    turned twin of a drawing), which saves the draw that reads them. Returns the SVG, its
+    id, its drawn width, the roles drawn, each link's step and the source drawn.
     """
     svg = render(source)
     svg_id = f"mermaid-{_key(source)[:12]}"
     first = ET.fromstring(svg)
     if not _is_flowchart(first):
         svg, svg_id = _unique(slim(svg), svg_id)
-        return accessible(svg, svg_id), svg_id, _width(svg), set(), {}
-    roles = roles_of(_nodes(first, svg_id), source)
-    shaped = with_shapes(source, roles)
-    if shaped != source:
-        source, svg = shaped, render(shaped)
-        svg_id = f"mermaid-{_key(source)[:12]}"
+        return accessible(svg, svg_id), svg_id, _width(svg), {}, {}, source
+    roles = known
+    if roles is None:
+        roles = roles_of(_nodes(first, svg_id), source)
+        shaped = with_shapes(source, roles, plain_nodes(first, svg_id))
+        if shaped != source:
+            source, svg = shaped, render(shaped)
+            svg_id = f"mermaid-{_key(source)[:12]}"
     # Tagged before slim(), which keeps only the style rules whose classes appear.
     svg, svg_id = _unique(slim(tag_roles(svg, svg_id, roles)), svg_id)
     root = ET.fromstring(svg)
@@ -754,7 +844,7 @@ def _drawing(source: str) -> tuple[str, str, float | None, set[str], dict[str, i
     svg = accessible(svg, svg_id, roles)
     if at:
         svg = with_pulse(svg, at)
-    return svg, svg_id, _width(svg), set(roles.values()), at
+    return svg, svg_id, _width(svg), roles, at, source
 
 
 def _legend(roles: set[str]) -> str:
@@ -787,14 +877,15 @@ def figure(source: str) -> str:
     """The HTML for one diagram: a figure holding the inline SVG, and its legend.
 
     A flowchart with a left-to-right part too wide for a phone is drawn twice; the figure
-    shows the all top-to-bottom drawing whenever its width would shrink the wide one's
-    labels below 12 px (a container query, so it holds before any script runs and moves nothing).
+    shows the drawing turned down the page whenever its width would shrink the wide one's
+    labels below 12 px (a container query, so it holds before any script runs and moves
+    nothing).
     """
-    svg, svg_id, width, roles, at = _drawing(source)
+    svg, svg_id, width, roles, at, drawn = _drawing(source)
     narrow = None
-    turned = flipped(source)
+    turned = flipped(drawn)
     if turned and width and width * MIN_SCALE > PHONE_COLUMN:
-        narrow = _drawing(turned)
+        narrow = _drawing(turned, roles)
         # A fan-out turned top to bottom can come out wider; then the original serves all.
         if not narrow[2] or narrow[2] >= width:
             narrow = None
@@ -807,7 +898,7 @@ def figure(source: str) -> str:
     body = _sized(svg, width, "fig-wide" if narrow else "fig-only")
     count = len(set(at.values()))
     if narrow and width:
-        n_svg, n_id, n_width, _, n_at = narrow
+        n_svg, n_id, n_width, _, n_at, _ = narrow
         threshold = int(width * MIN_SCALE + 0.999)
         swap = (
             f"#{n_id}{{display:none}}"
@@ -815,10 +906,11 @@ def figure(source: str) -> str:
             f"#{n_id}{{display:block}}}}"
         )
         body = body.replace(FIGURE_CSS + "</style>", FIGURE_CSS + swap + "</style>", 1)
-        body += _sized(n_svg, n_width, "fig-narrow")
+        # The wide drawing's style already carries FIGURE_CSS for the whole page.
+        body += _sized(n_svg.replace(FIGURE_CSS, "", 1), n_width, "fig-narrow")
         count = max(count, len(set(n_at.values())))
     motion = f' data-motion="pulse" style="--fig-step: {step_seconds(count)}s"' if count else ""
-    return f'<figure class="mermaid-svg"{motion}>{body}{_legend(roles)}</figure>'
+    return f'<figure class="mermaid-svg"{motion}>{body}{_legend(set(roles.values()))}</figure>'
 
 
 def fence(source, language, class_name, options, md, **kwargs):

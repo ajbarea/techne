@@ -324,10 +324,12 @@ def motion(browser, url: str) -> dict:
                 if n:
                     one.evaluate(CENTRE)
                     page.wait_for_timeout(1200)
+                # A figure not on show (a closed details, a hidden tab) cannot be judged.
                 started.append(
                     one.evaluate(
-                        "(f) => f.getAnimations({ subtree: true }).some((a) => a.animationName "
-                        "=== 'fig-pulse' && ['running', 'finished'].includes(a.playState))"
+                        "(f) => f.getClientRects().length ? f.getAnimations({ subtree: true })"
+                        ".some((a) => a.animationName === 'fig-pulse' && "
+                        "['running', 'finished'].includes(a.playState)) : null"
                     )
                 )
             frames["started"] = started
@@ -481,7 +483,7 @@ def main() -> int:
         for device in ("wide", "phone"):
             run = moving.get(device)
             for n, ok in enumerate(run["started"] if run else [], 1):
-                if not ok:
+                if ok is False:
                     issues.append(f"figure {n}'s pulse never started in view at {device} width")
             if run and run["p95"] > FRAME_LIMIT:
                 issues.append(f"pulse frames at {device} width: p95 {run['p95']} ms (over 20)")
