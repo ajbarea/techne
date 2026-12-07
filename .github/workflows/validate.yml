@@ -104,6 +104,8 @@ jobs:
         run: make test-hooks-oldest
 
       - name: Build docs site (same command docs.yml deploys with)
+        env:
+          MERMAID_SVG_REQUIRED: "1"
         run: make build
 
       - name: GHA security (zizmor)

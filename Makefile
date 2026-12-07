@@ -140,7 +140,7 @@ bench-compare:          ## Fail when a hook's ratio to the floor in $(BENCH_OUT)
 	@uv run python bench/compare.py $(BENCH_BASELINE) $(BENCH_OUT)
 
 build:                  ## Build docs site (strict; mirrors docs.yml deploy)
-	@uv run zensical build --clean --strict
+	@uv run python -m zensical build --clean --strict
 
 ci: setup validate      ## Mirror CI end-to-end (validate.yml, which includes the docs build)
 
@@ -242,7 +242,7 @@ clean:                  ## Remove ruff + build caches
 
 # Interactive — marked do_not_run in .claude/skill-context.md
 docs:                   ## Serve docs site locally (do-not-run)
-	@uv run zensical serve
+	@uv run python -m zensical serve
 
 help:                   ## Show this help
 	@grep -hE '^[a-zA-Z][a-zA-Z0-9_-]*:.*?##' $(MAKEFILE_LIST) \

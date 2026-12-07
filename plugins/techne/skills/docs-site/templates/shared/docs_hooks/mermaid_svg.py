@@ -87,8 +87,8 @@ FIGURE_CSS = (
 # A diagram shrinks to fit its column down to this share of its drawn size, so a 16 px
 # label stays 12 px; past that the figure scrolls sideways.
 MIN_SCALE = 0.75
-# The text column on a 390 px phone (Zensical's gutters leave 350 px, measured).
-PHONE_COLUMN = 350
+# The text column on a 390 px phone: 343 to 350 px on the sister sites (measured), so 340.
+PHONE_COLUMN = 340
 # Role classes, the shape each draws as (Mermaid's flowchart shape names), and the word the
 # legend shows. Each shape draws as one small SVG primitive: Mermaid draws others (stadium,
 # doc, delay) as hand-drawn paths of 20 to 40 KB each. Process is the plain step and keeps

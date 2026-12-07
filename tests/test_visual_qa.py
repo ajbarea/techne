@@ -96,3 +96,80 @@ def test_visual_qa_flags_the_broken_page_only(site, tmp_path):
     assert "scroll sideways at desktop width" in run.stdout
     assert report["broken.html light phone"]["overflow"] > 1
     assert (out / "broken.html-sheet.png").exists()
+
+
+TEMPLATE = SCRIPT.parent.parent / "templates/shared/docs"
+FIGURE_ASSETS = (
+    f"<style>{(TEMPLATE / 'stylesheets/figures.css').read_text()}</style>"
+    f"<script>{(TEMPLATE / 'javascripts/figures.js').read_text()}</script>"
+)
+GOOD_FIGURE = (
+    "<div class='md-typeset'><figure class='mermaid-svg' data-motion='pulse' "
+    "style='--fig-step: 0.3s; margin: 0'><svg viewBox='0 0 300 120' width='300' height='120'>"
+    "<g class='node'><rect x='10' y='40' width='80' height='40'/>"
+    "<text x='20' y='65' style='font-size:16px'>Hook</text></g>"
+    "<path d='M90 60H200' stroke='#000'/>"
+    "<path class='fig-pulse' d='M90 60H200' pathLength='1' style='--fig-i:0'/>"
+    "</svg></figure></div>"
+)
+# Labels drawn at 16 px in a 1200-wide drawing squeezed to 240 px; a second figure wider
+# than its box; a pulse with no figure styles, so it is drawn under reduced motion and
+# never starts.
+BAD_FIGURES = (
+    "<div class='md-typeset'><figure class='mermaid-svg' data-motion='pulse' "
+    "style='--fig-step: 0.3s'><svg viewBox='0 0 1200 100' width='240' height='20'>"
+    "<text x='10' y='60' style='font-size:16px'>Tiny</text>"
+    "<path class='fig-pulse' d='M0 50H1200' stroke='#000' pathLength='1'/></svg></figure>"
+    "<figure class='mermaid-svg' style='display:block;overflow-x:auto;width:200px'>"
+    "<svg viewBox='0 0 900 100' style='display:block;width:900px;height:100px'>"
+    "<text x='10' y='60' style='font-size:16px'>Wide</text></svg></figure></div>"
+)
+
+
+@needs_browser
+def test_visual_qa_checks_figures_and_their_pulse(tmp_path):
+    root = tmp_path / "site"
+    root.mkdir()
+    (root / "good.html").write_text(PAGE.format(FIGURE_ASSETS, GOOD_FIGURE))
+    (root / "bad.html").write_text(PAGE.format("", BAD_FIGURES))
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(root))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        out = tmp_path / "qa"
+        run = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT),
+                f"http://127.0.0.1:{server.server_address[1]}/",
+                "--out",
+                str(out),
+                "--path",
+                "good.html",
+                "--path",
+                "bad.html",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    report = json.loads((out / "report.json").read_text())
+    good = report["good.html motion"]["motion"]
+    assert good["still"] == [{"pulses": 0, "running": 0, "hidden": 0}]
+    assert good["wide"]["started"] and good["phone"]["started"]
+    assert good["wide"]["p95"] > 0
+    assert report["good.html light phone"]["figures"] == [{"overflow": 0, "label": 16.0}]
+    bad = report["bad.html motion"]["motion"]
+    assert bad["still"][0]["pulses"] == 1
+    assert not bad["wide"]["started"]
+    tiny, wide = report["bad.html light wide"]["figures"]
+    assert tiny["label"] == 3.2 and wide["overflow"] > 1
+    good_lines = [line for line in run.stdout.splitlines() if line.startswith("good.html")]
+    assert good_lines == [], good_lines
+    assert "labels render at 3.2px" in run.stdout
+    assert "figure 2 scrolls sideways" in run.stdout
+    assert "not its finished self under reduced motion" in run.stdout
+    assert "the pulse never started in view at wide width" in run.stdout
