@@ -123,7 +123,10 @@
 
   @supports (timeline-trigger: --t view()) {
     .md-typeset figure.mermaid-svg[data-motion] {
-      timeline-trigger: --fig view() contain / cover;
+      /* Starts once a fifth of the figure's pass is done (a short figure is then whole on
+         screen, a tall one fills half of it); resets once it has left. contain never fires
+         under mobile emulation for a figure taller than the screen. */
+      timeline-trigger: --fig view() cover 20% cover 80% / cover;
       trigger-scope: --fig;
     }
 
