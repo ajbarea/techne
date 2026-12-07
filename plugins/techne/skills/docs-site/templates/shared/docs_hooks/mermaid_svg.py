@@ -476,7 +476,7 @@ def roles_of(nodes: dict[str, tuple[str, set[str]]], source: str) -> dict[str, s
     classDef belongs to the author, so it is never read as a role."""
     own = {
         name
-        for names in re.findall(r"^[ \t]*classDef[ \t]+([\w,-]+)", source, re.M)
+        for names in re.findall(r"(?:^|;)[ \t]*classDef[ \t]+([\w,-]+)", source, re.M)
         for name in names.split(",")
     }
     found = {}
@@ -690,8 +690,10 @@ def steps(
     queue = [n for n, d in indeg.items() if d == 0]
     done: set[str] = set()
     while queue or len(done) < len(indeg):
-        if not queue:  # a cycle: enter it at its first node in drawing order
-            queue = [next(n for n in indeg if n not in done)]
+        if not queue:  # a cycle: enter where the flow already reaches, else at the start
+            left = [n for n in indeg if n not in done]
+            reached = [n for n in left if any(n in succ.get(d, []) for d in done)]
+            queue = [min(reached or left, key=lambda n: indeg[n])]
         node = queue.pop(0)
         if node in done:
             continue
@@ -739,15 +741,21 @@ def members(root: ET.Element, svg_id: str) -> dict[str, set[str]]:
             boxes[gid[len(prefix) :]] = (x, y, x + w, y + h)
         elif "node" in classes and (m := pattern.match(gid)):
             centres[m.group(1)] = _offset(g, parent)
-    for cid, (x0, y0, x1, y1) in boxes.items():
-        centres[cid] = ((x0 + x1) / 2, (y0 + y1) / 2)
     found = {}
     for cid, (x0, y0, x1, y1) in boxes.items():
-        found[cid] = {
+        nodes_in = {n for n, (cx, cy) in centres.items() if x0 < cx < x1 and y0 < cy < y1}
+        # A subgraph holds another only when the other's whole box lies inside its own.
+        subs_in = {
             other
-            for other, (cx, cy) in centres.items()
-            if other != cid and x0 < cx < x1 and y0 < cy < y1
+            for other, (a0, b0, a1, b1) in boxes.items()
+            if other != cid
+            and x0 <= a0
+            and y0 <= b0
+            and a1 <= x1
+            and b1 <= y1
+            and (a1 - a0) * (b1 - b0) < (x1 - x0) * (y1 - y0)
         }
+        found[cid] = nodes_in | subs_in
     return found
 
 
@@ -858,7 +866,13 @@ def _drawing(source: str, known: dict[str, str] | None = None) -> Drawing:
     svg = render(source)
     svg_id = f"mermaid-{_key(source)[:12]}"
     first = ET.fromstring(svg)
-    if not _is_flowchart(first):
+    rough = 'class="rough-node' in svg
+    if rough:
+        _warn(
+            "a flowchart drawn with look: handDrawn keeps its own drawing; role shapes, "
+            "colours, the legend and the pulse need the classic or neo look"
+        )
+    if rough or not _is_flowchart(first):
         svg, svg_id = _unique(slim(svg), svg_id)
         return accessible(svg, svg_id), svg_id, _width(svg), {}, {}, source
     roles = known

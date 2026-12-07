@@ -47,13 +47,15 @@ jobs:
       # For a site with Mermaid diagrams (docs_hooks/ from the docs-site sync):
       # docs_hooks/mermaid_svg.py draws each one to inline SVG with the Mermaid CLI (Node
       # 22.13+, the runner's Chrome). Drawings are cached by content, so an unchanged diagram
-      # skips Node and Chrome. A site with no diagrams can drop these three steps.
+      # skips Node and Chrome. A site with no diagrams (no docs_hooks/) skips these three steps.
       - name: Set up Node
+        if: hashFiles('docs_hooks/package-lock.json') != ''
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
       - name: Cache Mermaid drawings
+        if: hashFiles('docs_hooks/package-lock.json') != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/mermaid-svg
@@ -62,6 +64,7 @@ jobs:
       # Keyed on the lockfile alone, with no restore-keys: a docs edit never saves
       # another copy of node_modules, and a lockfile bump installs fresh.
       - name: Cache the Mermaid CLI
+        if: hashFiles('docs_hooks/package-lock.json') != ''
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: docs_hooks/node_modules

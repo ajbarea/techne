@@ -905,3 +905,67 @@ def test_subgraph_members_come_from_the_real_drawing(real):
         "bridge": {"CR", "SP", "PP", "RF"},
         "audio": {"MC", "FS", "SPK"},
     }
+
+
+NESTED_SVG = """<svg xmlns="http://www.w3.org/2000/svg" id="n">
+<g class="cluster" id="n-outer"><rect x="0" y="0" width="400" height="400"/></g>
+<g class="cluster" id="n-inner"><rect x="150" y="150" width="120" height="120"/></g>
+<g class="node default" id="n-flowchart-A-0" transform="translate(200, 200)"/>
+</svg>"""
+
+
+def test_a_subgraph_holds_another_only_when_its_whole_box_is_inside(m):
+    # The outer box's centre (200, 200) lies inside the inner box; that is not containment.
+    assert m.members(ET.fromstring(NESTED_SVG), "n") == {"outer": {"inner", "A"}, "inner": {"A"}}
+
+
+def acyclic(found: dict[str, set[str]]) -> bool:
+    seen: set[str] = set()
+
+    def walk(node: str, path: set[str]) -> bool:
+        if node in path:
+            return False
+        if node in seen:
+            return True
+        seen.add(node)
+        return all(walk(n, path | {node}) for n in found.get(node, ()) if n in found)
+
+    return all(walk(n, set()) for n in found)
+
+
+def test_nested_subgraphs_from_the_real_drawing_hold_each_other_one_way(real):
+    source = (
+        "flowchart TB\n  subgraph outer\n    subgraph inner\n      A --> B\n    end\n"
+        "    C\n  end\n  outer --> Y\n  inner --> W\n"
+    )
+    svg = real.render(source)
+    found_members = real.members(ET.fromstring(svg), svg_id_of(svg))
+    assert acyclic(found_members), found_members
+    assert found_members["outer"] >= {"inner", "A", "B", "C"}
+    assert found_members["inner"] == {"A", "B"}
+
+
+def test_a_hand_drawn_flowchart_is_left_as_drawn_with_a_warning(real, capsys):
+    source = (
+        "---\nconfig:\n  look: handDrawn\n---\nflowchart LR\n  A[a]:::device --> B[b] --> C[c]\n"
+    )
+    out = real.figure(source)
+    assert "fig-device" not in out and "data-motion" not in out and "fig-legend" not in out
+    assert "look: handDrawn keeps its own drawing" in capsys.readouterr().err
+
+
+def test_an_inline_classdef_is_the_authors_own(m):
+    nodes = {"A": ("x", {"node", "data"})}
+    assert m.roles_of(nodes, "graph LR; classDef data fill:#f00; A:::data --> B") == {}
+
+
+def test_a_cycle_is_entered_where_the_flow_reaches_it(m):
+    # Drawn C->D first, but the flow enters at A, then B, so B->C runs before C->D.
+    edges = [
+        ("L_C_D_0", "C", "D", ""),
+        ("L_A_B_0", "A", "B", ""),
+        ("L_B_C_0", "B", "C", ""),
+        ("L_C_B_0", "C", "B", ""),
+    ]
+    at = m.steps("flowchart TD\n", edges)
+    assert at["L_A_B_0"] < at["L_B_C_0"] < at["L_C_D_0"]

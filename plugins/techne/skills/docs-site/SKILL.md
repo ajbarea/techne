@@ -169,8 +169,9 @@ live one). Author with these, and keep the rest to Mermaid:
   draws as one small primitive are used (stadium, doc and delay come out as 20 to 40 KB
   paths), and model is a framed box rather than a hexagon, which is 40 px wider and puts two
   models side by side past a phone's column.
-- **Legend.** Two or more roles add a key under the figure; the SVG description names each
-  role too.
+- **Legend.** Two or more roles add a key under the figure; the SVG description names a
+  device, model, data or output node's role too ("BioRadio (device)"). A flowchart drawn with
+  `look: handDrawn` keeps its own drawing, with a build warning.
 - **Phones.** A flowchart with a left-to-right part (header or `direction LR`) that would
   shrink its labels below 12 px in a 340 px column is drawn again all top to bottom, and a
   container query shows whichever fits. A figure that is still too wide warns at build;

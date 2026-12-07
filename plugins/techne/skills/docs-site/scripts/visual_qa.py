@@ -121,6 +121,13 @@ async (ms) => {
 """
 FRAME_LIMIT = 20.0
 CENTRE = "(f) => f.scrollIntoView({ block: 'center', behavior: 'instant' })"
+# Whether a figure's pulse has started; null for a figure not on show (a closed details, a
+# hidden tab), which cannot be judged.
+JUDGE = (
+    "(f) => f.getClientRects().length ? f.getAnimations({ subtree: true })"
+    ".some((a) => a.animationName === 'fig-pulse' && "
+    "['running', 'finished'].includes(a.playState)) : null"
+)
 # A full-page capture of a very long page at 1920 wide passes Pillow's decompression-bomb
 # limit; the sheet uses only the top of each capture, and the checks read the DOM.
 MAX_CAPTURE_HEIGHT = 16384
@@ -311,27 +318,26 @@ def motion(browser, url: str) -> dict:
             )
             page.wait_for_timeout(300)
             figure.evaluate(CENTRE)
+            page.wait_for_timeout(600)
+            figures = page.locator("figure.mermaid-svg[data-motion]")
+            started = [figures.nth(0).evaluate(JUDGE)]
             seconds = figure.evaluate(
                 "(f) => parseFloat(getComputedStyle(f).getPropertyValue('--fig-step')) * "
                 "(1 + Math.max(0, ...[...f.querySelectorAll('.fig-pulse')].map("
                 "(p) => +getComputedStyle(p).getPropertyValue('--fig-i') || 0)))"
             )
+            # Run it again from the start, so the frames timed are frames of the pulse even
+            # on a page too short for the figure ever to leave view and reset.
+            figure.evaluate(
+                "(f) => f.getAnimations({ subtree: true }).forEach((a) => "
+                "{ a.currentTime = 0; a.play(); })"
+            )
             frames = page.evaluate(FRAMES, int(max(1.0, seconds) * 1000) + 300)
-            started = []
-            figures = page.locator("figure.mermaid-svg[data-motion]")
-            for n in range(figures.count()):
+            for n in range(1, figures.count()):
                 one = figures.nth(n)
-                if n:
-                    one.evaluate(CENTRE)
-                    page.wait_for_timeout(1200)
-                # A figure not on show (a closed details, a hidden tab) cannot be judged.
-                started.append(
-                    one.evaluate(
-                        "(f) => f.getClientRects().length ? f.getAnimations({ subtree: true })"
-                        ".some((a) => a.animationName === 'fig-pulse' && "
-                        "['running', 'finished'].includes(a.playState)) : null"
-                    )
-                )
+                one.evaluate(CENTRE)
+                page.wait_for_timeout(1200)
+                started.append(one.evaluate(JUDGE))
             frames["started"] = started
             out[device] = frames
         finally:
@@ -438,7 +444,11 @@ def main() -> int:
                 for fig in found.get("figures") or []
             )
             if moves:
-                report[f"{path or '/'} motion"] = {"motion": motion(browser, base + path)}
+                try:
+                    moving = {"motion": motion(browser, base + path)}
+                except Exception as exc:  # one bad page must not end the run
+                    moving = {"errors": [f"motion check failed: {exc.__class__.__name__}"]}
+                report[f"{path or '/'} motion"] = moving
             if shots:
                 sheet(shots, args.out / f"{slug}-sheet.png")
         browser.close()

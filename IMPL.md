@@ -27,6 +27,11 @@ legend, a phone twin, one pulse; then bioradio-music, pharos, keryx redesigned t
   (differential test vs Mermaid), height-only visibility (clipped drawings), twin-only
   size containers, inline author shapes, no re-render for process roles; five motion
   guards mutation-checked.
-- 📋 r4 fresh verify reader; merge techne then sites; live measure (#522 method).
+- ✅ r4 fixes: observer for enter/exit only, height measured per scroll/resize frame
+  (clipped drawings at any width); nested subgraphs by whole box; handDrawn skipped with a
+  warning; cycle entry; inline classDef; QA motion guarded per page and timing a live
+  pulse; starter Mermaid steps conditional. Eight motion mutants each fail a test.
+  Deferred: #530 (cache pruning), #531 (renderer edge cases from #522).
+- 📋 r5 (ceiling) verify; merge techne then sites; live measure (#522 method).
 Verify: `uv run pytest tests/test_mermaid_svg.py tests/test_docs_site_sync.py tests/test_lessons.py`;
 browser: `fleet heavy env TECHNE_NO_BROWSER=0 uv run --with playwright==1.63.0 --with axe-playwright-python==0.1.8 --with pillow pytest tests/test_visual_qa.py`.

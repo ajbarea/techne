@@ -434,3 +434,13 @@ def test_the_extension_guard_allows_choices_and_catches_losses(tmp_path: Path) -
     lost = verdict(template.replace("permalink = true\n", ""))
     assert lost.returncode == 1
     assert "toc leaves out Zensical's default ['permalink']" in lost.stdout
+
+
+def test_check_reports_a_mermaid_site_whose_zensical_toml_does_not_parse(tmp_path: Path) -> None:
+    repo = site(tmp_path)
+    (repo / "docs" / "flow.md").write_text("```mermaid\ngraph LR\n  A --> B\n```\n")
+    run(repo)
+    (repo / "zensical.toml").write_text("[project\n" + FORMAT_LINE)
+    result = run("--check", repo)
+    assert result.returncode == 1
+    assert "zensical.toml does not parse" in result.stdout

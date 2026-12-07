@@ -178,49 +178,73 @@ def test_visual_qa_checks_figures_and_their_pulse(tmp_path):
 
 
 # Where a figure sits decides when its pulse may start: (space above, space below, figure
-# height, how it is hidden). Each must start once centred, by wheel scrolling as a reader
-# does, with scripts (figures.js) and without them (figures.css's scroll trigger, which
-# re-checks only on scroll, so a figure revealed without scrolling waits for the next one).
+# height, drawing width, how it is hidden). Each must start once centred, by wheel
+# scrolling as a reader does, with scripts (figures.js) and without them (figures.css's
+# scroll trigger, which re-checks only on scroll, so a figure revealed without scrolling
+# waits for the next one).
 POSITIONS = {
-    "short page, figure at top": (0, 0, 120),
-    "long page, figure at top": (0, 3000, 120),
-    "figure mid-page": (1500, 3000, 120),
-    "figure at the page's end": (3000, 0, 120),
-    "figure taller than the screen": (1500, 3000, 1400),
-    "figure in a closed details, then opened": (1500, 3000, 120, "details"),
-    "figure in a hidden tab, then shown": (1500, 3000, 120, "tab"),
-    "figure on screen in a tab hidden from the start, then shown": (0, 3000, 120, "tab at load"),
+    "short page, figure at top": (0, 0, 120, 300),
+    "long page, figure at top": (0, 3000, 120, 300),
+    "figure mid-page": (1500, 3000, 120, 300),
+    "figure at the page's end": (3000, 0, 120, 300),
+    "figure taller than the screen": (1500, 3000, 1400, 300),
+    "figure in a closed details, then opened": (1500, 3000, 120, 300, "details"),
+    "figure in a hidden tab, then shown": (1500, 3000, 120, 300, "tab"),
+    "figure on screen in a tab hidden from the start, then shown": (
+        0,
+        3000,
+        120,
+        300,
+        "tab at load",
+    ),
+    # Drawings wider than the column scroll sideways inside the figure, so only part of
+    # their width is ever in view, at visible-area shares an area-based check skips.
+    "drawing that scrolls sideways, mid-page": (1500, 3000, 120, 1400),
+    "drawing far wider than the column": (1500, 3000, 300, 4150),
+    "drawing very far wider than the column": (1500, 3000, 300, 8000),
+    "tall drawing that scrolls sideways": (1500, 3000, 2500, 1400),
 }
-# Each position again with a drawing wider than the column (it scrolls sideways inside the
-# figure, so only part of its width is ever in view).
-DRAWING_WIDTHS = {"fits": 300, "scrolls sideways": 1400}
 # How each hidden figure is wrapped, and the script that reveals it once centred.
 WRAPS = {
     "details": ("<details open><summary>More</summary>{}</details>", "d.open = true"),
     "tab": ("<div class='tab'>{}</div>", "t.style.display = 'block'"),
     "tab at load": ("<div class='tab' style='display:none'>{}</div>", "t.style.display = 'block'"),
 }
+# The pulse's state: "idle" (not started, or reset), "started" (running or finished), or the
+# current time while it runs, for the no-restart check.
+STATE = """() => {
+  const a = document.querySelector('figure').getAnimations({ subtree: true });
+  if (!a.length || a.every((x) => x.playState === 'paused' && !x.currentTime)) return 'idle';
+  return a.some((x) => ['running', 'finished'].includes(x.playState)) ? 'started' : 'other';
+}"""
+CLOCK = """() => Math.max(...document.querySelector('figure').getAnimations({ subtree: true })
+  .map((x) => x.playState === 'finished' ? 1e9 : (x.currentTime || 0)))"""
+
+
+def wheel(page, distance: float, steps: int = 20) -> None:
+    page.mouse.move(100, 100)
+    for _ in range(steps):
+        page.mouse.wheel(0, distance / steps)
+        page.wait_for_timeout(25)
 
 
 @needs_browser
 @pytest.mark.parametrize("scripts", [True, False], ids=["scripts", "no-scripts"])
 def test_the_pulse_starts_wherever_the_figure_sits(scripts):
+    """Idle before the figure comes into view, started once it has, not restarted by more
+    scrolling, and reset then replayed when it leaves and comes back."""
     from playwright.sync_api import sync_playwright  # ty: ignore[import-not-found]
 
     css = (TEMPLATE / "stylesheets/figures.css").read_text()
     js = (TEMPLATE / "javascripts/figures.js").read_text()
-    stuck = []
+    wrong = []
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        cells = [
-            (f"{name}, {fit}", spec, drawn)
-            for name, spec in POSITIONS.items()
-            for fit, drawn in DRAWING_WIDTHS.items()
-        ]
-        for name, (above, below, tall, *hidden), drawn in cells:
+        for name, (above, below, tall, drawn, *hidden) in POSITIONS.items():
             if hidden and not scripts:
                 continue
             for width, height in ((1920, 1080), (390, 844)):
+                cell = f"{name} at {width}"
                 ctx = browser.new_context(
                     viewport={"width": width, "height": height}, java_script_enabled=scripts
                 )
@@ -243,6 +267,8 @@ def test_the_pulse_starts_wherever_the_figure_sits(scripts):
                     )
                 )
                 page.wait_for_timeout(400)
+                if above >= height and page.evaluate(STATE) != "idle":
+                    wrong.append(f"{cell}: ran before the figure came into view")
                 gap = page.evaluate(
                     "(() => { const r = document.querySelector('figure').getBoundingClientRect();"
                     " return r.top + r.height / 2 - innerHeight / 2; })()"
@@ -255,10 +281,29 @@ def test_the_pulse_starts_wherever_the_figure_sits(scripts):
                         " if (d) d.open = false; const t = document.querySelector('.tab');"
                         " if (t) t.style.display = 'none'; })()"
                     )
-                page.mouse.move(100, 100)
-                for _ in range(20):
-                    page.mouse.wheel(0, gap / 20)
-                    page.wait_for_timeout(25)
+                # A sliver (20% of the height the rule asks 60% of) must leave it idle, and 70%
+                # must start it (not the trigger's rule for a figure taller than the screen,
+                # so that case is skipped without scripts).
+                reach = (
+                    "(share) => { const r = document.querySelector('figure')"
+                    ".getBoundingClientRect(); return r.top - (innerHeight - share * "
+                    "Math.min(r.height, innerHeight)); }"
+                )
+                sliver = page.evaluate(reach, 0.2)
+                if not hidden and sliver > 0 and (scripts or tall < height):
+                    wheel(page, sliver)
+                    page.wait_for_timeout(600)
+                    if page.evaluate(STATE) != "idle":
+                        wrong.append(f"{cell}: started with only 20% of it in view")
+                    gap -= sliver
+                partial = page.evaluate(reach, 0.7)
+                if not hidden and partial > 0 and (scripts or tall < height):
+                    wheel(page, partial)
+                    page.wait_for_timeout(800)
+                    if page.evaluate(STATE) != "started":
+                        wrong.append(f"{cell}: not started with 70% of it in view")
+                    gap -= partial
+                wheel(page, gap)
                 page.wait_for_timeout(800)
                 if hidden:
                     page.evaluate(
@@ -268,21 +313,32 @@ def test_the_pulse_starts_wherever_the_figure_sits(scripts):
                         + "; })()"
                     )
                     page.wait_for_timeout(800)
-                started = page.evaluate(
-                    "document.querySelector('figure').getAnimations({ subtree: true })"
-                    ".some((a) => ['running', 'finished'].includes(a.playState))"
-                )
-                if not started:
-                    stuck.append(f"{name} at {width}")
+                if page.evaluate(STATE) != "started":
+                    wrong.append(f"{cell}: never started")
                 # With scripts the CSS trigger must stay off, or two controllers fight.
                 trigger = page.evaluate(
                     "getComputedStyle(document.querySelector('.fig-pulse')).animationTrigger"
                 )
                 if scripts and trigger not in (None, "", "none"):
-                    stuck.append(f"{name} at {width}: CSS trigger on beside the script")
+                    wrong.append(f"{cell}: CSS trigger on beside the script")
+                # More scrolling while it is on screen must not start it over.
+                before = page.evaluate(CLOCK)
+                wheel(page, 30, steps=3)
+                if page.evaluate(CLOCK) < before:
+                    wrong.append(f"{cell}: restarted while still in view")
+                # Away, then back: reset on leaving, played again on return.
+                if below > 2 * height:
+                    wheel(page, 2 * height + tall)
+                    page.wait_for_timeout(500)
+                    if page.evaluate(STATE) != "idle":
+                        wrong.append(f"{cell}: not reset after leaving")
+                    wheel(page, -(2 * height + tall))
+                    page.wait_for_timeout(1000)
+                    if page.evaluate(STATE) != "started":
+                        wrong.append(f"{cell}: not replayed on return")
                 ctx.close()
         browser.close()
-    assert stuck == [], f"the pulse never started: {stuck}"
+    assert wrong == [], wrong
 
 
 TWIN = (

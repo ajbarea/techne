@@ -8,10 +8,9 @@
 (function () {
   "use strict";
   var observer = null;
-  // Every 5%, so the height check runs often as a drawing comes in: a tall or a clipped
-  // drawing never reaches a visible area of 60%.
-  var STEPS = [];
-  for (var t = 0; t <= 20; t++) STEPS.push(t / 20);
+  // Drawings on screen that have not played yet, measured on each scroll or resize frame.
+  var watching = new Set();
+  var queued = false;
 
   // The pulse animations of one drawing (a figure holds one, or a wide one and its twin
   // turned down the page, of which the container query shows one).
@@ -44,37 +43,65 @@
   }
 
   // A drawing plays once 60% of its height is in view (60% of the viewport's, for one taller
-  // than the screen), and resets once none of it is. Height alone counts: a drawing wider
-  // than its column scrolls sideways inside the figure, so its visible area may never reach
-  // 60%. Each drawing is watched on its own: the twin a resize reveals then plays too, and
-  // a drawing that is not shown (display:none, a closed details or tab) never counts.
+  // than the screen). Height alone counts: a drawing wider than its column scrolls sideways
+  // inside the figure, so its visible area may never grow large. The observer only says
+  // when a drawing comes on screen or leaves it (and resets it then); while it is on screen
+  // and has not played, its height is measured on every scroll and resize frame.
+  function seen(drawing) {
+    var box = drawing.getBoundingClientRect();
+    var view = window.innerHeight;
+    var need = 0.6 * Math.min(box.height, view);
+    var shown = Math.min(box.bottom, view) - Math.max(box.top, 0);
+    return need > 0 && shown >= need;
+  }
+
+  function check() {
+    queued = false;
+    watching.forEach(function (drawing) {
+      if (seen(drawing)) {
+        watching.delete(drawing);
+        play(drawing);
+      }
+    });
+  }
+
+  function schedule() {
+    if (!queued && watching.size) {
+      queued = true;
+      requestAnimationFrame(check);
+    }
+  }
+
+  // Each drawing is watched on its own: the twin a resize reveals then plays too, and a
+  // drawing that is not shown (display:none, a closed details or tab) never intersects.
   function init() {
     if (observer) observer.disconnect();
     observer = null;
+    watching.clear();
     var still = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (still || !("IntersectionObserver" in window)) return;
     var figures = document.querySelectorAll(".md-typeset figure.mermaid-svg[data-motion]");
     if (!figures.length) return;
-    observer = new IntersectionObserver(
-      function (entries) {
-        for (var i = 0; i < entries.length; i++) {
-          var e = entries[i];
-          var height = e.rootBounds ? e.rootBounds.height : window.innerHeight;
-          var need = 0.6 * Math.min(e.boundingClientRect.height, height);
-          if (e.isIntersecting && need > 0 && e.intersectionRect.height >= need) {
-            play(e.target);
-          } else if (!e.isIntersecting) {
-            reset(e.target);
-          }
+    observer = new IntersectionObserver(function (entries) {
+      for (var i = 0; i < entries.length; i++) {
+        var e = entries[i];
+        if (e.isIntersecting) {
+          if (!e.target.dataset.pulse) watching.add(e.target);
+        } else {
+          watching.delete(e.target);
+          reset(e.target);
         }
-      },
-      { threshold: STEPS },
-    );
+      }
+      schedule();
+    });
     for (var i = 0; i < figures.length; i++) {
       var drawings = figures[i].querySelectorAll(":scope > svg");
       for (var j = 0; j < drawings.length; j++) observer.observe(drawings[j]);
     }
   }
+
+  window.addEventListener("scroll", schedule, { passive: true });
+  window.addEventListener("resize", schedule, { passive: true });
 
   // Zensical's instant navigation swaps the page without a reload; document$ fires for each.
   if (window.document$ && typeof window.document$.subscribe === "function") {
