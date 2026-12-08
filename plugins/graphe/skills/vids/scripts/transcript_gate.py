@@ -9,7 +9,8 @@ Options:
   --key TERM          a term that must be heard (repeatable; adds to the script's 'Key terms:' line)
   --alias HEARD=WRITTEN  a name whisper always mishears, such as 'heff=Heph' (repeatable)
   --max-wer RATE      allowed word error rate (default 0: word for word)
-  --words-out FILE    save the word stamps (JSON) for the overlay renderer's captions
+  --words-out FILE    save the word stamps (JSON) for the overlay renderer's captions, each start
+                      moved out of any silence whisper stretched it into
   --words-in FILE     reuse saved word stamps instead of transcribing
 
 Exits 0 when the transcript passes, 1 when it fails, 2 on a usage error. Whisper runs with its
@@ -28,6 +29,7 @@ from dataclasses import dataclass
 
 HERE = pathlib.Path(__file__).resolve().parent
 MODEL = "base.en"
+SPEECH_DB = -45.0  # dBFS: a 10 ms window above it counts toward speech
 #: Lines whisper writes over music, silence or noise that nobody said.
 STOCK_PHRASES = (
     "thank you for watching",
@@ -48,6 +50,7 @@ def _sibling(name: str):
     spec = importlib.util.spec_from_file_location(f"vids_{name}", HERE / f"{name}.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # a dataclass looks its module up here
     spec.loader.exec_module(module)
     return module
 
@@ -221,6 +224,15 @@ def transcribe(media: pathlib.Path) -> list[dict]:
     ]
 
 
+def snapped(words: list[dict], media: pathlib.Path) -> list[dict]:
+    """WORDS with each start that whisper put in silence moved to where the speech begins, so a
+    caption lights a word as it is said. Read the stamps from the cut before the song is mixed:
+    under music no window is silent, and nothing moves."""
+    cut = _sibling("cut")
+    end = max((w["end"] for w in words), default=0.0) + 1.0
+    return cut.snap_starts(words, cut.envelope(media, 0.0, end), SPEECH_DB)
+
+
 def parse_aliases(pairs: list[str]) -> dict[tuple[str, ...], list[str]]:
     out = {}
     for pair in pairs:
@@ -273,6 +285,8 @@ def read_words(args) -> list[dict]:
         else:
             words = transcribe(media)
         if args.words_out:
+            if not args.words_in:
+                words = snapped(words, media)
             args.words_out.write_text(json.dumps(words, indent=1) + "\n", encoding="utf-8")
     except SetupError:
         raise

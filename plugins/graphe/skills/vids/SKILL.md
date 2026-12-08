@@ -10,7 +10,7 @@ description: "Make a short video in Google Vids with the user's own AI avatar (V
 
 Make the video in this order, and stop at the user's approval before anything is generated. Click-level steps: [references/playwright.md](references/playwright.md); script rules: [references/vids-rules.md](references/vids-rules.md); what each Vids menu offers: [references/features.md](references/features.md). To animate a still image into a seamless idle loop instead, follow [references/idle-loop.md](references/idle-loop.md); the same stop applies, with the user approving the still and the prompt.
 
-**Needs:** a browser signed in to the user's Google account with Vids access (Playwright MCP), `ffmpeg`, and `uv`. The scripts run as `uv run --no-project --with faster-whisper python3 <skill-dir>/scripts/transcript_gate.py`, `uv run --no-project --with pillow --with fonttools python3 <skill-dir>/scripts/overlay.py`, plain `python3` for `check_script.py` and `assemble.py`.
+**Needs:** a browser signed in to the user's Google account with Vids access (Playwright MCP), `ffmpeg`, and `uv`. The scripts run as `uv run --no-project --with faster-whisper python3 <skill-dir>/scripts/transcript_gate.py`, `uv run --no-project --with pillow --with fonttools python3 <skill-dir>/scripts/overlay.py`, plain `python3` for `check_script.py`, `cut.py` and `assemble.py`.
 
 ## 1. Write the script and get it approved
 
@@ -30,7 +30,7 @@ Before any upload or post, read the account name in the account menu to the user
 
 Open Vids, start a Blank video and set the canvas with the Video size control (Portrait 9:16 for a Short). Then, for every segment:
 
-1. Print its prompt: `check_script.py --prompt S2 script.md` (add `--version Short` for a script with a Long and a Short). The script times gestures on the video's clock, but every clip starts at 0:00, so the printed prompt has them made clip-relative.
+1. Print its prompt: `check_script.py --prompt S2 script.md` (add `--version Short` for a script with a Long and a Short). It makes the script's gesture times clip-relative.
 2. **AI Video** > **Create**, add the **Me** avatar, then type the prompt (never `fill()`, which deletes the avatar chip).
 3. Add ingredients for continuity: the previous clip's last frame, or a prop rendered locally (a sticky note that must read 'START HERE' comes out legible when given as an image).
 4. Set orientation, resolution and duration in Generation settings, not in the prompt.
@@ -46,6 +46,8 @@ Generate the song in Vids' **Music** panel before any outside tool, and press **
 
 Wait for **Saved to Drive**, then File > Download > MP4. An export started before the save can be the previous version.
 
+`cut.py` joins raw takes, trimming and reframing each, and flags dead air at every join ([references/cut.md](references/cut.md)).
+
 Animated overlays and word captions are drawn locally, from a timeline spec timed to the cut's word stamps; each scene's captions take its start in the cut as `offset` ([references/overlay-spec.md](references/overlay-spec.md)):
 
 ```bash
@@ -55,11 +57,13 @@ python3 <skill-dir>/scripts/assemble.py --video cut.mp4 --out final.mp4 \
     --band bands/s1@0 --band bands/s2@10.2 --music song.wav
 ```
 
-`overlay.py` refuses a character its font cannot draw (Inter has no '✦'; use a pill's drawn `icon` instead) and anything under the bottom 600 px of a Short, where the title and buttons sit. `assemble.py` bounds every input, keeps the video's frame rate (`--band-fps` is the bands' own), sets the song 24 LU under the measured dialogue (or at -14 LUFS when there is no dialogue) and brings the mix toward -14 LUFS with one gain; the peak limiter can leave it a little under.
+Take `--words-out` from the cut before the song; it moves starts whisper stretched into a pause.
+
+`overlay.py` refuses a character its font cannot draw (Inter has no '✦'; use a pill's drawn `icon` instead) and anything under the bottom 600 px of a Short, where the title and buttons sit. `assemble.py` bounds every input, keeps the video's frame rate (`--band-fps` is the bands' own), sets the song 24 LU under the measured dialogue and brings the mix toward -14 LUFS; the peak limiter can leave it about 1 LU under, so raise `--lufs`.
 
 Sung lyrics need local rendering, since Vids captions only speech. First mute every clip for one song-only export and take word times from it, then unmute (playwright.md step 27).
 
-**Gate the final file:** `transcript_gate.py script.md final.mp4 [--version Short]`. It transcribes with whisper's voice filter on and diffs the words against every spoken line: a word the song buried, a key term lost, or a stock line whisper invents over music fails it. Pass `--alias heff=Heph` for a name whisper always misspells. Hand the MP4 to the user.
+**Gate the final file:** `transcript_gate.py script.md final.mp4 [--version Short]`. It fails a word the song buried, a lost key term, or a stock line whisper invents over music. Pass `--alias heff=Heph` for a name whisper always misspells. Hand the MP4 to the user.
 
 ## 4. YouTube
 
