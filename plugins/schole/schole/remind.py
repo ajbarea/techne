@@ -65,7 +65,7 @@ def short(course: d2l.Course) -> str:
 def stage(item: ledger.Item, new: bool, now: datetime) -> str | None:
     """The reminder stage the item is in now, or None when it needs no line. Stages count hours
     left, not calendar days, so a deadline at 12:00 AM is "0" (and pushed) the morning before."""
-    if item.optional or item.todo is False:
+    if item.skipped or item.todo is False:
         return None
     if item.kind not in REMINDED or item.due is None:
         return "new" if new else None
@@ -218,7 +218,7 @@ def plan(
             known.add(item.key)
             st = stage(item, ledger.mark(item, seen) != "", now)
             prev = sent.get(item.key, {})
-            if item.optional:
+            if item.skipped:  # on the skip list, or optional by its title
                 if prev:
                     out.lines[item.key] = None
                     out.state.pop(item.key, None)

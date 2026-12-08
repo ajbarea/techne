@@ -16,6 +16,8 @@ from html.parser import HTMLParser
 from urllib.parse import quote
 
 Get = Callable[[str], tuple[int, str]]
+# (course, item key, item name) -> why the user skips it, or None
+Skipped = Callable[["Course", str, str], "str | None"]
 
 LP = "/d2l/api/lp/1.30"
 # research(2026-12): Valence lists LE 1.74 and older as obsolete since Suite 20.26.1, and the
@@ -284,9 +286,16 @@ def submission_state(listing: list[Row] | None, name: str, status: int, group: b
     return f"{m.group(1)} submitted" if m else "state unknown"
 
 
-def sweep(get: Get, term: str, since: datetime, now: datetime, tz: tzinfo) -> list[str]:
+def _keep(course: Course, key: str, name: str) -> str | None:
+    return None
+
+
+def sweep(
+    get: Get, term: str, since: datetime, now: datetime, tz: tzinfo, skipped: Skipped = _keep
+) -> list[str]:
     """One status line per course (OK or APIFAIL) plus ANNOUNCE, CONTENT, DUE and PASTDUE
-    lines for what changed since `since` or falls due in the next two weeks."""
+    lines for what changed since `since` or falls due in the next two weeks. A folder the
+    user skips prints one SKIP line with its reason in place of DUE or PASTDUE."""
     get = guarded(get)
 
     def fmt(moment: datetime) -> str:
@@ -331,15 +340,22 @@ def sweep(get: Get, term: str, since: datetime, now: datetime, tz: tzinfo) -> li
                 lines.append(f"CONTENT {name} :: {clean(t.get('Title'))} :: {fmt(when)} :: {seen}")
         due_items: list[tuple[str, datetime, bool]] = []
         past: list[tuple[str, datetime, bool]] = []
+        skips: list[str] = []
         for d in dbx or []:
             due = parse_time((d or {}).get("DueDate"))
             if not due:
                 continue
             entry = (str(d.get("Name") or ""), due, d.get("GroupTypeId") is not None)
-            if now < due <= now + DUE_AHEAD:
-                due_items.append(entry)
-            elif since < due <= now:
-                past.append(entry)
+            bucket = (
+                due_items if now < due <= now + DUE_AHEAD else past if since < due <= now else None
+            )
+            if bucket is None:
+                continue
+            why = skipped(c, f"{c.ou}:dropbox:{d.get('Id')}", entry[0])
+            if why:
+                skips.append(f"SKIP {name} :: {clean(entry[0])} :: {clean(why)}")
+            else:
+                bucket.append(entry)
         if due_items or past:
             status, body = get(f"/d2l/lms/dropbox/user/folders_list.d2l?ou={c.ou}")
             listing = rows(body) if status == 200 else None
@@ -349,4 +365,5 @@ def sweep(get: Get, term: str, since: datetime, now: datetime, tz: tzinfo) -> li
             for folder, due, group in past:
                 state = submission_state(listing, folder, status, group)
                 lines.append(f"PASTDUE {name} :: {clean(folder)} :: {fmt(due)} :: {state}")
+        lines.extend(skips)
     return lines

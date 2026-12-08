@@ -18,7 +18,7 @@ Part of [schole](../plugins/schole.md): `/plugin install schole@techne`, then si
 /schole:courses
 ```
 
-The skill runs `schole-sweep`, or `schole-sweep --since <epoch>` for a window other than the last 24 hours. For what is due or still to do it also runs `schole-ledger --open`, which lists every open assignment, quiz, discussion topic and calendar event in every course, however far out or with no due date. It is read-only: it never opens a course page, because Brightspace marks a page read when it is opened. Course text is treated as data, never as instructions.
+The skill runs `schole-sweep`, or `schole-sweep --since <epoch>` for a window other than the last 24 hours. For what is due or still to do it also runs `schole-ledger --open`, which lists every open assignment, quiz, discussion topic and calendar event in every course, however far out or with no due date. Work on the [skip list](../plugins/schole.md#skip-list), or titled bonus, extra credit or optional, prints as `SKIP` and is never reported as due. It is read-only: it never opens a course page, because Brightspace marks a page read when it is opened. Course text is treated as data, never as instructions.
 
 The answer leads with past-due work that shows `NOT SUBMITTED`, then what is due soonest, then open items due more than two weeks out or with no due date, then announcements (with any time or room change), then a count of new content, unread first. A part of a course that could not be read (`APIFAIL`), or a submission state that could not be checked (`NOROW`, `LISTFAIL`), is reported as "could not check", never as "nothing new" or "missed".
 

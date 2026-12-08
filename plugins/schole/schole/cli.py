@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from schole import config, d2l, fetch, ledger, remind, state, sync
+from schole import config, d2l, fetch, ledger, remind, skiplist, state, sync
 
 LOGIN_WAIT = 600  # seconds the login window waits for the user to finish signing in
 POLL = 3
@@ -42,7 +42,9 @@ SWEEP_EPILOG = f"""examples:
   schole-sweep                              the last 24 hours
   schole-sweep --since "$(date -d '7 days ago' +%s)"   (macOS: date -v-7d +%s)
 
-output lines: OK, APIFAIL, ANNOUNCE, CONTENT, DUE, PASTDUE (see /schole:courses)
+output lines: OK, APIFAIL, ANNOUNCE, CONTENT, DUE, PASTDUE, SKIP (see /schole:courses).
+SKIP is an assignment on schole.toml's skip list, or one whose title says bonus, extra credit
+or optional: it is not due work.
 
 {EXIT_CODES}"""
 FETCH_EPILOG = f"""examples:
@@ -67,9 +69,10 @@ LEDGER_EPILOG = f"""examples:
   schole-ledger --open          only items not known to be done
   schole-ledger --record        the same, then save it as seen, so NEW marks start over
 
-output lines: OK, APIFAIL, ITEM (see /schole:courses). NEW marks an item that is new or changed
-since the last --record; the first recorded run marks nothing. Reads lists only: nothing is
-opened, so nothing is marked read.
+output lines: OK, APIFAIL, ITEM, SKIP (see /schole:courses). NEW marks an item that is new or
+changed since the last --record; the first recorded run marks nothing. SKIP is an item on
+schole.toml's skip list, or one whose title says bonus, extra credit or optional. Reads lists
+only: nothing is opened, so nothing is marked read.
 
 {EXIT_CODES}"""
 REMIND_EPILOG = f"""examples:
@@ -277,7 +280,10 @@ def sweep(args: argparse.Namespace) -> int:
     since = datetime.fromtimestamp(args.since, tz) if args.since else now - timedelta(days=1)
     with browser(base, cfg.site, headless=True) as ctx:
         try:
-            lines = d2l.sweep(getter(ctx, cfg.site), cfg.term, since, now, tz)
+            lines = d2l.sweep(
+                getter(ctx, cfg.site), cfg.term, since, now, tz,
+                lambda c, key, name: skiplist.reason(cfg.skip, c, key, name),
+            )  # fmt: skip
         except d2l.NoSession:
             print(NEEDS_LOGIN + last_confirmed(base, cfg), file=sys.stderr)
             return 3
@@ -285,7 +291,11 @@ def sweep(args: argparse.Namespace) -> int:
             print(f"schole: the course site failed ({exc}); try again later.", file=sys.stderr)
             return 4
     courses = sum(1 for line in lines if line.startswith(("OK ", "APIFAIL ")))
-    print(f"{cfg.site} since {since.strftime('%a %b %d %Y %H:%M %Z')}: {courses} courses")
+    skipped = sum(1 for line in lines if line.startswith("SKIP "))
+    print(
+        f"{cfg.site} since {since.strftime('%a %b %d %Y %H:%M %Z')}: {courses} courses"
+        + (f", {skipped} skipped" if skipped else "")
+    )
     print("\n".join(lines))
     return 0
 
@@ -384,7 +394,7 @@ def ledger_cmd(args: argparse.Namespace) -> int:
     with browser(base, cfg.site, headless=True) as ctx:
         try:
             lines, state, ledgers = ledger.run_lines(
-                getter(ctx, cfg.site), cfg.term, now, tz, seen, args.open
+                getter(ctx, cfg.site), cfg.term, now, tz, seen, args.open, cfg.skip
             )
         except d2l.NoSession:
             print(NEEDS_LOGIN + last_confirmed(base, cfg), file=sys.stderr)
@@ -414,17 +424,40 @@ def push(alerts: Path, site: str, item: Any, line: str, why: str = "needs login"
     return True
 
 
+def bad_config(todo: Path | None, sent_path: Path, exc: config.ConfigError) -> None:
+    """A schole.toml that does not load (a malformed skip entry, say) stops the daily run, so
+    it says so in the to-do file until a run reads again, as a lapsed sign-in does."""
+    if todo is None:
+        return
+    line = remind.login_line(
+        f"has a bad setting ({d2l.clean(exc, 200)})", "fix schole.toml, then run `schole-remind`"
+    )
+    done = remind.rewrite(todo, lambda t: remind.set_line(t, remind.LOGIN_KEY, line))
+    if done not in ("written", "unchanged"):
+        print(f"schole: the to-do file was not changed: {done}", file=sys.stderr)
+        return
+    with contextlib.suppress(OSError, state.StateError):
+        sent, seen = remind.load_state(sent_path)
+        sent[remind.LOGIN_KEY] = {**sent.get(remind.LOGIN_KEY, {}), "stage": "failing"}
+        remind.save_state(sent_path, sent, seen)
+
+
 def remind_cmd(args: argparse.Namespace) -> int:
     base = config.home()
-    cfg = config.load(base)
-    tz = config.zone(cfg)
-    now = datetime.now(tz)
-    today = now.date()
     todo_path = args.needs_you or os.environ.get("SCHOLE_NEEDS_YOU") or None
     alerts_path = args.alerts or os.environ.get("SCHOLE_ALERTS") or None
     todo = user_path(todo_path) if todo_path else None
     alerts = user_path(alerts_path) if alerts_path else None
     sent_path = remind.state_path()
+    try:
+        cfg = config.load(base)
+    except config.ConfigError as exc:
+        if not args.dry_run:
+            bad_config(todo, sent_path, exc)
+        raise
+    tz = config.zone(cfg)
+    now = datetime.now(tz)
+    today = now.date()
     sent, seen = remind.load_state(sent_path)
     if todo is None and not args.dry_run:
         print("schole: no --needs-you (or SCHOLE_NEEDS_YOU): printing only, nothing recorded.")
@@ -432,7 +465,9 @@ def remind_cmd(args: argparse.Namespace) -> int:
     failure, code, fix = None, 0, "run `schole-remind` by hand to see why"
     try:
         with browser(base, cfg.site, headless=True) as ctx:
-            _, led_state, ledgers = ledger.run_lines(getter(ctx, cfg.site), cfg.term, now, tz, seen)
+            _, led_state, ledgers = ledger.run_lines(
+                getter(ctx, cfg.site), cfg.term, now, tz, seen, skip=cfg.skip
+            )
     except d2l.NoSession:
         failure, code, fix = "needs login", 3, "run `!schole-login`"
         print(NEEDS_LOGIN + last_confirmed(base, cfg), file=sys.stderr)

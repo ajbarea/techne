@@ -1,8 +1,10 @@
-"""Where schole keeps its files: schole.toml (site, term, timezone) and the browser profile."""
+"""Where schole keeps its files: schole.toml (site, term, timezone, skip list) and the browser
+profile."""
 
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import tomllib
 from datetime import datetime, tzinfo
@@ -11,7 +13,10 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-KEYS = {"site", "term", "timezone"}
+from schole import skiplist
+
+KEYS = {"site", "term", "timezone", "skip"}
+SAVED = ("site", "term", "timezone")  # what schole-login writes; the rest of the file is kept
 
 
 class ConfigError(Exception):
@@ -22,6 +27,7 @@ class Config(NamedTuple):
     site: str
     term: str
     timezone: str | None
+    skip: tuple[skiplist.Rule, ...] = ()
 
 
 def home() -> Path:
@@ -87,7 +93,11 @@ def load(base: Path) -> Config:
     if not isinstance(term, str):
         raise ConfigError('term in schole.toml must be a string, such as "2261".')
     zone = check_zone(data["timezone"]) if "timezone" in data else None
-    return Config(site, term, zone)
+    try:
+        skip = skiplist.parse(data["skip"]) if "skip" in data else ()
+    except ValueError as exc:
+        raise ConfigError(f"{file}: {exc}") from None
+    return Config(site, term, zone, skip)
 
 
 def _q(value: str) -> str:
@@ -95,14 +105,59 @@ def _q(value: str) -> str:
 
 
 def save(base: Path, cfg: Config) -> None:
+    """Write site, term and timezone into schole.toml, keeping every other line (the skip list,
+    comments) as it was. ConfigError, writing nothing, when that cannot be done exactly."""
     base.mkdir(parents=True, exist_ok=True)
-    lines = [
-        "# Written by schole-login; edit freely.",
-        f"site = {_q(cfg.site)}",
-        f"term = {_q(cfg.term)}",
-        *([f"timezone = {_q(cfg.timezone)}"] if cfg.timezone else []),
-    ]
-    write_private(base / "schole.toml", "\n".join(lines) + "\n")
+    file = base / "schole.toml"
+    values = {"site": cfg.site, "term": cfg.term, "timezone": cfg.timezone}
+    try:
+        old = file.read_text()
+        before = tomllib.loads(old)
+    except FileNotFoundError:
+        old, before = "", {}
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        old, before = "", {}  # unreadable: written fresh, as schole-login always did
+    text = _with_keys(old, values)
+    try:
+        after = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        after = {}
+    want = {k: v for k, v in values.items() if v is not None}
+    kept = {k: v for k, v in before.items() if k not in SAVED}
+    if {k: after.get(k) for k in SAVED if k in after} != want or {
+        k: v for k, v in after.items() if k not in SAVED
+    } != kept:
+        raise ConfigError(
+            f"could not update {file} without changing its other lines; edit it by hand."
+        )
+    write_private(file, text)
+
+
+_TABLE = re.compile(r"\s*\[")
+_KEY = re.compile(r"\s*(site|term|timezone)\s*=")
+
+
+def _with_keys(old: str, values: dict[str, str | None]) -> str:
+    """`old` with each saved key's line set to its value (or removed for None). Keys belong
+    before the first table header; a key not there yet goes after the last top-level line."""
+    lines = old.splitlines()
+    end = next((i for i, ln in enumerate(lines) if _TABLE.match(ln)), len(lines))
+    head, tail, done = [], lines[end:], set()
+    for ln in lines[:end]:
+        m = _KEY.match(ln)
+        if not m:
+            head.append(ln)
+            continue
+        key, value = m.group(1), values[m.group(1)]
+        if key not in done and value is not None:
+            head.append(f"{key} = {_q(value)}")
+        done.add(key)
+    while head and not head[-1].strip():
+        head.pop()
+    if not lines:
+        head.append("# Written by schole-login; edit freely.")
+    head += [f"{k} = {_q(v)}" for k, v in values.items() if k not in done and v is not None]
+    return "\n".join(head + (["", *tail] if tail else [])) + "\n"
 
 
 def write_private(path: Path, data: str) -> None:

@@ -1,0 +1,269 @@
+"""The skip list (techne#546): an item the user skips never prints as DUE or PASTDUE, never gets
+a ledger ITEM line and never reaches the to-do file; an unlisted item still does."""
+
+import contextlib
+import tomllib
+from datetime import timedelta
+
+import pytest
+import test_schole_remind
+from schole import cli, config, d2l, ledger, remind, skiplist
+from test_schole_d2l import NOW, NY, SINCE, Site, course_pages, enrollments, iso
+
+ML = d2l.Course(11, "CSCI.739.01 - TopicsinArtificialIntelligence", "CSCI73901.2261")
+COLLOQ = d2l.Course(12, "CISC.896.01 - Colloquium", "CISC89601.2261")
+OTHER = d2l.Course(13, "CISC.820.01 - Quantitative Foundations", "CISC82001.2261")
+# AJ's own entries, as seeded in his schole.toml
+SEED = """
+[[skip]]
+course = "CSCI.739*"
+title = "Homework 5"
+reason = "optional bonus; AJ skips bonus work"
+
+[[skip]]
+course = "CISC.896*"
+title = "Weekly Report*"
+reason = "colloquium weekly reports are not done"
+"""
+SITE = 'site = "https://courses.example.test"\nterm = "2261"\n'
+run_cli = test_schole_remind.run_cli  # the schole-remind entry point on the recorded site
+
+
+def rules(text=SEED):
+    return skiplist.parse(tomllib.loads(text).get("skip", []))
+
+
+def why(course, name, key=None, rs=None):
+    return skiplist.reason(rules() if rs is None else rs, course, key or f"{course.ou}:x:1", name)
+
+
+def test_the_seed_skips_homework_5_and_every_weekly_report():
+    assert why(ML, "Homework 5") == "optional bonus; AJ skips bonus work"
+    for n in (1, 14, 15, 30):  # #15 needs no entry of its own
+        assert why(COLLOQ, f"Weekly Report #{n}") == "colloquium weekly reports are not done"
+
+
+@pytest.mark.parametrize(
+    ("course", "name"),
+    [
+        (ML, "Homework 4"),  # an unlisted item in a listed course
+        (ML, "Homework 5 resubmission"),  # a glob without * matches the whole title only
+        (OTHER, "Weekly Report #15"),  # the title glob needs its course glob too
+        (OTHER, "Homework 5"),
+    ],
+)
+def test_unlisted_items_are_kept(course, name):
+    assert why(course, name) is None
+
+
+def test_globs_ignore_case_and_runs_of_spaces_and_match_the_code_too():
+    rs = rules('[[skip]]\ncourse = "cisc8960*"\ntitle = "weekly  REPORT*"\nreason = "r"\n')
+    assert why(COLLOQ, "Weekly Report  #3", rs=rs) == "r"
+
+
+def test_an_id_entry_matches_that_item_only():
+    rs = rules('[[skip]]\nid = "11:dropbox:42"\nreason = "by id"\n')
+    assert why(ML, "Anything", key="11:dropbox:42", rs=rs) == "by id"
+    assert why(ML, "Anything", key="11:dropbox:43", rs=rs) is None
+    assert why(ML, "Anything", key="11:quiz:42", rs=rs) is None
+
+
+def test_a_title_saying_bonus_is_skipped_without_an_entry():
+    assert why(OTHER, "Extra Credit: reading") == skiplist.OPTIONAL_REASON
+    assert why(OTHER, "Optionality study") is None
+
+
+@pytest.mark.parametrize(
+    ("body", "says"),
+    [
+        ('skip = "Homework 5"\n', "list of [[skip]] tables"),
+        ("skip = [1]\n", "skip entry 1 is int"),
+        ('[[skip]]\ncourse = "X*"\ntitle = "Y"\n', "skip entry 1 has no reason"),
+        ('[[skip]]\ncourse = "X*"\ntitle = "Y"\nreason = " "\n', "reason must be a non-empty"),
+        ('[[skip]]\ntitle = "Y"\nreason = "r"\n', "needs a course"),
+        ('[[skip]]\ncourse = "X*"\nreason = "r"\n', "needs a title"),
+        ('[[skip]]\nreason = "r"\n', "needs an id"),
+        ('[[skip]]\nid = "1:dropbox:2"\ntitle = "Y"\nreason = "r"\n', "both id and title"),
+        ('[[skip]]\nid = "Homework 5"\nreason = "r"\n', "is not an item key"),
+        ('[[skip]]\nid = 5\nreason = "r"\n', "id must be a non-empty string"),
+        ('[[skip]]\ncours = "X*"\ntitle = "Y"\nreason = "r"\n', "unknown key 'cours'"),
+        ('[[skip]]\ncourse = "X*"\ntitle = "Y"\nreason = "r"\n[[skip]]\nreason = "r"\n',
+         "skip entry 2 needs an id"),
+    ],
+)  # fmt: skip
+def test_a_malformed_entry_is_a_clear_error(tmp_path, body, says):
+    (tmp_path / "schole.toml").write_text(SITE + body)
+    with pytest.raises(config.ConfigError) as caught:
+        config.load(tmp_path)
+    assert says in str(caught.value) and "schole.toml" in str(caught.value)
+
+
+def test_every_command_refuses_a_malformed_entry(tmp_path, monkeypatch, capsys):
+    (tmp_path / "schole.toml").write_text(SITE + '[[skip]]\ntitle = "Y"\nreason = "r"\n')
+    monkeypatch.setenv("SCHOLE_HOME", str(tmp_path))
+    monkeypatch.setenv("SCHOLE_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("SCHOLE_NEEDS_YOU", raising=False)
+    for cmd in (["sweep"], ["ledger"], ["remind", "--dry-run"]):
+        assert cli.main(cmd) == 1
+        assert "skip entry 1 needs a course" in capsys.readouterr().err
+
+
+def test_a_config_without_skip_loads_as_before(tmp_path):
+    (tmp_path / "schole.toml").write_text(SITE)
+    assert config.load(tmp_path).skip == ()
+
+
+# The sweep: the 12-08 repro printed `DUE CSCI.739.01 - ... :: Homework 5 :: ...`.
+
+
+def sweep_site():
+    soon, gone = iso(NOW + timedelta(days=1)), iso(NOW - timedelta(hours=2))
+    pages = {
+        d2l.ENROLLMENTS: enrollments(
+            (ML.ou, ML.code, ML.name), (COLLOQ.ou, COLLOQ.code, COLLOQ.name)
+        ),
+        **course_pages(
+            ML.ou,
+            folders=[
+                {"Id": 1, "Name": "Homework 5", "DueDate": soon},
+                {"Id": 2, "Name": "Homework 4", "DueDate": soon},
+            ],
+            listing="<table><tr><td>Homework 4Due on</td><td>Not Submitted</td></tr></table>",
+        ),
+        **course_pages(
+            COLLOQ.ou,
+            folders=[
+                {"Id": 3, "Name": "Weekly Report #15", "DueDate": soon},
+                {"Id": 4, "Name": "Weekly Report #14", "DueDate": gone},
+            ],
+        ),
+    }
+    return Site(pages)
+
+
+def test_the_sweep_prints_skip_never_due_or_pastdue():
+    site = sweep_site()
+    rs = rules()
+    lines = d2l.sweep(site, "2261", SINCE, NOW, NY, lambda c, k, n: skiplist.reason(rs, c, k, n))
+    assert not [x for x in lines if x.startswith(("DUE ", "PASTDUE ")) and "Homework 5" in x]
+    assert not [x for x in lines if x.startswith(("DUE ", "PASTDUE ")) and "Weekly" in x]
+    assert f"SKIP {ML.name} :: Homework 5 :: optional bonus; AJ skips bonus work" in lines
+    reason = "colloquium weekly reports are not done"
+    assert f"SKIP {COLLOQ.name} :: Weekly Report #15 :: {reason}" in lines
+    assert f"SKIP {COLLOQ.name} :: Weekly Report #14 :: {reason}" in lines
+    assert any(x.startswith(f"DUE {ML.name} :: Homework 4 ::") for x in lines)
+    # a course whose due work is all skipped needs no submissions page
+    assert f"/d2l/lms/dropbox/user/folders_list.d2l?ou={COLLOQ.ou}" not in site.seen
+
+
+def test_the_sweep_command_counts_what_it_skipped(tmp_path, monkeypatch, capsys):
+    (tmp_path / "schole.toml").write_text(SITE + SEED)
+    monkeypatch.setenv("SCHOLE_HOME", str(tmp_path))
+    site = sweep_site()
+
+    @contextlib.contextmanager
+    def fake_browser(base, url, headless):
+        yield object()
+
+    class Clock(cli.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz)
+
+    monkeypatch.setattr(cli, "browser", fake_browser)
+    monkeypatch.setattr(cli, "getter", lambda ctx, url: site)
+    monkeypatch.setattr(cli, "datetime", Clock)
+    assert cli.main(["sweep", "--since", str(int(SINCE.timestamp()))]) == 0
+    out = capsys.readouterr().out
+    assert out.splitlines()[0].endswith(": 2 courses, 3 skipped")
+    assert "\nDUE " in out and "Homework 5 ::" not in out.split("SKIP", 1)[0]
+
+
+# The ledger and the reminders.
+
+
+def test_the_ledger_prints_skip_in_place_of_item():
+    item = ledger.Item(COLLOQ, "dropbox", "3", "Weekly Report #15", NOW, None, "NOT SUBMITTED",
+                       True, "colloquium weekly reports are not done")  # fmt: skip
+    kept = ledger.Item(COLLOQ, "dropbox", "5", "Paper", NOW, None, "NOT SUBMITTED", True)
+    out = list(ledger.lines([ledger.CourseLedger(COLLOQ, [item, kept], {})], {}, NY))
+    assert f"SKIP {COLLOQ.name} :: dropbox :: Weekly Report #15 :: {item.skipped}" in out
+    assert not any(x.startswith("ITEM") and "Weekly" in x for x in out)
+    assert any(x.startswith("ITEM") and ":: Paper ::" in x for x in out)
+
+
+def test_the_ledger_marks_items_from_the_list(monkeypatch):
+    from test_schole_ledger import NOW as LNOW
+    from test_schole_ledger import Site as LSite
+    from test_schole_ledger import recorded
+
+    rs = rules('[[skip]]\ncourse = "ISTE.476*"\ntitle = "Assignment 4"\nreason = "r"\n')
+    out, _, ledgers = ledger.run_lines(LSite(recorded()), "2261", LNOW, NY, None, skip=rs)
+    marked = {i.name: i.skipped for x in ledgers for i in x.items if i.skipped}
+    assert marked == {"Assignment 4": "r"}
+    assert any(x.startswith("SKIP ISTE") and ":: Assignment 4 :: r" in x for x in out)
+
+
+def test_a_listed_item_never_reaches_the_todo_and_its_old_line_goes(run_cli, tmp_path):
+    line = "ISTE-782 Project Presentation"
+    assert run_cli.run() == 0  # unlisted: it gets its line
+    assert line in run_cli.todo.read_text()
+    home = tmp_path / "home"
+    (home / "schole.toml").write_text(
+        (home / "schole.toml").read_text()
+        + '[[skip]]\ncourse = "ISTE.476*"\ntitle = "Project Presentation"\nreason = "r"\n'
+    )
+    assert run_cli.run() == 0  # listed now: the line is removed and never comes back
+    assert line not in run_cli.todo.read_text()
+    run_cli.clock.now_at += timedelta(days=4)  # its due day, which would push
+    assert run_cli.run() == 0
+    assert line not in run_cli.todo.read_text()
+    assert not run_cli.alerts.exists()
+
+
+def test_a_malformed_entry_says_so_in_the_todo_until_it_is_fixed(run_cli, tmp_path):
+    toml = tmp_path / "home" / "schole.toml"
+    good = toml.read_text()
+    toml.write_text(good + '[[skip]]\ntitle = "Y"\nreason = "r"\n')
+    assert run_cli.run() == 1
+    text = run_cli.todo.read_text()
+    assert "has a bad setting" in text and "needs a course" in text
+    toml.write_text(good)
+    assert run_cli.run() == 0
+    assert "has a bad setting" not in run_cli.todo.read_text()
+
+
+# schole-login rewrites schole.toml; the skip list and comments survive it.
+
+
+def test_save_keeps_the_skip_list_and_comments(tmp_path):
+    body = "# mine\n" + SITE + 'timezone = "America/New_York"\n' + SEED
+    (tmp_path / "schole.toml").write_text(body)
+    old = config.load(tmp_path)
+    config.save(tmp_path, config.Config(old.site, "2262", None))
+    text = (tmp_path / "schole.toml").read_text()
+    new = config.load(tmp_path)
+    assert (new.term, new.timezone, new.skip) == ("2262", None, old.skip)
+    assert text.startswith("# mine\n") and "timezone" not in text
+
+
+def test_save_refuses_rather_than_drop_what_it_cannot_place(tmp_path):
+    body = 'site = """https://courses.example.test"""\nterm = "2261"\nskip = [\n' + (
+        '  {course = "X*", title = "Y", reason = "r"},\n]\n'
+    )
+    (tmp_path / "schole.toml").write_text(body)
+    config.load(tmp_path)
+    config.save(tmp_path, config.Config("https://courses.example.test", "2262", None))
+    assert config.load(tmp_path).term == "2262" and config.load(tmp_path).skip
+    tricky = 'note = """\nsite = 1\n"""\nterm = "2261"\n'  # a key line inside a string
+    (tmp_path / "schole.toml").write_text(tricky)
+    with pytest.raises(config.ConfigError, match="edit it by hand"):
+        config.save(tmp_path, config.Config("https://courses.example.test", "2262", None))
+    assert (tmp_path / "schole.toml").read_text() == tricky
+
+
+def test_needs_you_reminder_keys_match_id_entries():
+    # the id an entry takes is the key in a reminder line's marker
+    item = ledger.Item(ML, "dropbox", "42", "Homework 5", NOW, None, "x", True)
+    assert remind.MARK.format(item.key) == "<!-- schole:11:dropbox:42 -->"
+    assert skiplist.ITEM_KEY.fullmatch(item.key)

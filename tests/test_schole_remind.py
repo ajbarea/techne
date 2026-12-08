@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
-from schole import cli, d2l, ledger, remind
+from schole import cli, d2l, ledger, remind, skiplist
 
 NY = ZoneInfo("America/New_York")
 TODAY = date(2026, 11, 30)
@@ -29,8 +29,9 @@ def due_in(days, hour=23, minute=59):
     return datetime(d.year, d.month, d.day, hour, minute, tzinfo=NY)
 
 
-def mk(name="Assignment 4", days=7, todo=True, kind="dropbox", iid="2298674", due=True):
-    return ledger.Item(C, kind, iid, name, due_in(days) if due else None, None, "x", todo)
+def mk(name="Assignment 4", days=7, todo=True, kind="dropbox", iid="2298674", due=True, skip=()):
+    why = skiplist.reason(skip, C, f"{C.ou}:{kind}:{iid}", name)
+    return ledger.Item(C, kind, iid, name, due_in(days) if due else None, None, "x", todo, why)
 
 
 def led(*items, failed=None):

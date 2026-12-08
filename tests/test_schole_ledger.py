@@ -4,7 +4,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
-from schole import d2l, ledger
+from schole import d2l, ledger, skiplist
 
 NY = ZoneInfo("America/New_York")
 FIXTURE = Path(__file__).parent / "fixtures" / "schole_ledger" / "site.json"
@@ -280,11 +280,11 @@ def test_hidden_inactive_and_idless_entries_are_skipped():
 
 
 def test_optional_comes_from_the_name_only():
-    def make(name):
-        return ledger.Item(C, "dropbox", "1", name, None, None, "NOT SUBMITTED", True)
+    def why(name):
+        return skiplist.reason((), C, f"{C.ou}:dropbox:1", name)
 
-    assert make("Bonus reading").optional and make("Extra-credit lab").optional
-    assert not make("Homework 5").optional and not make("Optionality study").optional
+    assert why("Bonus reading") == why("Extra-credit lab") == skiplist.OPTIONAL_REASON
+    assert why("Homework 5") is None and why("Optionality study") is None
 
 
 def test_ledger_requests_stay_on_the_allowlist():

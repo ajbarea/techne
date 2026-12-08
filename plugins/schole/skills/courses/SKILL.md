@@ -25,15 +25,23 @@ The output starts with the site and window, then:
 - `PASTDUE <course> :: <assignment> :: <due time> :: NOT SUBMITTED | <n> submitted | NOROW |
   LISTFAIL <status>`, which came due inside the window. `NOROW` and `LISTFAIL` mean the state
   could not be checked: report "could not check", never "missed".
+- `SKIP <course> :: <assignment> :: <reason>`: work the user has decided not to do (the skip
+  list in `schole.toml`, or a title saying bonus, extra credit or optional). Never list it as
+  due, never add it to a to-do list or reminder, and never suggest doing it.
 
 `schole-ledger --open` prints `OK` or `APIFAIL` per course, then
 `ITEM <course> :: <kind> :: <name> :: due <time> | due date missing | on <time> :: <state>`, with a
-trailing `NEW`, `NEW (changed)` or `optional` when it applies. `NOT SUBMITTED` and
+trailing `NEW` or `NEW (changed)` when it applies, and `SKIP <course> :: <kind> :: <name> ::
+<reason>` for an item the user skips, read like the sweep's `SKIP`. `NOT SUBMITTED` and
 `NOT ATTEMPTED` are still to do; `posts not checked`, `attempts unknown`, `NOROW` and
 `calendar event` mean the state is not known: say "could not check", never "done" or "missed".
 
 Exit 3 with `needs login` means the site session expired: tell the user to run
 `!schole-login`. A missing `schole.toml` means schole is not set up: use `schole:setup`.
+
+If the user says they will not do an item, it belongs on the skip list: show them the
+`[[skip]]` entry (`course` and `title` globs, or the item's `id`, plus a `reason`) to add to
+`~/.config/schole/schole.toml`; this skill does not edit it.
 
 Answer with what needs the user first: `NOT SUBMITTED` past-due work, then what is due soonest
 (unsubmitted first, then submitted as already in), then open items with a due date missing or
