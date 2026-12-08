@@ -77,6 +77,11 @@ def test_studio_upload_writes_a_step(tmp_path):
     (tmp_path / "final.mp4").write_bytes(b"v")
     channel = {"id": "UC" + "b" * 22, "handle": "@someone", "account": "a@example.com"}
     spec = {"channel": channel, "file": "final.mp4", "title": "T", "description": "D"}
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "skill-context.md").write_text(
+        "## vids\nyoutube_channel_id: UC" + "b" * 22 + "\nyoutube_handle: '@someone'\n"
+        "google_account: a@example.com\n"
+    )
     (tmp_path / "upload.json").write_text(json.dumps(spec))
     done = run(str(SCRIPTS / "studio_upload.py"), str(tmp_path / "upload.json"), "upload")
     assert done.returncode == 0, done.stderr

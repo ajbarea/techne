@@ -127,7 +127,7 @@ def test_an_upload_json_channel_must_match_the_vids_section(tmp_path):
     data = json.loads(path.read_text())
     data["channel"] = {**CHANNEL, "handle": "@AJBarea-l6s"}
     path.write_text(json.dumps(data))
-    with pytest.raises(ValueError, match="is not the one ## vids"):
+    with pytest.raises(ValueError, match="is not the one ## vids names"):
         su.config(path, "check", None)
     data["channel"] = CHANNEL
     path.write_text(json.dumps(data))
@@ -157,7 +157,7 @@ def test_no_skill_context_is_refused(tmp_path, monkeypatch):
     path = spec(tmp_path / "videos")
     (tmp_path / "videos" / ".claude" / "skill-context.md").unlink()
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(ValueError, match="no .claude/skill-context.md"):
+    with pytest.raises(ValueError, match=r"no \.claude/skill-context\.md"):
         su.config(path, "check", None)
     # --context names one anywhere
     (tmp_path / "ctx.md").write_text(context_text(CHANNEL))

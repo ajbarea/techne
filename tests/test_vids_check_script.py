@@ -490,3 +490,31 @@ def test_a_segment_heading_that_says_youtube_is_not_a_youtube_section():
 
 def test_a_possessive_after_name_is_prose_not_a_names_line():
     assert cs.check("Name's origin is Greek: x\n\n" + segment(1, "0:00 – 0:12")) == []
+
+
+def test_a_name_in_nested_quotes_is_still_a_name():
+    out = messages(named("I call my manager 'Heph' now."))
+    assert any("'Heph' is spoken as a name" in m for m in out), out
+
+
+@pytest.mark.parametrize(
+    "spoken",
+    [
+        "He said 'stop.' Then I left.",  # a sentence ends inside a nested quote
+        "I said, 'Stop it,' and left.",  # a nested quote opens a clause
+        "I quit — Tomorrow I rest.",
+        "I quit – Tomorrow I rest.",
+        "I quit - Tomorrow I rest.",
+        "Did it work (Yes) in the end.",
+        "The API and the CEO agree, and my PhD helps with LLMs.",
+        "I ship on Monday, in December.",
+    ],
+)
+def test_a_clause_start_an_acronym_or_a_date_word_is_not_a_name(spoken):
+    assert cs.check(named(spoken)) == []
+
+
+def test_a_name_after_a_clause_start_is_still_a_name():
+    out = messages(named("I quit — and Heph rests (Then Claude Code wakes)."))
+    assert any("'Heph' is spoken as a name" in m for m in out), out
+    assert any("'Claude Code' is spoken as a name" in m for m in out), out

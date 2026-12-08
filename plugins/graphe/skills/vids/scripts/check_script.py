@@ -72,8 +72,23 @@ LIST_LINE = re.compile(
     r"^\s*(?:[*-]\s+)?(?:\*\*)?(Key terms|Known names|Names)(?::\*\*|\*\*:|:)\s*(.*)$", re.I
 )
 LISTS = ("Key terms", "Names", "Known names")
-#: Capitalised words a spoken line may use with no Names or Known names entry.
-COMMON_CAPS = frozenset({"i", "ok", "ai"})
+#: Capitalised words a spoken line may use with no Names or Known names entry: days and months
+#: are capitalised in English without being anyone's coinage.
+COMMON_CAPS = frozenset(
+    "i ok ai monday tuesday wednesday thursday friday saturday sunday january february march "
+    "april may june july august september october november december".split()
+)
+#: Where a clause opens mid-line, so its first word is capitalised as a start, not as a name:
+#: after sentence punctuation (and any closing quote or bracket), at a dash, after an opening
+#: bracket, and at a nested quote that opens reported speech (at the start or after a comma:
+#: "I said, 'Stop'"); a quoted word mid-clause ("my manager 'Heph'") is still read.
+CLAUSE = re.compile(
+    r"(?<=[.!?…:;])['’\"”)\]]*\s+|\s*[—–]\s*|\s+-\s+|[(\[]|(?:^|(?<=,\s))['‘]"  # noqa: RUF001
+)
+#: An acronym said alone (API, CEO, PhD, LLMs) is not a coined name.
+ACRONYM = re.compile(r"[A-Z][A-Z0-9]{1,4}s?|(?=(?:[^A-Z]*[A-Z]){2})[A-Za-z]{2,4}")
+#: Quotes a written word can carry at either end: "'Heph'" is Heph.
+QUOTES = "'’‘"  # noqa: RUF001
 #: A word as written in a spoken line, apostrophes and hyphens kept.
 WRITTEN = re.compile(r"[\w'’]+")  # noqa: RUF001  (a hyphen splits: 'Claude-powered')
 #: One quoted term in straight or curly quotes. A quote inside a term must sit between letters
@@ -405,9 +420,10 @@ def spoken_names(text: str) -> list[tuple[int, str]]:
             if not FIELDS["Spoken Script"].search(label):
                 continue
             for line in QUOTED.findall(body):
-                for sentence in re.split(r"(?<=[.!?…:;])\s+", line.replace("...", "… ")):
+                for clause in CLAUSE.split(line.replace("...", "… ")):
+                    words = [w.strip(QUOTES) for w in WRITTEN.findall(clause)]
                     run: list[str] = []  # adjacent capitalised words are one name: 'Claude Code'
-                    for word in [*WRITTEN.findall(sentence)[1:], ""]:
+                    for word in [*[w for w in words if w][1:], ""]:
                         bare = re.sub(r"['’]s$", "", word)  # noqa: RUF001
                         if (
                             bare[:1].isupper()
@@ -417,9 +433,9 @@ def spoken_names(text: str) -> list[tuple[int, str]]:
                             run.append(bare)
                             if bare == word:
                                 continue  # a possessive ends the name
-                        if run:
+                        if run and not (len(run) == 1 and ACRONYM.fullmatch(run[0])):
                             out.append((n, " ".join(run)))
-                            run = []
+                        run = []
     return out
 
 

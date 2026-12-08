@@ -111,7 +111,8 @@ def context_channel(path: pathlib.Path) -> dict[str, str]:
     missing = [k for k in CONTEXT_KEYS if not values.get(k)]
     if missing:
         raise ValueError(f"{path}: the ## vids section lacks {', '.join(missing)}")
-    return dict(zip(("id", "handle", "account"), (values[k] for k in CONTEXT_KEYS)))
+    id_, handle, account = (values[k] for k in CONTEXT_KEYS)
+    return {"id": id_, "handle": handle, "account": account}
 
 
 def sha256_of(path: pathlib.Path) -> str:
@@ -139,7 +140,8 @@ def config(
     channel = context_channel(context)
     given = spec.get("channel")
     if given is not None and given != channel:
-        raise ValueError(f"upload.json's channel {given!r} is not the one ## vids in {context} names")
+        where = f"## vids names in {context}"
+        raise ValueError(f"upload.json's channel {given!r} is not the one {where}")
     cid, handle, account = channel["id"], channel["handle"], channel["account"]
     if not CHANNEL_ID.fullmatch(cid):
         raise ValueError(f"channel id {cid!r} is not a YouTube channel id (UC and 22 more)")
