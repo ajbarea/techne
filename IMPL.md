@@ -4,27 +4,41 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## Next: Mermaid phase 2, talk-deck-quality figures (techne#488 follow-on)
+## Branch feat/mermaid-p2: figure system (#528, PR #529)
 
-**Phase 1 done 12-05:** build-time SVG renderer (#522), lint-exclude check + extension-list
-guard (#525); keryx#122 (+#124), pharos#115, bioradio-music#2 merged and deployed. Live,
-1920 + 390, both schemes: source never shows (was up to 1.4 s), diagram at 0.24-0.59 s (was
-1.1-1.3 s), diagram layout shift 0 (was up to 0.124). Remaining CLS is the web-font swap,
-#521. Shots: briefing shots/2026-12-05. pharos and bioradio-music main IMPL.md still carry
-the branch section: rewrite it in each phase-2 PR.
-
-**Phase 2 (AJ 12-02 brief, in the briefing queue line):** per-site visual system from each
-site's palette tokens, CVD-safe categorical colours, node shapes by role, labels readable at
-390, one explanatory motion per figure (CSS on the inline SVG, `view()` timeline behind
-`@supports`, else IntersectionObserver; final state with no motion under reduced-motion),
-figure system as a docs-site template + visual-QA checks (reduced-motion final state, frame
-time). Load /techne:lessons for the docs-site surface first.
-**Leads (researched 12-05):** D2's dark theme follows `prefers-color-scheme` only, not
-Zensical's palette toggle (d2lang.com/blog/dark-mode, terrastruct/d2#1803), so post-process
-the Mermaid SVG with `--md-mermaid-*` tokens rather than switch languages;
-stroke-dashoffset draw on `view()` (webkit.org/blog/17101, MDN scroll-driven timelines).
-**Figures to fix:** bioradio's edge crosses the "Real-time Bridge" cluster title; pharos's
-disclosure flow is wider than 390 and scrolls sideways (wants a phone-first layout).
-**Measure with:** Playwright PerformanceObserver layout-shift with sources, a per-frame
-source/diagram visibility log, 1920 + 390, light + dark, three loads per page (one network
-outlier seen in 12); the method is in #522's Method section.
+Slice: every Mermaid figure on the docs sites gets role shapes + CVD-safe role colours, a
+legend, a phone twin, one pulse; then bioradio-music, pharos, keryx redesigned to it.
+- ✅ `mermaid_svg.py` (flowcharts only): roles read from classes (not the author's own
+  classDef names), tagged `fig-<role>`, shaped with primitives (model = fr-rect); a turned
+  twin only when narrower; pulse per link (`%% motion:`), 4.5 s budget; `slim()`.
+- ✅ `figures.css` (tokens, legend, pulse; trigger `entry 50% exit 50% / cover`) +
+  `figures.js` (IO fallback), synced to Mermaid sites only; `sync_shared --check` wants them.
+- ✅ visual_qa figure checks (scroll, 12 px labels, reduced motion, every pulse starts,
+  frame p95); techne docs page example; SKILL.md; lesson figure-explains.
+- ✅ PRs: techne#529, bioradio-music#3, pharos#116, keryx#126 (shots in a gist + briefing
+  shots/2026-12-07/mermaid-p2-figures); deferred: #530 (drawing cache never pruned).
+- ✅ review r1 + r2 (code-review medium + Opus reader each): all Blocking/Should-fix fixed
+  with tests: flowchart-only roles, author classDef, narrower twin, header read past front
+  matter (structural), subgraph-aware pulse order, author shapes from the drawing,
+  per-drawing observer that never plays a hidden figure, starter docs.yml pins (CI red).
+- ✅ motion: figures.js drives the pulse in every browser; the CSS trigger only under
+  `@media (scripting: none)` (it re-checks on scroll alone, so tab/details reveals waited).
+- ✅ r3 fixes: subgraph membership from the drawing (members()), all nine direction tokens
+  (differential test vs Mermaid), height-only visibility (clipped drawings), twin-only
+  size containers, inline author shapes, no re-render for process roles; five motion
+  guards mutation-checked.
+- ✅ r4 fixes: observer for enter/exit only, height measured per scroll/resize frame
+  (clipped drawings at any width); nested subgraphs by whole box; handDrawn skipped with a
+  warning; cycle entry; inline classDef; QA motion guarded per page and timing a live
+  pulse; starter Mermaid steps conditional. Eight motion mutants each fail a test.
+  Deferred: #530 (cache pruning), #531 (renderer edge cases from #522).
+- ✅ r5 clean (reader: mergeable, Minor only). Minor fixes after it: layout move re-checks
+  the pulse (observer thresholds), twin swap CSS placed as its own style, top-level selector
+  split, one node walk, handDrawn warns once, starter deploys on docs_hooks/** changes,
+  table entries in --check, bioradio description points to the table.
+- ✅ verify pass: mergeable; minors filed as #532. CI validate hit its 30 min cap (the motion
+  matrix took 255 s locally): the matrix now runs every cell at once in lockstep (26 s), the
+  nine mutants still each fail it.
+- 📋 merge techne (auto-merge set) then sites; live measure (before numbers in hand).
+Verify: `uv run pytest tests/test_mermaid_svg.py tests/test_docs_site_sync.py tests/test_lessons.py`;
+browser: `fleet heavy env TECHNE_NO_BROWSER=0 uv run --with playwright==1.63.0 --with axe-playwright-python==0.1.8 --with pillow pytest tests/test_visual_qa.py`.

@@ -156,6 +156,60 @@ shift, and makes diagram text searchable ([rehype-mermaid](https://github.com/re
 browserless renderers tried on the fleet's seven diagrams, beautiful-mermaid misdrew the
 state flow and mmdflux failed it; the Mermaid CLI drew all seven as Zensical does.
 
+
+### Figures
+
+The renderer draws each flowchart as a figure that explains itself (the docs page shows a
+live one). Author with these, and keep the rest to Mermaid:
+
+- **Roles.** `A:::device`, `process`, `model`, `data`, `output` (or `class A,B model`) give a
+  node its shape (card, rectangle, framed box, cylinder, parallelogram) and, for device, model
+  and data, a colour; `good`, `warning`, `critical` mark outcomes in the status colours,
+  with a label that names the outcome. A shape the author writes is kept. Only shapes Mermaid
+  draws as one small primitive are used (stadium, doc and delay come out as 20 to 40 KB
+  paths), and model is a framed box rather than a hexagon, which is 40 px wider and puts two
+  models side by side past a phone's column.
+- **Legend.** Two or more roles add a key under the figure; the SVG description names a
+  device, model, data or output node's role too ("BioRadio (device)"). A flowchart drawn with
+  `look: handDrawn` keeps its own drawing, with a build warning.
+- **Phones.** A flowchart with a left-to-right part (header or `direction LR`) that would
+  shrink its labels below 12 px in a 340 px column is drawn again all top to bottom, and a
+  container query shows whichever fits. A figure that is still too wide warns at build;
+  draw it top to bottom, shorten its labels, or drop edge labels the next node repeats.
+  Join subgraphs with subgraph-to-subgraph links (`capture --> bridge`), so a link ends at
+  the box instead of crossing its title, and so each subgraph keeps its own `direction`.
+- **Motion.** One pulse runs along the links in flow order, once each time the figure comes
+  into view, inside 4.5 s (WCAG 2.2.2), and resets when it leaves; `%% motion: A B C`
+  routes it (a subgraph id stands for its subgraph-to-subgraph links), `%% motion: none`
+  drops it. With no route, a link into a subgraph runs before the links inside it and a
+  link out after them. `figures.js` starts and resets it (IntersectionObserver, each drawing
+  watched on its own, so a twin a resize reveals or a figure a tab reveals plays too);
+  without scripts, Chrome 145+ starts it with CSS `timeline-trigger` (`@media (scripting:
+  none)`). Reduced motion shows the finished figure. It animates `stroke-dashoffset` only,
+  so nothing reflows.
+- **Size.** The build drops the style rules, markers and `data-points` a drawing does not
+  use, which roughly halves each SVG.
+- **Files.** `docs/stylesheets/figures.css` (role tokens `--md-figure-*`, legend, pulse) and
+  `docs/javascripts/figures.js` sync with `docs_hooks/`; list them in `extra_css` and
+  `extra_javascript` (`sync_shared.py --check` reports a site that does not). A site that
+  restyles the role colours re-runs the dataviz palette validator in both schemes.
+
+`visual_qa.py` checks every figure: no sideways scroll, labels at least 12 px, the finished
+figure under reduced motion, the pulse starting in view, and pulse frames (p95 at most 20 ms
+at 1920 and on a 4x CPU-slowed phone).
+
+research(2026-12): role colours are the dataviz categorical slots 1-3, validated all-pairs
+per scheme (light aqua darkened to #13906a for 3:1 against white); shapes carry the role as
+well (WCAG 1.4.1). Scroll-triggered animations shipped in Chrome 145
+([Chrome blog](https://developer.chrome.com/blog/scroll-triggered-animations),
+[MDN](https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Animation_triggers)); a
+scroll-scrubbed `view()` timeline was rejected, as it leaves a figure half-drawn above the
+fold. The trigger serves only readers without scripts: it re-checks on scroll alone, so a
+figure revealed without scrolling (a tab, a details) waited, measured in Chromium 153; its
+range is `entry 50% exit 50%`, since `cover 20% cover 80%` never fired for a figure at a
+page's ends and `contain` never fired for a tall one under mobile emulation. An auto-playing
+motion over five seconds needs a pause control (WCAG 2.2.2), so the pulse ends inside that.
+
 ## Visual QA
 
 A site is done when it looks right, not when it builds. Hold it to

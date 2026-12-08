@@ -1,0 +1,160 @@
+/* Figures drawn by docs_hooks/mermaid_svg.py: role colours, the legend and the pulse.
+   The canonical copy is in techne (plugins/techne/skills/docs-site/templates/shared/);
+   edit it there and run the docs-site sync, never in a site. A site with a Mermaid diagram
+   lists it in zensical.toml's extra_css, and javascripts/figures.js in extra_javascript. */
+
+/* Role colours are a colour-blind-safe set checked
+   against each scheme's page colour (dataviz validator: lightness, chroma, CVD separation,
+   contrast); node shapes and the legend carry the role too, so colour is never alone. A site
+   may restyle them in its own stylesheet and re-run the validator. Fills are a tint of the
+   role over the page colour, so labels keep the site's text colour and contrast. */
+:root,
+[data-md-color-scheme="default"] {
+  --md-figure-device: #2a78d6;
+  --md-figure-model: #e0602c;
+  --md-figure-data: #13906a;
+  --md-figure-good: #0ca30c;
+  --md-figure-warning: #c98500;
+  --md-figure-critical: #d03b3b;
+  --md-figure-pulse: var(--md-primary-fg-color);
+}
+
+[data-md-color-scheme="slate"] {
+  --md-figure-device: #3987e5;
+  --md-figure-model: #d95926;
+  --md-figure-data: #199e70;
+  --md-figure-good: #0ca30c;
+  --md-figure-warning: #fab219;
+  --md-figure-critical: #d03b3b;
+  --md-figure-pulse: var(--md-accent-fg-color);
+}
+
+.md-typeset figure.mermaid-svg {
+  --md-figure-device-fill: color-mix(in srgb, var(--md-figure-device) 14%, var(--md-default-bg-color));
+  --md-figure-model-fill: color-mix(in srgb, var(--md-figure-model) 14%, var(--md-default-bg-color));
+  --md-figure-data-fill: color-mix(in srgb, var(--md-figure-data) 14%, var(--md-default-bg-color));
+  --md-figure-good-fill: color-mix(in srgb, var(--md-figure-good) 14%, var(--md-default-bg-color));
+  --md-figure-warning-fill: color-mix(in srgb, var(--md-figure-warning) 18%, var(--md-default-bg-color));
+  --md-figure-critical-fill: color-mix(in srgb, var(--md-figure-critical) 14%, var(--md-default-bg-color));
+}
+
+/* The legend: one key per role drawn, its shape in its colour, then its name. */
+.md-typeset figure.mermaid-svg > .fig-legend {
+  max-width: none;
+  margin: 0.6em 0 0;
+  font-size: 0.7rem;
+  font-style: normal;
+  color: var(--md-default-fg-color--light);
+}
+
+.md-typeset .fig-legend ul {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.3rem 1.2rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.md-typeset .fig-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  margin: 0;
+}
+
+.md-typeset .fig-legend svg {
+  flex: none;
+  width: 1.5em;
+  height: 1em;
+  overflow: visible;
+}
+
+.md-typeset .fig-legend path {
+  fill: var(--md-mermaid-node-bg-color);
+  stroke: var(--md-mermaid-node-fg-color);
+  stroke-width: 1.5;
+}
+
+.md-typeset .fig-key--device path {
+  fill: var(--md-figure-device-fill);
+  stroke: var(--md-figure-device);
+}
+
+.md-typeset .fig-key--model path {
+  fill: var(--md-figure-model-fill);
+  stroke: var(--md-figure-model);
+}
+
+.md-typeset .fig-key--data path {
+  fill: var(--md-figure-data-fill);
+  stroke: var(--md-figure-data);
+}
+
+.md-typeset .fig-key--output path {
+  stroke: var(--md-mermaid-edge-color);
+  stroke-width: 2;
+}
+
+/* The pulse: a short stroke that runs along each link in the order the figure flows, once
+   each time the figure comes into view, inside five seconds (WCAG 2.2.2). It runs on the
+   compositor-cheap stroke-dashoffset of a path normalised to length 1 (pathLength), so no
+   layout moves. At rest it sits off the end of its link, so the figure is complete without
+   it; with reduced motion it is not drawn. It starts when the figure is in view and goes
+   back to its start, paused, once the figure has left (figures.js, IntersectionObserver). */
+.md-typeset figure.mermaid-svg .fig-pulse {
+  fill: none;
+  stroke: var(--md-figure-pulse);
+  stroke-width: 4px;
+  stroke-linecap: round;
+  stroke-dasharray: 0.16 2;
+  stroke-dashoffset: 0.17;
+  opacity: 0;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .md-typeset figure.mermaid-svg[data-motion] .fig-pulse {
+    animation: fig-pulse var(--fig-step, 0.5s) cubic-bezier(0.45, 0, 0.55, 1)
+      calc(var(--fig-i, 0) * var(--fig-step, 0.5s)) both paused;
+  }
+
+  /* Readers without scripts, on browsers with CSS scroll-triggered animations: the
+     browser starts the pulse once half the figure has come in, until half has gone out
+     (which holds for a figure on screen at load, at a page's end, or taller than the
+     screen), and resets it once it has left. With scripts, figures.js drives the pulse
+     instead, because this trigger re-checks only on scroll and misses a figure that a tab
+     or a details reveals. */
+  @media (scripting: none) {
+    @supports (timeline-trigger: --t view()) {
+      .md-typeset figure.mermaid-svg[data-motion] {
+        timeline-trigger: --fig view() entry 50% exit 50% / cover;
+        trigger-scope: --fig;
+      }
+
+      .md-typeset figure.mermaid-svg[data-motion] .fig-pulse {
+        animation-play-state: running;
+        animation-trigger: --fig play-forwards reset;
+      }
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .md-typeset figure.mermaid-svg .fig-pulse {
+    display: none;
+  }
+}
+
+@keyframes fig-pulse {
+  from {
+    opacity: 1;
+    stroke-dashoffset: 0.17;
+  }
+
+  to {
+    opacity: 1;
+    stroke-dashoffset: -1.01;
+  }
+}

@@ -12,8 +12,9 @@ extra_css = [
   "stylesheets/base.css",
   "stylesheets/components/hero.css",
   "stylesheets/components/landing.css",
+  "stylesheets/figures.css",
 ]
-extra_javascript = ["javascripts/reveal.js"]
+extra_javascript = ["javascripts/reveal.js", "javascripts/figures.js"]
 
 nav = [
   { "Home" = "index.md" },
@@ -255,7 +256,7 @@ pygments_lang_class = true
 [project.markdown_extensions.pymdownx.smartsymbols]
 [project.markdown_extensions.pymdownx.superfences]
 custom_fences = [
-  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+  { name = "mermaid", class = "mermaid", format = "docs_hooks.mermaid_svg.fence" },
 ]
 [project.markdown_extensions.pymdownx.tabbed]
 alternate_style = true

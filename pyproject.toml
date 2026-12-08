@@ -42,6 +42,8 @@ addopts = "-q --strict-markers -ra"
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+# The site's synced copy of the docs-site renderer; its canonical copy is linted.
+extend-exclude = ["docs_hooks"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "RUF", "G", "LOG"]
