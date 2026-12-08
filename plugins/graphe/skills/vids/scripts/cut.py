@@ -94,7 +94,7 @@ def probe(video: pathlib.Path) -> tuple[int, int, bool, float]:
                 "-v",
                 "error",
                 "-show_entries",
-                "stream=codec_type,width,height,start_time,duration:format=duration",
+                "stream=codec_type,width,height,start_time,duration:format=start_time,duration",
             ),
             *("-of", "json", str(video)),
         ],
@@ -112,9 +112,13 @@ def probe(video: pathlib.Path) -> tuple[int, int, bool, float]:
         raise ValueError(f"{video}: no video stream")
     v = video_streams[0]
     if v.get("duration") not in (None, "N/A"):
-        # the video's own end on the take's clock, not the longer stream's
-        start = v.get("start_time")
-        length = float(v["duration"]) + (float(start) if start not in (None, "N/A") else 0.0)
+        # the video's own end, counted from the file's start as trim and atrim count:
+        # a late video ends later, a file whose clock starts late does not
+        def seconds(value) -> float:
+            return float(value) if value not in (None, "N/A") else 0.0
+
+        file_start = seconds(found.get("format", {}).get("start_time"))
+        length = seconds(v.get("start_time")) - file_start + float(v["duration"])
     audio = any(st.get("codec_type") == "audio" for st in streams)
     return int(v["width"]), int(v["height"]), audio, length
 

@@ -486,3 +486,14 @@ def test_the_end_check_reads_a_late_videos_own_clock(tmp_path):
     )
     w, h, audio, length = cut.probe(tmp_path / "late.mp4")
     assert (w, h, audio) == (72, 128, True) and length == pytest.approx(3.5, abs=0.05)
+
+
+@needs_ffmpeg
+def test_the_end_check_counts_from_the_files_own_start(tmp_path):
+    """A file whose clock starts at 2 s still holds only 3 s of video."""
+    ffmpeg(
+        *("-f", "lavfi", "-i", "testsrc2=s=72x128:r=24:d=3"),
+        *("-output_ts_offset", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p"),
+        str(tmp_path / "off.mp4"),
+    )
+    assert cut.probe(tmp_path / "off.mp4")[3] == pytest.approx(3.0, abs=0.06)

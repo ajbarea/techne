@@ -4,39 +4,21 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## Branch fix/hygiene-538-503 (issues #538, #503), 12-08
+## Branch vids-v3-recut (issue #549, PR #552), 12-08
 
-**Slice:** sisters hygiene.py. (1) `--apply`/`--auto` must never delete a branch another worktree
-still has checked out (or is rebasing/bisecting), and the survey names an orphaned worktree.
-(2) A worktree whose index equals the tree of commit C inside the merged PR's head, with nothing
-unstaged or untracked, is named "stale index: files match commit C, inside merged PR #N" and is
-safe: execute detaches its HEAD at C (index = HEAD = files), then a plain `worktree remove`.
-(3) klepsydra's `fleet/tests/shards` counts as build output (a root-anchored global entry;
-a per-repo skill-context hint was built, then dropped after four review rounds of CommonMark gaps).
+**Slice:** graphe:vids `cut.py` joins takes into one cut (trim on the cut's frames, a fixed or
+eased punch-in, 10 ms audio fades) and reports each join's tail, lead and gap from the takes'
+audio; `transcript_gate.py --words-out` moves word starts out of silence. Built for Video 09 v3
+(talks#195), which it cut.
 
-**Input matrix** (N sharers x head x tree x PR) -> expected:
-| N | head | tree | PR | expected |
-|---|---|---|---|---|
-| 1 | attached | clean | merged | remove wt + branch (CAS on tip) |
-| 2-3 | attached | all clean | merged | each wt removed; branch deleted only with the last |
-| 2 | attached | one dirty, one clean | merged | clean wt removed, branch kept for the held one |
-| 2 | one is the main checkout | clean | merged | wt removed, branch kept |
-| 2 | other worktree rebasing the branch | clean | merged | wt removed, branch kept |
-| 1-2 | attached | staged = tree of C in PR head | merged | named stale index; removed (detach at C) |
-| 1 | attached | staged + real edit / + unstaged / + untracked | merged | held, N uncommitted |
-| 1 | attached | staged = tree of C | closed / none | held (no proof without a merged PR) |
-| 1 | orphaned (ref gone) | index = tree of C in PR head, HEAD reflog commits reachable | merged | named orphaned; removed, no ref op |
-| 1 | orphaned | index matches no PR commit | merged | named orphaned, "K file(s) differ from PR head", held |
-| 1 | orphaned | any | closed / none | named orphaned, held |
-| 1 | detached | clean, in default | none | remove (no branch op) |
-| 1 | detached | staged | none | held |
+**Done:** code-review medium + an Opus reader (r1), fixes; verify r2 found a late-video desync,
+fixed (cut by time after the fps resample); verify r3 found the end check ignored start_time,
+fixed; verify r4 found the end check counted from 0, not the file's start, fixed; verify r5
+running (the ceiling for substantive code). Mutants kill every new guard. Rejected: zoompan `in` is 0-based
+(test_a_move_key_lands_on_its_own_frame).
 
-**Done:** PR #543 reviewed r1-r13 + a final verify pass (clean of Blocking/Should-fix);
-squash auto-merge queued on CI green (closes #538 #503). Applied the fixed survey's plans: 6
-worktrees removed (techne headless-fix-394r5, 394r6; klepsydra headless-ci787h2, headless-v787h,
-rot-770, trace-1202). 394r6's WIP commit c7abdb3 is kept as local tag
-archive/headless-fix-394r6-wip. Follow-ups: #545 (gaps on every removal path), #547 (lows).
+**Next:** r4 clean -> Heph reviews and merges. Residual nits left: SAR ignored in the shape check;
+an .mkv take with no stream durations falls back to the format duration.
 
-**Next:** none on this branch once it merges.
-
-**Verify:** `uv run pytest -n 4 tests/test_sisters_hygiene.py`; `make lint`.
+**Verify:** `uv run --with pillow --with numpy --with fonttools pytest -q tests/test_vids_cut.py
+tests/test_vids_transcript_gate.py tests/test_vids_assemble.py`; `make lint`.
