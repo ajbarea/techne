@@ -275,8 +275,8 @@ def _picture(shape):
     return Image.open(io.BytesIO(shape.image.blob)).convert("RGB")
 
 
-# The most two renders of one picture differ by on any channel: Chromium's anti-aliasing of a
-# curved edge moved by 1 on 7 pixels when the machine was busy.
+# How far two renders of one picture may differ on any channel: on a busy machine Chromium
+# anti-aliased the rounded corner of an SVG rect 1 level differently on 7 pixels.
 RASTER_NOISE = 2
 
 

@@ -43,6 +43,7 @@ def test_interleave_alternates_families_in_resolver_order():
     assert net.interleave([]) == []
 
 
+@pytest.mark.serial
 def test_race_skips_a_hanging_address_within_the_attempt_delay(listener):
     start = time.monotonic()
     winner = net.race([info(BLACKHOLE), info(listener)], timeout=3)
