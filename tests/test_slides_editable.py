@@ -255,8 +255,8 @@ def test_an_editable_export_keeps_the_notes_off_the_slide(sl, web, tmp_path):  #
     for i, (after, before) in enumerate(zip(noted, clean, strict=True), 1):
         for a, b in zip(after, before, strict=True):
             assert a.size == b.size, f"slide {i}"
-            shade, share = _difference(a, b)
-            assert shade <= RASTER_NOISE and share <= RASTER_NOISE_SHARE, f"slide {i}"
+            shade, count = _difference(a, b)
+            assert shade <= RASTER_NOISE and count <= RASTER_NOISE_PIXELS, f"slide {i}"
     assert any("Walk the figure" in n for n in notes)
 
 
@@ -276,15 +276,15 @@ def _picture(shape, mode: str = "RGB"):
 
 
 # How far two renders of one picture may differ: on a busy machine Chromium anti-aliased the
-# rounded corner of an SVG rect 1 level differently on 7 of its 4.7 million pixels. A notes box,
-# or a shift of the whole picture, exceeds one bound or the other.
+# rounded corner of an SVG rect 1 level differently on 7 pixels. A notes box, or a shift of a
+# whole picture of any size past 100 pixels, exceeds one bound or the other.
 RASTER_NOISE = 2  # levels, on any channel
-RASTER_NOISE_SHARE = 1e-4  # of the picture's pixels that differ at all
+RASTER_NOISE_PIXELS = 100  # pixels that differ at all
 
 
-def _difference(a, b) -> tuple[int, float]:
-    """The largest difference between A and B on any channel, and the share of pixels that
-    differ on any channel."""
+def _difference(a, b) -> tuple[int, int]:
+    """The largest difference between A and B on any channel, and how many pixels differ on
+    any channel."""
     from PIL import ImageChops  # ty: ignore[import-not-found]
 
     diff = ImageChops.difference(a, b)
@@ -293,8 +293,7 @@ def _difference(a, b) -> tuple[int, float]:
     anywhere = bands[0]
     for band in bands[1:]:
         anywhere = ImageChops.lighter(anywhere, band)
-    differing = diff.width * diff.height - anywhere.histogram()[0]
-    return shade, differing / (diff.width * diff.height)
+    return shade, diff.width * diff.height - anywhere.histogram()[0]
 
 
 def _colours(image, box, scale):

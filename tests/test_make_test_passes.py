@@ -63,8 +63,15 @@ def test_both_passes_run_and_either_failing_fails_the_target(
         "TECHNE_STUB_PARALLEL": str(parallel),
         "TECHNE_STUB_SERIAL": str(serial),
     }
+    # The stub answers in milliseconds; a real uv reached past it would start the whole suite.
     done = subprocess.run(
-        ["make", "-s", target], cwd=ROOT, env=env, capture_output=True, text=True, check=False
+        ["make", "-s", target],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
     )
     assert (done.returncode == 0) is passes, done.stderr
     lines = [line.split(" | ") for line in log.read_text().splitlines()]
@@ -78,3 +85,5 @@ def test_both_passes_run_and_either_failing_fails_the_target(
             assert guard_python == "" and "tests/" not in argv
     if parallel not in (0, 2):
         assert f"parallel pass failed (exit {parallel})" in done.stderr
+    if serial not in (0, 5) and parallel != 2:
+        assert f"serial pass failed (exit {serial})" in done.stderr

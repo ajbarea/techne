@@ -84,17 +84,18 @@ guards:                 ## Stale-path + legacy-name + shared-copy + plugin-path 
 # fails rather than skipping them unnoticed. The wheels are pulled per-run at the pins the skills use, rather than held as
 # dev dependencies.
 TEST_WITH := --with 'typst>=0.15,<0.16' --with playwright==1.63.0 --with axe-playwright-python==0.1.8 --with pillow --with python-pptx==1.0.2 --with colorspacious==1.1.2 --with numpy --with fonttools
-# The suite runs across pytest-xdist workers, one per CPU the process may use (PYTEST_WORKERS=N
-# sets the count, PYTEST_WORKERS=0 runs one process); worksteal rebalances the uneven browser and
-# subprocess cases. Cases marked serial hold a tight wall-clock bound, so they run alone after,
+# The suite runs across pytest-xdist workers, one per logical CPU the process may use
+# (PYTEST_WORKERS=N sets the count, PYTEST_WORKERS=0 runs one process); worksteal rebalances the
+# uneven browser and subprocess cases. Cases marked serial hold a tight wall-clock bound, so they run alone after,
 # even when the parallel pass fails.
 # $(call pytest_passes,COMMAND,PATHS): the parallel pass, then the serial one (exit 5, nothing
 # marked serial in PATHS, passes); fails when either failed. Exit 2 (interrupted) skips the
 # serial pass.
-PYTEST_WORKERS ?= auto
+PYTEST_WORKERS ?= logical
 pytest_passes = p=0; $(1) -n $(PYTEST_WORKERS) --dist worksteal -m "not serial" $(2) || p=$$?; \
 	[ $$p -eq 2 ] && exit 2; \
 	$(1) -m serial $(2); s=$$?; [ $$s -eq 5 ] && s=0; \
+	[ $$s -eq 0 ] || echo "serial pass failed (exit $$s)" >&2; \
 	[ $$p -eq 0 ] && exit $$s; echo "parallel pass failed (exit $$p)" >&2; exit $$p
 test-unit:              ## pytest over skill-shipped Python
 	@$(call pytest_passes,uv run $(TEST_WITH) pytest)
