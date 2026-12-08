@@ -355,6 +355,7 @@ def _record(case_id: str, ratio: float) -> None:
     BASELINE.write_text(json.dumps(data, indent=2) + "\n")
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.id)
 def test_hook_stays_within_its_latency_budget(case, sandbox, request):
     home, repo = sandbox

@@ -832,6 +832,7 @@ def test_every_git_refusal_goes_through_verdict_deny():
     assert direct == ["self.denies.append(why)"]  # inside Verdict.deny itself
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize(
     "text",
     ["a-" * 50000, "-" * 50000, "QUJD-_" * 35000, "x" * 200000, "token=" + "a" * 100000],

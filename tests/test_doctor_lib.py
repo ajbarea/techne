@@ -476,6 +476,7 @@ def test_a_version_in_the_output_of_a_failed_run_is_not_a_version(dl, deb, tmp_p
     assert got.status == dl.MISSING and "ok" not in got.detail.split()[:1]
 
 
+@pytest.mark.serial
 def test_run_kills_the_grandchild_it_leaves_behind(dl, tmp_path):
     pidfile = tmp_path / "pid"
     stub = stub_dir(tmp_path, {"t": f'/bin/sleep 30 &\necho $! > "{pidfile}"\nexit 0'})

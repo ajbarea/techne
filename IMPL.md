@@ -4,18 +4,17 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## Branch feat/workflow-trace (issue #486), 12-08
+## Branch perf/pytest-speed-382 (issue #382), 12-08
 
-**Slice:** phylax denials join the fleet trace: `jsonl_log.append` writes `ts` in UTC with ms
-and, under a valid W3C `TRACEPARENT`, `trace_id` + `span_id`; the logging standard gains
-"a unit of work is one trace" (env carrier, launcher drops TRACEPARENT, parent_trace,
-caller_session, claude-code#99607). Sister work: klepsydra#804 (`fleet trace`), claude-prefs#76.
+**Slice:** validate's pytest outgrew the 30-min cap. Makefile `pytest_passes` runs the suite on
+pytest-xdist (one worker per CPU from nproc, `--dist worksteal`, `-m "not serial"`), then the
+`serial` cases (tight wall-clock bounds) alone, for test-unit and test-hooks-oldest. The notes
+test compares pixels within raster noise (byte equality failed 2/24 under load).
 
-**Done:** rebased onto main after #487 merged; tests in tests/test_denial_log.py (valid context
-stamped, invalid shapes write nothing, UTC); 5 mutants of `trace_fields`/`utc_now`, all caught.
+**Done:** PR #540; CI validate 10.9-12.8 min (main 21.6-28.6), pytest step 8.2-9.9 (18.4-24.0);
+8 workers measured, not kept; review r1-r5 (recipe test runs both targets against a stub uv over
+the exit-code matrix); follow-ups #541 (installs), #542 (enforce serial), #446 (bench noise).
 
-**Next:** PR (enhancement, engine:opus, assignee ajbarea, Part of #486); elenchus high tier
-(phylax = guard code): code-review medium + fresh Opus reader until clean; merge; reinstall
-phylax so the live hook logs.
+**Next:** verify pass on the r5 fixes; PR body counts from the final CI log; merge; close #382.
 
-**Verify:** `uv run pytest -q tests/test_denial_log.py`; `make lint`.
+**Verify:** `make lint`; `uv run pytest tests/test_make_test_passes.py`; CI validate wall time.

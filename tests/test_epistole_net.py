@@ -43,6 +43,7 @@ def test_interleave_alternates_families_in_resolver_order():
     assert net.interleave([]) == []
 
 
+@pytest.mark.serial
 def test_race_skips_a_hanging_address_within_the_attempt_delay(listener):
     start = time.monotonic()
     winner = net.race([info(BLACKHOLE), info(listener)], timeout=3)
@@ -54,6 +55,7 @@ def test_race_moves_past_a_refused_address(refused, listener):
     assert net.race([info(refused), info(listener)], delay=5, timeout=3) == listener
 
 
+@pytest.mark.serial
 def test_race_starts_the_next_address_at_once_when_one_fails(refused, listener):
     # The blackhole is still open when the refusal lands, so only an immediate restart wins.
     rows = [info(BLACKHOLE), info(refused), info(listener)]
@@ -88,6 +90,7 @@ def test_getaddrinfo_does_not_race_what_it_cannot_reorder(monkeypatch, host, por
     assert net.getaddrinfo(host, port, 0, 0, 0, flags) == rows
 
 
+@pytest.mark.serial
 def test_getaddrinfo_gives_up_within_the_race_timeout_when_every_address_hangs(monkeypatch):
     rows = [info(BLACKHOLE), info(("192.0.2.2", 9))]
     monkeypatch.setattr(net, "_original", lambda *a: list(rows))
@@ -96,6 +99,7 @@ def test_getaddrinfo_gives_up_within_the_race_timeout_when_every_address_hangs(m
     assert time.monotonic() - start < net.RACE_TIMEOUT + 1
 
 
+@pytest.mark.serial
 def test_race_starts_the_next_address_at_once_after_an_immediate_failure(monkeypatch, listener):
     # A socket whose connect fails before it goes in flight, beside one still open.
     real = socket.socket

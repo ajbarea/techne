@@ -153,6 +153,7 @@ def test_paths_options_and_other_hosts_never_reach_ssh(ge, fp, url):
     assert fp.call_count(["ssh", fp.any()]) == 0
 
 
+@pytest.mark.serial
 def test_ssh_g_cannot_leave_a_child_holding_the_pipe(ge, tmp_path, monkeypatch):
     pidfile, bindir = tmp_path / "pid", tmp_path / "bin"
     bindir.mkdir()

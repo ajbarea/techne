@@ -1177,6 +1177,7 @@ def test_a_success_word_does_not_hide_a_python_refusal(tmp_path: Path) -> None:
     assert refusal_hits(tmp_path, files, "app.py") == [3]
 
 
+@pytest.mark.serial
 def test_a_long_line_of_arrows_is_read_in_linear_time(tmp_path: Path) -> None:
     import time
 
