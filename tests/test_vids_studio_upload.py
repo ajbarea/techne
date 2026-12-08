@@ -290,3 +290,25 @@ def test_a_sibling_handle_is_not_taken_for_ours(tmp_path):
     assert "error" not in out, out
     assert [c.get("author") for c in out["state"]["comments"]] == ["@ajbarea-l6s", None]
     assert out["state"]["pins"] == 1
+
+
+@needs_driver
+def test_the_link_is_read_from_whichever_dialog_says_published(tmp_path):
+    out = run_step(tmp_path, "upload", fault="pubdialog")
+    assert "error" not in out, out
+    assert out["result"]["url"] == "https://youtube.com/shorts/abcdefghijk"
+
+
+@needs_driver
+def test_a_handle_with_a_hyphen_or_a_dot_is_matched_whole(tmp_path):
+    channel = {**CHANNEL, "handle": "@aj-bar.ea"}
+    out = run_step(tmp_path, "upload", shown="@aj-bar.ea", channel=channel)
+    assert "error" not in out, out
+    (tmp_path / "longer").mkdir()
+    out = run_step(tmp_path / "longer", "upload", shown="@aj-bar.eax", channel=channel)
+    assert out["error"].startswith("wrong channel")
+    (tmp_path / "dot").mkdir()  # '@aj-barxea' left the same comment: the dot is not any letter
+    out = run_step(
+        tmp_path / "dot", "comment", shown="@aj-bar.ea", fault="sibling", channel=channel
+    )
+    assert [c.get("author") for c in out["state"]["comments"]] == ["@aj-barxea", None], out

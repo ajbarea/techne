@@ -443,6 +443,7 @@ def test_a_description_field_runs_over_indented_lines_and_stops_at_the_next_fiel
         "Names - 'Heph'",
         "Known name: 'Claude'",
         "Names 'Heph'",
+        "Names—'Heph'",
     ],
 )
 def test_a_near_miss_header_list_is_flagged_not_dropped(line):

@@ -54,7 +54,7 @@ _MARKS = r"^\s*(?:(?:[>*+|-]|<!--|\d+[.)]|#+)\s*)*(?:\*\*)?\s*"
 #: with the word ('Name ideas for later:'), or a YouTube 'Keywords:' field, is not taken for one.
 LIST_NEAR = re.compile(
     _MARKS + r"(?:key[\s_-]*terms?\b|(?:key[\s_-]+words?|(?:known[\s_-]*)?names?)"
-    r"\s*(?:\*\*)?\s*(?:\([^)]*\))?\s*(?:\*\*)?\s*[-—–]?(?:\s*:|\s+['‘]))",  # noqa: RUF001
+    r"\s*(?:\*\*)?\s*(?:\([^)]*\))?\s*(?:\*\*)?\s*[-—–]?(?:\s*:|\s+['‘]|(?<=[-—–])['‘]))",  # noqa: RUF001
     re.I,
 )
 END = re.compile(r"^(#{1,6}\s|---\s*$)")

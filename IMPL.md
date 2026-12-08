@@ -23,7 +23,9 @@ Studio steps ran only against stand-in pages (tests/fixtures/vids/studio_harness
 accept a dropped repeat, Key terms declared names, Keywords: flagged, an empty Shorts list read
 as no copies, a comment rerun could post twice) and r2 (shared word across two runs, extra-word
 counts, allow_duplicate on check, a title heading read as a YouTube section), each fixed with a
-test and a mutant; r3 is the cap. Friction lines 553 and 555 deleted.
+test and a mutant; r3 (segment headings, the Short's link read from the list, a sibling handle,
+"Name's" prose) and a verify pass (the link read from whichever dialog says published, Unicode
+and dotted handles, a dash before a quote) fixed the same way. Friction lines 553 and 555 deleted.
 
 **Next:** Heph reviews #552 then this PR (base vids-v3-recut until #552 merges, then rebase on
 main); a live run of the three Studio steps on the next upload.

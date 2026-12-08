@@ -6,7 +6,8 @@
 // stuckradio (the AI-use radio ignores clicks), double (one publish lists twice), nopin (the pin
 // confirm does nothing), lazy (the comment is already posted and pinned, and its thread loads
 // 1.5 s after the page), sibling (a channel whose handle starts with ours already left the same
-// comment).
+// comment), pubdialog (Done closes the upload dialog and "Video published" opens in a dialog
+// of its own).
 const vm = require("vm");
 const fs = require("fs");
 const [pkg, stepFile, shown, existing, fault] = process.argv.slice(2);
@@ -16,7 +17,9 @@ const { chromium } = require(pkg);
 const older = existing === "NONE" ? [] : ["An older Short", ...(existing ? [existing] : [])];
 const state = { titles: older, creates: 0, files: [], comments: [], pins: 0 };
 const preposted = fault === "lazy" ? [{ text: "Hi.", pinned: true }] : [];
-if (fault === "sibling") state.comments.push({ text: "Hi.", pinned: false, author: shown + "-l6s" });
+// the sibling's handle: ours plus '-l6s', or for a handle with a dot, the dot read as any letter
+const sibling = shown.includes(".") ? shown.replace(".", "x") : shown + "-l6s";
+if (fault === "sibling") state.comments.push({ text: "Hi.", pinned: false, author: sibling });
 
 const menu = `
 <button id="avatar-btn" onclick="document.getElementById('menu').style.display='block'">me</button>
@@ -58,6 +61,7 @@ const studio = () => `<!doctype html><html><body>${menu}
   <button id="done-button" onclick="done()">Publish</button>
   <div id="pub" style="display:none">Video published <a href="https://youtube.com/shorts/abcdefghijk">link</a></div>
 </ytcp-uploads-dialog>
+<tp-yt-paper-dialog id="pub2" style="display:none">Video published <a href="https://youtube.com/shorts/abcdefghijk">link</a></tp-yt-paper-dialog>
 <script>
 function done() {
   const q = s => document.querySelector(s);
@@ -65,7 +69,10 @@ function done() {
     title: q('#title-textarea #textbox').innerText,
     description: q('#description-textarea #textbox').innerText,
     checked: [...document.querySelectorAll('[aria-checked="true"]')].map(r => r.getAttribute('name')),
-  }).then(() => { q('#pub').style.display = 'block'; });
+  }).then(() => {
+    if (${JSON.stringify(fault === "pubdialog")}) { q('#d').remove(); q('#pub2').style.display = 'block'; }
+    else q('#pub').style.display = 'block';
+  });
 }
 </script></body></html>`;
 

@@ -11,7 +11,11 @@ async (page) => {
   const studio = (path) =>
     `https://studio.youtube.com/channel/${CFG.channel.id}${path}?authuser=${account}`;
   // the configured handle, whole: '@ajbarea' must not match '@AJBarea-l6s'
-  const handleRe = new RegExp(CFG.channel.handle.replace(/[.\\-]/g, "\\$&") + "(?![\\w-]|\\.\\w)", "i");
+  const handleRe = new RegExp(
+    CFG.channel.handle.replace(/\./g, "\\.") + "(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}_])",
+    "iu"
+  );
+  const HANDLE_IN_TEXT = /@[\p{L}\p{N}_.\-]+/u;
   const norm = (text) =>
     text
       .replace(/ /g, " ")
@@ -28,7 +32,7 @@ async (page) => {
       .or(page.locator("tp-yt-iron-dropdown:visible"))
       .first();
     await menu.waitFor({ state: "visible", timeout: 15000 });
-    const found = (await menu.innerText()).match(/@[\w.\-]+/);
+    const found = (await menu.innerText()).match(HANDLE_IN_TEXT);
     await page.keyboard.press("Escape");
     return found ? found[0] : "";
   }
@@ -135,10 +139,25 @@ async (page) => {
       await page.waitForTimeout(800);
     }
     await setRadio(CFG.visibility);
+    // the Short's link, read from the upload dialog before Done and from whichever dialog says
+    // "Video published" after it, never from the list of older Shorts under them
+    const LINK = 'a[href*="youtube.com/shorts/"], a[href*="youtu.be/"]';
+    const readLink = (where) =>
+      where
+        .locator(LINK)
+        .first()
+        .getAttribute("href", { timeout: 5000 })
+        .catch(() => "");
+    const early = await readLink(dialog);
     await dialog.locator("#done-button").click();
-    await page.getByText("Video published").first().waitFor({ state: "visible", timeout: 600000 });
-    const link = dialog.locator('a[href*="youtube.com/shorts/"], a[href*="youtu.be/"]').first();
-    const url = (await link.getAttribute("href")) || (await link.innerText());
+    const published = page.getByText("Video published").first();
+    await published.waitFor({ state: "visible", timeout: 600000 });
+    const box = page
+      .locator("ytcp-uploads-dialog, tp-yt-paper-dialog, ytcp-dialog")
+      .filter({ has: page.getByText("Video published") })
+      .last();
+    const url = (await readLink(box)) || early;
+    if (!url) throw new Error("published, but no Short link was found in the dialog; copy it from Studio");
     log.push(`published ${CFG.visibility}: ${url}`);
     // a new Short can take a moment to reach the list: look again a few times
     let copies = 0;
@@ -207,7 +226,10 @@ async (page) => {
       for (let i = 0; i < 50 && !(await pinned()); i++) await page.waitForTimeout(200);
     }
     const text = await thread.innerText();
-    const pinnedBy = ((text.match(/pinned by (@[\w.-]+)/i) || [])[1] || "").replace(/\.+$/, "");
+    const pinnedBy = ((text.match(/pinned by (@[\p{L}\p{N}_.-]+)/iu) || [])[1] || "").replace(
+      /\.+$/,
+      ""
+    );
     if (pinnedBy.toLowerCase() !== CFG.channel.handle.toLowerCase()) {
       throw new Error(`the thread does not read "Pinned by ${CFG.channel.handle}": ${JSON.stringify(text.slice(0, 200))}`);
     }
