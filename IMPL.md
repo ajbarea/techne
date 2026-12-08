@@ -31,12 +31,12 @@ a per-repo skill-context hint was built, then dropped after four review rounds o
 | 1 | detached | clean, in default | none | remove (no branch op) |
 | 1 | detached | staged | none | held |
 
-**Done:** PR #543. Review r1-r12 (code-review medium + fresh Opus reader each round) fixed;
-r9 found bugs in r8's own fixes, so the removal path was simplified (deadline once before any
-write; a started delete runs to its end; one outcome sorter that cannot raise). Hand mutants
-of every guard killed after each round. Pre-existing gaps filed as #545; klepsydra#806 closed.
+**Done:** PR #543. Review r1-r13 (code-review medium + fresh Opus reader each round) fixed;
+hand mutants of every guard killed after each round. Heph converged it after r13: a partial
+clone proves nothing (no version logic). Pre-existing gaps #545; remaining lows #547;
+klepsydra#806 closed.
 
-**Next:** round 13 as the verify pass; CI; merge; close #538 #503; run the fixed survey over
-the sisters and report the held list.
+**Next:** one verify pass; if clean of Blocking/Should-fix: merge, close #538 #503, run the
+fixed survey over the sisters, `fleet done`.
 
 **Verify:** `uv run pytest -n 4 tests/test_sisters_hygiene.py`; `make lint`.

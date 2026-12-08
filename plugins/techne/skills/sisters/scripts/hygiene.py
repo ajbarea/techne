@@ -758,7 +758,14 @@ def alternate(path: str) -> str:
     return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-LAZY_FETCH_GIT = (2, 44)  # GIT_NO_LAZY_FETCH arrived in 2.44
+_PROMISOR = r"^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$"
+
+
+def promisor(wpath: str) -> bool:
+    """WPATH's repo may fetch objects on demand: a partial clone, as git tells one (a clone
+    with --filter writes remote.<name>.promisor, not extensions.partialClone)."""
+    found = _git_ok(wpath, "config", "--get-regexp", _PROMISOR)
+    return bool(found and found.strip())
 
 
 def index_tree(wpath: str) -> str:
@@ -767,8 +774,8 @@ def index_tree(wpath: str) -> str:
     last_activity reads) and stores any tree object it makes in a throwaway object directory
     that borrows the repo's objects as an alternate."""
     gitdir = gitdir_of(wpath)
-    if git_version() < LAZY_FETCH_GIT and _git_ok(wpath, "config", "extensions.partialClone"):
-        return ""  # this git ignores GIT_NO_LAZY_FETCH, and write-tree might fetch a blob
+    if promisor(wpath):
+        return ""  # write-tree could fetch a missing blob: a partial clone proves nothing
     objects = (_git_ok(wpath, "rev-parse", "--path-format=absolute", "--git-path", "objects")
                or "").strip()  # fmt: skip
     if not gitdir or not objects:
@@ -784,7 +791,6 @@ def index_tree(wpath: str) -> str:
             "GIT_INDEX_FILE": copy,
             "GIT_OBJECT_DIRECTORY": os.path.join(tmp, "objects"),
             "GIT_ALTERNATE_OBJECT_DIRECTORIES": alternate(objects),
-            "GIT_NO_LAZY_FETCH": "1",  # a partial clone's missing blob proves nothing
         }
         proc = sp(["git", "-C", wpath, "write-tree"], env=scratch)
     tree = proc.stdout.strip()
@@ -801,8 +807,8 @@ REFLOG_SAYS = {
     REFLOG_UNREAD: "its HEAD reflog, the last record of its deleted branch, cannot be read",
     REFLOG_EMPTY: "its HEAD reflog, the last record of its deleted branch, is empty",
     REFLOG_MANY: f"its HEAD reflog names over {REFLOG_CAP} commits, too many to check",
-    REFLOG_GONE: "its HEAD reflog names a commit git no longer has (pruned), so it cannot be "
-    "checked",
+    REFLOG_GONE: "its HEAD reflog could not be checked against the PR (git rev-list failed: a "
+    "commit it names may be pruned)",
 }
 
 
@@ -1041,19 +1047,26 @@ def worktree_blockers(
             # Say why: the index shows as all new files, so "N uncommitted" would mislead.
             lost = reflog_lost(wpath, pr_head, base)
             names = _paths(_git_ok(wpath, "diff-index", "--cached", "--name-only", "-z", pr_head))
-            if has_submodule(wpath):
-                differs = "it holds a submodule, which git will not remove without --force"
-            elif lost in REFLOG_SAYS:
-                differs = REFLOG_SAYS[lost]
+            reasons = []
+            if lost in REFLOG_SAYS:
+                reasons.append(REFLOG_SAYS[lost])
             elif lost:
-                differs = (
+                reasons.append(
                     f"its HEAD reflog names commit {lost[:12]}, which neither PR #{pr_number} "
                     "nor the default branch holds; removing it would lose that commit"
                 )
-            elif names:
-                differs = f"its index differs from PR #{pr_number}'s head in {len(names)} file(s)"
-            else:
-                differs = "its index matches no commit in the PR's history it could read"
+            if has_submodule(wpath):
+                reasons.append("it holds a submodule, which git will not remove without --force")
+            if not reasons:
+                reasons.append(
+                    "no proof that removing it loses nothing: "
+                    + (
+                        f"its index differs from PR #{pr_number}'s head in {len(names)} file(s)"
+                        if names
+                        else "its HEAD reflog or index could not be checked against the PR"
+                    )
+                )
+            differs = "; ".join(reasons)
     stale, counted = ("", set()) if proof else stale_index(wpath, branch, changes)
     if stale:  # the stale paths are counted once, in the warning; the rest is this session's
         changes = [ln for ln in changes if not {unquote(x) for x in ln[3:].split(" -> ")} & counted]
@@ -1288,6 +1301,7 @@ query($owner: String!, $name: String!) {
 """
 
 
+@functools.lru_cache(maxsize=1)
 def git_version() -> tuple[int, int]:
     m = re.search(r"(\d+)\.(\d+)", run(["git", "--version"], check=False))
     return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
@@ -1457,7 +1471,10 @@ def execute(repo: Repo, item: Item) -> str:
     elif item.kind == "local-branch":
         ref = f"refs/heads/{item.name}"
         # A worktree may have taken the branch since the survey (the main checkout included).
-        users = users_of(branches_in_use(repo.path), ref, repo.path)
+        use = branches_in_use(repo.path)
+        if use is None:
+            raise RuntimeError(IN_USE_UNKNOWN)
+        users = users_of(use, ref, repo.path)
         if users:
             raise RuntimeError(f"checked out, rebased or bisected in {', '.join(users)}")
         git(repo.path, "update-ref", "-d", ref, item.sha)
@@ -1500,11 +1517,14 @@ def put_back(own: list[str], was_ref: str, proof: str) -> bool | None:
     write-time check on a symbolic HEAD, so the write rests on the read just before it.)"""
     seen = rescue_out([*own, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD"])
     if seen is None or len(seen.split()) != 2:
+        # An orphan's HEAD resolves to nothing: still on its branch means no detach happened.
+        if (rescue_out([*own, "symbolic-ref", "--quiet", "HEAD"]) or "") == was_ref:
+            return None
         return False  # cannot tell: say so rather than guess
     at, name = seen.split()
     if name != "HEAD" or at != proof:
         return None  # on a branch again, or detached elsewhere: a session's, not ours
-    return rescue([*own, "symbolic-ref", "HEAD", was_ref])
+    return rescue([*own, "symbolic-ref", "-m", "techne sisters: put back", "HEAD", was_ref])
 
 
 class NeedsHand(RuntimeError):
@@ -1822,7 +1842,9 @@ def clean_targets(paths: list[str], names: list[str], sweep: bool, log: Path) ->
                 except NeedsHand as exc:  # stopped part-way: a person finishes it
                     held.append(f"- {repo.name}: {item.kind} `{item.name}`: {exc}")
                     continue
-                except (RuntimeError, OSError, ValueError):
+                except (RuntimeError, OSError, ValueError) as exc:
+                    if str(exc).startswith(("checked out, rebased", IN_USE_UNKNOWN)):
+                        held.append(f"- {repo.name}: {item.kind} `{item.name}`: {exc}")
                     continue  # held at the last moment: next run decides
                 # Whether the branch stayed is known only now: execute() says.
                 kept = done.removeprefix(f"removed {item.kind} `{item.name}`").removeprefix("; ")

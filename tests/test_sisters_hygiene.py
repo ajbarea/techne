@@ -2647,7 +2647,7 @@ def test_an_unreadable_repository_holds_every_branch(fleet, hy, monkeypatch, tmp
     wt = add_worktree(fleet, "a", "feat/a")
     repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
     monkeypatch.setattr(hy, "branches_in_use", lambda path, trees=None: None)
-    with pytest.raises(RuntimeError, match=re.escape(hy.UNREADABLE_REPO)):
+    with pytest.raises(RuntimeError, match=re.escape(hy.IN_USE_UNKNOWN)):
         hy.execute(repo, hy.Item("local-branch", "feat/a", "remove", "", sha=tip))
     item = hy.Item("worktree", "a", "remove", "", sha=tip, path=str(wt), branch="feat/a")
     assert "kept branch `feat/a`: cannot read which worktrees use it" in hy.execute(repo, item)
@@ -3683,3 +3683,34 @@ def test_apply_reports_an_os_error_and_carries_on(fleet, hy, tmp_path, monkeypat
     assert hy.apply(plan) == 1
     assert len(tried) == 2
     assert "No space left on device" in capsys.readouterr().out
+
+
+def test_a_partial_clone_never_proves(fleet, hy, tmp_path):
+    origin = fleet.path.parent / "origin.git"
+    sh(origin, "config", "uploadpack.allowFilter", "true")
+    fleet.branch("feat/s", "s1")
+    sh(fleet.path, "push", "-q", "origin", "feat/s")
+    partial = tmp_path / "partial"
+    subprocess.run(
+        ["git", "clone", "-q", "--filter=blob:none", f"file://{origin}", str(partial)], check=True
+    )
+    assert hy.promisor(str(partial))  # git wrote remote.origin.promisor, not extensions.*
+    wt = partial / "wt"
+    sh(partial, "worktree", "add", "-q", str(wt), "origin/feat/s")
+    (wt / "s1").write_text("staged")
+    sh(wt, "add", "s1")
+    assert hy.index_tree(str(wt)) == ""
+    assert not hy.promisor(str(fleet.path))
+    assert hy.index_tree(str(fleet.path)) == sh(fleet.path, "rev-parse", "main^{tree}")
+
+
+def test_an_orphan_whose_detach_was_refused_is_retried_not_handed_over(fleet, hy, monkeypatch):
+    wt, tip = orphan(fleet)
+    monkeypatch.setattr(hy, "worktree_blockers", lambda *a, **k: hy.Hold([], tip, ""))
+    at_detach(hy, monkeypatch, lambda run: subprocess.CompletedProcess([], 1, "", "refused"))
+    repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
+    item = hy.Item("worktree", "orphan", "remove", "", sha="0" * 40, path=str(wt), branch="feat/o")
+    with pytest.raises(RuntimeError) as stopped:
+        hy.execute(repo, item)
+    assert not isinstance(stopped.value, hy.NeedsHand)  # nothing was detached
+    assert wt.exists()
