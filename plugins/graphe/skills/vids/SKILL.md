@@ -61,11 +61,11 @@ Take `--words-out` from the cut before the song; it moves starts whisper stretch
 
 Sung lyrics need local rendering, since Vids captions only speech. First mute every clip for one song-only export and take word times from it, then unmute (playwright.md step 27).
 
-**Gate the final file:** `transcript_gate.py script.md final.mp4 [--version Short]`. It fails a word the song buried, a lost key term, or a stock line whisper invents over music. A word base.en fails is heard again by small.en, alone in its span, before it counts as lost. Pass `--alias heff=Heph` for a name whisper always misspells. Hand the MP4 to the user.
+**Gate the final file:** `transcript_gate.py script.md final.mp4 [--version Short]`. It fails a word the song buried, a lost key term, or a stock line whisper invents over music. A word base.en fails counts as heard only when small.en hears its span exactly as written. Pass `--alias heff=Heph` for a name whisper always misspells. Hand the MP4 to the user.
 
 ## 4. YouTube
 
-`scripts/studio_upload.py` writes each YouTube Studio step for the Playwright MCP's `browser_run_code` (pass the printed path as `filename`; it must sit inside the MCP's working folder). The steps by hand are playwright.md 46 to 55. The channel's id, handle and Google account go in the `## vids` section of the repo's `.claude/skill-context.md`. Each step reads the handle in the avatar menu and changes nothing on a mismatch, since YouTube opens whichever account Google lists first and a reload drops `authuser`.
+`scripts/studio_upload.py` writes each YouTube Studio step for the Playwright MCP's `browser_run_code` (pass the printed path as `filename`; it must sit inside the MCP's working folder). The steps by hand are playwright.md 46 to 55. The channel's id, handle and Google account go in the `## vids` section of the repo's `.claude/skill-context.md`. A school (.edu) account is refused. Each step reads the handle in the avatar menu and changes nothing on a mismatch, since YouTube opens whichever account Google lists first and a reload drops `authuser`; a comment goes only on that channel's video.
 
 ```bash
 python3 <skill-dir>/scripts/studio_upload.py upload.json check     # the Shorts already up
@@ -73,7 +73,7 @@ python3 <skill-dir>/scripts/studio_upload.py upload.json upload    # prints the 
 python3 <skill-dir>/scripts/studio_upload.py upload.json comment --url URL
 ```
 
-`upload.json` names the file, the visibility and the script, whose YouTube section fills the title, description and pinned comment once the script passes the lint. Settings are fixed: not made for kids, **AI use: Yes**, no paid promotion. A file the user has watched and approved goes straight to Public (`"approved": true`); any other goes up Unlisted for their phone check. The description says an AI avatar of the user narrates and the song is AI-generated.
+`upload.json` names the file, the visibility and the script, whose YouTube section fills the title, description and pinned comment once the script passes the lint. Settings are fixed: not made for kids, **AI use: Yes**, no paid promotion. A file the user has watched and approved goes straight to Public (`"approved_sha256"`: its `sha256sum`); any other goes up Unlisted for their phone check. `"new_channel": true` marks a channel with no Shorts yet. The description says an AI avatar of the user narrates and the song is AI-generated.
 
 ## Rules that prevent slop
 
