@@ -220,11 +220,13 @@ def sp(
     raw: bool = False,
     env: dict[str, str] | None = None,
     rescue: bool = False,
+    budget: float = 0,
 ) -> subprocess.CompletedProcess:
     """subprocess.run with captured text (bytes when RAW) and ENV added to git's environment;
     under --auto it times out and obeys the deadline. A RESCUE step (one that puts a worktree
-    back) ignores the deadline and has its own short timeout."""
-    timeout = RESCUE_TIMEOUT if rescue else None
+    back, or a delete that must not stop half-way) ignores the deadline and has its own
+    timeout, BUDGET seconds or RESCUE_TIMEOUT."""
+    timeout = (budget or RESCUE_TIMEOUT) if rescue else None
     if _deadline is not None and not rescue:
         timeout = min(CALL_TIMEOUT, _deadline - time.time())
         if timeout <= 0:
@@ -243,17 +245,18 @@ def sp(
         raise RuntimeError(f"{' '.join(cmd[:4])}: timed out") from None
 
 
-def run(cmd: list[str], cwd: str | None = None, check: bool = True) -> str:
-    proc = sp(cmd, cwd)
+def run(cmd: list[str], cwd: str | None = None, check: bool = True, budget: float = 0) -> str:
+    """A command's stdout; BUDGET (seconds) frees it from the --auto deadline, see sp()."""
+    proc = sp(cmd, cwd, rescue=budget > 0, budget=budget)
     if check and proc.returncode != 0:
         raise RuntimeError(f"{' '.join(cmd)}: {proc.stderr.strip() or proc.returncode}")
     return proc.stdout
 
 
-def git(path: str, *args: str, check: bool = True) -> str:
+def git(path: str, *args: str, check: bool = True, budget: float = 0) -> str:
     # --no-optional-locks: `status` must not refresh the index, or reading a
     # worktree would reset the idle clock this script relies on.
-    return run(["git", "--no-optional-locks", "-C", path, *args], check=check)
+    return run(["git", "--no-optional-locks", "-C", path, *args], check=check, budget=budget)
 
 
 @functools.lru_cache(maxsize=1024)
@@ -773,15 +776,18 @@ HISTORY_CAP = 20000  # commits searched when the PR's own commits cannot be told
 REFLOG_CAP = 500  # distinct commits an orphan's HEAD reflog may name before it proves nothing
 
 
-def reflog_kept(wpath: str, pr_head: str, base: str) -> bool:
-    """Every commit WPATH's own HEAD reflog names is reachable from PR_HEAD or BASE. An orphan's
-    branch reflog went with its ref, so removing the worktree (which deletes this reflog)
-    would lose any commit only this reflog still names, such as one reset away. False when
-    the reflog cannot be read (reftable keeps it in its tables) or names too many."""
+REFLOG_UNREAD = "?"  # reflog_lost(): the reflog cannot be read, or names too many commits
+
+
+def reflog_lost(wpath: str, pr_head: str, base: str) -> str:
+    """A commit WPATH's own HEAD reflog names that neither PR_HEAD nor BASE reaches, "" when
+    there is none, REFLOG_UNREAD when the reflog cannot be read (reftable keeps it in its
+    tables) or names too many. An orphan's branch reflog went with its ref, so removing the
+    worktree (which deletes this reflog) would lose such a commit, one reset away for one."""
     try:
         text = Path(gitdir_of(wpath), "logs", "HEAD").read_text(errors="replace")
     except (OSError, ValueError):
-        return False
+        return REFLOG_UNREAD
     shas = {
         part
         for line in text.splitlines()
@@ -789,11 +795,11 @@ def reflog_kept(wpath: str, pr_head: str, base: str) -> bool:
         if _SHA.fullmatch(part) and not NULL_SHA.fullmatch(part)
     }
     if not shas or len(shas) > REFLOG_CAP:
-        return False
+        return REFLOG_UNREAD
     left = _git_ok(
         wpath, "rev-list", "-n1", *sorted(shas), "--not", pr_head, *([base] if base else [])
     )
-    return left is not None and not left.strip()
+    return REFLOG_UNREAD if left is None else left.strip()
 
 
 def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
@@ -810,7 +816,7 @@ def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
     anchor = head or _head_reflog_tip(wpath)
     if not anchor or not is_ancestor(wpath, anchor, pr_head):
         return ""
-    if not head and not reflog_kept(wpath, pr_head, base):
+    if not head and reflog_lost(wpath, pr_head, base):
         return ""
     tree = index_tree(wpath)
     if not tree:
@@ -818,7 +824,7 @@ def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
     base_sha = (
         (_git_ok(wpath, "rev-parse", "--verify", "--quiet", base) or "").strip() if base else ""
     )
-    key = (tree, pr_head, base_sha)
+    key = (gitdir_of(wpath).split("/worktrees/")[0], tree, pr_head, base_sha)
     if key in _proofs:
         return _proofs[key]
     span = [pr_head]  # a fast-forward merge: the PR's commits are BASE's own, all of them
@@ -846,8 +852,8 @@ def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
 
 
 # One survey and its removals search a PR's history once per index tree: the answer depends
-# only on the tree, the PR head and the default branch's commit, all object names.
-_proofs: dict[tuple[str, str, str], str] = {}
+# only on the repository, the tree, the PR head and the default branch's commit.
+_proofs: dict[tuple[str, str, str, str], str] = {}
 
 
 UNREADABLE_REPO = "(cannot read the repository)"
@@ -964,14 +970,20 @@ def worktree_blockers(
         if head or orphan:
             proof = index_commit(wpath, head, pr_head, base)
         if not proof and orphan and has_object(wpath, pr_head):
-            # An orphaned worktree's index shows as all new files: say how far it is from the PR.
+            # Say why: the index shows as all new files, so "N uncommitted" would mislead.
+            lost = reflog_lost(wpath, pr_head, base)
             names = _paths(_git_ok(wpath, "diff-index", "--cached", "--name-only", "-z", pr_head))
-            differs = (
-                f"its index differs from PR #{pr_number}'s head in {len(names)} file(s)"
-                if names
-                else f"its index matches PR #{pr_number}'s head, but its last commit is not in it"
-                " or its index cannot be read"
-            )
+            if lost == REFLOG_UNREAD:
+                differs = "its HEAD reflog, the last record of its deleted branch, cannot be read"
+            elif lost:
+                differs = (
+                    f"its HEAD reflog names commit {lost[:12]}, which neither PR #{pr_number} "
+                    "nor the default branch holds; removing it would lose that commit"
+                )
+            elif names:
+                differs = f"its index differs from PR #{pr_number}'s head in {len(names)} file(s)"
+            else:
+                differs = "its index matches no commit in the PR's history it could read"
     stale, counted = ("", set()) if proof else stale_index(wpath, branch, changes)
     if stale:  # the stale paths are counted once, in the warning; the rest is this session's
         changes = [ln for ln in changes if not {unquote(x) for x in ln[3:].split(" -> ")} & counted]
@@ -1433,21 +1445,36 @@ PROVEN_STALE, PROVEN_ORPHAN = "stale index: files", "its files"
 HALF_REMOVED = "removal stopped with {path} half-removed"
 
 
+def tracked_gone(gitdir: str, wpath: str) -> bool:
+    """Some file WPATH's index tracks is missing from the folder: git started deleting it."""
+    gone = sp(
+        ["git", "--no-optional-locks", f"--git-dir={gitdir}", f"--work-tree={wpath}",
+         "ls-files", "--deleted", "-z"],
+        rescue=True,
+    )  # fmt: skip
+    return gone.returncode != 0 or bool(gone.stdout.strip("\0"))
+
+
 def remove_folder(repo_path: str, wpath: str, gitdir: str, undo=None) -> None:
     """`git worktree remove WPATH` (never --force), for every removal path, and what a stop
-    part-way left: finished (both the folder and its git directory gone) counts as removed;
-    a folder left without its `.git` or its git directory is half-removed and needs a person
+    part-way left: finished (the folder gone) counts as removed; a folder left without its
+    `.git`, its git directory or some of its tracked files is half-removed and needs a person
     (NeedsHand); otherwise UNDO() runs, which returns what it could not put back ("" when it
     did). An interrupt always stays an interrupt, after the message is printed."""
+    if over_deadline():
+        raise RuntimeError("deadline passed")  # never start a delete the run cannot finish
     try:
-        git(repo_path, "worktree", "remove", wpath)
+        # Once started, a delete gets its own budget: cut short, it leaves a half-removed folder.
+        git(repo_path, "worktree", "remove", wpath, budget=CALL_TIMEOUT)
         return
     except BaseException as exc:
         stopped = exc
-    finished = not os.path.exists(wpath) and not os.path.isdir(gitdir)
+    finished = not os.path.exists(wpath)  # a git directory left behind is pruned later
     why = ""
     if not finished and (
-        not os.path.isdir(gitdir) or not os.path.exists(os.path.join(wpath, ".git"))
+        not os.path.isdir(gitdir)
+        or not os.path.exists(os.path.join(wpath, ".git"))
+        or tracked_gone(gitdir, wpath)
     ):
         why = (
             f"{HALF_REMOVED.format(path=wpath)}: git deleted part of it; check what is left, "
@@ -1496,8 +1523,12 @@ def remove_proven(repo_path: str, wpath: str, proof: str, proved: str) -> None:
     detach = [*own, "update-ref", "--no-deref", "HEAD", proof, *([was_sha] if was_sha else [])]
     try:
         detached = sp(detach).returncode == 0
-    except BaseException:
-        undo()  # killed after git wrote HEAD, perhaps
+    except BaseException as exc:  # killed after git wrote HEAD, perhaps
+        left = undo()
+        if left and isinstance(exc, Exception):
+            raise NeedsHand(f"the detach was stopped; {left}") from None
+        if left:
+            print(left, file=sys.stderr)
         raise
     if not detached:  # refused (HEAD moved) or failed: undo only what is ours
         if undo():

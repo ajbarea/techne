@@ -2859,12 +2859,15 @@ def test_an_orphan_whose_head_reflog_holds_a_later_commit_is_held(fleet, hy):
     tip = fleet.branch("feat/o", "o1")
     wt = add_worktree(fleet, "orphan", "feat/o")
     write_and_commit(wt, "notes.txt", "written after the merge")  # C: only in the reflogs
+    lost = sh(wt, "rev-parse", "HEAD")
     sh(wt, "revert", "--no-edit", "HEAD")  # D: its tree is the PR head's again
+    reverted = sh(wt, "rev-parse", "HEAD")
     sh(fleet.path, "update-ref", "-d", "refs/heads/feat/o")  # the branch reflog goes with it
     fleet.prs["feat/o"] = pr(9, "MERGED", tip)
     item = fleet.survey()[("worktree", ".claude/worktrees/orphan")]
     assert item.group == "review"
-    assert "its last commit is not in it" in item.reason
+    assert "its HEAD reflog names commit " in item.reason
+    assert any(c[:12] in item.reason for c in (lost, reverted))
     assert wt.exists()
 
 
@@ -3264,3 +3267,121 @@ def test_unreadable_bytes_in_a_worktree_state_file_do_not_stop_the_survey(fleet,
     (gitdir / "BISECT_START").write_bytes(b"caf\xe9\n")  # not UTF-8
     assert hy.branches_in_use(str(fleet.path)) is not None
     fleet.survey()  # no traceback
+
+
+# ------------------------------------------------------ round-8 review regressions --
+
+
+def test_a_reset_away_commit_is_named_in_the_hold(fleet, hy):
+    tip = fleet.branch("feat/o", "o1")
+    wt = add_worktree(fleet, "orphan", "feat/o")
+    write_and_commit(wt, "lost.txt", "only the reflog will name this")
+    lost = sh(wt, "rev-parse", "HEAD")
+    sh(wt, "reset", "-q", "--hard", "HEAD~1")
+    sh(fleet.path, "update-ref", "-d", "refs/heads/feat/o")
+    fleet.prs["feat/o"] = pr(9, "MERGED", tip)
+    reason = fleet.survey()[("worktree", ".claude/worktrees/orphan")].reason
+    assert f"its HEAD reflog names commit {lost[:12]}, which neither PR #9" in reason
+
+
+def test_an_orphan_whose_reflog_visited_main_still_proves(fleet, hy):
+    tip = fleet.branch("feat/o", "o1")
+    commit(fleet.path, "later-on-main")
+    sh(fleet.path, "push", "-q", "origin", "main")
+    wt = add_worktree(fleet, "orphan", "feat/o")
+    sh(wt, "checkout", "-q", "--detach", "origin/main")  # the reflog now names a main commit
+    sh(wt, "checkout", "-q", "feat/o")
+    sh(fleet.path, "update-ref", "-d", "refs/heads/feat/o")
+    fleet.prs["feat/o"] = pr(9, "MERGED", tip)
+    item = fleet.survey()[("worktree", ".claude/worktrees/orphan")]
+    assert item.group == "remove", item.reason
+
+
+def test_a_squash_pr_proves_an_index_left_at_the_branch_point(fleet, hy):
+    fleet.branch("feat/s")  # starts at main's tip: no commit of its own yet
+    mover = add_worktree(fleet, "mover", "feat/s")
+    stale = share_worktree(fleet, "stale", "feat/s")
+    write_and_commit(mover, "s1", "the PR's change")
+    head = sh(mover, "rev-parse", "HEAD")
+    commit(fleet.path, "squashed")  # main moves on without the PR head
+    sh(fleet.path, "push", "-q", "origin", "main")
+    fleet.prs["feat/s"] = pr(5, "MERGED", head)
+    item = fleet.survey()[("worktree", ".claude/worktrees/stale")]
+    assert "stale index: files match commit" in item.reason, item.reason
+    assert stale.exists()
+
+
+def test_a_proof_needs_head_on_a_branch(fleet, hy, monkeypatch):
+    repo, item, stale = proven_item(fleet, hy, monkeypatch)
+    sh(stale, "update-ref", "--no-deref", "HEAD", item.sha)  # detached at the same commit
+    with pytest.raises(RuntimeError, match="HEAD moved since the check"):
+        hy.execute(repo, item)
+
+
+def test_a_folder_git_deleted_before_it_was_stopped_counts_as_removed(fleet, hy, monkeypatch):
+    tip = fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    real = hy.git
+
+    def folder_only(where, *args, **kw):
+        if args[:2] == ("worktree", "remove"):
+            shutil.rmtree(wt)  # the git directory is left for a later prune
+            raise RuntimeError("git worktree remove: timed out")
+        return real(where, *args, **kw)
+
+    monkeypatch.setattr(hy, "git", folder_only)
+    repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
+    item = hy.Item("worktree", "a", "remove", "", sha=tip, path=str(wt), branch="feat/a")
+    assert hy.execute(repo, item).startswith("removed worktree `a`")
+
+
+def test_tracked_files_deleted_before_a_stop_is_half_removed(fleet, hy, monkeypatch):
+    tip = fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    real = hy.git
+
+    def partway(where, *args, **kw):
+        if args[:2] == ("worktree", "remove"):
+            (wt / "a1").unlink()  # git got this far; .git is still there
+            raise RuntimeError("git worktree remove: timed out")
+        return real(where, *args, **kw)
+
+    monkeypatch.setattr(hy, "git", partway)
+    repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
+    item = hy.Item("worktree", "a", "remove", "", sha=tip, path=str(wt), branch="feat/a")
+    with pytest.raises(hy.NeedsHand, match="half-removed"):
+        hy.execute(repo, item)
+    assert "feat/a" in local_branches(fleet.path)
+
+
+def test_a_stopped_detach_that_cannot_be_undone_needs_a_hand(fleet, hy, monkeypatch):
+    repo, item, _ = proven_item(fleet, hy, monkeypatch)
+    real_rescue = hy.rescue
+
+    def written_then_timed_out(run):
+        run()
+        raise RuntimeError("git update-ref: timed out")
+
+    at_detach(hy, monkeypatch, written_then_timed_out)
+    monkeypatch.setattr(hy, "rescue", lambda cmd: "symbolic-ref" not in cmd and real_rescue(cmd))
+    with pytest.raises(hy.NeedsHand, match="the detach was stopped; HEAD may still be detached"):
+        hy.execute(repo, item)
+
+
+def test_no_delete_starts_past_the_deadline(fleet, hy, monkeypatch):
+    tip = fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
+    item = hy.Item("worktree", "a", "remove", "", sha=tip, path=str(wt), branch="feat/a")
+    real_blockers = hy.worktree_blockers
+
+    def then_late(*a, **k):
+        hold = real_blockers(*a, **k)
+        monkeypatch.setattr(hy, "_deadline", time.time() - 1)
+        return hold
+
+    monkeypatch.setattr(hy, "worktree_blockers", then_late)
+    with pytest.raises(RuntimeError, match="deadline passed"):
+        hy.execute(repo, item)
+    monkeypatch.setattr(hy, "_deadline", None)
+    assert wt.exists() and (wt / "a1").exists()

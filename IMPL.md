@@ -25,17 +25,18 @@ a per-repo skill-context hint was built, then dropped after four review rounds o
 | 1-2 | attached | staged = tree of C in PR head | merged | named stale index; removed (detach at C) |
 | 1 | attached | staged + real edit / + unstaged / + untracked | merged | held, N uncommitted |
 | 1 | attached | staged = tree of C | closed / none | held (no proof without a merged PR) |
-| 1 | orphaned (ref gone) | index = tree of C in PR head | merged | named orphaned; removed, no ref op |
+| 1 | orphaned (ref gone) | index = tree of C in PR head, reflog commits reachable | merged | named orphaned; removed, no ref op |
 | 1 | orphaned | index matches no PR commit | merged | named orphaned, "K file(s) differ from PR head", held |
 | 1 | orphaned | any | closed / none | named orphaned, held |
 | 1 | detached | clean, in default | none | remove (no branch op) |
 | 1 | detached | staged | none | held |
 
-**Done:** PR #543. Review r1-r6 (code-review medium + fresh Opus reader each round) fixed;
-hand mutation checks after each round. CI git 2.56 refuses a zero old value on a dangling
-symref: the orphan detach passes none (deferred: no CAS there until git 2.46).
+**Done:** PR #543. Review r1-r8 (code-review medium + fresh Opus reader each round) fixed;
+hand mutation checks after each round, all killed but true equivalents. git 2.54+ refuses a zero
+old value on a dangling symref: the orphan detach passes none (deferred: no CAS until git 2.46).
+Pre-existing gaps the reviews found filed as #545. klepsydra#806 closed (hint dropped).
 
-**Next:** round 7 (fresh pair) until clean; verify pass; CI; merge; close #538 #503; close
-klepsydra#806 (hint no longer read); run the fixed survey over the sisters; PR body refresh.
+**Next:** round 9 as the verify pass; CI; merge; close #538 #503; run the fixed survey over the
+sisters and report the held list.
 
 **Verify:** `uv run pytest -n 4 tests/test_sisters_hygiene.py`; `make lint`.
