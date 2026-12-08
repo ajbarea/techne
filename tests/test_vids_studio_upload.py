@@ -795,3 +795,72 @@ def test_version_picks_its_own_youtube_section(tmp_path, youtube, version, ok):
     else:
         with pytest.raises(ValueError, match=r"version|YouTube"):
             su.config(path, "upload", None)
+
+
+def cuts_script(cuts: tuple[str, str], youtube: list[tuple[str, str]], overlays=("None.", "None.")):
+    """SCRIPT's segment under two cuts (each with its own overlay), then one '## YouTube' section
+    per (heading, title)."""
+    seg = SCRIPT[SCRIPT.index("### Segment 1") : SCRIPT.index("## YouTube metadata")]
+    body = SCRIPT[SCRIPT.index("- **Description:**") :]
+    text = "Names: 'Heph'\n\n"
+    for cut, overlay in zip(cuts, overlays, strict=True):
+        text += f"## {cut}\n\n" + seg.replace(
+            "Visual Overlay:** None.", f"Visual Overlay:** {overlay}"
+        )
+    for heading, title in youtube:
+        text += f"## {heading}\n\n- **Title:** {title}\n" + body + "\n"
+    return text
+
+
+@pytest.mark.parametrize(
+    "cuts", [("Short", "Short v2"), ("Short v2", "Short"), ("Long", "Long version")]
+)
+def test_each_cut_uploads_its_own_section_when_one_name_holds_the_other(tmp_path, cuts):
+    youtube = [(f"YouTube ({c})", f"Title of {c}") for c in cuts]
+    (tmp_path / "script.md").write_text(cuts_script(cuts, youtube), encoding="utf-8")
+    for cut in cuts:
+        path = from_script_only(spec(tmp_path, script="script.md", version=cut))
+        assert su.config(path, "upload", None)["title"] == f"Title of {cut}"
+
+
+def test_a_sole_section_for_the_longer_cut_is_not_the_shorter_cuts(tmp_path):
+    youtube = [("YouTube (Short v2)", "T for v2")]
+    (tmp_path / "script.md").write_text(cuts_script(("Short", "Short v2"), youtube), "utf-8")
+    path = from_script_only(spec(tmp_path, script="script.md", version="Short"))
+    with pytest.raises(ValueError, match="sections for the cut 'Short'"):
+        su.config(path, "upload", None)
+
+
+def test_a_version_naming_two_cuts_is_refused(tmp_path):
+    youtube = [("YouTube (Short version)", "T")]
+    cuts = ("Long version", "Short version")
+    (tmp_path / "script.md").write_text(cuts_script(cuts, youtube), encoding="utf-8")
+    path = from_script_only(spec(tmp_path, script="script.md", version="version"))
+    with pytest.raises(ValueError, match="2 versions named like 'version'"):
+        su.config(path, "upload", None)
+
+
+def test_another_cuts_overlay_does_not_explain_a_name_for_this_cut(tmp_path):
+    """Long shows a 'Heph' name tag, Short shows none, and the description never says Heph."""
+    text = cuts_script(
+        ("Long", "Short"),
+        [("YouTube", "T")],
+        overlays=("a name tag reading 'Heph'.", "None."),
+    ).replace("Heph, my orchestrator, retires.", "My orchestrator retires.")
+    (tmp_path / "script.md").write_text(text, encoding="utf-8")
+    long_cut = from_script_only(spec(tmp_path, script="script.md", version="Long"))
+    assert su.config(long_cut, "upload", None)["title"] == "T"
+    short = from_script_only(spec(tmp_path, script="script.md", version="Short"))
+    with pytest.raises(ValueError, match="name 'Heph' is explained nowhere"):
+        su.config(short, "upload", None)
+
+
+@pytest.mark.parametrize("key, value", [("script", 5), ("script", True), ("version", 3)])
+def test_script_and_version_must_be_text(tmp_path, key, value):
+    with pytest.raises(ValueError, match=f'"{key}" must be text'):
+        su.config(spec(tmp_path, **{key: value}), "upload", None)
+
+
+def test_a_blank_title_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="title must be"):
+        su.config(spec(tmp_path, title="   "), "check", None)

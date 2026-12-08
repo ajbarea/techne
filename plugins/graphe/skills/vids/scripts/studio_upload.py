@@ -79,29 +79,22 @@ def _sibling(name: str):
 
 
 def from_script(path: pathlib.Path, version: str | None) -> dict[str, str]:
-    """Title, description and comment from the script's '## YouTube' section (the one naming
-    VERSION when there are several); a ValueError when the script fails the lint."""
+    """Title, description and comment from the script's '## YouTube' section for the cut VERSION
+    names (check_script's resolver, the one the transcript gate uses); a ValueError when the
+    script fails the lint, or when a name is explained in neither that cut's overlays nor its
+    section's description."""
     lint = _sibling("check_script")
     text = lint.checked(path.read_text(encoding="utf-8"))
-    sections = lint.youtube_sections(text)
-    if version is not None and not isinstance(version, str):
-        raise ValueError(f'"version" must be text, not {version!r}')
-    if version:
-        cuts = [v for v in lint.versions(text) if v]
-        if cuts and not any(version.casefold() in v.casefold() for v in cuts):
-            raise ValueError(f'{path}: no version "{version}" (the script has {", ".join(cuts)})')
-        picked = [s for s in sections if version.casefold() in s["heading"].casefold()]
-        names_a_cut = len(sections) == 1 and any(
-            v.casefold() in sections[0]["heading"].casefold() for v in cuts
-        )
-        # a sole section that names no cut serves every cut; one naming another cut does not
-        sections = picked or ([] if names_a_cut or len(sections) != 1 else sections)
-    if len(sections) != 1:
-        found = f"{len(sections)} '## YouTube' sections"
-        raise ValueError(f'{path}: {found}; name the one to upload with "version"')
-    s = sections[0]
-    return {k: s[f] for k, f in (("title", "title"), ("description", "description"),
-                                 ("comment", "pinned comment")) if s.get(f)}  # fmt: skip
+    try:
+        cut = lint.resolve_version(text, version or None)
+        section = lint.youtube_section(text, cut)
+    except ValueError as err:
+        raise ValueError(f'{path}: {err}; "version" names the cut to upload') from None
+    problems = lint.upload_name_problems(text, cut, section)
+    if problems:
+        raise ValueError(f"{path}: " + "; ".join(f"line {n}: {m}" for n, m in problems))
+    fields = (("title", "title"), ("description", "description"), ("comment", "pinned comment"))
+    return {key: section[field] for key, field in fields if section.get(field)}
 
 
 def media_path(spec_path: pathlib.Path, spec: dict) -> pathlib.Path:
@@ -235,6 +228,9 @@ def config(
     if not isinstance(spec, dict):
         raise ValueError("upload.json must be a JSON object")
     base = spec_path.parent
+    for key in ("script", "version"):
+        if spec.get(key) is not None and not isinstance(spec[key], str):
+            raise ValueError(f'"{key}" must be text, not {spec[key]!r}')
     if spec.get("script"):
         filled = from_script(base / spec["script"], spec.get("version"))
         for key in ("title", "description", "comment"):  # the script is the one source: the lint
@@ -277,7 +273,7 @@ def config(
     out["allow_duplicate"] = spec.get("allow_duplicate") is True
     if step in ("check", "upload"):
         title = out["title"]
-        if not 0 < len(title) <= TITLE_MAX or "<" in title or ">" in title:
+        if not title.strip() or len(title) > TITLE_MAX or "<" in title or ">" in title:
             raise ValueError(f"title must be 1 to {TITLE_MAX} characters with no < or >")
     if step == "upload":
         description = spec.get("description") or ""

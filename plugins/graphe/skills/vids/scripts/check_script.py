@@ -452,7 +452,12 @@ def spoken_names(text: str) -> list[tuple[int, str]]:
     return out
 
 
-def name_problems(text: str, lists: dict[str, list[tuple[int, str]]]) -> list[tuple[int, str]]:
+def name_problems(
+    text: str,
+    lists: dict[str, list[tuple[int, str]]],
+    cut: str | None = None,
+    section: dict[str, str] | None = None,
+) -> list[tuple[int, str]]:
     """A name the video says must be explained where a viewer can read it: every entry on Names
     in each YouTube section's Description field (the text the upload publishes, nothing else in
     the section), or in an overlay; a capitalised spoken word on no list is a name nobody decided
@@ -479,16 +484,16 @@ def name_problems(text: str, lists: dict[str, list[tuple[int, str]]]) -> list[tu
                 "explained in the YouTube description or an overlay) or on Known names:",
             )
         )
-    sections = youtube_sections(text)
+    # for one upload (SECTION given), only that cut's overlays and its own section count
+    sections = youtube_sections(text) if section is None else [section]
+    segs = segments(text) if section is None or cut is None else in_version(text, cut)
     descriptions = [tokens(s.get("description", "")) for s in sections]
     overlays = tokens(
         " ".join(
-            body
-            for seg in segments(text)
-            for label, _, body in seg.fields
+            body for seg in segs for label, _, body in seg.fields
             if FIELDS["Visual Overlay"].search(label)
         )
-    )
+    )  # fmt: skip
     for n, name in lists["Names"]:
         want = tokens(name)
         if contains(overlays, want) or (
@@ -566,21 +571,66 @@ def versions(text: str) -> list[str]:
     return list(dict.fromkeys(seg.version for seg in segments(text)))
 
 
-def in_version(text: str, wanted: str | None) -> list[Segment]:
-    """The segments of one version. With none named, a script must have only one version, since
-    a Long and a Short each start their numbers again and say different lines."""
-    segs, names = segments(text), versions(text)
-    if wanted is None:
+def resolve_version(text: str, wanted: str | None) -> str | None:
+    """The one version (cut) WANTED names: an exact name first, else the one name containing it.
+    With none named, a script must have only one version, since a Long and a Short each start
+    their numbers again and say different lines. Every reader of a version name comes here."""
+    names = versions(text)
+    if not wanted:  # a script with no '## ' version has one unnamed cut ('')
         if len(names) > 1:
             raise ValueError(f"the script has {len(names)} versions ({', '.join(names)}); name one")
-        return segs
+        return (names[0] if names else None) or None
     key = wanted.strip().casefold()
-    exact = [v for v in names if v.casefold() == key]
-    hits = exact or [v for v in names if key in v.casefold()]
+    exact = [v for v in names if v and v.casefold() == key]
+    hits = exact or [v for v in names if v and key in v.casefold()]
     if len(hits) != 1:
         found = "no version" if not hits else f"{len(hits)} versions"
-        raise ValueError(f"{found} named like '{wanted}' (the script has: {', '.join(names)})")
-    return [seg for seg in segs if seg.version == hits[0]]
+        listed = ", ".join(v for v in names if v)
+        raise ValueError(f"{found} named like '{wanted}' (the script has: {listed})")
+    return hits[0]
+
+
+def in_version(text: str, wanted: str | None) -> list[Segment]:
+    """The segments of one version (resolve_version's rules)."""
+    cut = resolve_version(text, wanted)
+    segs = segments(text)
+    return segs if not wanted else [seg for seg in segs if seg.version == cut]
+
+
+def section_cut(heading: str, cuts: list[str]) -> str | None:
+    """The cut a '## YouTube' heading names: the longest cut name it contains ('Short v2' over
+    'Short'), or None for a section that names none and so serves every cut."""
+    named = [c for c in cuts if c.casefold() in heading.casefold()]
+    return max(named, key=len) if named else None
+
+
+def youtube_section(text: str, cut: str | None) -> dict[str, str]:
+    """The one '## YouTube' section for CUT: the one naming it, else the one naming no cut."""
+    sections = youtube_sections(text)
+    cuts = [v for v in versions(text) if v]
+    mine = [s for s in sections if section_cut(s["heading"], cuts) == cut]
+    if not mine and cut is not None:
+        mine = [s for s in sections if section_cut(s["heading"], cuts) is None]
+    if len(mine) != 1:
+        what = f"for the cut '{cut}'" if cut else "for this script"
+        others = [s["heading"] for s in sections]
+        raise ValueError(
+            f"{len(mine)} '## YouTube' sections {what} (sections: {others or 'none'}); "
+            "give each cut one section naming it, or one section naming no cut"
+        )
+    return mine[0]
+
+
+def upload_name_problems(
+    text: str, cut: str | None, section: dict[str, str]
+) -> list[tuple[int, str]]:
+    """The Names rule for one upload: each name explained in CUT's overlays or in SECTION's
+    Description field, the text that goes up with that cut."""
+    lists: dict[str, list[tuple[int, str]]] = {label: [] for label in LISTS}
+    for n, label, problem, body in list_lines(text):
+        if label and not problem:
+            lists[label] += [(n, e) for e in parse_key_terms(body or "", label)]
+    return name_problems(text, lists, cut=cut, section=section)
 
 
 def spoken_lines(text: str, version: str | None = None) -> list[tuple[int | None, str]]:
