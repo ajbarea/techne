@@ -42,10 +42,6 @@ STOCK_PHRASES = (
     "transcribed by",
     "amara org",
 )
-KEY_LINE = re.compile(r"^\s*(?:[*-]\s*)?(?:\*\*)?Key terms:?(?:\*\*)?:?\s*(.*)$", re.I | re.M)
-#: A quoted term ends at a quote followed by a comma or the line's end, so "'Heph's notes'"
-#: stays one term.
-SINGLE = re.compile(r"(?:^|,)\s*'(.+?)'\s*(?=,|$)")
 TOKEN = re.compile(r"[a-z0-9]+(?:'[a-z0-9]+)*")
 ONES = (
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
@@ -177,11 +173,6 @@ def contains(haystack: list[str], needle: list[str]) -> int:
     return sum(haystack[i : i + k] == needle for i in range(len(haystack) - k + 1)) if k else 0
 
 
-def key_terms(script: str) -> list[str]:
-    """The single-quoted terms on the script's 'Key terms:' line."""
-    return [t for line in KEY_LINE.findall(script) for t in SINGLE.findall(line.strip())]
-
-
 def judge(
     expected_text: str,
     heard_text: str,
@@ -275,6 +266,46 @@ def parse_aliases(pairs: list[str]) -> dict[tuple[str, ...], list[str]]:
     return out
 
 
+def word_list(raw) -> list[dict]:
+    """Word stamps as [{word, start, end}], from that shape or overlay.py's [word, start, end]."""
+    if not isinstance(raw, list):
+        raise ValueError("word stamps must be a JSON list")
+    out = []
+    for i, w in enumerate(raw):
+        if isinstance(w, dict) and {"word", "start", "end"} <= w.keys():
+            word, start, end = w["word"], w["start"], w["end"]
+        elif isinstance(w, (list, tuple)) and len(w) == 3:
+            word, start, end = w
+        else:
+            raise ValueError(f"word {i} is neither {{word, start, end}} nor [word, start, end]")
+        out.append({"word": str(word).strip(), "start": float(start), "end": float(end)})
+    return out
+
+
+class SetupError(Exception):
+    """An input or the tooling failed, not the take: exit 2, so nobody retakes a good clip."""
+
+
+def setup(args) -> tuple[list[dict], str | None]:
+    """The words heard and the script text (None with --expect-silence), or SetupError."""
+    script = None
+    try:
+        if not args.expect_silence:
+            script = pathlib.Path(args.paths[0]).read_text(encoding="utf-8")
+        media = pathlib.Path(args.paths[-1])
+        if args.words_in:
+            words = word_list(json.loads(args.words_in.read_text(encoding="utf-8")))
+        elif not media.is_file():
+            raise SetupError(f"{media}: no such file")
+        else:
+            words = transcribe(media)
+        if args.words_out:
+            args.words_out.write_text(json.dumps(words, indent=1) + "\n", encoding="utf-8")
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
+        raise SetupError(f"could not read the inputs: {err}") from None
+    return words, script
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="transcript_gate.py", description=__doc__.splitlines()[0])
     ap.add_argument("paths", nargs="+", metavar="SCRIPT MEDIA")
@@ -291,35 +322,24 @@ def main(argv: list[str]) -> int:
         ap.print_usage(sys.stderr)
         return 2
     media = pathlib.Path(args.paths[-1])
+    lint = _sibling("check_script")
     try:
         aliases = parse_aliases(args.alias)
-    except ValueError as err:
-        print(err, file=sys.stderr)
+        if any(not tokens(k) for k in args.key):
+            raise SetupError("--key needs a term with words in it")
+        words, script = setup(args)
+        owed = lint.key_terms(script) if script is not None else []
+    except (SetupError, ValueError) as err:
+        print(f"{media}: {err}", file=sys.stderr)
         return 2
-    try:
-        if args.words_in:
-            words = json.loads(args.words_in.read_text(encoding="utf-8"))
-        elif not media.is_file():
-            print(f"{media}: no such file", file=sys.stderr)
-            return 2
-        else:
-            words = transcribe(media)
-    except (OSError, ValueError, subprocess.SubprocessError) as err:
-        # exit 2, not 1: the input or the tooling failed, not the take
-        print(f"{args.words_in or media}: could not read the words: {err}", file=sys.stderr)
-        return 2
-    if args.words_out:
-        args.words_out.write_text(json.dumps(words, indent=1) + "\n", encoding="utf-8")
     heard = " ".join(w["word"] for w in words)
-    if args.expect_silence:
+    if script is None:
         if words:
             print(f"{media}: speech heard where none belongs: '{heard}'", file=sys.stderr)
             return 1
         print(f"{media}: ok, no speech")
         return 0
     script_path = pathlib.Path(args.paths[0])
-    script = script_path.read_text(encoding="utf-8")
-    lint = _sibling("check_script")
     lines = lint.spoken_lines(script)
     if args.segment:
         key = lint.segment_number(args.segment)
@@ -331,7 +351,6 @@ def main(argv: list[str]) -> int:
         print(f"{script_path}: no spoken lines found", file=sys.stderr)
         return 2
     expected = " ".join(text for _, text in lines)
-    owed = key_terms(script)
     if args.segment:  # the script's key terms that this one segment does not say are not owed
         owed = [k for k in owed if contains(tokens(expected), tokens(k))]
     keys = list(dict.fromkeys(args.key + owed))

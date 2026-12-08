@@ -41,6 +41,8 @@ DEFAULTS = {
     "meter": {"cells": 20},
 }
 MOTIONS = ("pop", "slap", "slam", "fade", "none")
+#: Frames are named 0000.png to 9999.png, as assemble.py reads them.
+MAX_FRAMES = 9999
 #: A phrase appears this long before its first word is said.
 LEAD = 0.05
 CAPTION = {"size": 62, "weight": 800, "max_words": 5, "gap": 0.07, "hold": 0.25}
@@ -300,7 +302,7 @@ class Scene:
 
 @dataclass
 class Spec:
-    fps: int
+    fps: float
     size: tuple[int, int]
     frame: tuple[int, int]
     band_y: int
@@ -348,6 +350,7 @@ def load(path: pathlib.Path) -> Spec:
             raise SpecError(f"font '{name}': no file at {p}")
     if not fonts:
         raise SpecError("spec names no fonts")
+    fps = number(raw, "fps", "spec", 24)
     size = tuple(raw.get("size", (1080, 1440)))
     frame = tuple(raw.get("frame", (1080, 1920)))
     scenes = []
@@ -356,8 +359,11 @@ def load(path: pathlib.Path) -> Spec:
         if not re.fullmatch(r"[\w.-]+", name) or name in {".", ".."}:
             raise SpecError(f"scene {si}: name '{name}' must be a plain folder name")
         dur = number(sc, "duration", f"scene {name}")
-        if dur <= 0:
-            raise SpecError(f"scene {name}: duration must be above 0")
+        if not 1 <= round(dur * fps) <= MAX_FRAMES:
+            # 0 frames would clear the folder and draw nothing; frame names have four digits
+            raise SpecError(
+                f"scene {name}: duration must give 1 to {MAX_FRAMES} frames at {fps:g} fps"
+            )
         items = []
         for ii, it in enumerate(sc.get("items", [])):
             where = f"scene {name} item {ii} ({it.get('kind')})"
@@ -388,6 +394,10 @@ def load(path: pathlib.Path) -> Spec:
             # words on the whole cut's clock: keep this scene's, moved to scene time
             off = number(cap, "offset", f"scene {name} captions")
             words = [(w, s - off, min(e - off, dur)) for w, s, e in words if off <= s < off + dur]
+            if not words:
+                raise SpecError(
+                    f"scene {name} captions: no word starts in {off:g} to {off + dur:g} s"
+                )
         if words and words[-1][2] > dur + 1e-9:
             raise SpecError(f"scene {name} captions: the last word ends after the scene's {dur} s")
         if cap and cap.get("font", "sans") not in fonts:
@@ -405,7 +415,7 @@ def load(path: pathlib.Path) -> Spec:
     if len({s.name for s in scenes}) != len(scenes):
         raise SpecError("scene names must be unique")
     return Spec(
-        int(raw.get("fps", 24)),
+        fps,
         (int(size[0]), int(size[1])),
         (int(frame[0]), int(frame[1])),
         int(raw.get("band_y", 0)),
@@ -639,7 +649,9 @@ def item_box(spec: Spec, si: int, ii: int) -> tuple[float, float, float, float]:
         return x - sp.width / 2, y, x + sp.width / 2, y + CH + 28
     kind, base = r.get("motion", "pop"), float(r.get("scale", 1))
     shake = 10 if kind == "slam" else 0
-    times = [it.at + k / spec.fps for k in range(int(0.4 * spec.fps) + 1)] + [it.until]
+    # the frames that are drawn (i / fps), over the entry and the settled pose
+    first = math.ceil(it.at * spec.fps - 1e-9)
+    times = [i / spec.fps for i in range(first, first + int(0.4 * spec.fps) + 2)] + [it.until]
     box = [math.inf, math.inf, -math.inf, -math.inf]
     for t in times:
         m = motion(kind, t, it.at, it.until, float(r.get("rot", 0)))
@@ -793,7 +805,7 @@ def main(argv: list[str]) -> int:
         print(f"{args[0]}: no scene named {', '.join(unknown)}", file=sys.stderr)
         return 2
     for name, n in render(spec, pathlib.Path(args[1]), only or None).items():
-        print(f"{name}: {n} frames at {spec.fps} fps")
+        print(f"{name}: {n} frames at {spec.fps:g} fps")
     return 0
 
 

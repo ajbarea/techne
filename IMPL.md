@@ -20,7 +20,13 @@ the skill (table in #534); rules a script can check are enforced in code.
 - ✅ Live: gate on the shipped final passes with `--alias heff=Heph`; it fails take s1-take1
   (because, because). Mix sweep: 18 LU under garbled 'Anthropic', 24 LU clean (default 24).
 - ✅ #535 filed (browser-driving crons check the profile is free).
-- 📋 PR, elenchus review (code-review medium + Opus reader) to clean, CI green, merge.
+- ✅ PR #536. Review r1 (code-review medium): 10 findings fixed (source fps kept, song measured
+  with --no-loudnorm, apostrophe key terms, spoken times verbatim, caption offset, entry-frame +
+  horizontal reach, setup errors exit 2, shared segment matcher); 37 guard mutants killed.
+- ✅ Opus reader r1: 4 Should-fix + minors fixed (canonical Key terms parser shared with the
+  lint, song under a silent or audio-less video, all setup errors exit 2, unlink spares
+  non-frames, 0-frame scenes refused, render-grid sampling, empty offset refused, samefile).
+- 📋 verify pass (fresh Opus reader) on r2 fixes, CI green, merge.
 - 📋 talks vid-09: check_script.py -> wrapper over this one; vids-reference §7 -> pointer;
   delivered.md; merge if CI green.
 Verify: `uv run --with pytest --with pillow --with fonttools pytest tests/test_vids_*.py`

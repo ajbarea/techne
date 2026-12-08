@@ -375,6 +375,52 @@ def test_a_rerender_with_a_shorter_scene_removes_stale_frames(tmp_path, font):
     assert len(list((out / "s1").glob("*.png"))) == 24
 
 
+def test_a_rerender_spares_every_file_that_is_not_a_frame(tmp_path, font):
+    out = tmp_path / "out"
+    keep = {"cover.png": b"c", "00001.png": b"x", "notes.txt": b"n", "0001a.png": b"a"}
+    (out / "s1").mkdir(parents=True)
+    for name, data in keep.items():
+        (out / "s1" / name).write_bytes(data)
+    (out / "s1" / "0099.png").write_bytes(b"stale frame")
+    assert ov.main([str(write_spec(tmp_path, font, [scene([PILL], duration=2.5)])), str(out)]) == 0
+    for name, data in keep.items():
+        assert (out / "s1" / name).read_bytes() == data
+    assert not (out / "s1" / "0099.png").exists()
+
+
+@pytest.mark.parametrize(("fps", "duration"), [(0, 3.0), (-24, 3.0), (24, 0.01), (24, 500.0)])
+def test_a_scene_that_gives_no_frames_or_too_many_is_refused(tmp_path, font, fps, duration):
+    with pytest.raises(ov.SpecError, match="fps"):
+        ov.load(write_spec(tmp_path, font, [scene([], duration=duration)], fps=fps))
+
+
+def test_a_fractional_frame_rate_is_kept(tmp_path, font):
+    spec = ov.load(write_spec(tmp_path, font, [scene([PILL])], fps=29.97))
+    assert spec.fps == 29.97
+
+
+def test_an_offset_that_slices_out_every_word_is_refused(tmp_path, font):
+    with pytest.raises(ov.SpecError, match="no word starts"):
+        ov.load(write_spec(tmp_path, font, [scene(caption_words=words("a b"), offset=30000)]))
+
+
+def test_a_slam_off_the_frame_grid_is_measured_at_its_drawn_frames(tmp_path, font):
+    """at=1.015 is between frames; the first drawn frame is the largest, and it is measured."""
+    stamp = {
+        "kind": "stamp",
+        "text": "FIRED",
+        "at": 1.015,
+        "until": 2.5,
+        "motion": "slam",
+        "y": 200,
+    }
+    spec = ov.load(write_spec(tmp_path, font, [scene([stamp])], fps=24))
+    left, _, _right, _ = ov.item_box(spec, 0, 0)
+    drawn = [ov.render_frame(spec, 0, i / 24).getbbox() for i in range(25, 40)]
+    lefts = [b[0] for b in drawn if b]
+    assert lefts and left <= min(lefts) + 2
+
+
 def test_the_counter_never_changes_width_as_it_counts(tmp_path, font):
     counter = {
         "kind": "counter",

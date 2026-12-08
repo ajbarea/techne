@@ -14,7 +14,7 @@ Make the video in this order, and stop at the user's approval before anything is
 
 ## 1. Write the script and get it approved
 
-Pick the format, length, tone, sets and outfit. Write one segment per clip, 15 seconds or less. Each segment has five fields: `Environment & Lighting`, `Avatar (Wardrobe & Physicality)`, `Visual Overlay`, `Spoken Script` (one line in double quotes) and `Vocal Direction`. Restate the set and the outfit in every segment; each clip is generated alone. Add a `Key terms:` line in the header naming, in single quotes, the words the video exists to teach; the transcript gate refuses a mix where one is lost.
+Pick the format, length, tone, sets and outfit. Write one segment per clip, 15 seconds or less. Each segment has five fields: `Environment & Lighting`, `Avatar (Wardrobe & Physicality)`, `Visual Overlay`, `Spoken Script` (one line in double quotes) and `Vocal Direction`. Restate the set and the outfit in every segment; each clip is generated alone. Add a header line `Key terms: 'context rot', 'START HERE'` naming the words the video exists to teach; the lint refuses any other shape, and the transcript gate refuses a mix that loses a term.
 
 Lint it and fix every problem:
 
@@ -26,7 +26,7 @@ Hand the script to the user. They read it aloud and approve it before any genera
 
 ## 2. Make each segment
 
-Before any upload or post, open the account menu and read the account or channel name to the user; a browser often holds several Google accounts, and a URL parameter does not prove which one a page opened.
+Before any upload or post, read the account name in the account menu to the user; a URL parameter does not prove which account opened.
 
 Open Vids, start a Blank video and set the canvas with the Video size control (Portrait 9:16 for a Short; playwright.md step 2). Then, for every segment:
 
@@ -35,7 +35,7 @@ Open Vids, start a Blank video and set the canvas with the Video size control (P
 3. Add ingredients for continuity: the previous clip's last frame, or a prop rendered locally (a sticky note that must read 'START HERE' comes out legible when given as an image).
 4. Set orientation, resolution and duration in Generation settings, not in the prompt.
 5. Generate one take and download it.
-6. Check it without playback: an ffmpeg contact sheet at 2 fps for the frames, and `transcript_gate.py script.md take.mp4 --segment S2` for the words. A take that fails is retaken, with the prompt refined against what went wrong (a repeated word, a prop that never arrives).
+6. Check it without playback: an ffmpeg contact sheet at 2 fps for the frames, and `transcript_gate.py script.md take.mp4 --segment S2` for the words. A take that fails is retaken, with the prompt refined against what went wrong.
 7. Insert the take that passes. Press Escape or click the empty timeline first: with a scene selected, **Insert** becomes **Replace** and overwrites that scene.
 
 Trim a silly intro or ending freely. The outfit may change when the script wants it. Takes vanish on reload until inserted, and the tab grows to several GB: insert what you keep, and close and reopen the browser when it lags.
@@ -55,7 +55,7 @@ python3 <skill-dir>/scripts/assemble.py --video cut.mp4 --out final.mp4 \
     --band bands/s1@0 --band bands/s2@10.2 --music song.wav
 ```
 
-`overlay.py` refuses a character its font cannot draw (Inter has no '✦'; use a pill's drawn `icon` instead) and anything under the bottom 600 px of a Short, where the title and buttons sit. `assemble.py` bounds every input, keeps the video's frame rate (`--band-fps` is the bands' own), sets the song 24 LU under the measured dialogue and brings the mix to -14 LUFS with one gain and a peak limiter.
+`overlay.py` refuses a character its font cannot draw (Inter has no '✦'; use a pill's drawn `icon` instead) and anything under the bottom 600 px of a Short, where the title and buttons sit. `assemble.py` bounds every input, keeps the video's frame rate (`--band-fps` is the bands' own), sets the song 24 LU under the measured dialogue (or at -14 LUFS when there is no dialogue) and brings the mix toward -14 LUFS with one gain; the peak limiter can leave it a little under.
 
 Sung lyrics need local rendering, since Vids captions only speech. First mute every clip for one song-only export and take word times from it, then unmute (playwright.md step 27).
 

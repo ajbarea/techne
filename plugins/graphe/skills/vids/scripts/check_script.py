@@ -41,6 +41,11 @@ LABEL = re.compile(
 DOUBLE = re.compile(r"[\"“”„‟«»″]")
 QUOTED = re.compile(r"[\"“„]([^\"“”„]*)[\"”]")
 WORD = re.compile(r"\w[\w'’-]*")  # noqa: RUF001
+#: The header line naming the terms a transcript must keep: "Key terms: 'context rot', 'note'."
+KEY_LINE = re.compile(r"^\s*(?:[*-]\s+)?(?:\*\*)?Key terms(?::\*\*|\*\*:|:)\s*(.*)$", re.I)
+#: One quoted term in straight or curly quotes. A quote inside a term must sit between letters
+#: (an apostrophe: 'Heph's note'), so "'a' and 'b'" cannot read as one term.
+KEY_TERM = re.compile(r"\s*['‘]((?:[^'‘’]|(?<=\w)['’](?=\w))+)['’]\s*(?:,|$)")  # noqa: RUF001
 BACKREF = re.compile(r"\b(same as|as above|as before|see segment|segment s?\d+)\b", re.I)
 
 
@@ -90,9 +95,49 @@ def spoken_seconds(spoken: str) -> float:
     return slots * 60 / WORDS_PER_MINUTE
 
 
+def parse_key_terms(body: str) -> list[str]:
+    """The terms of one 'Key terms:' line, which must read 'one', 'two' (a final period is fine);
+    anything else is a ValueError, so a term is never dropped silently."""
+    rest = body.strip().removesuffix(".").rstrip()
+    terms, pos = [], 0
+    while pos < len(rest):
+        m = KEY_TERM.match(rest, pos)
+        if not m or not m.group(1).strip():
+            raise ValueError(
+                f"Key terms must read 'one', 'two' (single quotes, commas between); "
+                f"could not read from: {rest[pos:]!r}"
+            )
+        terms.append(m.group(1).strip())
+        pos = m.end()
+    if not terms:
+        raise ValueError("Key terms names no terms")
+    return terms
+
+
+def key_terms(text: str) -> list[str]:
+    """Every term on the script's 'Key terms:' lines; a ValueError names a line that does not
+    parse."""
+    terms = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        m = KEY_LINE.match(raw)
+        if m:
+            try:
+                terms += parse_key_terms(m.group(1))
+            except ValueError as err:
+                raise ValueError(f"line {n}: {err}") from None
+    return terms
+
+
 def check(text: str) -> list[tuple[int, str]]:
     """Every problem as (line, message); an empty list means the script passes."""
     problems: list[tuple[int, str]] = []
+    for n, raw in enumerate(text.splitlines(), 1):
+        key = KEY_LINE.match(raw)
+        if key:
+            try:
+                parse_key_terms(key.group(1))
+            except ValueError as err:
+                problems.append((n, str(err)))
     for n, raw in enumerate(text.splitlines(), 1):
         if not SEGMENT.match(raw) and (
             NUMBER.match(raw) or (SPAN.search(raw) and re.match(r"^(#|\*\*)", raw))

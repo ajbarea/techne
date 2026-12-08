@@ -52,15 +52,25 @@ class Layer:
     still: bool
 
 
-def probe_duration(video: pathlib.Path) -> float:
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(video)],
+def ffprobe(video: pathlib.Path, *args: str) -> dict:
+    done = subprocess.run(
+        ["ffprobe", "-v", "error", *args, "-of", "json", str(video)],
         capture_output=True,
         text=True,
-        check=True,
         timeout=60,
-    ).stdout
-    return float(json.loads(out)["format"]["duration"])
+    )
+    if done.returncode:
+        reason = (done.stderr.strip().splitlines() or ["no reason given"])[0]
+        raise ValueError(f"{video}: ffprobe cannot read it: {reason}")
+    return json.loads(done.stdout)
+
+
+def probe_duration(video: pathlib.Path) -> float:
+    return float(ffprobe(video, "-show_entries", "format=duration")["format"]["duration"])
+
+
+def has_audio(video: pathlib.Path) -> bool:
+    return bool(ffprobe(video, "-select_streams", "a", "-show_entries", "stream=index")["streams"])
 
 
 def band_frames(folder: pathlib.Path) -> int:
@@ -99,15 +109,20 @@ def parse_image(arg: str) -> Layer:
     return Layer(path, start, end, int(m["x"] or 0), int(m["y"] or 0), True)
 
 
-def song_graph(video_inputs: int, duration: float, song_db: float, fade: float) -> list[str]:
-    """Filters that turn the song (input VIDEO_INPUTS) by SONG_DB and mix it under the dialogue."""
+def song_graph(
+    song_input: int, duration: float, song_db: float, fade: float, dialogue: bool = True
+) -> list[str]:
+    """Filters that turn the song (input SONG_INPUT) by SONG_DB and mix it under the dialogue,
+    or, for a video with no audio stream, make it the whole soundtrack, as [mix]."""
     fade_start = max(duration - fade, 0)
-    return [
-        f"[{video_inputs}:a]volume={song_db:.2f}dB,afade=t=out:st={fade_start:.3f}:d={fade:g},"
-        f"atrim=0:{duration:.3f}[song]",
-        # normalize=0: amix otherwise halves each input, lowering the dialogue with the song
-        "[0:a][song]amix=inputs=2:duration=first:normalize=0[mix]",
-    ]
+    shaped = (
+        f"[{song_input}:a]volume={song_db:.2f}dB,afade=t=out:st={fade_start:.3f}:d={fade:g},"
+        f"atrim=0:{duration:.3f}"
+    )
+    if not dialogue:
+        return [f"{shaped}[mix]"]
+    # normalize=0: amix otherwise halves each input, lowering the dialogue with the song
+    return [f"{shaped}[song]", "[0:a][song]amix=inputs=2:duration=first:normalize=0[mix]"]
 
 
 def measure_cmd(
@@ -116,6 +131,7 @@ def measure_cmd(
     music: pathlib.Path | None = None,
     song_db: float = 0.0,
     fade: float = 2.0,
+    dialogue: bool = True,
 ) -> list[str]:
     """A loudness pass over VIDEO's audio (or the mix, with MUSIC): loudnorm JSON on stderr.
     Audio only, so it takes seconds."""
@@ -123,27 +139,26 @@ def measure_cmd(
     graph = []
     if music:
         cmd += ["-t", f"{duration:.3f}", "-i", str(music)]
-        graph = song_graph(1, duration, song_db, fade)
+        graph = song_graph(1, duration, song_db, fade, dialogue)
     source = "[mix]" if music else "[0:a]"
     graph.append(f"{source}loudnorm=print_format=json[aout]")
     return [*cmd, "-filter_complex", ";".join(graph), "-map", "[aout]", "-vn", "-f", "null", "-"]
 
 
-def measure(cmd: list[str]) -> dict:
+def loudness(cmd: list[str]) -> float | None:
+    """Integrated loudness in LUFS from a measure_cmd pass, or None when the audio is silent."""
     done = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT)
     if done.returncode:
         raise ValueError(f"loudness pass failed: {done.stderr.strip()[-400:]}")
     return parse_loudnorm(done.stderr)
 
 
-def parse_loudnorm(stderr: str) -> dict:
+def parse_loudnorm(stderr: str) -> float | None:
     blocks = re.findall(r"\{[^{}]*\}", stderr)
     if not blocks:
         raise ValueError("ffmpeg printed no loudness measurement")
-    measured = json.loads(blocks[-1])
-    if not math.isfinite(float(measured["input_i"])) or float(measured["input_i"]) < -70:
-        raise ValueError("the audio is silent; nothing to measure")
-    return measured
+    value = float(json.loads(blocks[-1])["input_i"])
+    return value if math.isfinite(value) and value >= -70 else None
 
 
 def build(
@@ -157,6 +172,7 @@ def build(
     fade: float = 2.0,
     gain_db: float = 0.0,
     limit: bool = True,
+    dialogue: bool = True,
 ) -> list[str]:
     """The ffmpeg command; every input and the output are bounded in time."""
     cmd = ["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(video)]
@@ -178,11 +194,14 @@ def build(
         last = f"v{i}"
     graph.append(f"[{last}]format=yuv420p[vout]")
     if music:
-        graph += song_graph(len(layers) + 1, duration, song_db, fade)
-    # a lookahead limiter holds sample peaks at -2 dBFS (0.794; about -1 dBTP after AAC)
-    limiter = ",alimiter=limit=0.794:level=false:latency=true" if limit else ""
-    graph.append(f"[{'mix' if music else '0:a'}]volume={gain_db:.2f}dB{limiter}[aout]")
-    cmd += ["-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[aout]"]
+        graph += song_graph(len(layers) + 1, duration, song_db, fade, dialogue)
+    maps = ["-map", "[vout]"]
+    if music or dialogue:
+        # a lookahead limiter holds sample peaks at -2 dBFS (0.794; about -1 dBTP after AAC)
+        limiter = ",alimiter=limit=0.794:level=false:latency=true" if limit else ""
+        graph.append(f"[{'mix' if music else '0:a'}]volume={gain_db:.2f}dB{limiter}[aout]")
+        maps += ["-map", "[aout]"]
+    cmd += ["-filter_complex", ";".join(graph), *maps]
     # no -r: the output keeps the source video's frame rate (a Vids download is 30 fps, a raw
     # take 24); FPS is only the rate the band frames were drawn at
     cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "18"]
@@ -237,27 +256,39 @@ def main(argv: list[str]) -> int:
         layers += [parse_image(i) for i in args.image]
         inputs = [args.video, *([args.music] if args.music else []), *(lay.path for lay in layers)]
         out = args.out.resolve()
-        if any(out == p.resolve() or out.is_relative_to(p.resolve()) for p in inputs):
+        if any(
+            out == p.resolve()
+            or out.is_relative_to(p.resolve())
+            or (out.exists() and out.samefile(p))  # a hard link or a case-folded name
+            for p in inputs
+        ):
             raise ValueError(
                 "--out must not overwrite or sit inside an input (video, song, band, still)"
             )
         duration = probe_duration(args.video)
+        dialogue = has_audio(args.video)
         song_db = gain = 0.0
         if args.music or not args.no_loudnorm:
             # the song's level is always measured, so --music-under holds with --no-loudnorm too
-            voice = float(measure(measure_cmd(args.video, duration))["input_i"])
+            voice = loudness(measure_cmd(args.video, duration)) if dialogue else None
             mixed = voice
+            report = f"dialogue {voice:.1f} LUFS" if voice is not None else "no dialogue"
             if args.music:
-                song = float(measure(measure_cmd(args.music, duration))["input_i"])
-                song_db = voice - args.music_under - song
+                song = loudness(measure_cmd(args.music, duration))
+                if song is None:
+                    raise ValueError(f"{args.music}: the song is silent")
+                # with no dialogue to sit under, the song itself is set to --lufs
+                target = voice - args.music_under if voice is not None else args.lufs
+                song_db = target - song
+                under = f", {args.music_under:g} LU under it" if voice is not None else ""
+                report += f"; song {song_db:+.1f} dB to {target:.1f} LUFS{under}"
                 if not args.no_loudnorm:
-                    mix_pass = measure_cmd(args.video, duration, args.music, song_db, args.fade)
-                    mixed = float(measure(mix_pass)["input_i"])
-            gain = 0.0 if args.no_loudnorm else args.lufs - mixed
-            report = f"dialogue {voice:.1f} LUFS"
-            if args.music:
-                report += f"; song {song_db:+.1f} dB to sit {args.music_under:g} LU under it"
-            if not args.no_loudnorm:
+                    mix_pass = measure_cmd(
+                        args.video, duration, args.music, song_db, args.fade, dialogue
+                    )
+                    mixed = loudness(mix_pass)
+            if not args.no_loudnorm and mixed is not None:
+                gain = args.lufs - mixed
                 report += f"; mix {mixed:.1f} LUFS, gain {gain:+.1f} dB"
             print(report)
         cmd = build(
@@ -271,6 +302,7 @@ def main(argv: list[str]) -> int:
             args.fade,
             gain,
             limit=not args.no_loudnorm,
+            dialogue=dialogue,
         )
     except (ValueError, KeyError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
         print(err, file=sys.stderr)

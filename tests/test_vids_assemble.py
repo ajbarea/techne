@@ -110,13 +110,31 @@ def test_parse_loudnorm_reads_the_last_json_block():
     stderr = (
         'noise {"a": 1}\n[Parsed_loudnorm_0]\n{\n "input_i" : "-17.70",\n "input_tp" : "0.3"\n}\n'
     )
-    assert asm.parse_loudnorm(stderr)["input_i"] == "-17.70"
+    assert asm.parse_loudnorm(stderr) == -17.7
 
 
-@pytest.mark.parametrize("stderr", ["no json here", '{"input_i": "-inf"}', '{"input_i": "-80"}'])
-def test_parse_loudnorm_refuses_no_reading_or_silence(stderr):
+@pytest.mark.parametrize("stderr", ['{"input_i": "-inf"}', '{"input_i": "-80"}'])
+def test_parse_loudnorm_reads_silence_as_none(stderr):
+    assert asm.parse_loudnorm(stderr) is None
+
+
+def test_parse_loudnorm_refuses_no_reading():
     with pytest.raises(ValueError):
-        asm.parse_loudnorm(stderr)
+        asm.parse_loudnorm("no json here")
+
+
+def test_with_no_audio_stream_the_song_is_the_whole_soundtrack():
+    argv = asm.build(
+        pathlib.Path("cut.mp4"), pathlib.Path("o.mp4"), 5.0, [], 24.0, pathlib.Path("s.wav"),
+        -3.0, 2.0, 0.0, dialogue=False,
+    )  # fmt: skip
+    graph = argv[argv.index("-filter_complex") + 1]
+    assert "[0:a]" not in graph and "afade" in graph and "[mix]volume" in graph
+
+
+def test_with_no_audio_and_no_song_the_output_has_no_audio():
+    argv = asm.build(pathlib.Path("cut.mp4"), pathlib.Path("o.mp4"), 5.0, [], 24.0, dialogue=False)
+    assert "[aout]" not in argv and argv.count("-map") == 1
 
 
 # ---------- arguments ----------
@@ -211,6 +229,39 @@ def test_end_to_end_the_render_ends_at_the_video_length(media, tmp_path, capsys)
     frame = tmp_path / "f.png"
     ffmpeg("-ss", "0.75", "-i", str(out), "-frames:v", "1", str(frame))
     assert Image.open(frame).convert("L").getpixel((50, 50)) > 200  # the band's square is on
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize("audio", ["silent", "none"])
+def test_end_to_end_a_song_under_a_video_with_no_dialogue(media, tmp_path, capsys, audio):
+    """An idle loop or a silent clip plus a song: the song is set to --lufs on its own."""
+    _, song, *_ = media
+    video = tmp_path / f"{audio}.mp4"
+    args = ["-f", "lavfi", "-i", "color=c=0x101010:s=108x192:r=24:d=2"]
+    if audio == "silent":
+        args += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono", "-c:a", "aac"]
+    ffmpeg(*args, "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(video))
+    out = tmp_path / "f.mp4"
+    assert asm.main(["--video", str(video), "--out", str(out), "--music", str(song)]) == 0
+    assert "no dialogue" in capsys.readouterr().out
+    assert sorted(s["codec_type"] for s in probe(out)["streams"]) == ["audio", "video"]
+
+
+@needs_ffmpeg
+def test_end_to_end_a_bad_video_says_why(tmp_path, capsys):
+    bad = tmp_path / "bad.mp4"
+    bad.write_bytes(b"not a video at all")
+    assert asm.main(["--video", str(bad), "--out", str(tmp_path / "o.mp4")]) == 2
+    assert "ffprobe cannot read it:" in capsys.readouterr().err
+
+
+def test_out_may_not_be_a_hard_link_to_an_input(tmp_path, capsys):
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(b"")
+    link = tmp_path / "other-name.mp4"
+    link.hardlink_to(video)
+    assert asm.main(["--video", str(video), "--out", str(link), "--dry-run"]) == 2
+    assert "must not overwrite" in capsys.readouterr().err
 
 
 @needs_ffmpeg

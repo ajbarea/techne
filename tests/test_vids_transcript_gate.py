@@ -22,6 +22,14 @@ tg = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = tg
 _spec.loader.exec_module(tg)
 
+_cspec = importlib.util.spec_from_file_location(
+    "vids_check_script_for_gate", SCRIPT.parent / "check_script.py"
+)
+assert _cspec and _cspec.loader
+cs = importlib.util.module_from_spec(_cspec)
+sys.modules[_cspec.name] = cs
+_cspec.loader.exec_module(cs)
+
 FIXTURES = ROOT / "tests" / "fixtures" / "vids"
 V09_SCRIPT = FIXTURES / "video09-script.md"
 V09_WORDS = FIXTURES / "video09-final-words.json"
@@ -132,12 +140,69 @@ def test_a_key_term_said_twice_must_be_heard_twice():
     [
         ("Key terms: 'Heph's notes', 'Claude'", ["Heph's notes", "Claude"]),
         ("Key terms: 'it's', 'don't stop'", ["it's", "don't stop"]),
-        ("Key terms: 'one'", ["one"]),
-        ("Key terms:", []),
+        ("Key terms: 'context rot', 'START HERE'.", ["context rot", "START HERE"]),
+        ("Key terms: ‘context rot’, ‘START HERE’", ["context rot", "START HERE"]),  # noqa: RUF001
+        ("- **Key terms:** 'one'", ["one"]),
+        ("**Key terms**: 'one', 'two'", ["one", "two"]),
     ],
 )
-def test_key_terms_keep_an_apostrophe_inside_a_term(line, terms):
-    assert tg.key_terms(line + "\n") == terms
+def test_key_terms_read_every_canonical_shape(line, terms):
+    assert cs.key_terms(line + "\n") == terms
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Key terms: 'context rot' and 'START HERE'",
+        "Key terms: 'context rot', 'START HERE' (both said in S2)",
+        "Key terms: context rot",
+        "Key terms:",
+        "Key terms: '', 'x'",
+    ],
+)
+def test_a_key_terms_line_that_does_not_parse_is_refused_not_dropped(line, tmp_path, capsys):
+    with pytest.raises(ValueError, match="line 1"):
+        cs.key_terms(line + "\n")
+    script = tmp_path / "s.md"
+    script.write_text(line + "\n" + V09_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    assert run(tmp_path, v09_words(), *HEPH, script=script) == 2
+    assert any(
+        msg.startswith("Key terms") for _, msg in cs.check(script.read_text(encoding="utf-8"))
+    )
+
+
+@pytest.mark.parametrize(
+    ("content", "why"),
+    [
+        ('[["hello", 0, 0.5]]', None),  # overlay.py's list shape is accepted
+        ('{"word": "x"}', "JSON list"),
+        ('[{"word": "x"}]', "neither"),
+        ("[[1, 2]]", "neither"),
+    ],
+)
+def test_word_stamp_shapes(tmp_path, capsys, content, why):
+    saved = tmp_path / "w.json"
+    saved.write_text(content, encoding="utf-8")
+    code = tg.main(["--expect-silence", "song.wav", "--words-in", str(saved)])
+    if why is None:
+        assert code == 1  # read fine, and it holds a word
+    else:
+        assert code == 2 and why in capsys.readouterr().err
+
+
+def test_a_missing_script_is_a_setup_error(tmp_path):
+    saved = tmp_path / "w.json"
+    saved.write_text("[]", encoding="utf-8")
+    assert tg.main([str(tmp_path / "nope.md"), "x.mp4", "--words-in", str(saved)]) == 2
+
+
+def test_an_unwritable_words_out_is_a_setup_error(tmp_path):
+    out = tmp_path / "no-such-dir" / "w.json"
+    assert run(tmp_path, v09_words(), *HEPH, "--words-out", str(out)) == 2
+
+
+def test_an_empty_key_is_a_usage_error(tmp_path):
+    assert run(tmp_path, v09_words(), *HEPH, "--key", "...") == 2
 
 
 def test_unreadable_words_are_a_setup_error_not_a_failed_take(tmp_path, capsys):
@@ -145,7 +210,7 @@ def test_unreadable_words_are_a_setup_error_not_a_failed_take(tmp_path, capsys):
     bad = tmp_path / "bad.json"
     bad.write_text("{not json", encoding="utf-8")
     assert tg.main([str(V09_SCRIPT), "x.mp4", "--words-in", str(bad)]) == 2
-    assert "could not read the words" in capsys.readouterr().err
+    assert "could not read the inputs" in capsys.readouterr().err
 
 
 def test_a_media_file_ffmpeg_cannot_decode_is_a_setup_error(tmp_path, monkeypatch, capsys):
@@ -163,11 +228,6 @@ def test_a_media_file_ffmpeg_cannot_decode_is_a_setup_error(tmp_path, monkeypatc
 def test_segment_spellings_all_match(tmp_path):
     for spelling in ("S1", "s1", "1", "S01"):
         assert run(tmp_path, v09_words()[:21], *HEPH, "--segment", spelling) == 0
-
-
-def test_key_terms_line_in_the_script_is_read():
-    assert tg.key_terms("Key terms: 'context rot', 'START HERE'\n") == ["context rot", "START HERE"]
-    assert tg.key_terms("- **Key terms:** 'one'\n") == ["one"]
 
 
 def test_script_key_terms_apply_without_a_flag(tmp_path, capsys):

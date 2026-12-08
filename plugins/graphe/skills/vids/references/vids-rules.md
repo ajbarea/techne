@@ -30,7 +30,7 @@ Vids makes each clip with Gemini Omni from that clip's prompt alone, and an Omni
 
 ## A script file holds
 
-1. The header: title, mode, formats and lengths, tone, the look, the sources, and a `Key terms:` line naming in single quotes the words the video teaches ('context rot'), which `transcript_gate.py` requires in every transcript.
+1. The header: title, mode, formats and lengths, tone, the look, the sources, and a line `Key terms: 'context rot', 'START HERE'` naming the words the video teaches, which `transcript_gate.py` requires in every transcript. The lint refuses that line unless it is single-quoted terms separated by commas (curly quotes and a final period are fine), so no term is dropped unread.
 2. `## Long version` and `## Short`, each a run of segments.
 3. The audio prompt: Vids' Music panel makes a 30-second clip or a full song; a full song trimmed to the cut avoids a loop seam.
 4. The transitions and SFX schedule: each cut's sound, half before the cut and half after, 0.5 to 1.2 seconds.
