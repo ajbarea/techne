@@ -140,10 +140,45 @@ def test_a_missing_field_is_flagged(field):
     assert any(f"missing {field}" in m for m in messages("".join(lines)))
 
 
-def test_segment_one_may_restart_the_clock_for_a_second_cut():
-    long_cut = segment(1, "0:00 – 0:10") + segment(2, "0:10 – 0:20")
-    short_cut = segment(1, "0:00 – 0:12").replace("Segment 1", "Segment S1")
+def test_segment_one_may_restart_the_clock_under_a_new_version_heading():
+    long_cut = "## Long version\n\n" + segment(1, "0:00 – 0:10") + segment(2, "0:10 – 0:20")
+    short_cut = "## Short\n\n" + segment(1, "0:00 – 0:12").replace("Segment 1", "Segment S1")
     assert cs.check(long_cut + short_cut) == []
+    assert cs.versions(long_cut + short_cut) == ["Long version", "Short"]
+
+
+@pytest.mark.parametrize("heading", ["# Short", "### Short", ""])
+def test_a_cut_without_a_level_two_heading_is_refused(heading):
+    long_cut = "## Long version\n\n" + segment(1, "0:00 – 0:10") + segment(2, "0:10 – 0:20")
+    short_cut = f"{heading}\n\n" + segment(1, "0:00 – 0:12").replace("Segment 1", "Segment S1")
+    assert any("should be 3" in m for m in messages(long_cut + short_cut))
+
+
+def test_a_pasted_duplicate_segment_number_is_refused():
+    text = segment(1, "0:00 – 0:10") + segment(2, "0:10 – 0:20") + segment(2, "0:20 – 0:30")
+    assert any("segment 2 in the script should be 3" in m for m in messages(text))
+
+
+def test_a_version_name_used_twice_is_refused():
+    one = "## Short\n\n" + segment(1, "0:00 – 0:10")
+    assert any("appears twice" in m for m in messages(one + one))
+
+
+def test_an_exact_version_name_wins_over_a_longer_one():
+    text = "## Short\n\n" + segment(1, "0:00 – 0:10") + "## Short B\n\n" + segment(1, "0:00 – 0:10")
+    assert [s.version for s in cs.in_version(text, "short")] == ["Short"]
+
+
+def test_a_key_term_no_line_says_is_refused():
+    text = "Key terms: 'context rot'\n\n" + segment(1, "0:00 – 0:12", "Nothing about it.")
+    assert any("key term 'context rot' is in no spoken line" in m for m in messages(text))
+
+
+def test_a_key_terms_line_outside_the_header_is_refused():
+    text = (
+        segment(1, "0:00 – 0:12", "context rot here.") + "\n## Notes\n\nKey terms: 'context rot'\n"
+    )
+    assert any("belongs in the header" in m for m in messages(text))
 
 
 def test_main_needs_a_path(capsys):
@@ -172,3 +207,134 @@ def test_main_passes_a_clean_file(tmp_path, capsys):
 
 def test_a_number_is_timed_one_slot_per_two_digits():
     assert cs.spoken_seconds("2025") == cs.spoken_seconds("twenty twenty-five")
+
+
+# ---------- --prompt: a paste-ready prompt with clip-relative times ----------
+TIMED_SEGMENT = (
+    "### Segment S2 (0:12 – 0:24): Second\n"
+    "- **Environment & Lighting:** a desert ramp at sunset, close-up.\n"
+    "- **Avatar (Wardrobe & Physicality):** orange jersey. At 0:14, waves. At 0:20, nods.\n"
+    "- **Visual Overlay:** At 0:15, a caption 'hi'.\n"
+    '- **Spoken Script:** "Second line."\n'
+    "- **Vocal Direction:** flat.\n"
+)
+
+
+def test_prompt_makes_every_gesture_time_clip_relative():
+    seg = cs.find_segment(segment(1, "0:00 – 0:12") + TIMED_SEGMENT, "S2")
+    assert seg is not None
+    text = cs.prompt(seg)
+    assert "At 0:02, waves. At 0:08, nods." in text
+    assert "At 0:03, a caption 'hi'." in text
+    assert "0:14" not in text and "0:20" not in text
+
+
+def test_prompt_lists_the_five_fields_in_order_and_the_spoken_line_verbatim():
+    seg = cs.find_segment(segment(1, "0:00 – 0:12") + TIMED_SEGMENT, "2")
+    assert seg is not None
+    labels = [ln.split(":", 1)[0] for ln in cs.prompt(seg).splitlines()]
+    assert labels == list(cs.FIELDS)
+    assert 'Spoken Script: "Second line."' in cs.prompt(seg)
+
+
+def test_prompt_refuses_a_script_that_fails_the_lint(tmp_path, capsys):
+    p = tmp_path / "s.md"
+    p.write_text(segment(1, "0:00 – 0:20"), encoding="utf-8")
+    assert cs.main(["--prompt", "1", str(p)]) == 1
+    out = capsys.readouterr()
+    assert "fix the script" in out.err and out.out == ""
+
+
+def test_prompt_names_a_missing_segment(tmp_path, capsys):
+    p = tmp_path / "s.md"
+    p.write_text(segment(1, "0:00 – 0:12"), encoding="utf-8")
+    assert cs.main(["--prompt", "S9", str(p)]) == 1
+    assert "no segment S9" in capsys.readouterr().err
+
+
+def test_prompt_prints_through_the_cli(tmp_path, capsys):
+    p = tmp_path / "s.md"
+    p.write_text(segment(1, "0:00 – 0:12") + TIMED_SEGMENT, encoding="utf-8")
+    assert cs.main(["--prompt", "s2", str(p)]) == 0
+    assert "At 0:02, waves." in capsys.readouterr().out
+
+
+def test_prompt_needs_a_segment_and_a_file(capsys):
+    assert cs.main(["--prompt", "S1"]) == 2
+
+
+def test_spoken_lines_keeps_script_order_and_numbers():
+    text = segment(1, "0:00 – 0:12", "First line.") + TIMED_SEGMENT
+    assert cs.spoken_lines(text) == [(1, "First line."), (2, "Second line.")]
+
+
+@pytest.mark.parametrize(
+    ("text", "n"), [("2", 2), ("S2", 2), ("s02", 2), (" S12 ", 12), ("x", None), ("", None)]
+)
+def test_segment_numbers_read_every_spelling(text, n):
+    assert cs.segment_number(text) == n
+
+
+def test_prompt_leaves_a_time_in_the_spoken_line_as_said():
+    seg_text = TIMED_SEGMENT.replace('"Second line."', '"Meet me at 3:15 sharp."')
+    seg = cs.find_segment(segment(1, "0:00 – 0:12") + seg_text, "S2")
+    assert seg is not None
+    assert '"Meet me at 3:15 sharp."' in cs.prompt(seg)
+    assert "At 0:02, waves." in cs.prompt(seg)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Key term: 'a'",
+        "## Key terms: 'a'",
+        "Key terms : 'a'",
+        "> Key terms: 'a'",
+        "1. Key terms: 'a'",
+        "+ Key terms: 'a'",
+        "**Key-terms:** 'a'",
+        "Key terms (both cuts): 'a'",
+        "Key terms - 'a'",
+        "Key terms — 'a'",
+        "KEY TERMS 'a'",
+    ],
+)
+def test_a_near_miss_key_terms_line_is_flagged_not_dropped(line):
+    out = messages(line + "\n\n" + segment(1, "0:00 – 0:12"))
+    assert any("Key terms" in m for m in out)
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "The key terms here come from the deck.\n\n{seg}",
+        "{seg_kt}",
+        "{seg}\n## YouTube\n\nIts key terms: none.\n",
+    ],
+)
+def test_prose_or_a_spoken_line_that_mentions_key_terms_is_not_flagged(where):
+    seg = segment(1, "0:00 – 0:12")
+    seg_kt = segment(1, "0:00 – 0:12", "Two key terms: context rot and length.")
+    assert cs.check(where.format(seg=seg, seg_kt=seg_kt)) == []
+
+
+def test_a_key_terms_line_under_a_version_heading_is_outside_the_header():
+    text = "## Short\n\nKey terms: 'short line'\n\n" + segment(1, "0:00 – 0:12")
+    assert any("belongs in the header" in m for m in messages(text))
+
+
+def test_segments_under_no_version_heading_are_refused_once_versions_exist():
+    text = segment(1, "0:00 – 0:12") + "## Short\n\n" + segment(1, "0:00 – 0:12")
+    assert any("under no '## ' version heading" in m for m in messages(text))
+
+
+def test_version_names_differing_only_in_case_are_one_name():
+    text = "## Short\n\n" + segment(1, "0:00 – 0:12") + "## short\n\n" + segment(1, "0:00 – 0:12")
+    assert any("appears twice" in m for m in messages(text))
+
+
+def test_checked_raises_with_every_problem_listed():
+    with pytest.raises(ValueError, match="line 1:"):
+        cs.checked(segment(1, "0:00 – 0:20"))
+    clean = segment(1, "0:00 – 0:12")
+    assert cs.checked(clean) == clean

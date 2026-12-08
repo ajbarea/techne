@@ -27,7 +27,7 @@ On landscape takes, v2 cut breathing from about 2.1 % to 1.6 % of the width; its
 
 ## 4. Score every take
 
-No scorer ships yet ([#384](https://github.com/ajbarea/techne/issues/384)); write one with `uv run --with numpy --with pillow python`, frames read through `ffmpeg`. Crop to the delivered window, scale to the still's size and measure against it. Score the cut loop too; whole-clip breathing counts a long blink's head dip (2.2 % over one clip, 0.8 % inside its loop). Accepted and rejected values are from the 2026-11-18 run.
+No scorer ships yet ([#384](https://github.com/ajbarea/techne/issues/384)); write one with `uv run --no-project --with numpy --with pillow python`, frames read through `ffmpeg`. Crop to the delivered window, scale to the still's size and measure against it. Score the cut loop too; whole-clip breathing counts a long blink's head dip (2.2 % over one clip, 0.8 % inside its loop). Accepted and rejected values are from the 2026-11-18 run.
 
 | Measure | How | Target |
 |---|---|---|

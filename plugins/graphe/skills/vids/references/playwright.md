@@ -1,6 +1,6 @@
 # Driving Google Vids from Playwright
 
-Verified in live sessions. Where a step records one session's observation, it says so.
+Verified in live sessions. Where a step records one session's observation, it says so. Steps 39 to 45 and the YouTube Studio steps come from Video 09 (2026-12-07).
 
 1. **Open** `docs.google.com/videos/?authuser=<personal email>`; with several Google accounts signed in, `authuser` picks the right one (one session got a 403 page without it), but it does not prove which account opened: confirm the name in the account menu. The user signs in first.
 2. **New video:** Blank video. Set the canvas with the toolbar's Video size combobox: Landscape 16:9, Portrait 9:16 (a Short) or Square 1:1.
@@ -11,15 +11,15 @@ Verified in live sessions. Where a step records one session's observation, it sa
 7. **Quotes:** anything in double quotes is spoken; on-screen text goes in single quotes.
 8. **Continuity:** Extend cannot re-add the avatar. For the next clip, use Create with the Me chip and add a screenshot of the last clip as an **Ingredient** (up to 3 images).
 9. Refs in the accessibility snapshot change on every render; locate by role and name (`getByRole('radio', { name: 'Portrait' })`, `getByRole('button', { name: '720p', description: 'Resolution' })`).
-10. **The prompt box changes name:** with ingredients attached it reads "Specify how you want to use the ingredients…", and it collapses after a generation (press its Expand button). Locate it as the panel's last textbox, not by label.
-11. **Next clip:** Create, Ctrl+A and Backspace in the box, **Remove avatar**, then **Add** > **Avatar** > **Me** > **Select** for a fresh chip (with an image ingredient attached, the Avatar slot moves into the **Add avatar or ingredients** menu). Wait about half a second after Shift+Enter and the first-letter split does not happen.
+10. **The prompt box changes name:** with ingredients attached it reads "Specify how you want to use the ingredients…", and it collapses after a generation. A collapsed box ignores clicks and keys until its **Expand** button opens it. Locate it as the panel's last textbox, not by label.
+11. **Next clip:** Create, Ctrl+A and Backspace in the box, **Remove avatar**, then **Add** > **Avatar** > **Me** > **Select** for a fresh chip (with an image ingredient attached, the Avatar slot moves into **Add avatar or ingredients**, a popover of four tiles: Avatar at the left, then Drive, Photos and Upload). Wait about half a second after Shift+Enter and the first-letter split does not happen.
 12. **Continuity still:** download the clip (open its video URL in a new tab, which triggers a download), take the last frame with ffmpeg, crop off any baked caption, and upload it through **Add** > **Upload** (a Drive picker: its Upload tab, then Browse).
 13. **Check a clip without playing it:** sample frames into a contact sheet with ffmpeg and transcribe the audio locally (faster-whisper `base.en`) to confirm the spoken lines word for word.
-14. **Insert:** the first clip goes in with Insert; later clips offer **Insert in new scene**. Scenes can be dragged to reorder in the timeline.
-15. **Music:** right rail **Music** opens "Generate a song" (Lyria 3.5): describe genre and mood and paste lyrics; options are Duration (30s or Full) and an Instrumental toggle. Use it before any outside music tool.
+14. **Insert:** the first clip goes in with Insert; later clips offer **Insert in new scene**. Scenes can be dragged to reorder in the timeline. **Danger:** while a scene is selected, the take's button reads **Replace** and overwrites that scene with no prompt (12-07; Undo restored it). Press Escape or click the empty timeline before inserting, and check the canvas clip after (its md5 against the take you meant).
+15. **Music:** right rail **Music** opens "Generate a song" (Lyria 3.5): describe genre and mood and paste lyrics; options are Duration (30s or Full) and an Instrumental toggle. Use it before any outside music tool. **Insert the result the moment it passes:** a song that was never inserted is gone after the browser closes or the page reloads, and Assets > Audio does not keep it (a full song was lost this way on 12-07).
 16. **Mix:** select the song track, open **Sound**: set a fixed Volume with ducking Off (see step 20), and a 2 s fade out. To change a ducking radio, clicking its label text worked where clicking the radio did not. Then File > Download > MP4 and transcribe the mix: every spoken line must come through word for word.
 17. **Hearing it:** the Playwright MCP browser starts with `--mute-audio`, so verify by transcript and let the user listen in their own browser or from the exported MP4.
-18. **Retakes:** generate each clip twice and keep the better one; a contact sheet at 2 fps catches the slop a transcript misses (props that never fully exist, a shot wider than asked, logo or lettering drift such as a jersey's two initials rendering as 'AI').
+18. **Retakes:** generate one take, check it, and retake until it passes, refining the prompt between takes. The check is a contact sheet at 2 fps, which catches the slop a transcript misses (props that never fully exist, a shot wider than asked, logo or lettering drift such as a jersey's two initials rendering as 'AI'), and `transcript_gate.py --segment`, which caught Video 09's 'because, because' take.
 19. **Generated clips are temporary:** the AI panel's takes live in temp storage and are gone after a page reload; only clips inserted into the timeline persist. Insert (or download) every take worth keeping before leaving the page. After a reload the generation settings reset too (720p, 10 s), so set them again.
 20. **Ducking pitfall:** marking clips **Narrative** lowers every other track for the whole time each clip plays, not only while someone speaks; with every clip narrative, the song stays buried whatever its volume. Usually leave ducking Off and set the song's fixed volume (80% put the song about 5 dB under the AI clips' dialogue, -25 vs -20 dB mean, with every line still transcribed).
 21. **Export only what is saved:** wait for **Saved to Drive** before File > Download > MP4, or the export can be the previous version (two exports came out byte-identical after an unsaved change).
@@ -30,7 +30,7 @@ Verified in live sessions. Where a step records one session's observation, it sa
 26. **Volume is not linear:** on one clip, 60% measured 16 dB quieter than 100%, and 85% about 6 dB quieter. Set a level, export, measure `mean_volume` with ffmpeg, and adjust.
 27. **Song lyrics as karaoke:** Vids captions transcribe speech, not singing. For on-screen lyrics, mute every clip for one export so only the song plays, take word times from a faster-whisper `word_timestamps` pass over it (the lyrics as `initial_prompt`), unmute, and draw the lyrics over the final export locally (Pillow frames piped to ffmpeg, words filling in as sung). A lyric scene of its own can also be rendered and uploaded into Vids.
 28. **Trimming an audio track:** drag its right edge (the cursor turns to `ew-resize`) so it stops where the next track starts.
-29. **Memory:** reload the Vids tab every few clips; one long session grew the tab to 4 GB. Under WSL, `memory=` in `.wslconfig` caps what the browser can use.
+29. **Memory:** reload the Vids tab every few clips; one long session grew the tab to 4 GB. When the editor lags, close the browser and open it again: inserted work is saved in Drive. Under WSL, `memory=` in `.wslconfig` caps what the browser can use.
 30. **The Shorts overlay:** on a phone, the channel row, title, AI badge and buttons cover roughly the bottom 30% of the frame, measured from a phone screenshot of an uploaded Short. Keep text drawn on a Short above about 600 px from the bottom of a 1920 px frame; guides that quote 288 to 300 px put it under the title.
 
 ## Animating a still (the Animate tab)
@@ -45,3 +45,36 @@ Verified in one session on 2026-11-18. The method for an idle loop is in [idle-l
 36. **Download a raw take:** read the panel video's `currentSrc` (`contribution-rt.usercontent.google.com`), open it in a new page, wait for the `download` event and `download.saveAs()` into a folder the MCP allows (it refuses others, such as a scratchpad). `require()` is not available inside `browser_run_code`. Download each take as soon as it lands: the panel is temporary, and the MCP browser lost its tab twice in that session.
 37. **Timeline export of a take:** File > Download re-encodes. On a Square canvas, a 16:9 take comes out 1080x1080 at 30 fps, letterboxed on white bars (picture rows 236 to 844). Use the raw take (step 36) for scoring and loop cuts.
 38. **After a reload,** a start dialog (Landscape, Portrait, Square and entry tiles) can cover the editor; close it or pick **Blank vid** first.
+
+## Session habits (Video 09, 2026-12-07)
+
+39. **A full-size window:** `browser_resize` sets only the page viewport; the window stays 1280x720 and the page overflows it. Maximize the window over CDP inside `browser_run_code` (`const cdp = await page.context().newCDPSession(page); const { windowId } = await cdp.send('Browser.getWindowForTarget'); await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'maximized' } });`), then `browser_resize` to the content size (1908x928 on a 1920x1080 screen). That viewport is short: the AI panel's prompt drawer collapses, so clip screenshots to the panel.
+40. **Pull the song as a WAV:** the Music panel has no download button; it streams `contribution-rt.usercontent.google.com/download?...filename=music.wav` (find the URL in `browser_network_requests`). Fetch it inside the page, where the cookies are, and return it as base64 to `browser_evaluate` with its `filename` parameter, which writes the result to a file:
+
+    ```js
+    async () => {
+      const r = await fetch(URL, { credentials: 'include' });
+      const b = new Uint8Array(await r.arrayBuffer());
+      let s = '';
+      for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+      return btoa(s);
+    }
+    ```
+
+    The file lands under the MCP's own root folder, not the shell's working directory, as a JSON string: decode it with `python3 -c "import base64, json, sys; sys.stdout.buffer.write(base64.b64decode(json.load(open(sys.argv[1]))))" saved.json > song.wav`. `browser_run_code` cannot write it, since it has no `fs` or `require()`.
+41. **No `require()` in `browser_run_code`:** to hand it a file's text, inline the text as a JSON-encoded string literal.
+42. **Menus live in a frame:** File, Insert, Format and their submenus render in a frame, so `[role=menu]` locators in `browser_run_code` time out. Click menu items by their refs from `browser_snapshot`.
+43. **Which take is new:** the panel lists takes oldest first, and the canvas `<video>` and copies of inserted clips sit in the same DOM (six `<video>` nodes once), so neither `srcs[0]` nor the last node is reliable. Record every `<video>` `src` before **Generate** and take the one that appears after; confirm a download by its md5 against the takes you already have.
+44. **"Could not play media":** a fresh browser once showed this with blank scene thumbnails. A page reload fixed it, with nothing lost.
+45. **Screenshots:** the Playwright MCP saves screenshots only under its allowed roots (it refused a scratchpad folder); save under the project and move them after.
+
+## YouTube Studio upload (one upload, 2026-12-07)
+
+46. **Channel first:** open studio.youtube.com, open the avatar menu and read the channel handle aloud before anything else. A handle shown on the dashboard can belong to a commenter.
+47. **Upload:** Create > Upload videos; answer the file chooser with `setFiles()` and cancel the MCP's own pending chooser (step 25).
+48. **Title and description:** both are rich-text boxes. Click one, select all, then `page.keyboard.insertText(text)`; it enters the whole text at once, where per-key typing is slow.
+49. **Audience:** "No, it's not made for kids".
+50. **Show more:** under it sit Paid promotion (leave it unticked: No) and the **AI use** (altered or synthetic content) radio: choose **Yes**.
+51. **Visibility:** Unlisted, for the user's phone check.
+52. **Checks:** while YouTube is "still checking" for copyright, a popup covers the **Save** button and swallows the click. Wait until the page says **Checks complete** (Video 09: no issues found), then Save.
+53. **After:** copy the short link from the visibility page, and post and pin the comment from the same channel once the user makes it Public.

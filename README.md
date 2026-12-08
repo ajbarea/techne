@@ -65,7 +65,7 @@ Install only the ones you use: every enabled plugin's skill list sits in the age
 | `graphe:paper-review` | Pre-submission novelty + reviewer pass for a draft paper: grounds every novelty/claim verdict in retrieved prior work, flags related-work gaps, and surfaces lab-overlap for disclosure. |
 | `graphe:pdf` | Renders markdown to print-quality PDFs through a Typst template, then verifies fonts and content against the source. |
 | `graphe:slides` | Builds and gates a talk deck: an animated web deck on GitHub Pages from a starter, checked for titles, contrast, alt text, missing files and phone fit, then rendered and published. |
-| `graphe:vids` | Makes a short video in Google Vids with the user's AI avatar: script and lint, two takes per clip checked without playback, a Vids song, mix, export and a disclosed YouTube upload. |
+| `graphe:vids` | Makes a short video in Google Vids with the user's AI avatar: script and lint, one take per clip checked without playback, a Vids song, animated overlays and word captions, a measured mix gated on its transcript, and a disclosed YouTube upload. |
 | `graphe:setup` | Checks the document tools (TeX Live, poppler, Chromium, uv) and prints the install command for each gap. |
 
 ### dokimasia

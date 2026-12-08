@@ -1,0 +1,511 @@
+"""graphe:vids `transcript_gate.py`: what a listener hears, diffed against the script.
+
+The golden case is Video 09 (2026-12-07): its script and the faster-whisper transcript of the
+published final mix (base.en, voice-activity filter on), which spells the name Heph as 'Heff'.
+"""
+
+# ruff: noqa: RUF001  # segment spans use an en dash, as the lint expects
+from __future__ import annotations
+
+import functools
+import importlib.util
+import json
+import pathlib
+import sys
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "plugins" / "graphe" / "skills" / "vids" / "scripts" / "transcript_gate.py"
+_spec = importlib.util.spec_from_file_location("vids_transcript_gate", SCRIPT)
+assert _spec and _spec.loader
+tg = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = tg
+_spec.loader.exec_module(tg)
+
+_cspec = importlib.util.spec_from_file_location(
+    "vids_check_script_for_gate", SCRIPT.parent / "check_script.py"
+)
+assert _cspec and _cspec.loader
+cs = importlib.util.module_from_spec(_cspec)
+sys.modules[_cspec.name] = cs
+_cspec.loader.exec_module(cs)
+
+FIXTURES = ROOT / "tests" / "fixtures" / "vids"
+V09_SCRIPT = FIXTURES / "video09-script.md"
+V09_WORDS = FIXTURES / "video09-final-words.json"
+HEPH = ["--alias", "heff=Heph", "--alias", "hef=Heph"]
+
+
+def run(tmp_path, words: list[dict], *extra: str, script=V09_SCRIPT) -> int:
+    saved = tmp_path / "words.json"
+    saved.write_text(json.dumps(words), encoding="utf-8")
+    return tg.main([str(script), "final.mp4", "--words-in", str(saved), *extra])
+
+
+def v09_words() -> list[dict]:
+    return json.loads(V09_WORDS.read_text(encoding="utf-8"))
+
+
+def without(words: list[dict], *drop: str) -> list[dict]:
+    """The transcript with the first run of DROP words removed (what masking by a song does)."""
+    texts = [w["word"].strip(".,?").lower() for w in words]
+    for i in range(len(texts)):
+        if texts[i : i + len(drop)] == list(drop):
+            return words[:i] + words[i + len(drop) :]
+    raise AssertionError(f"{drop} not in the transcript")
+
+
+# ---------- golden: Video 09 ----------
+def test_video09_final_mix_passes_once_the_name_is_aliased(tmp_path, capsys):
+    assert run(tmp_path, v09_words(), *HEPH) == 0
+    assert "98 words heard word for word" in capsys.readouterr().out
+
+
+def test_video09_without_the_alias_fails_on_the_name_only(tmp_path, capsys):
+    assert run(tmp_path, v09_words()) == 1
+    err = capsys.readouterr().err
+    assert err.count("said 'heph'") == 3
+    assert "said 'thousand'" not in err  # '300 ,000' split by whisper still reads as the script
+
+
+def test_video09_masked_key_term_fails(tmp_path, capsys):
+    """At -17 dB the song masked 'context rot' (12-07); the gate must name it."""
+    words = without(v09_words(), "context", "rot")
+    assert run(tmp_path, words, *HEPH, "--key", "context rot", "--max-wer", "0.5") == 1
+    assert "key term 'context rot' was not heard (0 of 1)" in capsys.readouterr().err
+
+
+def test_video09_repeated_word_take_fails(tmp_path, capsys):
+    """Segment S1 take 1 said 'because, because'; it was rejected by ear. The gate catches it."""
+    s1 = v09_words()[:21]
+    words = [*s1[:16], s1[16], *s1[16:]]
+    assert run(tmp_path, words, *HEPH, "--segment", "S1") == 1
+    assert "heard but not in the script: 'because'" in capsys.readouterr().err
+
+
+def test_video09_one_segment_checks_only_its_own_line(tmp_path):
+    assert run(tmp_path, v09_words()[:21], *HEPH, "--segment", "S1") == 0
+    assert run(tmp_path, v09_words()[:21], *HEPH, "--segment", "S2") == 1
+
+
+# ---------- a script with a Long and a Short version ----------
+def two_versions(tmp_path) -> pathlib.Path:
+    def seg(n, span, line):
+        return (
+            f"### Segment {n} ({span}): T\n"
+            "- **Environment & Lighting:** a desk at night, close-up.\n"
+            "- **Avatar (Wardrobe & Physicality):** charcoal t-shirt.\n"
+            "- **Visual Overlay:** None.\n"
+            f'- **Spoken Script:** "{line}"\n'
+            "- **Vocal Direction:** calm.\n\n"
+        )
+
+    text = (
+        "Key terms: 'context rot'\n\n## Long version (16:9)\n\n"
+        + seg(1, "0:00 – 0:12", "The long cut opens slowly here.")
+        + seg(2, "0:12 – 0:24", "Then it explains context rot at length.")
+        + "## Short (9:16)\n\n"
+        + seg("S1", "0:00 – 0:12", "Short and sharp.")
+        + seg("S2", "0:12 – 0:24", "That is context rot.")
+    )
+    path = tmp_path / "two.md"
+    path.write_text(text, encoding="utf-8")
+    assert cs.check(text) == []
+    return path
+
+
+def stamps(text: str) -> list[dict]:
+    return [{"word": w, "start": i * 0.3, "end": i * 0.3 + 0.2} for i, w in enumerate(text.split())]
+
+
+def test_two_versions_need_a_version_named(tmp_path, capsys):
+    script = two_versions(tmp_path)
+    assert run(tmp_path, stamps("Short and sharp. That is context rot."), script=script) == 2
+    err = capsys.readouterr().err
+    assert "2 versions" in err and "--version" in err
+
+
+def test_the_ok_line_names_the_word_error_allowed(tmp_path, capsys):
+    assert run(tmp_path, v09_words(), *HEPH, "--max-wer", "0.025") == 0
+    assert "within 2.5% word error" in capsys.readouterr().out
+
+
+def test_the_short_mix_passes_against_the_short_only(tmp_path):
+    script = two_versions(tmp_path)
+    heard = stamps("Short and sharp. That is context rot.")
+    assert run(tmp_path, heard, "--version", "Short", script=script) == 0
+    assert run(tmp_path, heard, "--version", "Long", script=script) == 1
+
+
+def test_a_short_take_matches_its_own_segment_not_the_long_ones(tmp_path):
+    script = two_versions(tmp_path)
+    heard = stamps("That is context rot.")
+    assert run(tmp_path, heard, "--version", "short", "--segment", "S2", script=script) == 0
+
+
+def test_an_unknown_version_is_a_usage_error(tmp_path, capsys):
+    script = two_versions(tmp_path)
+    assert run(tmp_path, stamps("x"), "--version", "Teaser", script=script) == 2
+    assert "no version named like 'Teaser'" in capsys.readouterr().err
+
+
+def test_a_version_owes_only_the_key_terms_its_lines_say(tmp_path):
+    """A header term only the Long says is not owed by the Short's final mix."""
+    script = two_versions(tmp_path)
+    text = script.read_text(encoding="utf-8").replace(
+        "Key terms: 'context rot'", "Key terms: 'context rot', 'at length'"
+    )
+    script.write_text(text, encoding="utf-8")
+    heard = stamps("Short and sharp. That is context rot.")
+    assert run(tmp_path, heard, "--version", "Short", script=script) == 0
+    long_heard = stamps("The long cut opens slowly here. Then it explains context rot.")
+    assert run(tmp_path, long_heard, "--version", "Long", "--max-wer", "0.5", script=script) == 1
+
+
+def test_a_bad_key_terms_line_is_reported_against_the_script(tmp_path, capsys):
+    script = tmp_path / "s.md"
+    script.write_text("Key term: 'x'\n" + V09_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    assert run(tmp_path, v09_words(), *HEPH, script=script) == 2
+    assert capsys.readouterr().err.startswith(str(script))
+
+
+@pytest.mark.parametrize(
+    "breakage",
+    [
+        ("## Short (9:16)", "### Short (9:16)"),  # a version heading at the wrong level
+        ("Key terms: 'context rot'", "Key terms: 'contxt rot'"),  # a typo the lint flags
+        ("Key terms: 'context rot'\n", "\n"),  # moved out of the header, below
+    ],
+)
+def test_the_gate_refuses_a_script_the_lint_refuses_before_transcribing(
+    tmp_path, monkeypatch, capsys, breakage
+):
+    script = two_versions(tmp_path)
+    text = script.read_text(encoding="utf-8").replace(*breakage)
+    if breakage[1] == "\n":
+        text += "\n## Notes\n\nKey terms: 'context rot'\n"
+    script.write_text(text, encoding="utf-8")
+    assert cs.check(text)
+
+    def never(media):
+        raise AssertionError("transcribed a take for a script the lint refuses")
+
+    monkeypatch.setattr(tg, "transcribe", never)
+    media = tmp_path / "take.mp4"
+    media.write_bytes(b"x")
+    argv = [str(script), str(media), "--version", "Short", "--segment", "S1"]
+    assert tg.main(argv) == 2
+    assert "fix the script first" in capsys.readouterr().err
+
+
+def test_prompt_needs_a_version_for_a_two_version_script(tmp_path, capsys):
+    script = two_versions(tmp_path)
+    assert cs.main(["--prompt", "S2", str(script)]) == 2
+    assert cs.main(["--prompt", "S2", str(script), "--version", "Short"]) == 0
+    assert '"That is context rot."' in capsys.readouterr().out
+
+
+# ---------- guards, one test each ----------
+def test_a_stock_phrase_over_music_fails(tmp_path, capsys):
+    words = [
+        *v09_words(),
+        *(
+            {"word": w, "start": 41.0, "end": 41.1}
+            for w in "I will see you in the next video.".split()
+        ),
+    ]
+    assert run(tmp_path, words, *HEPH, "--max-wer", "1") == 1
+    assert "see you in the next video" in capsys.readouterr().err
+
+
+def test_a_stock_phrase_the_script_says_is_allowed():
+    assert tg.judge("Thanks for watching!", "thanks for watching", [], {}, 0.0) == []
+
+
+def test_expect_silence_fails_on_any_word(tmp_path, capsys):
+    saved = tmp_path / "w.json"
+    saved.write_text(json.dumps([{"word": "Thank", "start": 1, "end": 2}]), encoding="utf-8")
+    assert tg.main(["--expect-silence", "song.wav", "--words-in", str(saved)]) == 1
+    assert "speech heard" in capsys.readouterr().err
+
+
+def test_expect_silence_passes_on_no_words(tmp_path):
+    saved = tmp_path / "w.json"
+    saved.write_text("[]", encoding="utf-8")
+    assert tg.main(["--expect-silence", "song.wav", "--words-in", str(saved)]) == 0
+
+
+def test_word_error_rate_over_the_limit_fails_and_under_it_passes():
+    problems = tg.judge("one two three four", "one two tree four", [], {}, 0.0)
+    assert problems[0].startswith("word error rate 25.0%")
+    assert "said 'three', heard 'tree'" in problems[1]
+    assert tg.judge("one two three four", "one two tree four", [], {}, 0.25) == []
+
+
+def test_a_key_term_the_lines_never_say_is_refused():
+    out = tg.judge("hello there", "hello there", ["context rot"], {}, 0.0)
+    assert out == ["key term 'context rot' is not in the spoken lines being checked"]
+
+
+def test_a_key_term_said_twice_must_be_heard_twice():
+    out = tg.judge("rot and rot", "rot and not", ["rot"], {}, 1.0)
+    assert out == ["key term 'rot' was not heard (1 of 2)"]
+
+
+@pytest.mark.parametrize(
+    ("line", "terms"),
+    [
+        ("Key terms: 'Heph's notes', 'Claude'", ["Heph's notes", "Claude"]),
+        ("Key terms: 'it's', 'don't stop'", ["it's", "don't stop"]),
+        ("Key terms: 'context rot', 'START HERE'.", ["context rot", "START HERE"]),
+        ("Key terms: ‘context rot’, ‘START HERE’", ["context rot", "START HERE"]),
+        ("- **Key terms:** 'one'", ["one"]),
+        ("**Key terms**: 'one', 'two'", ["one", "two"]),
+    ],
+)
+def test_key_terms_read_every_canonical_shape(line, terms):
+    assert cs.key_terms(line + "\n") == terms
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Key terms: 'context rot' and 'START HERE'",
+        "Key terms: 'context rot', 'START HERE' (both said in S2)",
+        "Key terms: context rot",
+        "Key terms:",
+        "Key terms: '', 'x'",
+    ],
+)
+def test_a_key_terms_line_that_does_not_parse_is_refused_not_dropped(line, tmp_path, capsys):
+    with pytest.raises(ValueError, match="line 1"):
+        cs.key_terms(line + "\n")
+    script = tmp_path / "s.md"
+    script.write_text(line + "\n" + V09_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    assert run(tmp_path, v09_words(), *HEPH, script=script) == 2
+    assert any(
+        msg.startswith("Key terms") for _, msg in cs.check(script.read_text(encoding="utf-8"))
+    )
+
+
+@pytest.mark.parametrize(
+    ("content", "why"),
+    [
+        ('[["hello", 0, 0.5]]', None),  # overlay.py's list shape is accepted
+        ('{"word": "x"}', "JSON list"),
+        ('[{"word": "x"}]', "neither"),
+        ("[[1, 2]]", "neither"),
+    ],
+)
+def test_word_stamp_shapes(tmp_path, capsys, content, why):
+    saved = tmp_path / "w.json"
+    saved.write_text(content, encoding="utf-8")
+    code = tg.main(["--expect-silence", "song.wav", "--words-in", str(saved)])
+    if why is None:
+        assert code == 1  # read fine, and it holds a word
+    else:
+        assert code == 2 and why in capsys.readouterr().err
+
+
+def test_a_missing_script_is_a_setup_error(tmp_path):
+    saved = tmp_path / "w.json"
+    saved.write_text("[]", encoding="utf-8")
+    assert tg.main([str(tmp_path / "nope.md"), "x.mp4", "--words-in", str(saved)]) == 2
+
+
+def test_an_unwritable_words_out_is_a_setup_error(tmp_path):
+    out = tmp_path / "no-such-dir" / "w.json"
+    assert run(tmp_path, v09_words(), *HEPH, "--words-out", str(out)) == 2
+
+
+@pytest.mark.parametrize("target", ["script", "media", "link"])
+def test_words_out_never_overwrites_an_input(tmp_path, capsys, target):
+    script = tmp_path / "s.md"
+    script.write_text(V09_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    media = tmp_path / "take.mp4"
+    media.write_bytes(b"x")
+    link = tmp_path / "other.md"
+    link.hardlink_to(script)
+    out = {"script": script, "media": media, "link": link}[target]
+    before = script.read_bytes()
+    saved = tmp_path / "w.json"
+    saved.write_text(json.dumps(v09_words()), encoding="utf-8")
+    argv = [str(script), str(media), "--words-in", str(saved), "--words-out", str(out)]
+    assert tg.main(argv) == 2
+    assert script.read_bytes() == before and media.read_bytes() == b"x"
+
+
+def test_a_missing_faster_whisper_is_a_setup_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "faster_whisper", None)  # import raises ImportError
+    monkeypatch.setattr(tg, "decode", lambda media: [0.0])
+    media = tmp_path / "take.mp4"
+    media.write_bytes(b"x")
+    assert tg.main([str(V09_SCRIPT), str(media)]) == 2
+    assert (
+        "ModuleNotFoundError" in capsys.readouterr().err or "ImportError" in capsys.readouterr().err
+    )
+
+
+def test_a_key_term_no_line_says_is_a_script_error_not_a_failed_take(tmp_path, capsys):
+    assert run(tmp_path, v09_words(), *HEPH, "--key", "contex rot") == 2
+    assert "key terms no spoken line says: contex rot" in capsys.readouterr().err
+
+
+def test_an_empty_key_is_a_usage_error(tmp_path):
+    assert run(tmp_path, v09_words(), *HEPH, "--key", "...") == 2
+
+
+def test_unreadable_words_are_a_setup_error_not_a_failed_take(tmp_path, capsys):
+    assert tg.main([str(V09_SCRIPT), "x.mp4", "--words-in", str(tmp_path / "missing.json")]) == 2
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    assert tg.main([str(V09_SCRIPT), "x.mp4", "--words-in", str(bad)]) == 2
+    assert "could not read the inputs" in capsys.readouterr().err
+
+
+def test_a_media_file_ffmpeg_cannot_decode_is_a_setup_error(tmp_path, monkeypatch, capsys):
+    import subprocess
+
+    def broken(media):
+        raise subprocess.CalledProcessError(1, ["ffmpeg"])
+
+    monkeypatch.setattr(tg, "transcribe", broken)
+    media = tmp_path / "take.mp4"
+    media.write_bytes(b"not a video")
+    assert tg.main([str(V09_SCRIPT), str(media)]) == 2
+
+
+def test_segment_spellings_all_match(tmp_path):
+    for spelling in ("S1", "s1", "1", "S01"):
+        assert run(tmp_path, v09_words()[:21], *HEPH, "--segment", spelling) == 0
+
+
+def test_script_key_terms_apply_without_a_flag(tmp_path, capsys):
+    script = tmp_path / "s.md"
+    script.write_text(
+        "Key terms: 'context rot'\n" + V09_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    words = without(v09_words(), "context", "rot")
+    assert run(tmp_path, words, *HEPH, "--max-wer", "0.5", script=script) == 1
+    assert "context rot" in capsys.readouterr().err
+
+
+# ---------- tokens and numbers ----------
+@pytest.mark.parametrize(
+    ("n", "spoken"),
+    [
+        (0, "zero"),
+        (7, "seven"),
+        (13, "thirteen"),
+        (20, "twenty"),
+        (42, "forty two"),
+        (100, "one hundred"),
+        (101, "one hundred one"),
+        (999, "nine hundred ninety nine"),
+        (1000, "one thousand"),
+        (2025, "two thousand twenty five"),
+        (300_000, "three hundred thousand"),
+        (1_000_001, "one million one"),
+        (2_500_000_000, "two billion five hundred million"),
+    ],
+)
+def test_number_words(n, spoken):
+    assert " ".join(tg.number_words(n)) == spoken
+
+
+@pytest.mark.parametrize(
+    ("text", "words"),
+    [
+        ("300,000 tokens", "three hundred thousand tokens"),
+        ("300 ,000 tokens", "three hundred thousand tokens"),  # whisper's split word stamps
+        ("three hundred thousand tokens", "three hundred thousand tokens"),
+        ("He’s  bad... at it!", "he's bad at it"),
+        ("crew-neck", "crew neck"),
+        ("1.5 s", "one point five s"),
+        ("50%", "fifty percent"),
+        ("", ""),
+    ],
+)
+def test_tokens(text, words):
+    assert " ".join(tg.tokens(text)) == words
+
+
+def test_aliases_replace_the_longest_phrase_first():
+    aliases = tg.parse_aliases(["the f=Heph", "f=eff"])
+    assert tg.apply_aliases(["the", "f", "and", "f"], aliases) == ["heph", "and", "eff"]
+
+
+@pytest.mark.parametrize("bad", ["heff", "=Heph", "heff=", "...=x"])
+def test_a_malformed_alias_is_a_usage_error(tmp_path, bad):
+    assert run(tmp_path, v09_words(), "--alias", bad) == 2
+
+
+# ---------- alignment: differential against an independent edit distance ----------
+def reference_distance(a: list[str], b: list[str]) -> int:
+    """Levenshtein by memoised recursion: a different algorithm for the same quantity."""
+
+    @functools.cache
+    def d(i: int, j: int) -> int:
+        if i == 0 or j == 0:
+            return i + j
+        return min(d(i - 1, j) + 1, d(i, j - 1) + 1, d(i - 1, j - 1) + (a[i - 1] != b[j - 1]))
+
+    return d(len(a), len(b))
+
+
+def test_alignment_errors_match_an_independent_edit_distance():
+    import random
+
+    rng = random.Random(534)
+    vocab = ["a", "b", "c", "d", "e"]
+    for _ in range(400):
+        a = [rng.choice(vocab) for _ in range(rng.randrange(0, 9))]
+        b = [rng.choice(vocab) for _ in range(rng.randrange(0, 9))]
+        diff = tg.align(a, b)
+        assert diff.errors == reference_distance(a, b), (a, b, diff.edits)
+        said = [w for op, x, _ in diff.edits for w in x if op in ("sub", "missing")]
+        heard = [w for op, _, y in diff.edits for w in y if op in ("sub", "extra")]
+        assert len(said) <= len(a) and len(heard) <= len(b)
+
+
+def test_empty_cases():
+    assert tg.align([], []).wer == 0
+    assert tg.align([], ["x"]).wer == 1
+    assert tg.align(["x"], []).edits == [("missing", ["x"], [])]
+
+
+# ---------- the CLI ----------
+def test_usage_errors(tmp_path, capsys):
+    assert tg.main(["only-one-path"]) == 2
+    assert tg.main(["--expect-silence", "a", "b"]) == 2
+    assert run(tmp_path, [], "--max-wer", "2") == 2
+    assert tg.main([str(V09_SCRIPT), str(tmp_path / "missing.mp4")]) == 2
+    assert run(tmp_path, [], "--segment", "S9") == 2
+
+
+def test_words_out_saves_what_was_heard(tmp_path):
+    out = tmp_path / "out.json"
+    assert run(tmp_path, v09_words(), *HEPH, "--words-out", str(out)) == 0
+    assert json.loads(out.read_text(encoding="utf-8")) == v09_words()
+
+
+def test_transcribe_runs_whisper_with_its_voice_filter_on(monkeypatch):
+    """The setting that stops whisper writing stock lines over music, checked at the call."""
+    seen = {}
+
+    class Model:
+        def __init__(self, name, compute_type):
+            seen["model"] = name
+
+        def transcribe(self, audio, **kw):
+            seen.update(kw)
+            return iter(()), None
+
+    fake = type(sys)("faster_whisper")
+    fake.WhisperModel = Model  # ty: ignore[missing-attribute]
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake)
+    monkeypatch.setattr(tg, "decode", lambda media: [0.0])
+    assert tg.transcribe(pathlib.Path("x.wav")) == []
+    assert seen["model"] == "base.en"
+    assert seen["vad_filter"] is True and seen["word_timestamps"] is True
