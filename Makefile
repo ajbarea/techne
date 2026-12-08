@@ -86,7 +86,7 @@ guards:                 ## Stale-path + legacy-name + shared-copy + plugin-path 
 TEST_WITH := --with 'typst>=0.15,<0.16' --with playwright==1.63.0 --with axe-playwright-python==0.1.8 --with pillow --with python-pptx==1.0.2 --with colorspacious==1.1.2 --with numpy --with fonttools
 # The suite runs across pytest-xdist workers, one per CPU the process may use (PYTEST_WORKERS=4
 # to cap it, PYTEST_WORKERS=0 for one process); worksteal rebalances the uneven browser and
-# subprocess cases. Cases marked serial time code against the wall clock, so they run alone after,
+# subprocess cases. Cases marked serial hold a tight wall-clock bound, so they run alone after,
 # even when the parallel pass fails.
 # $(call pytest_passes,COMMAND,PATHS): the parallel pass, then the serial one (exit 5, nothing
 # marked serial in PATHS, passes); fails when either failed.
