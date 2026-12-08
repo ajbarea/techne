@@ -170,6 +170,24 @@ def even(n: float) -> int:
     return max(2, round(n / 2) * 2)
 
 
+def crop_size(src_size: tuple[int, int], zoom: float, out_size: tuple[int, int]) -> tuple[int, int]:
+    """The even crop nearest 1/ZOOM of the take that keeps the output's shape within 1%: the even
+    width nearest it, or the next even width either side when no even height fits that one
+    (rounding each side alone stretched a 144x80 crop 1.25%), each with its nearest even height."""
+    sw, sh = src_size
+    ow, oh = out_size
+    target = sw / zoom
+    pairs = []
+    for w in {min(even(target) + d, sw) for d in (-2, 0, 2)}:
+        if w < 2:
+            continue
+        h = min(even(w * oh / ow), sh)
+        stretch = abs((w / h) / (ow / oh) - 1)
+        pairs.append((stretch > ASPECT_TOLERANCE, abs(w - target), stretch, w, h))
+    *_, w, h = min(pairs)
+    return w, h
+
+
 def crop_box(
     src_size: tuple[int, int],
     zoom: float,
@@ -184,10 +202,7 @@ def crop_box(
     if zoom == 1 and at is None:
         return None
     ow, oh = out_size or src_size
-    # h follows w through the output's shape, so rounding each side to even cannot stretch the
-    # crop; only a crop too small to hold that shape within 1% is refused
-    w = min(even(sw / zoom), sw)
-    h = min(even(w * oh / ow), sh)
+    w, h = crop_size(src_size, zoom, (ow, oh))
     if w < sw and abs((w / h) / (ow / oh) - 1) > ASPECT_TOLERANCE:
         raise ValueError(f"{name}: zoom {zoom:g} leaves a {w}x{h} crop, too few pixels to keep")
     xy = corner(at, name)

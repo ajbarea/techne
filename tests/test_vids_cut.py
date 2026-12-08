@@ -678,9 +678,12 @@ def test_a_time_too_large_for_the_frame_count_is_refused(tmp_path, capsys, monke
 
 
 def test_a_zoom_too_deep_for_the_take_is_refused():
-    for zoom in (3, 4.5, 10):  # 24x42, 16x28, 8x12: each over 1% off the output's shape
-        with pytest.raises(ValueError, match="too few pixels"):
-            cut.crop_box((72, 128), zoom, None, "s1", (72, 128))
+    with pytest.raises(ValueError, match="too few pixels"):  # no even crop near 7x13 keeps 9:16
+        cut.crop_box((72, 128), 10, None, "s1", (72, 128))
+    assert cut.crop_box((72, 128), 4.5, None, "s1", (72, 128))[:2] == (
+        18,
+        32,
+    )  # 16x28 would stretch
     assert cut.crop_box((720, 1280), 10, None, "s1", (1080, 1920)) == (72, 128, 324, 576)
 
 
@@ -692,10 +695,18 @@ def test_a_clip_whose_name_is_not_text_is_numbered(tmp_path, capsys, monkeypatch
 
 
 @pytest.mark.parametrize(
-    "take, zoom", [((1080, 1920), 7.77), ((1088, 1920), 2.18), ((720, 1280), 5.18)]
+    "take, out, zoom",
+    [
+        ((1080, 1920), (1080, 1920), 7.77),
+        ((1088, 1920), (1080, 1920), 2.18),
+        ((720, 1280), (1080, 1920), 5.18),
+        ((1280, 720), (1280, 720), 8.9),
+        ((1280, 720), (1920, 1080), 9.9),
+    ],
 )
-def test_rounding_a_crop_to_even_pixels_never_refuses_it(take, zoom):
-    """The crop's height follows its width through the output's shape: rounding each side to
-    even on its own put 138x248 1.1% off and refused zoom 7.77 while accepting 10."""
-    w, h, _, _ = cut.crop_box(take, zoom, None, "s1", (1080, 1920))
-    assert abs((w / h) / (1080 / 1920) - 1) <= cut.ASPECT_TOLERANCE
+def test_rounding_a_crop_to_even_pixels_never_refuses_it(take, out, zoom):
+    """Rounding each side to even on its own put 138x248 1.1% and 144x80 1.25% off the output's
+    shape, refusing zooms 7.77 and 8.9 while accepting 10; the least-stretch even pair is kept."""
+    w, h, _, _ = cut.crop_box(take, zoom, None, "s1", out)
+    assert w % 2 == h % 2 == 0 and abs(w - take[0] / zoom) <= 3
+    assert abs((w / h) / (out[0] / out[1]) - 1) <= cut.ASPECT_TOLERANCE
