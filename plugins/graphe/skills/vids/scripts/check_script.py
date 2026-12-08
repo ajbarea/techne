@@ -412,8 +412,9 @@ def youtube_sections(text: str) -> list[dict[str, str]]:
 
 
 def spoken_names(text: str) -> list[tuple[int, str]]:
-    """Words a spoken line capitalises mid-sentence, read as names: (line, word). The first word
-    of a sentence cannot be told from a name, so a name there needs its Names entry by hand."""
+    """Words a spoken line capitalises mid-clause, read as names: (line, word). The first word of
+    a clause (CLAUSE) cannot be told from a name, so a name there needs its Names entry by hand;
+    a lone acronym and day and month names are skipped."""
     out = []
     for seg in segments(text):
         for label, n, body in seg.fields:
