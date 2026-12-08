@@ -30,7 +30,7 @@ Before any upload or post, read the account name in the account menu to the user
 
 Open Vids, start a Blank video and set the canvas with the Video size control (Portrait 9:16 for a Short). Then, for every segment:
 
-1. Print its prompt: `check_script.py --prompt S2 script.md` (add `--version Short` when the script holds a Long and a Short, here and for the gate). The script times gestures on the video's clock, but every clip starts at 0:00, so the printed prompt has them made clip-relative.
+1. Print its prompt: `check_script.py --prompt S2 script.md` (add `--version Short` for a script with a Long and a Short). The script times gestures on the video's clock, but every clip starts at 0:00, so the printed prompt has them made clip-relative.
 2. **AI Video** > **Create**, add the **Me** avatar, then type the prompt (never `fill()`, which deletes the avatar chip).
 3. Add ingredients for continuity: the previous clip's last frame, or a prop rendered locally (a sticky note that must read 'START HERE' comes out legible when given as an image).
 4. Set orientation, resolution and duration in Generation settings, not in the prompt.
@@ -59,7 +59,7 @@ python3 <skill-dir>/scripts/assemble.py --video cut.mp4 --out final.mp4 \
 
 Sung lyrics need local rendering, since Vids captions only speech. First mute every clip for one song-only export and take word times from it, then unmute (playwright.md step 27).
 
-**Gate the final file:** `transcript_gate.py script.md final.mp4`. It transcribes with whisper's voice filter on and diffs the words against every spoken line: a word the song buried, a key term lost, or a stock line whisper invents over music fails it. Pass `--alias heff=Heph` for a name whisper always misspells. Hand the MP4 to the user.
+**Gate the final file:** `transcript_gate.py script.md final.mp4 [--version Short]`. It transcribes with whisper's voice filter on and diffs the words against every spoken line: a word the song buried, a key term lost, or a stock line whisper invents over music fails it. Pass `--alias heff=Heph` for a name whisper always misspells. Hand the MP4 to the user.
 
 ## 4. YouTube
 

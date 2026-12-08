@@ -201,6 +201,26 @@ def test_captions_past_the_band_bottom_are_refused(tmp_path, font):
     assert any("captions: spans" in p for p in problems_of(tmp_path, font, [low]))
 
 
+def test_captions_past_the_band_top_are_refused(tmp_path, font):
+    high = scene(caption_words=words("one two"))
+    high["captions"]["y"] = 10
+    assert any("captions: spans" in p for p in problems_of(tmp_path, font, [high]))
+
+
+@pytest.mark.parametrize(
+    "scenes",
+    [
+        [{**scene(), "captions": ["x"]}],
+        ["s1"],
+        [{**scene(), "items": {"kind": "pill"}}],
+        [{**scene(), "items": ["x"]}],
+    ],
+)
+def test_wrong_shapes_report_instead_of_a_traceback(tmp_path, font, capsys, scenes):
+    assert ov.main(["--check", str(write_spec(tmp_path, font, scenes))]) == 1
+    assert "must be" in capsys.readouterr().err
+
+
 def test_scene_names_differing_only_in_case_are_refused(tmp_path, font):
     with pytest.raises(ov.SpecError, match="unique"):
         ov.load(write_spec(tmp_path, font, [scene([PILL]), {**scene([PILL]), "name": "S1"}]))

@@ -144,6 +144,26 @@ def test_an_unknown_version_is_a_usage_error(tmp_path, capsys):
     assert "no version named like 'Teaser'" in capsys.readouterr().err
 
 
+def test_a_version_owes_only_the_key_terms_its_lines_say(tmp_path):
+    """A header term only the Long says is not owed by the Short's final mix."""
+    script = two_versions(tmp_path)
+    text = script.read_text(encoding="utf-8").replace(
+        "Key terms: 'context rot'", "Key terms: 'context rot', 'at length'"
+    )
+    script.write_text(text, encoding="utf-8")
+    heard = stamps("Short and sharp. That is context rot.")
+    assert run(tmp_path, heard, "--version", "Short", script=script) == 0
+    long_heard = stamps("The long cut opens slowly here. Then it explains context rot.")
+    assert run(tmp_path, long_heard, "--version", "Long", "--max-wer", "0.5", script=script) == 1
+
+
+def test_a_bad_key_terms_line_is_reported_against_the_script(tmp_path, capsys):
+    script = tmp_path / "s.md"
+    script.write_text("Key term: 'x'\n" + V09_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    assert run(tmp_path, v09_words(), *HEPH, script=script) == 2
+    assert capsys.readouterr().err.startswith(str(script))
+
+
 def test_prompt_needs_a_version_for_a_two_version_script(tmp_path, capsys):
     script = two_versions(tmp_path)
     assert cs.main(["--prompt", "S2", str(script)]) == 2

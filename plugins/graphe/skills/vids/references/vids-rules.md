@@ -1,4 +1,4 @@
-<!-- budget: 1050 words -->
+<!-- budget: 1150 words -->
 # Google Vids writing rules
 
 Every Vids script follows these rules. They come from live Vids sessions and the scripts made in them. The skill's `scripts/check_script.py` enforces the ones a script can check.
@@ -30,8 +30,8 @@ Vids makes each clip with Gemini Omni from that clip's prompt alone, and an Omni
 
 ## A script file holds
 
-1. The header: title, mode, formats and lengths, tone, the look, the sources, and a line `Key terms: 'context rot', 'START HERE'` naming the words the video teaches, which `transcript_gate.py` requires in every transcript. The lint refuses that line unless it is single-quoted terms separated by commas (curly quotes and a final period are fine), so no term is dropped unread.
-2. `## Long version` and `## Short`, each a run of segments.
+1. The header (everything before the first `## ` heading): title, mode, formats and lengths, tone, the look, the sources, and a line `Key terms: 'context rot', 'START HERE'` naming the words the video teaches. `transcript_gate.py` requires each term wherever the lines it checks say it. The lint refuses that line unless it is single-quoted terms separated by commas (curly quotes and a final period are fine), a key terms line outside the header, and a term no spoken line says, so no term is dropped unread.
+2. `## Long version` and `## Short`, each a run of segments numbered 1, 2, 3 in order. Numbering restarts only under a new `## ` heading, and the lint refuses a repeated number or a version name used twice.
 3. The audio prompt: Vids' Music panel makes a 30-second clip or a full song; a full song trimmed to the cut avoids a loop seam.
 4. The transitions and SFX schedule: each cut's sound, half before the cut and half after, 0.5 to 1.2 seconds.
 5. The YouTube metadata for each cut: title, description with chapters and sources, the AI-avatar disclosure, the pinned comment, tags.

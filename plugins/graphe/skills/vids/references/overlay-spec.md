@@ -7,7 +7,7 @@
 
 | Key | Default | Meaning |
 |---|---|---|
-| `fps` | 24 | Frame rate (a fraction such as 29.97 is kept); a Vids take is 24 fps. Pass the same value to `assemble.py --band-fps` |
+| `fps` | 24 | The rate the bands are drawn at (a fraction such as 29.97 is kept); a raw Vids take is 24 fps, a File > Download 30. Pass the same value to `assemble.py --band-fps`; the output keeps the video's own rate |
 | `size` | [1080, 1440] | The band's width and height |
 | `frame` | [1080, 1920] | The video frame, for the Shorts safe-line check |
 | `band_y` | 0 | Where the band's top sits in the frame |
@@ -37,7 +37,7 @@ The script refuses the spec, naming the item, when:
 
 - the font has no glyph for a character (Inter has no '✦' U+2726, which rendered as a box in Video 09); a counter is checked for every digit;
 - an item or a caption reaches into the bottom `safe_bottom` pixels of a portrait frame, unless it sets `allow_low` (Video 09's captions, centred at y 1290, reached 1339: 19 px into the zone); an item is measured at every visible frame of its entry, scaled and rotated (a slam starts at 2.2x);
-- an item or a caption phrase runs past the band's left or right edge;
+- an item or a caption phrase runs past any edge of the band;
 - the band does not fit the frame, a scene gives no frames or more than 9,999, a time falls outside its scene, a caption `offset` leaves no words, a caption gap would let phrases overlap, a `reveal` list does not match the words, or a key is missing.
 
 A re-render removes only the scene folder's old frames past the new count (`NNNN.png`); every other file in the folder stays.

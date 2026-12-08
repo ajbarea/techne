@@ -354,7 +354,17 @@ def load(path: pathlib.Path) -> Spec:
     size = tuple(raw.get("size", (1080, 1440)))
     frame = tuple(raw.get("frame", (1080, 1920)))
     scenes = []
+    if not isinstance(raw, dict) or not isinstance(raw.get("scenes", []), list):
+        raise SpecError("spec must be an object whose 'scenes' is a list")
     for si, sc in enumerate(raw.get("scenes", [])):
+        if not isinstance(sc, dict):
+            raise SpecError(f"scene {si} must be an object")
+        if not isinstance(sc.get("items", []), list) or not all(
+            isinstance(it, dict) for it in sc.get("items", [])
+        ):
+            raise SpecError(f"scene {si}: 'items' must be a list of objects")
+        if not isinstance(sc.get("captions") or {}, dict):
+            raise SpecError(f"scene {si}: 'captions' must be an object")
         name = sc.get("name") or f"scene{si + 1}"
         if not re.fullmatch(r"[\w.-]+", name) or name in {".", ".."}:
             raise SpecError(f"scene {si}: name '{name}' must be a plain folder name")

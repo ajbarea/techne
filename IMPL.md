@@ -30,7 +30,11 @@ the skill (table in #534); rules a script can check are enforced in code.
   segments keyed by their '## ' version, --version on the gate and --prompt; plus words-out
   guard (shared outpath.py), any pre-judge error exits 2, vertical band fit, near-miss Key
   terms lines flagged, unsaid key terms exit 2, casefold scene names, --band-fps > 0.
-- 📋 r4 fresh reader on r3 fixes, CI green, merge (ceiling 5 rounds).
+- ✅ Opus reader r4: 3 Should-fix fixed as one script grammar the lint enforces: Key terms only
+  in the header (near-miss or stray lines refused, each term said by some line), owed per
+  version/segment by one helper; numbers 1, 2, 3 per '## ' version, version named once, exact
+  name wins; tokenizer shared by lint and gate; overlay shape errors and caption top checked.
+- 📋 r5 fresh reader (last round under the ceiling), CI green, merge.
 - 📋 talks vid-09: check_script.py -> wrapper over this one; vids-reference §7 -> pointer;
   delivered.md; merge if CI green.
 Verify: `uv run --with pytest --with pillow --with fonttools pytest tests/test_vids_*.py`

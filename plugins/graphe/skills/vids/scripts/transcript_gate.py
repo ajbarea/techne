@@ -22,7 +22,6 @@ import argparse
 import importlib.util
 import json
 import pathlib
-import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -43,13 +42,6 @@ STOCK_PHRASES = (
     "transcribed by",
     "amara org",
 )
-TOKEN = re.compile(r"[a-z0-9]+(?:'[a-z0-9]+)*")
-ONES = (
-    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
-    "fifteen sixteen seventeen eighteen nineteen"
-).split()
-TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
-SCALES = ((10**9, "billion"), (10**6, "million"), (1000, "thousand"))
 
 
 def _sibling(name: str):
@@ -60,34 +52,12 @@ def _sibling(name: str):
     return module
 
 
-def number_words(n: int) -> list[str]:
-    """English cardinal words for N, as a listener hears '300,000': three hundred thousand."""
-    if n < 20:
-        return [ONES[n]]
-    if n < 100:
-        return [TENS[n // 10]] + ([ONES[n % 10]] if n % 10 else [])
-    if n < 1000:
-        return [ONES[n // 100], "hundred"] + (number_words(n % 100) if n % 100 else [])
-    for size, name in SCALES:
-        if n >= size:
-            head, rest = divmod(n, size)
-            return number_words(head) + [name] + (number_words(rest) if rest else [])
-    raise ValueError(n)  # pragma: no cover - SCALES covers every n >= 1000
-
-
-def tokens(text: str) -> list[str]:
-    """Lower-case spoken words: punctuation dropped, numbers spelled out, hyphens split."""
-    text = text.lower().replace("’", "'").replace("‘", "'")  # noqa: RUF001
-    text = re.sub(r"(?<=\d)\s*,(?=\d{3}\b)", "", text)  # 300,000 or whisper's "300 ,000"
-    text = re.sub(r"(?<=\d)\.(?=\d)", " point ", text)
-    text = text.replace("%", " percent ").replace("&", " and ")
-    out: list[str] = []
-    for tok in TOKEN.findall(text.replace("-", " ")):
-        if tok.isdigit():
-            out += [ONES[int(d)] for d in tok] if len(tok) > 12 else number_words(int(tok))
-        else:
-            out.append(tok)
-    return out
+#: The lint and its word rules: tokens and contains are shared, so the lint and the gate read a
+#: script's words the same way.
+LINT = _sibling("check_script")
+number_words = LINT.number_words
+tokens = LINT.tokens
+contains = LINT.contains
 
 
 def apply_aliases(heard: list[str], aliases: dict[tuple[str, ...], list[str]]) -> list[str]:
@@ -166,12 +136,6 @@ def align(expected: list[str], heard: list[str]) -> Diff:
         if b is not None:
             prev[2].append(b)
     return Diff(n, [e for e in edits if e[0] != "ok"])
-
-
-def contains(haystack: list[str], needle: list[str]) -> int:
-    """How many times NEEDLE occurs in HAYSTACK as a run of words."""
-    k = len(needle)
-    return sum(haystack[i : i + k] == needle for i in range(len(haystack) - k + 1)) if k else 0
 
 
 def judge(
@@ -283,6 +247,13 @@ def word_list(raw) -> list[dict]:
     return out
 
 
+def owed_terms(terms: list[str], expected: str) -> list[str]:
+    """The script's key terms the lines being checked say: a version or a segment owes only those.
+    The lint makes sure every term is said by some line, so none is owed nowhere."""
+    said = tokens(expected)
+    return [t for t in terms if contains(said, tokens(t))]
+
+
 class SetupError(Exception):
     """An input or the tooling failed, not the take: exit 2, so nobody retakes a good clip."""
 
@@ -330,13 +301,12 @@ def main(argv: list[str]) -> int:
         ap.print_usage(sys.stderr)
         return 2
     media = pathlib.Path(args.paths[-1])
-    lint = _sibling("check_script")
+    lint = LINT
     try:
         aliases = parse_aliases(args.alias)
         if any(not tokens(k) for k in args.key):
             raise SetupError("--key needs a term with words in it")
         words, script = setup(args)
-        owed = lint.key_terms(script) if script is not None else []
     except (SetupError, ValueError) as err:
         print(f"{media}: {err}", file=sys.stderr)
         return 2
@@ -348,6 +318,11 @@ def main(argv: list[str]) -> int:
         print(f"{media}: ok, no speech")
         return 0
     script_path = pathlib.Path(args.paths[0])
+    try:
+        terms = lint.key_terms(script)
+    except ValueError as err:
+        print(f"{script_path}: {err}", file=sys.stderr)
+        return 2
     try:
         lines = lint.spoken_lines(script, args.version)
     except ValueError as err:
@@ -363,9 +338,7 @@ def main(argv: list[str]) -> int:
         print(f"{script_path}: no spoken lines found", file=sys.stderr)
         return 2
     expected = " ".join(text for _, text in lines)
-    if args.segment:  # the script's key terms that this one segment does not say are not owed
-        owed = [k for k in owed if contains(tokens(expected), tokens(k))]
-    keys = list(dict.fromkeys(args.key + owed))
+    keys = list(dict.fromkeys(args.key + owed_terms(terms, expected)))
     unsaid = [k for k in keys if not contains(tokens(expected), tokens(k))]
     if unsaid:  # a script or flag error, found before any take is judged
         print(f"{script_path}: key terms no spoken line says: {', '.join(unsaid)}", file=sys.stderr)
