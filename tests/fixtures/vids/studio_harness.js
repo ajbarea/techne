@@ -1,4 +1,4 @@
-// Runs a generated studio_upload step the way the Playwright MCP's browser_run_code does
+// Runs a generated studio_upload step the way the Playwright MCP's browser_run_code_unsafe does
 // (vm.runInContext("(" + code + ")") with `page`), against stand-in Studio and watch pages
 // served by page routes. Prints {result} or {error}, plus what the stand-in pages saw.
 // Usage: node studio_harness.js PLAYWRIGHT_PACKAGE STEP.js HANDLE_SHOWN [TITLE_ALREADY_UP] [FAULT]

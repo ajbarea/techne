@@ -8,8 +8,8 @@ Usage:
   [--context FILE]  the skill-context.md naming the channel (default: the nearest
                     .claude/skill-context.md above upload.json, then above the working directory)
 
-Then run it with the MCP's browser_run_code and `filename` set to the printed path, which must sit
-inside the MCP's workspace folder (its working directory). Every step opens its page with
+Then run it with the MCP's browser_run_code_unsafe and `filename` set to the printed path, which
+must sit inside the MCP's workspace folder (its working directory). Every step opens its page with
 ?authuser=, reads the channel handle from the avatar menu and changes nothing on a mismatch.
 
 upload.json (paths relative to it):
@@ -28,7 +28,8 @@ new_channel      true when the channel has no Shorts yet: an empty Shorts list t
                  rather than as a list still loading
 allow_duplicate  true to upload although the title is already on the channel
 script           the video's script: it must pass check_script.py, and its '## YouTube' section
-                 fills any of title, description and comment the JSON leaves out
+                 is the one source of title, description and comment: upload.json may leave
+                 them out or repeat them, never change them
 Settings are fixed: not made for kids, AI use (altered or synthetic content) Yes, no paid promotion.
 """
 
@@ -91,6 +92,26 @@ def from_script(path: pathlib.Path, version: str | None) -> dict[str, str]:
                                  ("comment", "pinned comment")) if s.get(f)}  # fmt: skip
 
 
+def protected(spec_path: pathlib.Path, spec: dict, context: pathlib.Path) -> list[pathlib.Path]:
+    """Every file a step reads or writes, for every step: upload.json, the skill-context, the
+    script, the named video and its frozen copies (this one's and earlier ones), and this skill's
+    own scripts folder."""
+    base = spec_path.parent
+    files = [spec_path, context, HERE]
+    if spec.get("script"):
+        files.append(base / str(spec["script"]))
+    if spec.get("file"):
+        media = base / str(spec["file"])
+        approved = str(spec.get("approved_sha256", "")).strip().casefold()
+        files += [media, frozen_name(media, approved)]  # outpath resolves each
+        files += sorted(media.parent.glob(f"{media.stem}.approved-*{media.suffix}"))  # earlier ones
+    return files
+
+
+def frozen_name(media: pathlib.Path, approved: str) -> pathlib.Path:
+    return media.with_name(f"{media.stem}.approved-{approved[:12]}{media.suffix}")
+
+
 def find_context(start: pathlib.Path) -> pathlib.Path | None:
     """The nearest .claude/skill-context.md in START or a folder above it."""
     for folder in (start.resolve(), *start.resolve().parents):
@@ -133,7 +154,7 @@ def frozen_copy(media: pathlib.Path, approved: str) -> pathlib.Path:
     """A copy of MEDIA beside it, named by APPROVED and holding exactly those bytes, for the step
     to upload: a re-render of MEDIA after the step is written cannot reach it. A ValueError when
     the copy's sha256 is not APPROVED."""
-    frozen = media.with_name(f"{media.stem}.approved-{approved[:12]}{media.suffix}")
+    frozen = frozen_name(media, approved)
     part = frozen.with_name(frozen.name + ".part")
     shutil.copyfile(media, part)
     if sha256_of(part) != approved:
@@ -175,19 +196,36 @@ def check_short(media: pathlib.Path) -> None:
 
 
 def config(
-    spec_path: pathlib.Path, step: str, url: str | None, context: pathlib.Path | None = None
+    spec_path: pathlib.Path,
+    step: str,
+    url: str | None,
+    context: pathlib.Path | None = None,
+    out_path: pathlib.Path | None = None,
 ) -> dict:
-    """The validated config the step runs with; a ValueError names the first problem."""
+    """The validated config the step runs with; a ValueError names the first problem. OUT_PATH,
+    the file the step will be written to, is refused before any work when it is a file this
+    script reads or writes (outpath.py's rule), whatever the step."""
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     if not isinstance(spec, dict):
         raise ValueError("upload.json must be a JSON object")
     base = spec_path.parent
     if spec.get("script"):
         filled = from_script(base / spec["script"], spec.get("version"))
+        for key in ("title", "description", "comment"):  # the script is the one source: the lint
+            given = spec.get(key)  # checked its text, so a different one here would go up unchecked
+            if given not in (None, "") and given != filled.get(key):
+                raise ValueError(
+                    f"upload.json's \"{key}\" differs from the script's YouTube section; edit it "
+                    "in the script, which the lint checks, and leave it out of upload.json"
+                )
         spec = {**filled, **{k: v for k, v in spec.items() if v not in (None, "")}}
     context = context or find_context(base) or find_context(pathlib.Path.cwd())
     if context is None:
         raise ValueError("no .claude/skill-context.md above upload.json: add a ## vids section")
+    if out_path is not None:
+        why = _sibling("outpath").refusal(out_path, protected(spec_path, spec, context))
+        if why:
+            raise ValueError(f"--out {out_path} {why}")
     channel = context_channel(context)
     given = spec.get("channel")
     if given is not None and given != channel:
@@ -204,9 +242,6 @@ def config(
     if "edu" in domain.casefold().split("."):
         raise ValueError(f"channel account {account!r} is a school account: use the personal one")
     out = {"step": step, "channel": {"id": cid, "handle": handle, "account": account}}
-    # every file this step reads, which --out must never overwrite (main drops this key)
-    read = [spec_path, context, *([base / spec["script"]] if spec.get("script") else [])]
-    out["inputs"] = [str(p) for p in read]
     out["title"] = str(spec.get("title", ""))
     out["new_channel"] = spec.get("new_channel") is True
     out["allow_duplicate"] = spec.get("allow_duplicate") is True
@@ -240,7 +275,6 @@ def config(
             media = frozen
         else:
             check_short(media)
-        out["inputs"] += [str(base / str(spec["file"])), str(media)]
         out.update(
             description=description,
             file=str(media),
@@ -259,7 +293,7 @@ def config(
 
 
 def render(cfg: dict) -> str:
-    """The template with CFG written in, ready for browser_run_code."""
+    """The template with CFG written in, ready for browser_run_code_unsafe."""
     template = TEMPLATE.read_text(encoding="utf-8")
     if template.count(PLACEHOLDER) != 1:
         raise ValueError(f"{TEMPLATE}: the config placeholder is missing")
@@ -276,17 +310,13 @@ def main(argv: list[str]) -> int:
     args = ap.parse_args(argv)
     out = args.out or args.spec.with_name(f"{args.spec.stem}.{args.step}.js")
     try:
-        cfg = config(args.spec, args.step, args.url, args.context)
-        inputs = [pathlib.Path(p) for p in cfg.pop("inputs")]
-        why = _sibling("outpath").refusal(out, inputs)
-        if why:
-            raise ValueError(f"--out {out} {why}")
+        cfg = config(args.spec, args.step, args.url, args.context, out)
         out.write_text(render(cfg), encoding="utf-8")
     except (OSError, ValueError, json.JSONDecodeError) as err:
         print(f"{args.spec}: {err}", file=sys.stderr)
         return 2
     print(f"{out.resolve()}")
-    print(f"run: browser_run_code with filename={out.resolve()}")
+    print(f"run: browser_run_code_unsafe with filename={out.resolve()}")
     if args.step == "upload":
         print("then cancel the MCP's own file chooser: browser_file_upload with no paths")
     return 0

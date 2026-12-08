@@ -1,4 +1,4 @@
-// YouTube Studio upload for graphe:vids, run by the Playwright MCP's browser_run_code with
+// YouTube Studio upload for graphe:vids, run by the Playwright MCP's browser_run_code_unsafe with
 // `filename` (which evaluates "(" + this file + ")", so it holds one function expression and
 // nothing after it). This template does nothing alone: studio_upload.py fills in CONFIG and
 // writes the file to run. Each step opens its page with ?authuser=, then reads the channel handle from the
@@ -187,7 +187,7 @@ async (page) => {
       url = (await readLink(box)) || early;
     } catch (err) {
       throw new Error(
-        `${err.message}, after Done was pressed: the Short may be up ${early || ""}. ` +
+        `${err.message}, after Done was pressed: the Short may be up${early ? ` at ${early}` : ""}. ` +
           "Do not upload again: look at /videos/short by hand"
       );
     }

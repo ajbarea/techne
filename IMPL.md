@@ -7,7 +7,7 @@ cleanup check holds this file to 50 lines.
 ## Branch vids-upload-names (stacked on #552), 12-08
 
 **Slice:** graphe:vids upload step and the Video 09 v3 friction. `studio_upload.py` writes each
-YouTube Studio step (check, upload, comment) for the Playwright MCP's `browser_run_code`
+YouTube Studio step (check, upload, comment) for the Playwright MCP's `browser_run_code_unsafe`
 (`filename`), with the channel handle checked after every navigation and refused on a mismatch;
 the channel comes from `## vids` in skill-context.md. check_script.py's `Names:` and `Known names:`
 lines: every capitalised spoken name is listed, and each coined one is explained in the YouTube
@@ -25,7 +25,8 @@ Should-fix fixed (whole-line handles, `## vids` channel only, .edu refused, owne
 (code-review medium + Opus reader): 10 fixed incl. Names gates only the upload, frozen PUBLIC
 copy, paged list fails closed, Short-only uploads, --out guard. Each with a test and a mutant.
 
-**Next:** r2 Opus reader (running) → fix → verify pass → merge; delete branch
+**Next:** r3 fixes (protected-input list for every step, the script as the one source of the
+YouTube text, `browser_run_code_unsafe`) → a fresh verify reader → merge; delete branch
 backup/vids-upload-pre-rebase; then talks #195 (pin bump waits on 07's description).
 
 **Verify:** `uv run --with pillow --with fonttools --with numpy --with playwright==1.63.0 pytest

@@ -1,10 +1,10 @@
 """graphe:vids `studio_upload.py`: the YouTube Studio steps written for the Playwright MCP.
 
 The config tests run anywhere. The step tests run each generated step the way the MCP's
-browser_run_code does, against stand-in Studio and watch pages built from the selectors verified
-live on 2026-12-08 (tests/fixtures/vids/studio_harness.js). They prove the steps' own logic (the
-channel check, the read-backs, the duplicate count, the pin check); only a live run proves the
-selectors still match YouTube.
+browser_run_code_unsafe does, against stand-in Studio and watch pages built from the selectors
+verified live on 2026-12-08 (tests/fixtures/vids/studio_harness.js). They prove the steps' own
+logic (the channel check, the read-backs, the duplicate count, the pin check); only a live run
+proves the selectors still match YouTube.
 """
 
 from __future__ import annotations
@@ -296,7 +296,7 @@ def test_the_template_alone_refuses_to_run():
     assert "the template does nothing alone" in su.TEMPLATE.read_text()
 
 
-# ---------- the steps, run as browser_run_code runs them ----------
+# ---------- the steps, run as browser_run_code_unsafe runs them ----------
 NO_BROWSER = os.environ.get("TECHNE_NO_BROWSER") == "1"
 
 
@@ -615,3 +615,50 @@ def test_a_wrong_channel_after_publishing_carries_the_url_and_forbids_a_rerun(tm
     assert error.startswith("published https://youtube.com/shorts/abcdefghijk"), out
     assert "wrong channel" in error and "Do not upload again" in error
     assert "run again" not in error
+
+
+@pytest.mark.parametrize("step", ["check", "upload", "comment"])
+@pytest.mark.parametrize(
+    "target",
+    ["final.mp4", "script.md", "ctx", "spec", "template", "outpath", "frozen"],
+)
+def test_out_is_refused_on_every_step_before_any_work(tmp_path, step, target):
+    """config() refuses before writing anything, so a broken guard here never touches the
+    skill's own scripts; PUBLIC's frozen copy is not even made."""
+    (tmp_path / "script.md").write_text(SCRIPT, encoding="utf-8")
+    fields = {"visibility": "PUBLIC", "approved_sha256": video_sha()} if step == "upload" else {}
+    path = spec(tmp_path, script="script.md", **fields)
+    data = json.loads(path.read_text())
+    path.write_text(json.dumps({k: v for k, v in data.items() if k not in ("title", "comment")}))
+    out = {
+        "ctx": tmp_path / ".claude" / "skill-context.md",
+        "spec": path,
+        "template": su.TEMPLATE,
+        "outpath": su.HERE / "outpath.py",
+        "frozen": tmp_path / f"final.approved-{video_sha()[:12]}.mp4",
+    }.get(target, tmp_path / target)
+    url = "https://youtube.com/shorts/abcdefghijk" if step == "comment" else None
+    if target == "frozen" and step != "upload":  # an earlier PUBLIC upload's record
+        out.write_bytes(video_bytes())
+    before = sorted(tmp_path.glob("final.approved-*"))
+    with pytest.raises(ValueError, match="must not overwrite or sit inside an input"):
+        su.config(path, step, url, out_path=out)
+    assert sorted(tmp_path.glob("final.approved-*")) == before
+
+
+@pytest.mark.parametrize("key", ["title", "description", "comment"])
+def test_upload_json_may_not_change_what_the_script_says(tmp_path, key):
+    """The lint checked the script's text (Heph explained); a different description here would
+    go up unchecked."""
+    (tmp_path / "script.md").write_text(SCRIPT, encoding="utf-8")
+    path = spec(tmp_path, script="script.md")
+    data = {k: v for k, v in json.loads(path.read_text()).items() if k not in ("title", "comment")}
+    path.write_text(json.dumps({**data, key: "A short about my week."}))
+    with pytest.raises(ValueError, match=f'"{key}" differs from the script'):
+        su.config(path, "upload", None)
+
+
+def test_upload_json_may_repeat_what_the_script_says(tmp_path):
+    (tmp_path / "script.md").write_text(SCRIPT, encoding="utf-8")
+    path = spec(tmp_path, script="script.md", title="I Fire My AI Manager", comment="")
+    assert su.config(path, "upload", None)["title"] == "I Fire My AI Manager"

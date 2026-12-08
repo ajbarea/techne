@@ -65,7 +65,7 @@ Sung lyrics need local rendering, since Vids captions only speech. First mute ev
 
 ## 4. YouTube
 
-`scripts/studio_upload.py` writes each YouTube Studio step for the Playwright MCP's `browser_run_code` (pass the printed path as `filename`; it must sit inside the MCP's working folder). The steps by hand are playwright.md 46 to 55. The channel's id, handle and Google account go in the `## vids` section of the repo's `.claude/skill-context.md`. An .edu account is refused. Each step reads the handle in the avatar menu and changes nothing on a mismatch, since YouTube opens whichever account Google lists first and a reload drops `authuser`; comments go only on its videos.
+`scripts/studio_upload.py` writes each YouTube Studio step for the Playwright MCP's `browser_run_code_unsafe` (pass the printed path as `filename`; it must sit inside the MCP's working folder). The steps by hand are playwright.md 46 to 55. The channel's id, handle and Google account go in the `## vids` section of the repo's `.claude/skill-context.md`. An .edu account is refused. Each step reads the handle in the avatar menu and changes nothing on a mismatch, since YouTube opens whichever account Google lists first and a reload drops `authuser`; comments go only on its videos.
 
 ```bash
 python3 <skill-dir>/scripts/studio_upload.py upload.json check     # the Shorts already up
