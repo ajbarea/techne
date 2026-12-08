@@ -243,7 +243,7 @@ def test_an_editable_export_keeps_the_notes_off_the_slide(sl, web, tmp_path):  #
         prs = Presentation(str(target))
         notes = [s.notes_slide.notes_text_frame.text for s in prs.slides]
         return [
-            [_picture(p) for p in s.shapes if p.shape_type == MSO_SHAPE_TYPE.PICTURE]
+            [_rgba(p) for p in s.shapes if p.shape_type == MSO_SHAPE_TYPE.PICTURE]
             for s in prs.slides
         ], notes
 
@@ -273,6 +273,13 @@ def _picture(shape):
     from PIL import Image  # ty: ignore[import-not-found]
 
     return Image.open(io.BytesIO(shape.image.blob)).convert("RGB")
+
+
+def _rgba(shape):
+    """A picture with its transparency kept: equations are taken without their background."""
+    from PIL import Image  # ty: ignore[import-not-found]
+
+    return Image.open(io.BytesIO(shape.image.blob)).convert("RGBA")
 
 
 # How far two renders of one picture may differ on any channel: on a busy machine Chromium
