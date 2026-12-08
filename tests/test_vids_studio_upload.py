@@ -9,6 +9,7 @@ selectors still match YouTube.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -48,12 +49,27 @@ SCRIPT = """Names: 'Heph'
 """  # noqa: RUF001
 
 
-def spec(tmp_path, **fields) -> pathlib.Path:
+def context_text(channel: dict[str, str]) -> str:
+    return (
+        "# skill-context\n\n## vids\n```yaml\n"
+        f"youtube_channel_id: {channel['id']}   # Studio's /channel/<id>\n"
+        f'youtube_handle: "{channel["handle"]}"\n'
+        f"google_account: {channel['account']}\n```\n\n## elenchus\nyoutube_handle: '@other'\n"
+    )
+
+
+def spec(tmp_path, channel=None, **fields) -> pathlib.Path:
+    """upload.json in TMP_PATH, with the repo's skill-context naming CHANNEL above it."""
+    (tmp_path / ".claude").mkdir(exist_ok=True)
+    (tmp_path / ".claude" / "skill-context.md").write_text(context_text(channel or CHANNEL))
     (tmp_path / "final.mp4").write_bytes(b"video")
-    data = {"channel": CHANNEL, "file": "final.mp4", "title": "A title", "comment": "Hi.", **fields}
+    data = {"file": "final.mp4", "title": "A title", "comment": "Hi.", **fields}
     path = tmp_path / "upload.json"
     path.write_text(json.dumps(data), encoding="utf-8")
     return path
+
+
+VIDEO_SHA = hashlib.sha256(b"video").hexdigest()
 
 
 # ---------- the config ----------
@@ -67,10 +83,12 @@ def test_an_upload_config_carries_the_fixed_settings(tmp_path):
 @pytest.mark.parametrize(
     "fields, message",
     [
-        ({"channel": None}, "no channel"),
         ({"channel": {**CHANNEL, "id": "UCshort"}}, "not a YouTube channel id"),
         ({"channel": {**CHANNEL, "handle": "ajbarea"}}, "must read @name"),
         ({"channel": {**CHANNEL, "account": "me"}}, "email"),
+        ({"channel": {**CHANNEL, "account": "me@"}}, "email"),
+        ({"channel": {**CHANNEL, "account": "ajb@g.rit.edu"}}, "school account"),
+        ({"channel": {**CHANNEL, "account": "me@school.EDU"}}, "school account"),
         ({"title": ""}, "title must be 1 to 100"),
         ({"title": "x" * 101}, "title must be 1 to 100"),
         ({"title": "a <b>"}, "no < or >"),
@@ -78,8 +96,10 @@ def test_an_upload_config_carries_the_fixed_settings(tmp_path):
         ({"description": "see <here>"}, "no < >"),
         ({"file": "missing.mp4"}, "is not a file"),
         ({"visibility": "PRIVATE"}, "UNLISTED or PUBLIC"),
-        ({"visibility": "PUBLIC"}, '"approved": true'),
-        ({"visibility": "PUBLIC", "approved": "yes"}, '"approved": true'),
+        ({"visibility": "PUBLIC"}, '"approved_sha256"'),
+        ({"visibility": "PUBLIC", "approved": True}, '"approved_sha256"'),
+        ({"visibility": "PUBLIC", "approved_sha256": "yes"}, '"approved_sha256"'),
+        ({"visibility": "PUBLIC", "approved_sha256": "0" * 64}, "not the file the user approved"),
     ],
 )
 def test_a_bad_upload_config_is_refused(tmp_path, fields, message):
@@ -88,9 +108,68 @@ def test_a_bad_upload_config_is_refused(tmp_path, fields, message):
     assert message in str(err.value)
 
 
-def test_public_needs_the_users_approval(tmp_path):
-    cfg = su.config(spec(tmp_path, visibility="public", approved=True), "upload", None)
-    assert cfg["visibility"] == "PUBLIC"
+def test_public_needs_the_users_approval_of_this_exact_file(tmp_path):
+    path = spec(tmp_path, visibility="public", approved_sha256=VIDEO_SHA.upper())
+    assert su.config(path, "upload", None)["visibility"] == "PUBLIC"
+    (tmp_path / "final.mp4").write_bytes(b"video, re-rendered")  # the same name, another file
+    with pytest.raises(ValueError, match="not the file the user approved"):
+        su.config(path, "upload", None)
+
+
+def test_the_channel_comes_from_the_vids_section_only(tmp_path):
+    """The ## vids section names the channel; a key of the same name elsewhere does not count."""
+    cfg = su.config(spec(tmp_path), "check", None)
+    assert cfg["channel"] == CHANNEL
+
+
+def test_an_upload_json_channel_must_match_the_vids_section(tmp_path):
+    path = spec(tmp_path)
+    data = json.loads(path.read_text())
+    data["channel"] = {**CHANNEL, "handle": "@AJBarea-l6s"}
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="is not the one ## vids"):
+        su.config(path, "check", None)
+    data["channel"] = CHANNEL
+    path.write_text(json.dumps(data))
+    assert su.config(path, "check", None)["channel"] == CHANNEL
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        ("# none\n", "lacks youtube_channel_id, youtube_handle, google_account"),
+        (context_text(CHANNEL).replace("google_account", "account"), "lacks google_account"),
+        (
+            context_text(CHANNEL).replace("```\n\n", "youtube_handle: '@AJBarea-l6s'\n```\n\n"),
+            "youtube_handle twice",
+        ),
+    ],
+)
+def test_a_vids_section_that_names_no_single_channel_is_refused(tmp_path, text, message):
+    path = spec(tmp_path)
+    (tmp_path / ".claude" / "skill-context.md").write_text(text)
+    with pytest.raises(ValueError, match=message):
+        su.config(path, "check", None)
+
+
+def test_no_skill_context_is_refused(tmp_path, monkeypatch):
+    (tmp_path / "videos").mkdir()
+    path = spec(tmp_path / "videos")
+    (tmp_path / "videos" / ".claude" / "skill-context.md").unlink()
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="no .claude/skill-context.md"):
+        su.config(path, "check", None)
+    # --context names one anywhere
+    (tmp_path / "ctx.md").write_text(context_text(CHANNEL))
+    assert su.config(path, "check", None, tmp_path / "ctx.md")["channel"] == CHANNEL
+
+
+def test_the_nearest_skill_context_above_upload_json_is_used(tmp_path):
+    spec(tmp_path)
+    (tmp_path / "videos" / "09").mkdir(parents=True)
+    path = spec(tmp_path / "videos" / "09")
+    (tmp_path / "videos" / "09" / ".claude" / "skill-context.md").unlink()
+    assert su.config(path, "check", None)["channel"] == CHANNEL
 
 
 def test_a_comment_needs_the_video_url(tmp_path):
@@ -161,15 +240,30 @@ needs_driver = pytest.mark.skipif(DRIVER is None, reason="no playwright (TECHNE_
 
 
 def run_step(
-    tmp_path, step: str, shown: str = "@ajbarea", existing: str = "", fault: str = "", **fields
+    tmp_path,
+    step: str,
+    shown: str = "@ajbarea",
+    existing: str = "",
+    fault: str = "",
+    channel=None,
+    **fields,
 ) -> dict:
     assert DRIVER is not None
-    path = spec(tmp_path, **fields)
+    path = spec(tmp_path, channel, **fields)
     url = ["--url", "https://youtube.com/shorts/abcdefghijk"] if step == "comment" else []
     assert su.main([str(path), step, *url]) == 0
     node, package = DRIVER
     done = subprocess.run(
-        [node, str(HARNESS), package, str(tmp_path / f"upload.{step}.js"), shown, existing, fault],
+        [
+            node,
+            str(HARNESS),
+            package,
+            str(tmp_path / f"upload.{step}.js"),
+            shown,
+            existing,
+            fault,
+            (channel or CHANNEL)["id"],
+        ],
         capture_output=True,
         text=True,
         timeout=180,
@@ -224,10 +318,62 @@ def test_an_empty_shorts_list_is_refused_unless_the_channel_is_new(tmp_path):
 
 
 @needs_driver
-def test_a_new_channel_uploads_with_allow_duplicate(tmp_path):
-    out = run_step(tmp_path, "upload", existing="NONE", allow_duplicate=True)
+def test_a_new_channel_uploads_with_new_channel(tmp_path):
+    out = run_step(tmp_path, "upload", existing="NONE", new_channel=True)
     assert "error" not in out, out
     assert out["result"]["copies"] == 1
+
+
+@needs_driver
+def test_allow_duplicate_does_not_read_an_empty_list_as_a_new_channel(tmp_path):
+    out = run_step(tmp_path, "upload", existing="NONE", allow_duplicate=True)
+    assert "showed no rows" in out["error"] and out["state"]["creates"] == 0
+
+
+@needs_driver
+def test_new_channel_does_not_let_a_duplicate_through(tmp_path):
+    out = run_step(tmp_path, "upload", existing="A title", new_channel=True)
+    assert "already on the channel 1 time(s)" in out["error"]
+    assert out["state"]["creates"] == 0
+
+
+@needs_driver
+def test_allow_duplicate_uploads_a_second_copy(tmp_path):
+    out = run_step(tmp_path, "upload", existing="A title", allow_duplicate=True)
+    assert "error" not in out, out
+    assert out["result"]["copies"] == 2
+
+
+@needs_driver
+def test_a_handle_mentioned_in_the_menu_is_not_the_accounts_handle(tmp_path):
+    """The name line reads 'Fan of @ajbarea'; the handle line is @AJBarea-l6s."""
+    out = run_step(tmp_path, "upload", shown="@AJBarea-l6s", fault="mention")
+    assert out["error"].startswith("wrong channel: the avatar menu shows @AJBarea-l6s"), out
+    assert out["state"]["creates"] == 0
+
+
+@needs_driver
+def test_a_comment_that_mentions_our_handle_is_not_ours(tmp_path):
+    """@someone wrote '@ajbarea Hi.': ours is still posted and pinned."""
+    out = run_step(tmp_path, "comment", fault="stranger")
+    assert "error" not in out, out
+    assert [c["text"] for c in out["state"]["comments"]] == ["@ajbarea Hi.", "Hi."]
+    assert out["state"]["pins"] == 1
+
+
+@needs_driver
+@pytest.mark.parametrize(
+    "fault, message",
+    [
+        ("otherowner", "belongs to channel UC" + "b" * 22),
+        ("noowner", "belongs to channel (not found on the page)"),
+        ("othervideo", "video zzzzzzzzzzz belongs to channel"),
+    ],
+)
+def test_a_comment_goes_only_on_our_own_video(tmp_path, fault, message):
+    out = run_step(tmp_path, "comment", fault=fault)
+    assert message in out.get("error", ""), out
+    assert out["state"]["comments"] == [] and out["state"]["pins"] == 0
 
 
 @needs_driver
@@ -278,8 +424,8 @@ def test_a_rerun_waits_for_comments_to_load_and_posts_nothing_twice(tmp_path):
 
 
 @needs_driver
-def test_check_on_a_new_channel_reads_an_empty_list_with_allow_duplicate(tmp_path):
-    out = run_step(tmp_path, "check", existing="NONE", allow_duplicate=True)
+def test_check_on_a_new_channel_reads_an_empty_list_with_new_channel(tmp_path):
+    out = run_step(tmp_path, "check", existing="NONE", new_channel=True)
     assert out["result"]["titles"] == [] and out["result"]["copies"] == 0
 
 

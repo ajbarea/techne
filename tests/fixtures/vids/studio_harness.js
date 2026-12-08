@@ -2,15 +2,21 @@
 // (vm.runInContext("(" + code + ")") with `page`), against stand-in Studio and watch pages
 // served by page routes. Prints {result} or {error}, plus what the stand-in pages saw.
 // Usage: node studio_harness.js PLAYWRIGHT_PACKAGE STEP.js HANDLE_SHOWN [TITLE_ALREADY_UP] [FAULT]
+//        [OWNER_CHANNEL_ID]
 // FAULT makes the stand-in misbehave as YouTube might: noshift (Shift+Enter adds no line break),
 // stuckradio (the AI-use radio ignores clicks), double (one publish lists twice), nopin (the pin
 // confirm does nothing), lazy (the comment is already posted and pinned, and its thread loads
 // 1.5 s after the page), sibling (a channel whose handle starts with ours already left the same
 // comment), pubdialog (Done closes the upload dialog and "Video published" opens in a dialog
-// of its own).
+// of its own), mention (the avatar menu's name line mentions @ajbarea while the handle line shows
+// HANDLE_SHOWN), stranger (another channel already left a comment reading "@ajbarea Hi."),
+// otherowner (the video belongs to another channel), noowner (the page names no channel),
+// othervideo (the page served is another video's).
 const vm = require("vm");
 const fs = require("fs");
-const [pkg, stepFile, shown, existing, fault] = process.argv.slice(2);
+const [pkg, stepFile, shown, existing, fault, ownerId] = process.argv.slice(2);
+const owner =
+  fault === "otherowner" ? "UC" + "b".repeat(22) : fault === "noowner" ? "" : ownerId || "";
 const { chromium } = require(pkg);
 
 // The Shorts list holds an older Short and TITLE_ALREADY_UP; "NONE" leaves it empty.
@@ -20,11 +26,12 @@ const preposted = fault === "lazy" ? [{ text: "Hi.", pinned: true }] : [];
 // the sibling's handle: ours plus '-l6s', or for a handle with a dot, the dot read as any letter
 const sibling = shown.includes(".") ? shown.replace(".", "x") : shown + "-l6s";
 if (fault === "sibling") state.comments.push({ text: "Hi.", pinned: false, author: sibling });
+if (fault === "stranger") state.comments.push({ text: "@ajbarea Hi.", pinned: false, author: "@someone" });
 
 const menu = `
 <button id="avatar-btn" onclick="document.getElementById('menu').style.display='block'">me</button>
 <tp-yt-iron-dropdown id="menu" style="display:none">
-  <ytd-active-account-header-renderer>Someone ${shown}</ytd-active-account-header-renderer>
+  <ytd-active-account-header-renderer><div>${fault === "mention" ? "Fan of @ajbarea" : "Someone"}</div><div>${shown}</div></ytd-active-account-header-renderer>
 </tp-yt-iron-dropdown>
 <script>
 document.addEventListener('keydown', e => { if (e.key === 'Escape') for (const d of document.querySelectorAll('tp-yt-iron-dropdown')) d.style.display = 'none'; });
@@ -76,7 +83,8 @@ function done() {
 }
 </script></body></html>`;
 
-const watch = () => `<!doctype html><html><body>${menu}
+const watch = (video) => `<!doctype html><html><body>${menu}
+${owner ? `<script>window.ytInitialPlayerResponse = ${JSON.stringify({ videoDetails: { videoId: fault === "othervideo" ? "zzzzzzzzzzz" : video, channelId: owner } })};</script>` : ""}
 <div id="simplebox-placeholder" onclick="document.getElementById('contenteditable-root').style.display='block'">Add a comment</div>
 <div id="contenteditable-root" contenteditable="true" style="display:none"></div>
 <button id="submit-button" onclick="submit()">Comment</button>
@@ -102,7 +110,7 @@ function pin() {
 
 function thread(c, i) {
   const author = c.author || shown;
-  return `<ytd-comment-thread-renderer data-author="${author}">${c.pinned ? `<span>Pinned by ${author}</span>` : ""}<a>${author}</a> <span>${c.text}</span><div id="action-menu"><button onclick="window.tgt = this.closest('ytd-comment-thread-renderer'); document.getElementById('am').style.display='block'">...</button></div></ytd-comment-thread-renderer>`;
+  return `<ytd-comment-thread-renderer data-author="${author}">${c.pinned ? `<span>Pinned by ${author}</span>` : ""}<div class="author">${author}</div><div>${c.text}</div><div id="action-menu"><button onclick="window.tgt = this.closest('ytd-comment-thread-renderer'); document.getElementById('am').style.display='block'">...</button></div></ytd-comment-thread-renderer>`;
 }
 
 (async () => {
@@ -123,7 +131,8 @@ function thread(c, i) {
     else if (url.pathname === "/__pin") state.pins++;
     else {
       visits.push(url.href);
-      const html = url.hostname === "studio.youtube.com" ? studio() : watch();
+      const html =
+        url.hostname === "studio.youtube.com" ? studio() : watch(url.searchParams.get("v"));
       return route.fulfill({ contentType: "text/html", body: html });
     }
     return route.fulfill({ contentType: "application/json", body: "{}" });

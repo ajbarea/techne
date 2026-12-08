@@ -10,12 +10,9 @@ async (page) => {
   const account = encodeURIComponent(CFG.channel.account);
   const studio = (path) =>
     `https://studio.youtube.com/channel/${CFG.channel.id}${path}?authuser=${account}`;
-  // the configured handle, whole: '@ajbarea' must not match '@AJBarea-l6s'
-  const handleRe = new RegExp(
-    CFG.channel.handle.replace(/\./g, "\\.") + "(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}_])",
-    "iu"
-  );
-  const HANDLE_IN_TEXT = /@[\p{L}\p{N}_.\-]+/u;
+  const ours = CFG.channel.handle.toLowerCase();
+  // a handle counts only as a whole line: a channel name or a comment can mention one
+  const HANDLE_LINE = /^@[\p{L}\p{N}_.\-]+$/u;
   const norm = (text) =>
     text
       .replace(/ /g, " ")
@@ -23,6 +20,7 @@ async (page) => {
       .map((line) => line.replace(/\s+/g, " ").trim())
       .join("\n")
       .trim();
+  const lines = (text) => norm(text).split("\n");
 
   // The handle in the avatar menu: the active account's header comes first in it.
   async function handle() {
@@ -32,16 +30,16 @@ async (page) => {
       .or(page.locator("tp-yt-iron-dropdown:visible"))
       .first();
     await menu.waitFor({ state: "visible", timeout: 15000 });
-    const found = (await menu.innerText()).match(HANDLE_IN_TEXT);
+    const found = lines(await menu.innerText()).find((line) => HANDLE_LINE.test(line));
     await page.keyboard.press("Escape");
-    return found ? found[0] : "";
+    return found || "";
   }
 
   // After every navigation: authuser drops on a reload, and another account's menu offers
   // only "Report" where "Pin" should be.
   async function mustBeChannel() {
     const seen = await handle();
-    if (seen.toLowerCase() !== CFG.channel.handle.toLowerCase()) {
+    if (seen.toLowerCase() !== ours) {
       throw new Error(
         `wrong channel: the avatar menu shows ${seen || "no handle"}, not ${CFG.channel.handle}; ` +
           `nothing was changed. Open the page with authuser=${CFG.channel.account} and run again.`
@@ -59,7 +57,7 @@ async (page) => {
   }
 
   // The first page of the Shorts list, newest first. An empty list throws, since a list still
-  // loading would read as no copies: a channel with no Shorts yet sets allow_duplicate.
+  // loading would read as no copies: a channel with no Shorts yet sets new_channel.
   async function shortTitles() {
     const rows = page.locator("ytcp-video-row");
     const shown = await rows
@@ -67,10 +65,10 @@ async (page) => {
       .waitFor({ state: "visible", timeout: 30000 })
       .then(() => true, () => false);
     if (!shown) {
-      if (CFG.allow_duplicate) return [];
+      if (CFG.new_channel) return [];
       throw new Error(
         "the Shorts list showed no rows in 30 s; if the channel has no Shorts yet, " +
-          'set "allow_duplicate": true and run again'
+          'set "new_channel": true and run again'
       );
     }
     const titles = [];
@@ -183,6 +181,22 @@ async (page) => {
       waitUntil: "domcontentloaded",
     });
     await mustBeChannel();
+    // the video's own channel, from the page YouTube served: a comment goes only on our video
+    const owner = await page.evaluate(() => {
+      const details = (window.ytInitialPlayerResponse || {}).videoDetails || {};
+      const meta = document.querySelector('meta[itemprop="channelId"]');
+      return {
+        video: details.videoId || "",
+        channel: details.channelId || (meta && meta.getAttribute("content")) || "",
+      };
+    });
+    if (owner.channel !== CFG.channel.id || (owner.video && owner.video !== id)) {
+      throw new Error(
+        `video ${owner.video || id} belongs to channel ${owner.channel || "(not found on the page)"}, ` +
+          `not ${CFG.channel.id}; nothing was posted`
+      );
+    }
+    log.push(`video ${id} is on channel ${owner.channel}`);
     const box = page.locator("#simplebox-placeholder");
     for (let i = 0; i < 30 && !(await box.count()); i++) {
       await page.mouse.wheel(0, 800);
@@ -197,40 +211,48 @@ async (page) => {
     // the first line's opening words, which YouTube shows as typed (a long link may be shortened)
     const first = (CFG.comment.split("\n").find((line) => line.trim()) || "").trim().slice(0, 40);
     if (!first) throw new Error("the comment is empty");
-    const mine = page
-      .locator("ytd-comment-thread-renderer")
-      .filter({ hasText: handleRe })
-      .filter({ hasText: first });
-    if (await mine.count()) {
+    const flat = (text) => norm(text).replace(/\n/g, " ");
+    // our thread holding the comment: one of its lines is our handle whole (its author), and it
+    // has the comment's opening words; a thread that only mentions the handle is someone else's
+    const mine = async () => {
+      for (const thread of await page.locator("ytd-comment-thread-renderer").all()) {
+        const text = await thread.innerText();
+        if (lines(text).some((l) => l.toLowerCase() === ours) && flat(text).includes(flat(first))) {
+          return { thread, text };
+        }
+      }
+      return null;
+    };
+    if (await mine()) {
       log.push("the comment is already posted");
     } else {
       await box.first().click();
       const input = page.locator("#contenteditable-root").first();
       await input.click();
-      const lines = CFG.comment.split("\n");
-      for (let i = 0; i < lines.length; i++) {
+      const rows = CFG.comment.split("\n");
+      for (let i = 0; i < rows.length; i++) {
         if (i) await page.keyboard.press("Shift+Enter");
-        if (lines[i]) await page.keyboard.type(lines[i]);
+        if (rows[i]) await page.keyboard.type(rows[i]);
       }
       await page.locator("#submit-button").first().click();
-      await mine.first().waitFor({ state: "visible", timeout: 30000 });
+      for (let i = 0; i < 60 && !(await mine()); i++) await page.waitForTimeout(500);
+      if (!(await mine())) throw new Error("the comment did not appear under our handle in 30 s");
       log.push("comment posted");
     }
-    const thread = mine.first();
-    const pinned = () => thread.innerText().then((t) => /pinned by/i.test(t));
+    const pinned = async () => /pinned by/i.test(((await mine()) || {}).text || "");
     if (!(await pinned())) {
-      await thread.locator("#action-menu button").first().click();
+      await (await mine()).thread.locator("#action-menu button").first().click();
       await page.locator("tp-yt-iron-dropdown:visible").getByText("Pin", { exact: true }).first().click();
       // a JS element.click() on #confirm-button did nothing on 12-08; Playwright's click works
       await page.locator("yt-confirm-dialog-renderer:visible").getByRole("button", { name: "Pin" }).click();
       for (let i = 0; i < 50 && !(await pinned()); i++) await page.waitForTimeout(200);
     }
-    const text = await thread.innerText();
+    const text = ((await mine()) || {}).text || "";
     const pinnedBy = ((text.match(/pinned by (@[\p{L}\p{N}_.-]+)/iu) || [])[1] || "").replace(
       /\.+$/,
       ""
     );
-    if (pinnedBy.toLowerCase() !== CFG.channel.handle.toLowerCase()) {
+    if (pinnedBy.toLowerCase() !== ours) {
       throw new Error(`the thread does not read "Pinned by ${CFG.channel.handle}": ${JSON.stringify(text.slice(0, 200))}`);
     }
     log.push(`pinned by ${CFG.channel.handle}`);

@@ -5,28 +5,36 @@ Usage:
   python3 studio_upload.py upload.json upload           upload, fill in, publish; print the URL
   python3 studio_upload.py upload.json comment --url U  post and pin the comment on video U
   [--out FILE]  where to write the step (default: upload.<step>.js beside upload.json)
+  [--context FILE]  the skill-context.md naming the channel (default: the nearest
+                    .claude/skill-context.md above upload.json, then above the working directory)
 
 Then run it with the MCP's browser_run_code and `filename` set to the printed path, which must sit
 inside the MCP's workspace folder (its working directory). Every step opens its page with
 ?authuser=, reads the channel handle from the avatar menu and changes nothing on a mismatch.
 
 upload.json (paths relative to it):
-  {"channel": {"id": "UC...", "handle": "@name", "account": "you@example.com"},
-   "file": "final.mp4", "visibility": "UNLISTED", "approved": false,
+  {"file": "final.mp4", "visibility": "UNLISTED", "approved_sha256": "",
    "script": "script.md", "version": "Short",
    "title": "...", "description": "...", "comment": "..."}
 
-channel      from the `## vids` section of the repo's .claude/skill-context.md
-visibility   UNLISTED, or PUBLIC once the user has watched this exact file and said so
-             ("approved": true)
-script       the video's script: it must pass check_script.py, and its '## YouTube' section fills
-             any of title, description and comment the JSON leaves out
+channel          only from the `## vids` section of the repo's .claude/skill-context.md
+                 (youtube_channel_id, youtube_handle, google_account); a "channel" in upload.json
+                 must match it. A school account (an .edu address) is refused.
+visibility       UNLISTED, or PUBLIC once the user has watched this exact file and said so:
+                 "approved_sha256" is then the sha256 of the file they watched (sha256sum FILE),
+                 so a re-render needs approving again
+new_channel      true when the channel has no Shorts yet: an empty Shorts list then reads as none
+                 rather than as a list still loading
+allow_duplicate  true to upload although the title is already on the channel
+script           the video's script: it must pass check_script.py, and its '## YouTube' section
+                 fills any of title, description and comment the JSON leaves out
 Settings are fixed: not made for kids, AI use (altered or synthetic content) Yes, no paid promotion.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import pathlib
@@ -47,6 +55,9 @@ RADIOS = (
 CHANNEL_ID = re.compile(r"UC[\w-]{22}")
 HANDLE = re.compile(r"@[\w.-]{3,30}")
 STEPS = ("check", "upload", "comment")
+#: The `## vids` keys, in the order of the channel's id, handle and account.
+CONTEXT_KEYS = ("youtube_channel_id", "youtube_handle", "google_account")
+SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def _sibling(name: str):
@@ -74,7 +85,46 @@ def from_script(path: pathlib.Path, version: str | None) -> dict[str, str]:
                                  ("comment", "pinned comment")) if s.get(f)}  # fmt: skip
 
 
-def config(spec_path: pathlib.Path, step: str, url: str | None) -> dict:
+def find_context(start: pathlib.Path) -> pathlib.Path | None:
+    """The nearest .claude/skill-context.md in START or a folder above it."""
+    for folder in (start.resolve(), *start.resolve().parents):
+        found = folder / ".claude" / "skill-context.md"
+        if found.is_file():
+            return found
+    return None
+
+
+def context_channel(path: pathlib.Path) -> dict[str, str]:
+    """The channel the `## vids` section of PATH names, as {id, handle, account}."""
+    values: dict[str, str] = {}
+    inside = False
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        if raw.startswith("## "):
+            inside = raw[3:].strip() == "vids"
+            continue
+        m = re.match(r"^\s*[-*]?\s*([a-z_]+)\s*:\s*(.*)$", raw) if inside else None
+        if m and m.group(1) in CONTEXT_KEYS:
+            if m.group(1) in values:
+                raise ValueError(f"{path}: ## vids names {m.group(1)} twice")
+            value = re.sub(r"\s+#.*$", "", m.group(2)).strip().strip("`\"'")
+            values[m.group(1)] = value
+    missing = [k for k in CONTEXT_KEYS if not values.get(k)]
+    if missing:
+        raise ValueError(f"{path}: the ## vids section lacks {', '.join(missing)}")
+    return dict(zip(("id", "handle", "account"), (values[k] for k in CONTEXT_KEYS)))
+
+
+def sha256_of(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def config(
+    spec_path: pathlib.Path, step: str, url: str | None, context: pathlib.Path | None = None
+) -> dict:
     """The validated config the step runs with; a ValueError names the first problem."""
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     if not isinstance(spec, dict):
@@ -83,18 +133,26 @@ def config(spec_path: pathlib.Path, step: str, url: str | None) -> dict:
     if spec.get("script"):
         filled = from_script(base / spec["script"], spec.get("version"))
         spec = {**filled, **{k: v for k, v in spec.items() if v not in (None, "")}}
-    channel = spec.get("channel")
-    if not isinstance(channel, dict):
-        raise ValueError("no channel: copy id, handle and account from ## vids in skill-context.md")
-    cid, handle, account = (str(channel.get(k, "")) for k in ("id", "handle", "account"))
+    context = context or find_context(base) or find_context(pathlib.Path.cwd())
+    if context is None:
+        raise ValueError("no .claude/skill-context.md above upload.json: add a ## vids section")
+    channel = context_channel(context)
+    given = spec.get("channel")
+    if given is not None and given != channel:
+        raise ValueError(f"upload.json's channel {given!r} is not the one ## vids in {context} names")
+    cid, handle, account = channel["id"], channel["handle"], channel["account"]
     if not CHANNEL_ID.fullmatch(cid):
         raise ValueError(f"channel id {cid!r} is not a YouTube channel id (UC and 22 more)")
     if not HANDLE.fullmatch(handle):
         raise ValueError(f"channel handle {handle!r} must read @name")
-    if "@" not in account:
+    user, _, domain = account.rpartition("@")
+    if not user or "." not in domain:
         raise ValueError(f"channel account {account!r} must be the Google account's email")
+    if "edu" in domain.casefold().split("."):
+        raise ValueError(f"channel account {account!r} is a school account: use the personal one")
     out = {"step": step, "channel": {"id": cid, "handle": handle, "account": account}}
     out["title"] = str(spec.get("title", ""))
+    out["new_channel"] = spec.get("new_channel") is True
     out["allow_duplicate"] = spec.get("allow_duplicate") is True
     if step in ("check", "upload"):
         title = out["title"]
@@ -110,11 +168,18 @@ def config(spec_path: pathlib.Path, step: str, url: str | None) -> dict:
         visibility = str(spec.get("visibility", "UNLISTED")).upper()
         if visibility not in ("UNLISTED", "PUBLIC"):
             raise ValueError("visibility must be UNLISTED or PUBLIC")
-        if visibility == "PUBLIC" and spec.get("approved") is not True:
-            raise ValueError(
-                'PUBLIC needs "approved": true, set once the user has watched this exact file '
-                "and approved it; otherwise upload UNLISTED for their phone check"
-            )
+        if visibility == "PUBLIC":
+            approved = str(spec.get("approved_sha256", "")).strip().casefold()
+            if not SHA256.fullmatch(approved):
+                raise ValueError(
+                    'PUBLIC needs "approved_sha256": the sha256 of the file the user watched and '
+                    "approved; otherwise upload UNLISTED for their phone check"
+                )
+            if approved != sha256_of(media):
+                raise ValueError(
+                    f"PUBLIC: {media.name} is not the file the user approved (approved_sha256 "
+                    "differs); a re-render needs their approval again, or upload UNLISTED"
+                )
         out.update(
             description=description,
             file=str(media),
@@ -146,10 +211,11 @@ def main(argv: list[str]) -> int:
     ap.add_argument("step", choices=STEPS)
     ap.add_argument("--url")
     ap.add_argument("--out", type=pathlib.Path)
+    ap.add_argument("--context", type=pathlib.Path)
     args = ap.parse_args(argv)
     out = args.out or args.spec.with_name(f"{args.spec.stem}.{args.step}.js")
     try:
-        cfg = config(args.spec, args.step, args.url)
+        cfg = config(args.spec, args.step, args.url, args.context)
         if out.resolve() in (args.spec.resolve(), pathlib.Path(cfg.get("file", "/")).resolve()):
             raise ValueError("--out must not overwrite the spec or the video")
         out.write_text(render(cfg), encoding="utf-8")
