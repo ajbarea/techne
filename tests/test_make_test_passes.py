@@ -74,8 +74,8 @@ def test_both_passes_run_and_either_failing_fails_the_target(
         timeout=60,
     )
     assert (done.returncode == 0) is passes, done.stderr
-    lines = [line.split(" | ") for line in log.read_text().splitlines()]
-    assert [name for name, _, _ in lines] == ran
+    lines = [line.split(" | ") for line in (log.read_text() if log.exists() else "").splitlines()]
+    assert [name for name, _, _ in lines] == ran, done.stderr
     for _, guard_python, argv in lines:
         if target == "test-hooks-oldest":
             # Both passes run the hooks on the oldest python, over the hook test files only.
