@@ -675,6 +675,8 @@ REFUSAL = re.compile(
 COUNTED_BEFORE = re.compile(r"(?:\d|%[-+ #0]*\d*[di]|(?<!\})\}|\$\w+|\bnot|n't)\s*$", re.I)
 COUNTED_AFTER = re.compile(r"\s*(?:=|%[-+ #0]*\d*[di]\b|\d)")
 USAGE_LINE = re.compile(r"\s*-{1,2}\w[\w-]*\b")
+# A success line (`ok: ... a refusal is sent to you`) reports that the step passed.
+OK_LINE = re.compile(r"\s*(?:ok|done|success)\b\s*[:,-]", re.I)
 REFUSAL_BARE = (
     "a refusal names no input → log the values it compared (both sides) and the test that "
     "failed, as fields or in the message; a secret, or a digest or signature made from one, "
@@ -685,7 +687,7 @@ REFUSAL_BARE = (
 def refusal_in(message: str) -> bool:
     """MESSAGE reports a refusal: it holds a refusal word that is not a count, a label, a
     negation or an option's usage text."""
-    if USAGE_LINE.match(message):
+    if USAGE_LINE.match(message) or OK_LINE.match(message):
         return False
     return any(
         not COUNTED_BEFORE.search(message[: m.start()])
@@ -1127,6 +1129,8 @@ ERROR_START = re.compile(
 GROUP_TO_STDERR = re.compile(r"\}\s*(?:1?>&2|>\s*/dev/stderr)")
 EXIT_FAILING = re.compile(r"^\s*exit\s+[1-9]\d*\s*$")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+# Redirections that end a shell command: `1>&2`, `2>/dev/null`, `>> log`.
+SH_REDIRECTS = re.compile(r"(?:\s*\d*(?:>>?|<)&?\s*[^\s'\"<>]+)+\s*$")
 TO_STDERR = re.compile(r"(?:^|\s)(?:1?>&2|>\s*/dev/stderr)")
 TO_FILE = re.compile(r"(?:^|[^&\d])>>?\s*(?!&)(?!/dev/std(?:out|err))\S")
 EXPANSION = re.compile(r"\$\{?(?!#)([A-Za-z_][A-Za-z0-9_]*)")
@@ -1254,10 +1258,13 @@ def scan_shell_line(
         if names or (workflow and GHA_SECRET.search(rest)):
             report.add_line(path, lines, span, "secret-in-log", SECRET_MSG)
         text = unquote(rest.strip())
+        # The message without its trailing redirections (`1>&2`, `2>/dev/null`): a stream
+        # number is no count.
+        said = unquote(SH_REDIRECTS.sub("", rest).strip())
         # One word on stdout (`echo denied; return`) is a function's result, not a message.
         returned = not to_stderr and not workflow and len(text.split()) == 1
         if (
-            refusal_in(text)
+            refusal_in(said)
             and not returned
             and not captured
             and not SH_VALUE.search(outside_quotes(rest, True))

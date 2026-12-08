@@ -1150,6 +1150,10 @@ def test_refusal_without_inputs_js(tmp_path: Path, line: str, hit: bool) -> None
         ('echo "  -d   deny all requests"', False),
         ('msg=$(echo "access denied")', False),
         ('echo "blocked=$n"', False),
+        ('echo "access denied" 1>&2', True),
+        ('echo "access denied" 2>>err.log >&2', True),
+        ('echo "ok: the crons joined (a refusal is sent to you)"', False),
+        ('echo "done, nothing refused"', False),
     ],
 )
 def test_refusal_without_inputs_shell(tmp_path: Path, line: str, hit: bool) -> None:
