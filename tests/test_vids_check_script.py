@@ -603,3 +603,8 @@ def test_a_cut_whose_heading_says_youtube_is_not_a_youtube_section():
     seg = segment(1, "0:00 – 0:12")
     text = "## Long\n\n" + seg + "## YouTube Short\n\n" + seg + YOUTUBE.format(desc="Plain.")
     assert [s["heading"] for s in cs.youtube_sections(text)] == ["## YouTube metadata"]
+
+
+def test_a_block_inside_a_youtube_section_is_refused():
+    text = segment(1, "0:00 – 0:12") + YOUTUBE.format(desc="Plain.") + "### Extra\n\nNotes.\n"
+    assert any("'###' block inside a YouTube section" in m for m in messages(text))

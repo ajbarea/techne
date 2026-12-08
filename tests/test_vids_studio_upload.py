@@ -945,3 +945,69 @@ def test_script_and_version_must_be_text(tmp_path, key, value):
 def test_a_blank_title_is_refused(tmp_path):
     with pytest.raises(ValueError, match="title must be"):
         su.config(spec(tmp_path, title="   "), "check", None)
+
+
+@pytest.mark.parametrize("said", ["Heph's note", "the Hephs", "Heph'll know"])
+def test_a_name_said_with_a_suffix_is_still_owed_by_that_cut(tmp_path, said):
+    """The Short says the name only as "Heph's"; its own section never explains it."""
+    text = cuts_script(
+        ("Long", "Short"),
+        [("YouTube (Long)", "L"), ("YouTube (Short)", "S")],
+        spoken=("I fire my manager, Heph.", f"I keep {said} close."),
+        descriptions=("Heph, my orchestrator, retires.", "A short video."),
+    )
+    (tmp_path / "script.md").write_text(text, encoding="utf-8")
+    path = from_script_only(spec(tmp_path, script="script.md", version="Short"))
+    with pytest.raises(ValueError, match="name 'Heph' is explained nowhere"):
+        su.config(path, "upload", None)
+
+
+def one_section_two_blocks(order: tuple[str, str]) -> str:
+    seg = SCRIPT[SCRIPT.index("### Segment 1") : SCRIPT.index("## YouTube metadata")]
+    text = "Names: 'Heph'\n\n## Long version\n\n" + seg + "## Short\n\n" + seg
+    text += "## YouTube metadata\n\n"
+    for cut in order:
+        text += (
+            f"### {cut}\n\n- **Title:** {cut} title\n- **Description:** Heph, my orchestrator.\n"
+        )
+    return text
+
+
+@pytest.mark.parametrize("order", [("Short", "Long version"), ("Long version", "Short")])
+def test_one_section_with_a_block_per_cut_is_refused(tmp_path, order):
+    """Its second Title would overwrite the first, so one cut would publish the other's."""
+    (tmp_path / "script.md").write_text(one_section_two_blocks(order), encoding="utf-8")
+    path = from_script_only(spec(tmp_path, script="script.md", version="Short"))
+    with pytest.raises(ValueError, match="given twice in one YouTube section"):
+        su.config(path, "upload", None)
+
+
+@pytest.mark.parametrize(
+    "heading, message",
+    [
+        ("YouTube metadata (both cuts)", "no version named like 'both cuts'"),
+        ("YouTube metadata: Short", "names a cut outside parentheses"),
+    ],
+)
+def test_the_lint_refuses_a_heading_the_upload_would(tmp_path, heading, message):
+    text = cuts_script(
+        ("Long version", "Short"), [(heading, "T")], overlays=("a tag 'Heph'.", "a tag 'Heph'.")
+    )
+    lint = su._sibling("check_script")
+    assert any(message in m for _, m in lint.check(text)), lint.check(text)
+    (tmp_path / "script.md").write_text(text, encoding="utf-8")
+    path = from_script_only(spec(tmp_path, script="script.md", version="Short"))
+    with pytest.raises(ValueError, match=message):
+        su.config(path, "upload", None)
+
+
+def test_a_cuts_own_section_beats_the_shared_one(tmp_path):
+    text = cuts_script(
+        ("Long", "Short"),
+        [("YouTube metadata (Short)", "Own"), ("YouTube metadata", "Shared")],
+        overlays=("a tag 'Heph'.", "a tag 'Heph'."),
+    )
+    (tmp_path / "script.md").write_text(text, encoding="utf-8")
+    for cut, title in (("Short", "Own"), ("Long", "Shared")):
+        path = from_script_only(spec(tmp_path, script="script.md", version=cut))
+        assert su.config(path, "upload", None)["title"] == title

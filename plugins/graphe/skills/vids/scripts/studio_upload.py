@@ -81,8 +81,8 @@ def _sibling(name: str):
 def from_script(path: pathlib.Path, version: str | None) -> dict[str, str]:
     """Title, description and comment from the script's '## YouTube' section for the cut VERSION
     names (check_script's resolver, the one the transcript gate uses); a ValueError when the
-    script fails the lint, or when a name is explained in neither that cut's overlays nor its
-    section's description."""
+    script fails the lint, whose Names rule checks every cut against its own overlays and the
+    section that goes up with it."""
     lint = _sibling("check_script")
     text = lint.checked(path.read_text(encoding="utf-8"))
     try:
@@ -90,9 +90,6 @@ def from_script(path: pathlib.Path, version: str | None) -> dict[str, str]:
         section = lint.youtube_section(text, cut)
     except ValueError as err:
         raise ValueError(f'{path}: {err}; "version" names the cut to upload') from None
-    problems = lint.upload_name_problems(text, cut)
-    if problems:
-        raise ValueError(f"{path}: " + "; ".join(f"line {n}: {m}" for n, m in problems))
     fields = (("title", "title"), ("description", "description"), ("comment", "pinned comment"))
     return {key: section[field] for key, field in fields if section.get(field)}
 
