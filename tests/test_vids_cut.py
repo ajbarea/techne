@@ -472,3 +472,17 @@ def test_a_take_whose_video_starts_late_stays_in_sync(tmp_path):
     want = Image.open(tmp_path / "want.png").convert("L")
     got = Image.open(tmp_path / "got.png").convert("L")
     assert ImageStat.Stat(ImageChops.difference(want, got)).mean[0] < 4
+
+
+@needs_ffmpeg
+def test_the_end_check_reads_a_late_videos_own_clock(tmp_path):
+    """A video that starts 0.5 s in and lasts 3 s ends at 3.5 s on the take's clock."""
+    ffmpeg(
+        *("-f", "lavfi", "-i", "testsrc2=s=72x128:r=24:d=3"),
+        *("-f", "lavfi", "-i", "sine=frequency=300:sample_rate=48000:duration=3.5"),
+        *("-filter_complex", "[0:v]setpts=PTS+0.5/TB[v]", "-map", "[v]", "-map", "1:a"),
+        *("-fps_mode", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p"),
+        str(tmp_path / "late.mp4"),
+    )
+    w, h, audio, length = cut.probe(tmp_path / "late.mp4")
+    assert (w, h, audio) == (72, 128, True) and length == pytest.approx(3.5, abs=0.05)
