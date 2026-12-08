@@ -171,8 +171,7 @@ def test_caption_offset_slices_a_whole_cut_transcript(tmp_path, font):
     stamps = tmp_path / "w.json"
     cut = [("Every", 0.1, 0.4), ("few", 0.5, 0.8), ("An", 10.4, 10.6), ("AI", 10.7, 11.0)]
     stamps.write_text(json.dumps([{"word": w, "start": s, "end": e} for w, s, e in cut]))
-    s2 = {**scene(caption_words="w.json"), "name": "s2"}
-    s2["captions"]["offset"] = 10.2
+    s2 = {**scene(caption_words="w.json", offset=10.2), "name": "s2"}
     spec = ov.load(write_spec(tmp_path, font, [s2]))
     got = [(w, round(s, 2), round(e, 2)) for w, s, e in spec.scenes[0].words]
     assert got == [("An", 0.2, 0.4), ("AI", 0.5, 0.8)]
