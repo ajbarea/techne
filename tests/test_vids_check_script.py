@@ -597,3 +597,9 @@ def test_only_the_description_field_explains_a_name(section):
     text = "Names: 'Heph'\n\n" + segment(1, "0:00 – 0:12", "I fire my manager, Heph.")
     text += "\n## YouTube metadata\n\n- **Title:** A title\n" + section
     assert any("name 'Heph' is explained nowhere" in m for m in messages(text)), messages(text)
+
+
+def test_a_cut_whose_heading_says_youtube_is_not_a_youtube_section():
+    seg = segment(1, "0:00 – 0:12")
+    text = "## Long\n\n" + seg + "## YouTube Short\n\n" + seg + YOUTUBE.format(desc="Plain.")
+    assert [s["heading"] for s in cs.youtube_sections(text)] == ["## YouTube metadata"]

@@ -35,7 +35,7 @@ Vids makes each clip with Gemini Omni from that clip's prompt alone, and an Omni
 2. `## Long version` and `## Short`, each a run of segments numbered 1, 2, 3 in order. Numbering restarts only under a new `## ` heading, and the lint refuses a repeated number or a version name used twice.
 3. The audio prompt: Vids' Music panel makes a 30-second clip or a full song; a full song trimmed to the cut avoids a loop seam.
 4. The transitions and SFX schedule: each cut's sound, half before the cut and half after, 0.5 to 1.2 seconds.
-5. The YouTube metadata for each cut, under a `## YouTube metadata` heading (naming the cut when there are several), as bullets: `- **Title:**`, `- **Description:**` (it may run on over indented lines), `- **Pinned comment:**`, then tags. The description carries chapters, sources, the AI-avatar disclosure and what each name on `Names:` is; `studio_upload.py` reads all three fields from here.
+5. The YouTube metadata for each cut, under a `## YouTube metadata (Short)` heading that names its cut in parentheses, as `--version` does (`(Long)` names `Long version`); a plain `## YouTube metadata` serves every cut without its own section. As bullets: `- **Title:**`, `- **Description:**` (it may run on over indented lines), `- **Pinned comment:**`, then tags. The description carries chapters, sources, the AI-avatar disclosure and what each name on `Names:` is; `studio_upload.py` reads all three fields from here.
 6. The assets: the avatar, each overlay to make, and the audio.
 
 ## Pre-flight, before recording

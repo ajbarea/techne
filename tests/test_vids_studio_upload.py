@@ -780,7 +780,7 @@ def two_cuts(youtube: str) -> str:
     "youtube, version, ok",
     [
         ("## YouTube metadata (Long version)\n\n{body}", "Short", False),
-        ("## YouTube metadata (Long version)\n\n{body}", "Long", True),
+        ("## YouTube metadata (Long version)\n\n{body}", "Long", False),  # Short: no section
         ("## YouTube metadata\n\n{body}", "Short", True),
         ("## YouTube (Long version)\n\n{body}\n## YouTube (Short)\n\n{body}", "Short", True),
         ("## YouTube metadata\n\n{body}", "Shrot", False),
@@ -797,18 +797,28 @@ def test_version_picks_its_own_youtube_section(tmp_path, youtube, version, ok):
             su.config(path, "upload", None)
 
 
-def cuts_script(cuts: tuple[str, str], youtube: list[tuple[str, str]], overlays=("None.", "None.")):
-    """SCRIPT's segment under two cuts (each with its own overlay), then one '## YouTube' section
-    per (heading, title)."""
+def cuts_script(
+    cuts: tuple[str, str],
+    youtube: list[tuple[str, str]],
+    overlays=("None.", "None."),
+    spoken=("I fire my manager, Heph.", "I fire my manager, Heph."),
+    descriptions: tuple[str, ...] = (),
+):
+    """SCRIPT's segment under two cuts (each with its own overlay and spoken line), then one
+    '## YouTube' section per (heading, title), with the given descriptions in turn."""
     seg = SCRIPT[SCRIPT.index("### Segment 1") : SCRIPT.index("## YouTube metadata")]
     body = SCRIPT[SCRIPT.index("- **Description:**") :]
     text = "Names: 'Heph'\n\n"
-    for cut, overlay in zip(cuts, overlays, strict=True):
-        text += f"## {cut}\n\n" + seg.replace(
-            "Visual Overlay:** None.", f"Visual Overlay:** {overlay}"
+    for cut, overlay, line in zip(cuts, overlays, spoken, strict=True):
+        shown = seg.replace("Visual Overlay:** None.", f"Visual Overlay:** {overlay}")
+        text += f"## {cut}\n\n" + shown.replace("I fire my manager, Heph.", line)
+    for i, (heading, title) in enumerate(youtube):
+        own = (
+            body.replace("Heph, my orchestrator, retires.", descriptions[i])
+            if descriptions
+            else body
         )
-    for heading, title in youtube:
-        text += f"## {heading}\n\n- **Title:** {title}\n" + body + "\n"
+        text += f"## {heading}\n\n- **Title:** {title}\n" + own + "\n"
     return text
 
 
@@ -827,12 +837,12 @@ def test_a_sole_section_for_the_longer_cut_is_not_the_shorter_cuts(tmp_path):
     youtube = [("YouTube (Short v2)", "T for v2")]
     (tmp_path / "script.md").write_text(cuts_script(("Short", "Short v2"), youtube), "utf-8")
     path = from_script_only(spec(tmp_path, script="script.md", version="Short"))
-    with pytest.raises(ValueError, match="sections for the cut 'Short'"):
+    with pytest.raises(ValueError, match="Short"):
         su.config(path, "upload", None)
 
 
 def test_a_version_naming_two_cuts_is_refused(tmp_path):
-    youtube = [("YouTube (Short version)", "T")]
+    youtube = [("YouTube (Long version)", "L"), ("YouTube (Short version)", "T")]
     cuts = ("Long version", "Short version")
     (tmp_path / "script.md").write_text(cuts_script(cuts, youtube), encoding="utf-8")
     path = from_script_only(spec(tmp_path, script="script.md", version="version"))
@@ -840,19 +850,90 @@ def test_a_version_naming_two_cuts_is_refused(tmp_path):
         su.config(path, "upload", None)
 
 
-def test_another_cuts_overlay_does_not_explain_a_name_for_this_cut(tmp_path):
-    """Long shows a 'Heph' name tag, Short shows none, and the description never says Heph."""
+def test_a_name_one_cut_says_and_explains_needs_nothing_from_the_other(tmp_path):
+    """The Long says Heph and shows a name tag; the Short never says Heph; the shared description
+    does not explain it. Both cuts go up."""
     text = cuts_script(
         ("Long", "Short"),
         [("YouTube", "T")],
         overlays=("a name tag reading 'Heph'.", "None."),
-    ).replace("Heph, my orchestrator, retires.", "My orchestrator retires.")
+        spoken=("I fire my manager, Heph.", "I fire my manager."),
+        descriptions=("My orchestrator retires.",),
+    )
+    (tmp_path / "script.md").write_text(text, encoding="utf-8")
+    for cut in ("Long", "Short"):
+        path = from_script_only(spec(tmp_path, script="script.md", version=cut))
+        assert su.config(path, "upload", None)["title"] == "T"
+
+
+def test_another_cuts_overlay_does_not_explain_a_name_for_this_cut(tmp_path):
+    """Both cuts say Heph; only the Long shows a name tag; the description never says Heph."""
+    text = cuts_script(
+        ("Long", "Short"),
+        [("YouTube", "T")],
+        overlays=("a name tag reading 'Heph'.", "None."),
+        descriptions=("My orchestrator retires.",),
+    )
+    (tmp_path / "script.md").write_text(text, encoding="utf-8")
+    for cut in ("Long", "Short"):
+        path = from_script_only(spec(tmp_path, script="script.md", version=cut))
+        with pytest.raises(
+            ValueError, match=r"name 'Heph' is explained nowhere .* in the Short cut"
+        ):
+            su.config(path, "upload", None)
+
+
+def test_each_cut_is_explained_by_its_own_section_only(tmp_path):
+    """The Long's section explains Heph and the Short's does not, but the Short shows a name tag:
+    both go up; reading the other cut's section would refuse the Long."""
+    text = cuts_script(
+        ("Long", "Short"),
+        [("YouTube (Long)", "L"), ("YouTube (Short)", "S")],
+        overlays=("None.", "a name tag reading 'Heph'."),
+        descriptions=("Heph, my orchestrator, retires.", "My orchestrator retires."),
+    )
+    (tmp_path / "script.md").write_text(text, encoding="utf-8")
+    for cut, title in (("Long", "L"), ("Short", "S")):
+        path = from_script_only(spec(tmp_path, script="script.md", version=cut))
+        assert su.config(path, "upload", None)["title"] == title
+
+
+@pytest.mark.parametrize("heading", ["YouTube metadata (Long)", "YouTube metadata (Long version)"])
+def test_a_heading_naming_a_cut_by_part_of_its_name_serves_that_cut_only(tmp_path, heading):
+    """'(Long)' names the cut 'Long version', as --version Long does: never the Short's text."""
+    text = cuts_script(
+        ("Long version", "Short"), [(heading, "L")], overlays=("a tag 'Heph'.", "a tag 'Heph'.")
+    )
     (tmp_path / "script.md").write_text(text, encoding="utf-8")
     long_cut = from_script_only(spec(tmp_path, script="script.md", version="Long"))
-    assert su.config(long_cut, "upload", None)["title"] == "T"
+    assert su.config(long_cut, "upload", None)["title"] == "L"
     short = from_script_only(spec(tmp_path, script="script.md", version="Short"))
-    with pytest.raises(ValueError, match="name 'Heph' is explained nowhere"):
+    with pytest.raises(ValueError, match="0 '## YouTube' sections for the cut 'Short'"):
         su.config(short, "upload", None)
+
+
+def test_a_heading_naming_no_single_cut_is_refused_at_upload(tmp_path):
+    text = cuts_script(
+        ("Long version", "Short version"),
+        [("YouTube metadata (version)", "X")],
+        overlays=("a tag 'Heph'.", "a tag 'Heph'."),
+    )
+    (tmp_path / "script.md").write_text(text, encoding="utf-8")
+    path = from_script_only(spec(tmp_path, script="script.md", version="Short"))
+    with pytest.raises(ValueError, match="2 versions named like 'version'"):
+        su.config(path, "upload", None)
+
+
+def test_a_version_on_a_one_cut_script_says_to_leave_it_out(tmp_path):
+    (tmp_path / "script.md").write_text(SCRIPT, encoding="utf-8")
+    path = from_script_only(spec(tmp_path, script="script.md", version="Short"))
+    with pytest.raises(ValueError, match="one unnamed cut; leave out the version"):
+        su.config(path, "upload", None)
+
+
+def test_a_title_on_two_lines_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="on one line"):
+        su.config(spec(tmp_path, title="I Fire\nMy AI Manager"), "check", None)
 
 
 @pytest.mark.parametrize("key, value", [("script", 5), ("script", True), ("version", 3)])

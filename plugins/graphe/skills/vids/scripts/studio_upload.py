@@ -90,7 +90,7 @@ def from_script(path: pathlib.Path, version: str | None) -> dict[str, str]:
         section = lint.youtube_section(text, cut)
     except ValueError as err:
         raise ValueError(f'{path}: {err}; "version" names the cut to upload') from None
-    problems = lint.upload_name_problems(text, cut, section)
+    problems = lint.upload_name_problems(text, cut)
     if problems:
         raise ValueError(f"{path}: " + "; ".join(f"line {n}: {m}" for n, m in problems))
     fields = (("title", "title"), ("description", "description"), ("comment", "pinned comment"))
@@ -273,8 +273,10 @@ def config(
     out["allow_duplicate"] = spec.get("allow_duplicate") is True
     if step in ("check", "upload"):
         title = out["title"]
-        if not title.strip() or len(title) > TITLE_MAX or "<" in title or ">" in title:
-            raise ValueError(f"title must be 1 to {TITLE_MAX} characters with no < or >")
+        if not title.strip() or len(title) > TITLE_MAX or any(c in title for c in "<>\r\n"):
+            raise ValueError(
+                f"title must be 1 to {TITLE_MAX} characters on one line, with no < or >"
+            )
     if step == "upload":
         description = spec.get("description") or ""
         if not description.strip():

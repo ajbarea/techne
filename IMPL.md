@@ -25,9 +25,10 @@ with a test and a mutant: r1 Names gates only the upload, frozen PUBLIC copy, pa
 Short-only, --out guard; r3 post-publish errors say "do not upload again", outpath; r4 one
 protected list for every step, the script as the one source; r5 Description field only, empty
 description refused; r6 frozen names from the resolved video; r7 one version resolver for the
-lint, the gate and the upload, Names checked per cut (overlays and section of the cut uploaded).
+lint, the gate and the upload, Names checked per cut (overlays and section of the cut uploaded);
+r8 '## YouTube (cut)' headings through the same resolver, each cut owes only the names it says.
 
-**Next:** r7 verify reader → merge if clean; delete branch backup/vids-upload-pre-rebase; then
+**Next:** r8 verify reader → merge if clean; delete branch backup/vids-upload-pre-rebase; then
 talks #195 (CI pin bump waits on 07's description glossing Streams and Athena).
 
 **Verify:** `uv run --with pillow --with fonttools --with numpy --with playwright==1.63.0 pytest
