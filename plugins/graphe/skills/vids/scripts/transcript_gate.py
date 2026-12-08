@@ -1,15 +1,18 @@
 """Gate a take or the final mix on what a listener hears: transcribe it, diff it against the script.
 
 Usage:
-  uv run --no-project --with faster-whisper python3 transcript_gate.py SCRIPT MEDIA [options]
-  uv run --no-project --with faster-whisper python3 transcript_gate.py --expect-silence MEDIA
+  uv run --no-project --python '>=3.10' --with faster-whisper \\
+      python3 transcript_gate.py SCRIPT MEDIA [options]
+  uv run --no-project --python '>=3.10' --with faster-whisper \\
+      python3 transcript_gate.py --expect-silence MEDIA
 Options:
   --segment S2        compare one take with that segment's line only
   --version Short     the script's version (cut) to check; needed when it holds several
   --key TERM          a term that must be heard (repeatable; adds to the script's 'Key terms:' line)
   --alias HEARD=WRITTEN  a name whisper always mishears, such as 'heff=Heph' (repeatable)
   --max-wer RATE      allowed word error rate (default 0: word for word)
-  --words-out FILE    save the word stamps (JSON) for the overlay renderer's captions
+  --words-out FILE    save the word stamps (JSON) for the overlay renderer's captions, each start
+                      moved out of any silence whisper stretched it into
   --words-in FILE     reuse saved word stamps instead of transcribing
 
 Exits 0 when the transcript passes, 1 when it fails, 2 on a usage error. Whisper runs with its
@@ -48,6 +51,7 @@ def _sibling(name: str):
     spec = importlib.util.spec_from_file_location(f"vids_{name}", HERE / f"{name}.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # a dataclass looks its module up here
     spec.loader.exec_module(module)
     return module
 
@@ -58,6 +62,8 @@ LINT = _sibling("check_script")
 number_words = LINT.number_words
 tokens = LINT.tokens
 contains = LINT.contains
+#: cut.py's speech envelope and its late-audio pad, loaded once.
+CUT = _sibling("cut")
 
 
 def apply_aliases(heard: list[str], aliases: dict[tuple[str, ...], list[str]]) -> list[str]:
@@ -187,6 +193,8 @@ def decode(media: pathlib.Path):
             "error",
             "-i",
             str(media),
+            "-af",
+            CUT.LATE_AUDIO_PAD,  # stamps count from the media's 0, as cut.py's do
             "-f",
             "s16le",
             "-ac",
@@ -219,6 +227,15 @@ def transcribe(media: pathlib.Path) -> list[dict]:
         for s in segments
         for w in s.words or []
     ]
+
+
+def snapped(words: list[dict], media: pathlib.Path) -> list[dict]:
+    """WORDS with each start that whisper put in silence moved to where the speech begins, so a
+    caption lights a word as it is said. Read the stamps from the cut before the song is mixed:
+    under music no window is silent, and nothing moves."""
+    cut = CUT
+    end = max((w["end"] for w in words), default=0.0) + 1.0
+    return cut.snap_starts(words, cut.envelope(media, 0.0, end), cut.SPEECH_DB)
 
 
 def parse_aliases(pairs: list[str]) -> dict[tuple[str, ...], list[str]]:
@@ -261,8 +278,9 @@ class SetupError(Exception):
 def read_words(args) -> list[dict]:
     """The words heard in MEDIA (whisper, or --words-in), saved to --words-out; or SetupError."""
     inputs = [pathlib.Path(p) for p in args.paths] + ([args.words_in] if args.words_in else [])
-    if args.words_out and _sibling("outpath").overwrites(args.words_out, inputs):
-        raise SetupError(f"--words-out {args.words_out} would overwrite an input")
+    why = args.words_out and _sibling("outpath").refusal(args.words_out, inputs)
+    if why:
+        raise SetupError(f"--words-out {args.words_out} {why}")
     media = pathlib.Path(args.paths[-1])
     source = args.words_in or media
     try:
@@ -273,6 +291,8 @@ def read_words(args) -> list[dict]:
         else:
             words = transcribe(media)
         if args.words_out:
+            if not args.words_in:
+                words = snapped(words, media)
             args.words_out.write_text(json.dumps(words, indent=1) + "\n", encoding="utf-8")
     except SetupError:
         raise

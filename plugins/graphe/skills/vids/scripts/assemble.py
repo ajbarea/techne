@@ -1,7 +1,7 @@
 """Composite overlay bands and stills over a Vids export and mix in a song, every input bounded.
 
 Usage:
-  python3 assemble.py --video cut.mp4 --out final.mp4 \\
+  python3 assemble.py --video cut.mkv --out final.mp4 \\
       [--band DIR@START[,X,Y]] ... [--image PNG@START-END[,X,Y]] ... \\
       [--band-fps 24] [--music song.wav --music-under 24 --fade 2] [--lufs -14] [--dry-run]
 
@@ -48,6 +48,7 @@ def _sibling(name: str):
     spec = importlib.util.spec_from_file_location(f"vids_{name}", HERE / f"{name}.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # a dataclass looks its module up here
     spec.loader.exec_module(module)
     return module
 
@@ -76,7 +77,12 @@ def ffprobe(video: pathlib.Path, *args: str) -> dict:
 
 
 def probe_duration(video: pathlib.Path) -> float:
-    return float(ffprobe(video, "-show_entries", "format=duration")["format"]["duration"])
+    """VIDEO's length in seconds; the output's -t bound, so an unknown length is refused."""
+    value = ffprobe(video, "-show_entries", "format=duration").get("format", {}).get("duration")
+    seconds = float(value) if CUT._is_number_text(value) else 0.0
+    if seconds <= 0:
+        raise ValueError(f"{video}: ffprobe gives no length ({value}); remux it with ffmpeg first")
+    return seconds
 
 
 def has_audio(video: pathlib.Path) -> bool:
@@ -119,6 +125,12 @@ def parse_image(arg: str) -> Layer:
     return Layer(path, start, end, int(m["x"] or 0), int(m["y"] or 0), True)
 
 
+#: The dialogue on the video's clock, padded as cut.py pads a take, so it meets the song and the
+#: bands where they are timed.
+CUT = _sibling("cut")
+DIALOGUE = f"[0:a]{CUT.LATE_AUDIO_PAD}[dlg]"
+
+
 def song_graph(
     song_input: int, duration: float, song_db: float, fade: float, dialogue: bool = True
 ) -> list[str]:
@@ -132,7 +144,7 @@ def song_graph(
     if not dialogue:
         return [f"{shaped}[mix]"]
     # normalize=0: amix otherwise halves each input, lowering the dialogue with the song
-    return [f"{shaped}[song]", "[0:a][song]amix=inputs=2:duration=first:normalize=0[mix]"]
+    return [f"{shaped}[song]", DIALOGUE, "[dlg][song]amix=inputs=2:duration=first:normalize=0[mix]"]
 
 
 def measure_cmd(
@@ -142,15 +154,17 @@ def measure_cmd(
     song_db: float = 0.0,
     fade: float = 2.0,
     dialogue: bool = True,
+    pad: bool = True,
 ) -> list[str]:
     """A loudness pass over VIDEO's audio (or the mix, with MUSIC): loudnorm JSON on stderr.
-    Audio only, so it takes seconds."""
+    Audio only, so it takes seconds. PAD reads it as the mix reads the dialogue (from the video's
+    0); a song measured alone goes unpadded, as the mix plays it."""
     cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-t", f"{duration:.3f}", "-i", str(video)]
-    graph = []
+    graph = [DIALOGUE] if pad and not music else []
     if music:
         cmd += ["-t", f"{duration:.3f}", "-i", str(music)]
         graph = song_graph(1, duration, song_db, fade, dialogue)
-    source = "[mix]" if music else "[0:a]"
+    source = "[mix]" if music else "[dlg]" if pad else "[0:a]"
     graph.append(f"{source}loudnorm=print_format=json[aout]")
     return [*cmd, "-filter_complex", ";".join(graph), "-map", "[aout]", "-vn", "-f", "null", "-"]
 
@@ -209,7 +223,9 @@ def build(
     if music or dialogue:
         # a lookahead limiter holds sample peaks at -2 dBFS (0.794; about -1 dBTP after AAC)
         limiter = ",alimiter=limit=0.794:level=false:latency=true" if limit else ""
-        graph.append(f"[{'mix' if music else '0:a'}]volume={gain_db:.2f}dB{limiter}[aout]")
+        if not music:
+            graph.append(DIALOGUE)
+        graph.append(f"[{'mix' if music else 'dlg'}]volume={gain_db:.2f}dB{limiter}[aout]")
         maps += ["-map", "[aout]"]
     cmd += ["-filter_complex", ";".join(graph), *maps]
     # no -r: the output keeps the source video's frame rate (a Vids download is 30 fps, a raw
@@ -268,10 +284,9 @@ def main(argv: list[str]) -> int:
         layers = [parse_band(b, args.band_fps) for b in args.band]
         layers += [parse_image(i) for i in args.image]
         inputs = [args.video, *([args.music] if args.music else []), *(lay.path for lay in layers)]
-        if _sibling("outpath").overwrites(args.out, inputs):
-            raise ValueError(
-                "--out must not overwrite or sit inside an input (video, song, band, still)"
-            )
+        why = _sibling("outpath").refusal(args.out, inputs)
+        if why:
+            raise ValueError(f"--out {args.out} {why}")
         duration = probe_duration(args.video)
         dialogue = has_audio(args.video)
         song_db = gain = 0.0
@@ -281,7 +296,7 @@ def main(argv: list[str]) -> int:
             mixed = voice
             report = f"dialogue {voice:.1f} LUFS" if voice is not None else "no dialogue"
             if args.music:
-                song = loudness(measure_cmd(args.music, duration))
+                song = loudness(measure_cmd(args.music, duration, pad=False))
                 if song is None:
                     raise ValueError(f"{args.music}: the song is silent")
                 # with no dialogue to sit under, the song itself is set to --lufs
@@ -311,7 +326,13 @@ def main(argv: list[str]) -> int:
             limit=not args.no_loudnorm,
             dialogue=dialogue,
         )
-    except (ValueError, KeyError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as err:
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        subprocess.CalledProcessError,
+        subprocess.TimeoutExpired,
+    ) as err:
         print(err, file=sys.stderr)
         return 2
     if args.dry_run:
@@ -324,9 +345,12 @@ def main(argv: list[str]) -> int:
         code = proc.wait(timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
         proc.kill()
+        proc.wait()
+        args.out.unlink(missing_ok=True)
         print(f"ffmpeg (pid {proc.pid}) ran past {TIMEOUT} s and was stopped", file=sys.stderr)
         return 1
     if code:
+        args.out.unlink(missing_ok=True)  # a partial render must not pass for a finished one
         print(f"ffmpeg exited {code}", file=sys.stderr)
         return 1
     song = ", song mixed" if args.music else ""

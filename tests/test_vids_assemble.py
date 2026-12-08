@@ -103,7 +103,7 @@ def test_the_song_is_mixed_without_halving_the_dialogue():
 def test_without_a_song_the_dialogue_is_only_levelled():
     argv = cmd(layer(), music=None)
     graph = argv[argv.index("-filter_complex") + 1]
-    assert "amix" not in graph and "[0:a]volume=3.50dB" in graph
+    assert "amix" not in graph and "[dlg]volume=3.50dB" in graph
 
 
 def test_parse_loudnorm_reads_the_last_json_block():
@@ -293,3 +293,25 @@ def test_a_band_fps_of_zero_or_less_is_a_usage_error(tmp_path, capsys, fps):
     argv = ["--video", str(video), "--out", str(tmp_path / "o.mp4"), "--band-fps", fps]
     assert asm.main(argv) == 2
     assert "--band-fps must be above 0" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("fmt", [{"duration": "N/A"}, {}, {"duration": "0"}])
+def test_a_video_of_unknown_length_is_refused_by_name(monkeypatch, fmt):
+    monkeypatch.setattr(asm, "ffprobe", lambda *a: {"format": fmt})
+    with pytest.raises(ValueError, match=r"cut\.mkv: ffprobe gives no length"):
+        asm.probe_duration(pathlib.Path("cut.mkv"))
+
+
+def test_the_song_is_measured_alone_unpadded_and_the_dialogue_padded():
+    song = asm.measure_cmd(pathlib.Path("song.wav"), 5.0, pad=False)
+    voice = asm.measure_cmd(pathlib.Path("cut.mkv"), 5.0)
+    assert "first_pts" not in " ".join(song) and "[0:a]loudnorm" in " ".join(song)
+    assert "[dlg]loudnorm" in " ".join(voice) and "first_pts=0" in " ".join(voice)
+
+
+def test_a_missing_ffprobe_is_a_clean_refusal(tmp_path, monkeypatch, capsys):
+    video = tmp_path / "cut.mkv"
+    video.write_bytes(b"")
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert asm.main(["--video", str(video), "--out", str(tmp_path / "o.mp4")]) == 2
+    assert "ffprobe" in capsys.readouterr().err

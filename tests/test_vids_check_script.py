@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import sys
 
 import pytest
 
@@ -15,6 +16,7 @@ _spec = importlib.util.spec_from_file_location(
 )
 assert _spec and _spec.loader
 cs = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = cs  # a dataclass looks its module up here
 _spec.loader.exec_module(cs)
 
 
