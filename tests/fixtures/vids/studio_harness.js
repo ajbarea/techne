@@ -12,7 +12,8 @@
 // HANDLE_SHOWN), stranger (another channel already left a comment reading "@ajbarea Hi."),
 // otherowner (the video belongs to another channel), noowner (the page names no channel),
 // othervideo (the page served is another video's), paged (the Shorts list has a next page),
-// reply (@someone's comment "Hi?" holds our reply "Hi.").
+// reply (@someone's comment "Hi?" holds our reply "Hi."), nofooter (the list has no page footer),
+// full (no page footer and twelve rows).
 const vm = require("vm");
 const fs = require("fs");
 const [pkg, stepFile, shown, existing, fault, ownerId] = process.argv.slice(2);
@@ -22,6 +23,7 @@ const { chromium } = require(pkg);
 
 // The Shorts list holds an older Short and TITLE_ALREADY_UP; "NONE" leaves it empty.
 const older = existing === "NONE" ? [] : ["An older Short", ...(existing ? [existing] : [])];
+if (fault === "full") for (let i = 0; i < 11; i++) older.push(`Short ${i}`);
 const state = { titles: older, creates: 0, files: [], comments: [], pins: 0 };
 const preposted = fault === "lazy" ? [{ text: "Hi.", pinned: true }] : [];
 // the sibling's handle: ours plus '-l6s', or for a handle with a dot, the dot read as any letter
@@ -52,7 +54,7 @@ const radios = (group, names) =>
 
 const studio = () => `<!doctype html><html><body>${menu}
 <div id="rows">${state.titles.map((t, i) => `<ytcp-video-row><div id="video-title">${t}</div><a href="https://youtube.com/shorts/OLDSHORT${i}xx">view</a></ytcp-video-row>`).join("")}</div>
-<ytcp-table-footer><ytcp-icon-button id="navigate-after" ${fault === "paged" ? "" : 'aria-disabled="true"'}>next</ytcp-icon-button></ytcp-table-footer>
+${fault === "nofooter" || fault === "full" ? "" : `<ytcp-table-footer><ytcp-icon-button id="navigate-after" ${fault === "paged" ? "" : 'aria-disabled="true"'}>next</ytcp-icon-button></ytcp-table-footer>`}
 <button onclick="post('/__create', {}); document.getElementById('cm').style.display='block'">Create</button>
 <div id="cm" style="display:none"><div onclick="document.getElementById('picker').style.display='block'">Upload videos</div></div>
 <div id="picker" style="display:none">

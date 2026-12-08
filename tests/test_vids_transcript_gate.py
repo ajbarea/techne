@@ -778,3 +778,11 @@ def test_the_gate_runs_on_a_script_with_a_name_on_no_list(tmp_path, monkeypatch)
     media = tmp_path / "final.mp4"
     media.write_bytes(b"")
     assert tg.main([str(script), str(media), "--words-in", str(saved), *HEPH]) == 0
+
+
+def test_a_recheck_with_no_media_file_says_it_was_skipped(tmp_path, capsys):
+    saved = tmp_path / "words.json"
+    saved.write_text(json.dumps(misheard_anthropic()), encoding="utf-8")
+    missing = tmp_path / "missing.mp4"
+    assert tg.main([str(V09_SCRIPT), str(missing), "--words-in", str(saved), *HEPH]) == 1
+    assert "no such file; small.en recheck skipped" in capsys.readouterr().err

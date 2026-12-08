@@ -73,8 +73,11 @@ def test_cut_and_assemble_run(tmp_path):
     assert done.returncode == 0, done.stderr
 
 
+@needs_ffmpeg
 def test_studio_upload_writes_a_step(tmp_path):
-    (tmp_path / "final.mp4").write_bytes(b"v")
+    source = "color=c=black:s=72x128:d=1"
+    cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", source, "-c:v", "mpeg4"]
+    subprocess.run([*cmd, str(tmp_path / "final.mp4")], check=True, timeout=60)
     channel = {"id": "UC" + "b" * 22, "handle": "@someone", "account": "a@example.com"}
     spec = {"channel": channel, "file": "final.mp4", "title": "T", "description": "D"}
     (tmp_path / ".claude").mkdir()

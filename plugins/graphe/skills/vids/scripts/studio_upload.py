@@ -61,6 +61,9 @@ STEPS = ("check", "upload", "comment")
 #: The `## vids` keys, in the order of the channel's id, handle and account.
 CONTEXT_KEYS = ("youtube_channel_id", "youtube_handle", "google_account")
 SHA256 = re.compile(r"[0-9a-f]{64}")
+#: A Short is square or vertical and three minutes at most (YouTube, since 2024-10-15); the steps
+#: read the Shorts list, so anything else is uploaded by hand.
+SHORT_MAX_S = 180
 
 
 def _sibling(name: str):
@@ -143,6 +146,34 @@ def frozen_copy(media: pathlib.Path, approved: str) -> pathlib.Path:
     return frozen
 
 
+def check_short(media: pathlib.Path) -> None:
+    """A ValueError unless ffprobe reads MEDIA as a Short: square or vertical, SHORT_MAX_S long
+    at most."""
+    entries = "stream=width,height:stream_side_data=rotation:format=duration"
+    try:
+        info = _sibling("assemble").ffprobe(
+            media, "-select_streams", "v:0", "-show_entries", entries
+        )
+    except FileNotFoundError:
+        raise ValueError("ffprobe (ffmpeg) is needed to check the file is a Short") from None
+    stream = (info.get("streams") or [{}])[0]
+    width, height = int(stream.get("width") or 0), int(stream.get("height") or 0)
+    turns = [abs(int(float(d.get("rotation", 0)))) for d in stream.get("side_data_list") or []]
+    if 90 in turns or 270 in turns:  # a phone's portrait video is stored on its side
+        width, height = height, width
+    try:
+        seconds = float(info.get("format", {}).get("duration") or 0)
+    except ValueError:
+        seconds = 0.0
+    if not width or not height or not seconds > 0:
+        raise ValueError(f"{media.name}: ffprobe finds no video stream or no length")
+    if width > height or seconds > SHORT_MAX_S:
+        raise ValueError(
+            f"{media.name} is {width}x{height}, {seconds:.0f} s: not a Short (square or vertical, "
+            f"{SHORT_MAX_S} s at most); these steps read the Shorts list, so upload it by hand"
+        )
+
+
 def config(
     spec_path: pathlib.Path, step: str, url: str | None, context: pathlib.Path | None = None
 ) -> dict:
@@ -198,8 +229,10 @@ def config(
                     "approved; otherwise upload UNLISTED for their phone check"
                 )
             media = frozen_copy(media, approved)
+        check_short(media)
         out.update(
             description=description,
+            source=str((base / str(spec["file"])).resolve()),
             file=str(media),
             visibility=visibility,
             radios=list(RADIOS),
@@ -234,7 +267,8 @@ def main(argv: list[str]) -> int:
     out = args.out or args.spec.with_name(f"{args.spec.stem}.{args.step}.js")
     try:
         cfg = config(args.spec, args.step, args.url, args.context)
-        if out.resolve() in (args.spec.resolve(), pathlib.Path(cfg.get("file", "/")).resolve()):
+        kept = [args.spec, *(pathlib.Path(cfg[k]) for k in ("file", "source") if k in cfg)]
+        if out.resolve() in {p.resolve() for p in kept}:
             raise ValueError("--out must not overwrite the spec or the video")
         out.write_text(render(cfg), encoding="utf-8")
     except (OSError, ValueError, json.JSONDecodeError) as err:

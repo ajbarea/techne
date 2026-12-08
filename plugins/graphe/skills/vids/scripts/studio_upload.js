@@ -13,6 +13,9 @@ async (page) => {
   const ours = CFG.channel.handle.toLowerCase();
   // a handle counts only as a whole line: a channel name or a comment can mention one
   const HANDLE_LINE = /^@[\p{L}\p{N}_.\-]+$/u;
+  // with no page footer found, this many rows may be a full page: Studio's page size is not
+  // documented, so the bound is low and a footer that moved fails closed
+  const PAGE_ROWS = 10;
   const norm = (text) =>
     text
       .replace(/ /g, " ")
@@ -73,11 +76,12 @@ async (page) => {
     }
     // a title on a later page would read as no copy: past one page, the count cannot be trusted
     const next = page.locator("ytcp-table-footer #navigate-after").first();
-    const more =
-      (await next.count()) &&
-      !(await next.evaluate(
-        (el) => el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true"
-      ));
+    // with no footer found (a changed page), a full page of rows counts as more to come
+    const more = (await next.count())
+      ? !(await next.evaluate(
+          (el) => el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true"
+        ))
+      : (await rows.count()) >= PAGE_ROWS;
     if (more && !CFG.allow_duplicate) {
       throw new Error(
         "the Shorts list runs past one page, so a copy of the title could be on a later one; " +

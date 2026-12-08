@@ -47,7 +47,7 @@ The paths are relative to `plugins/graphe/skills/vids/`. The overlay spec format
 - Describe the clothes in every prompt; an avatar left undressed in the prompt renders shirtless.
 - Generated takes and songs are temporary until inserted into the timeline: insert a song the moment it passes. With a scene selected, Insert becomes Replace and overwrites it.
 - A long session can grow the editor tab to several GB; close and reopen the browser when it lags.
-- The upload steps check the channel in YouTube's avatar menu before they change anything, since YouTube opens whichever signed-in account Google lists first. Name the channel in the `## vids` section of your repo's `.claude/skill-context.md`; a school (.edu) account is refused, and a comment goes only on a video of that channel. A file you have already watched and approved goes straight to Public with **AI use: Yes**, tied to that file's sha256; any other goes up Unlisted for a phone check.
+- The upload steps check the channel in YouTube's avatar menu before they change anything, since YouTube opens whichever signed-in account Google lists first. Name the channel in the `## vids` section of your repo's `.claude/skill-context.md`; a school (.edu) account is refused, and a comment goes only on a video of that channel. A file you have already watched and approved goes straight to Public with **AI use: Yes**, tied to that file's sha256; any other goes up Unlisted for a phone check. The steps upload only a Short (square or vertical, 3 minutes at most).
 
 The click-level steps are in [`references/playwright.md`](https://github.com/ajbarea/techne/blob/main/plugins/graphe/skills/vids/references/playwright.md).
 

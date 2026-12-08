@@ -552,7 +552,9 @@ def main(argv: list[str]) -> int:
         print(f"{media}: ok, no speech")
         return 0
     problems = judge(expected, heard, keys, aliases, args.max_wer)
-    if problems and args.recheck_model != "none" and media.is_file():
+    if problems and args.recheck_model != "none" and not media.is_file():
+        print(f"{media}: no such file; {args.recheck_model} recheck skipped", file=sys.stderr)
+    elif problems and args.recheck_model != "none":
         again = rechecked(args, media, words, expected, keys, aliases)
         problems = problems if again is None else again
     for problem in problems:

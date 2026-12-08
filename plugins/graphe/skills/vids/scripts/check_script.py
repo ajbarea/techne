@@ -60,6 +60,9 @@ LIST_NEAR = re.compile(
 #: A line that starts like a Key terms line: below the header still flagged, since the transcript
 #: gate depends on the terms.
 KEY_TERMS_NEAR = re.compile(_MARKS + r"key[\s_-]*terms?\b", re.I)
+#: A line that starts like a Key terms line or its 'Key words' near miss: with the Names rule off,
+#: the only header lists still read.
+KEY_NEAR = re.compile(_MARKS + r"key[\s_-]*(?:terms?|words?)\b", re.I)
 END = re.compile(r"^(#{1,6}\s|---\s*$)")
 BULLET = re.compile(r"^[*-]\s+(.*)$")
 LABEL = re.compile(
@@ -88,8 +91,9 @@ COMMON_CAPS = frozenset(
 CLAUSE = re.compile(
     r"(?<=[.!?…:;])['’\"”)\]]*\s+|\s*[—–]\s*|\s+-\s+|[(\[]|(?:^|(?<=,\s))['‘]"  # noqa: RUF001
 )
-#: An acronym said alone (API, CEO, PhD, LLMs) is not a coined name.
-ACRONYM = re.compile(r"[A-Z][A-Z0-9]{1,4}s?|(?=(?:[^A-Z]*[A-Z]){2})[A-Za-z]{2,4}")
+#: An acronym of up to three capitals said alone (API, CEO, GPUs, PhD) is not a coined name; a
+#: longer one (LDQIS, SEELE) may be in-house, so it goes on Known names or Names.
+ACRONYM = re.compile(r"[A-Z][A-Z0-9]{1,2}s?|(?=[^a-z]*[a-z])(?=(?:[^A-Z]*[A-Z]){2})[A-Za-z]{2,4}")
 #: Quotes a written word can carry at either end: "'Heph'" is Heph.
 QUOTES = "'’‘"  # noqa: RUF001
 #: A word as written in a spoken line, apostrophes and hyphens kept.
@@ -216,7 +220,7 @@ def header_end(text: str) -> int:
     return len(text.splitlines())
 
 
-def list_lines(text: str) -> list[tuple[int, str, str, str | None]]:
+def list_lines(text: str, names: bool = True) -> list[tuple[int, str, str, str | None]]:
     """Every line that looks like a header list: (line, list name, problem or '', body or None).
 
     The one form is a header line such as 'Key terms: 'one', 'two'', so a near miss or a stray
@@ -224,8 +228,8 @@ def list_lines(text: str) -> list[tuple[int, str, str, str | None]]:
     out = []
     end = header_end(text)
     for n, raw in enumerate(text.splitlines(), 1):
-        if not LIST_NEAR.match(raw):
-            continue
+        if not LIST_NEAR.match(raw) or not (names or KEY_NEAR.match(raw)):
+            continue  # with NAMES off, a Names or Known names line is not read at all
         strict = LIST_LINE.match(raw)
         label = next(
             (x for x in LISTS if strict and strict.group(1).casefold() == x.casefold()), ""
@@ -250,11 +254,11 @@ def list_lines(text: str) -> list[tuple[int, str, str, str | None]]:
     return out
 
 
-def list_entries(text: str, label: str) -> list[str]:
+def list_entries(text: str, label: str, names: bool = True) -> list[str]:
     """Every entry on the header's LABEL lines; a ValueError names a line that is not in the one
     form (any header list's, since a near miss could be meant for this one)."""
     entries = []
-    for n, found, problem, body in list_lines(text):
+    for n, found, problem, body in list_lines(text, names):
         try:
             if problem:
                 raise ValueError(problem)
@@ -266,8 +270,8 @@ def list_entries(text: str, label: str) -> list[str]:
 
 
 def key_terms(text: str) -> list[str]:
-    """Every term on the header's 'Key terms:' line."""
-    return list_entries(text, "Key terms")
+    """Every term on the header's 'Key terms:' line (a Names line is not this one's concern)."""
+    return list_entries(text, "Key terms", names=False)
 
 
 def check(text: str, names: bool = True) -> list[tuple[int, str]]:
@@ -276,7 +280,7 @@ def check(text: str, names: bool = True) -> list[tuple[int, str]]:
     problems: list[tuple[int, str]] = []
     said = [tokens(line) for _, line in all_spoken(text)]
     lists: dict[str, list[tuple[int, str]]] = {label: [] for label in LISTS}
-    for n, label, problem, body in list_lines(text):
+    for n, label, problem, body in list_lines(text, names):
         if problem:
             problems.append((n, problem))
             continue

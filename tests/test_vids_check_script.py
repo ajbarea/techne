@@ -551,3 +551,33 @@ def test_prompt_runs_on_a_script_with_a_name_on_no_list(tmp_path, capsys):
     path = tmp_path / "script.md"
     path.write_text(named("I fire my manager, Heph."), encoding="utf-8")
     assert cs.main(["--prompt", "S1", str(path)]) == 0
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Name: Video 09 (working title)",
+        "- **Name:** Me avatar",
+        "Names: Heph and START HERE are coined",
+        "Names: 'Nobody'",
+    ],
+)
+def test_with_the_names_rule_off_no_names_line_is_read(line):
+    """The take gate and --prompt read only what a take must say."""
+    text = line + "\n\n" + segment(1, "0:00 – 0:12", "context rot.")
+    assert cs.checked(text, names=False) == text
+    assert cs.key_terms(text) == []
+    assert cs.check(text) != []
+
+
+@pytest.mark.parametrize("line", ["Key words: 'x'", "**Key terms**: context rot"])
+def test_with_the_names_rule_off_a_key_terms_near_miss_is_still_refused(line):
+    text = line + "\n\n" + segment(1, "0:00 – 0:12", "context rot.")
+    with pytest.raises(ValueError, match="Key terms"):
+        cs.checked(text, names=False)
+
+
+@pytest.mark.parametrize("word", ["LDQIS", "SEELE", "NASA"])
+def test_an_acronym_of_four_capitals_or_more_needs_a_list(word):
+    out = messages(named(f"I work at the {word} lab."))
+    assert any(f"'{word}' is spoken as a name" in m for m in out), out

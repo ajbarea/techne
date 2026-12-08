@@ -9,13 +9,16 @@ selectors still match YouTube.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -27,6 +30,34 @@ assert _spec and _spec.loader
 su = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = su
 _spec.loader.exec_module(su)
+
+NO_FFMPEG = os.environ.get("TECHNE_NO_FFMPEG") == "1"
+
+
+@functools.cache
+def video_bytes(width: int = 72, height: int = 128, seconds: float = 1.0, turn: int = 0) -> bytes:
+    """A real video of that shape and length, made once by ffmpeg; TURN stores it on its side
+    with a display rotation, as a phone does (ffmpeg 6 or newer)."""
+    if not shutil.which("ffmpeg"):
+        if NO_FFMPEG:
+            pytest.skip("no ffmpeg (TECHNE_NO_FFMPEG=1)")
+        pytest.fail("ffmpeg is missing; set TECHNE_NO_FFMPEG=1 to skip these tests")
+    with tempfile.TemporaryDirectory() as tmp:
+        out = pathlib.Path(tmp) / "v.mp4"
+        source = f"color=c=black:s={width}x{height}:d={seconds}"
+        cmd = ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", source, "-c:v", "mpeg4", str(out)]
+        subprocess.run(cmd, check=True, timeout=60)
+        if turn:
+            turned = pathlib.Path(tmp) / "t.mp4"
+            cmd = ["ffmpeg", "-v", "error", "-display_rotation", str(turn), "-i", str(out)]
+            subprocess.run([*cmd, "-c", "copy", str(turned)], check=True, timeout=60)
+            out = turned
+        return out.read_bytes()
+
+
+def video_sha() -> str:
+    return hashlib.sha256(video_bytes()).hexdigest()
+
 
 CHANNEL = {"id": "UC" + "a" * 22, "handle": "@ajbarea", "account": "me@example.com"}
 SCRIPT = """Names: 'Heph'
@@ -62,14 +93,11 @@ def spec(tmp_path, channel=None, **fields) -> pathlib.Path:
     """upload.json in TMP_PATH, with the repo's skill-context naming CHANNEL above it."""
     (tmp_path / ".claude").mkdir(exist_ok=True)
     (tmp_path / ".claude" / "skill-context.md").write_text(context_text(channel or CHANNEL))
-    (tmp_path / "final.mp4").write_bytes(b"video")
+    (tmp_path / "final.mp4").write_bytes(video_bytes())
     data = {"file": "final.mp4", "title": "A title", "comment": "Hi.", **fields}
     path = tmp_path / "upload.json"
     path.write_text(json.dumps(data), encoding="utf-8")
     return path
-
-
-VIDEO_SHA = hashlib.sha256(b"video").hexdigest()
 
 
 # ---------- the config ----------
@@ -109,14 +137,14 @@ def test_a_bad_upload_config_is_refused(tmp_path, fields, message):
 
 
 def test_public_needs_the_users_approval_of_this_exact_file(tmp_path):
-    path = spec(tmp_path, visibility="public", approved_sha256=VIDEO_SHA.upper())
+    path = spec(tmp_path, visibility="public", approved_sha256=video_sha().upper())
     cfg = su.config(path, "upload", None)
     assert cfg["visibility"] == "PUBLIC"
     # the step uploads a copy checked now, so a re-render before it runs cannot go up instead
     frozen = pathlib.Path(cfg["file"])
-    assert frozen.name == f"final.approved-{VIDEO_SHA[:12]}.mp4"
+    assert frozen.name == f"final.approved-{video_sha()[:12]}.mp4"
     (tmp_path / "final.mp4").write_bytes(b"video, re-rendered after the step was written")
-    assert frozen.read_bytes() == b"video"
+    assert frozen.read_bytes() == video_bytes()
     assert not list(tmp_path.glob("*.part"))
     with pytest.raises(ValueError, match="not the file the user approved"):
         su.config(path, "upload", None)
@@ -219,10 +247,40 @@ def test_main_writes_the_step_beside_the_spec(tmp_path, capsys):
     assert su.PLACEHOLDER not in text and '"step": "check"' in text
 
 
-def test_main_refuses_to_overwrite_the_video(tmp_path, capsys):
-    path = spec(tmp_path)
+@pytest.mark.parametrize("public", [False, True])
+def test_main_refuses_to_overwrite_the_video(tmp_path, public):
+    """PUBLIC uploads a frozen copy, and the video it was copied from is still kept."""
+    fields = {"visibility": "PUBLIC", "approved_sha256": video_sha()} if public else {}
+    path = spec(tmp_path, **fields)
     assert su.main([str(path), "upload", "--out", str(tmp_path / "final.mp4")]) == 2
-    assert (tmp_path / "final.mp4").read_bytes() == b"video"
+    assert (tmp_path / "final.mp4").read_bytes() == video_bytes()
+
+
+@pytest.mark.parametrize(
+    "shape, message",
+    [
+        ((128, 72, 1.0), "128x72, 1 s: not a Short"),
+        ((72, 128, 181.0), "72x128, 181 s: not a Short"),
+    ],
+)
+def test_a_landscape_or_long_video_is_refused(tmp_path, shape, message):
+    """The steps read only the Shorts list, where a landscape or long video never appears."""
+    path = spec(tmp_path)
+    (tmp_path / "final.mp4").write_bytes(video_bytes(*shape))
+    with pytest.raises(ValueError, match=message):
+        su.config(path, "upload", None)
+
+
+def test_a_portrait_video_stored_on_its_side_is_a_short(tmp_path):
+    path = spec(tmp_path)
+    (tmp_path / "final.mp4").write_bytes(video_bytes(128, 72, 1.0, turn=90))
+    assert su.config(path, "upload", None)["file"].endswith("final.mp4")
+
+
+def test_a_square_video_is_a_short(tmp_path):
+    path = spec(tmp_path)
+    (tmp_path / "final.mp4").write_bytes(video_bytes(96, 96, 1.0))
+    assert su.config(path, "upload", None)["file"].endswith("final.mp4")
 
 
 def test_the_template_alone_refuses_to_run():
@@ -497,6 +555,13 @@ def test_a_comment_that_says_pinned_by_is_still_pinned(tmp_path):
 
 @needs_driver
 def test_public_uploads_the_frozen_copy(tmp_path):
-    out = run_step(tmp_path, "upload", visibility="PUBLIC", approved_sha256=VIDEO_SHA)
+    out = run_step(tmp_path, "upload", visibility="PUBLIC", approved_sha256=video_sha())
     assert "error" not in out, out
-    assert out["state"]["files"] == [f"final.approved-{VIDEO_SHA[:12]}.mp4"]
+    assert out["state"]["files"] == [f"final.approved-{video_sha()[:12]}.mp4"]
+
+
+@needs_driver
+@pytest.mark.parametrize("fault, refused", [("nofooter", False), ("full", True)])
+def test_with_no_page_footer_a_full_page_is_refused(tmp_path, fault, refused):
+    out = run_step(tmp_path, "upload", fault=fault)
+    assert ("runs past one page" in out.get("error", "")) is refused, out
