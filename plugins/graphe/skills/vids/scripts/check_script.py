@@ -3,6 +3,7 @@
 Every segment fits one clip and states what Vids would otherwise invent.
 
 Usage: python3 check_script.py script.md [script.md ...]
+       python3 check_script.py --prompt S2 script.md   (print segment S2's paste-ready prompt)
 The rules it enforces are in ../references/vids-rules.md.
 """
 
@@ -182,7 +183,73 @@ def check(text: str) -> list[tuple[int, str]]:
     return sorted(problems)
 
 
+def spoken_lines(text: str) -> list[tuple[str, str]]:
+    """Each segment's number (as written, such as 'S2') and its spoken words, in script order."""
+    out = []
+    for seg in segments(text):
+        number = NUMBER.match(seg.heading)
+        for label, _, body in seg.fields:
+            if FIELDS["Spoken Script"].search(label):
+                out.append(
+                    (number.group(0).split()[-1] if number else "", " ".join(QUOTED.findall(body)))
+                )
+    return out
+
+
+def find_segment(text: str, wanted: str) -> Segment | None:
+    """The segment whose heading number matches WANTED ('2', 'S2' and 's2' are the same)."""
+    key = wanted.strip().upper().removeprefix("S")
+    for seg in segments(text):
+        number = NUMBER.match(seg.heading)
+        if number and number.group(1) == key:
+            return seg
+    return None
+
+
+def prompt(seg: Segment) -> str:
+    """The segment's fields as one Vids prompt, its 'At m:ss' times made clip-relative.
+
+    The script times gestures on the video's clock, but every clip Vids generates starts at 0:00.
+    """
+    span = SPAN.search(seg.heading)
+    start = clock(*span.groups()[:2]) if span else 0
+
+    def shift(match: re.Match[str]) -> str:
+        t = max(clock(*match.groups()) - start, 0)
+        return f"{match.group(0)[:2]} {t // 60}:{t % 60:02d}"
+
+    lines = []
+    for name, rule in FIELDS.items():
+        for label, _, body in seg.fields:
+            if rule.search(label):
+                text = " ".join(part.strip() for part in body.splitlines() if part.strip())
+                lines.append(f"{name}: {AT.sub(shift, text)}")
+                break
+    return "\n".join(lines)
+
+
+def print_prompt(path: pathlib.Path, wanted: str) -> int:
+    text = path.read_text(encoding="utf-8")
+    problems = check(text)
+    if problems:
+        for line, message in problems:
+            print(f"{path}:{line}: {message}", file=sys.stderr)
+        print(f"{path}: fix the script before generating from it", file=sys.stderr)
+        return 1
+    seg = find_segment(text, wanted)
+    if seg is None:
+        print(f"{path}: no segment {wanted}", file=sys.stderr)
+        return 1
+    print(prompt(seg))
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["--prompt"]:
+        if len(argv) != 3 or not pathlib.Path(argv[2]).is_file():
+            print("usage: check_script.py --prompt SEGMENT script.md", file=sys.stderr)
+            return 2
+        return print_prompt(pathlib.Path(argv[2]), argv[1])
     paths = [pathlib.Path(a) for a in argv]
     if not paths:
         print("usage: check_script.py script.md [script.md ...]", file=sys.stderr)

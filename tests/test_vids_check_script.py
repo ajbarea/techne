@@ -172,3 +172,62 @@ def test_main_passes_a_clean_file(tmp_path, capsys):
 
 def test_a_number_is_timed_one_slot_per_two_digits():
     assert cs.spoken_seconds("2025") == cs.spoken_seconds("twenty twenty-five")
+
+
+# ---------- --prompt: a paste-ready prompt with clip-relative times ----------
+TIMED_SEGMENT = (
+    "### Segment S2 (0:12 – 0:24): Second\n"
+    "- **Environment & Lighting:** a desert ramp at sunset, close-up.\n"
+    "- **Avatar (Wardrobe & Physicality):** orange jersey. At 0:14, waves. At 0:20, nods.\n"
+    "- **Visual Overlay:** At 0:15, a caption 'hi'.\n"
+    '- **Spoken Script:** "Second line."\n'
+    "- **Vocal Direction:** flat.\n"
+)
+
+
+def test_prompt_makes_every_gesture_time_clip_relative():
+    seg = cs.find_segment(segment(1, "0:00 – 0:12") + TIMED_SEGMENT, "S2")
+    assert seg is not None
+    text = cs.prompt(seg)
+    assert "At 0:02, waves. At 0:08, nods." in text
+    assert "At 0:03, a caption 'hi'." in text
+    assert "0:14" not in text and "0:20" not in text
+
+
+def test_prompt_lists_the_five_fields_in_order_and_the_spoken_line_verbatim():
+    seg = cs.find_segment(segment(1, "0:00 – 0:12") + TIMED_SEGMENT, "2")
+    assert seg is not None
+    labels = [ln.split(":", 1)[0] for ln in cs.prompt(seg).splitlines()]
+    assert labels == list(cs.FIELDS)
+    assert 'Spoken Script: "Second line."' in cs.prompt(seg)
+
+
+def test_prompt_refuses_a_script_that_fails_the_lint(tmp_path, capsys):
+    p = tmp_path / "s.md"
+    p.write_text(segment(1, "0:00 – 0:20"), encoding="utf-8")
+    assert cs.main(["--prompt", "1", str(p)]) == 1
+    out = capsys.readouterr()
+    assert "fix the script" in out.err and out.out == ""
+
+
+def test_prompt_names_a_missing_segment(tmp_path, capsys):
+    p = tmp_path / "s.md"
+    p.write_text(segment(1, "0:00 – 0:12"), encoding="utf-8")
+    assert cs.main(["--prompt", "S9", str(p)]) == 1
+    assert "no segment S9" in capsys.readouterr().err
+
+
+def test_prompt_prints_through_the_cli(tmp_path, capsys):
+    p = tmp_path / "s.md"
+    p.write_text(segment(1, "0:00 – 0:12") + TIMED_SEGMENT, encoding="utf-8")
+    assert cs.main(["--prompt", "s2", str(p)]) == 0
+    assert "At 0:02, waves." in capsys.readouterr().out
+
+
+def test_prompt_needs_a_segment_and_a_file(capsys):
+    assert cs.main(["--prompt", "S1"]) == 2
+
+
+def test_spoken_lines_keeps_script_order_and_numbers():
+    text = segment(1, "0:00 – 0:12", "First line.") + TIMED_SEGMENT
+    assert cs.spoken_lines(text) == [("1", "First line."), ("S2", "Second line.")]

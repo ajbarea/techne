@@ -1,20 +1,20 @@
 ---
 name: vids
-description: "Make a short video in Google Vids with the user's own AI avatar (Vids' Me avatar): write and lint the script, generate each clip twice and keep the better take, check every take without playback, add a song from Vids' music generator, mix, export, and upload to YouTube with the AI disclosure. Use when the user asks for a Google Vids video, a Short or skit starring their avatar or digital twin, a still image animated into a seamless idle loop, or a check of a Vids clip or export for slop. Not for a talk deck or its recording (graphe:slides), and not for editing footage outside Google Vids."
+description: "Make a short video in Google Vids with the user's own AI avatar (Vids' Me avatar): write and lint the script, generate one take per clip and check it without playback (contact sheet and a transcript diffed against the script), retake until it passes, add a song from Vids' music generator, draw animated overlays and word captions, mix to a measured level, gate the final mix on its transcript, and upload to YouTube with the AI disclosure. Use when the user asks for a Google Vids video, a Short or skit starring their avatar or digital twin, a still image animated into a seamless idle loop, or a check of a Vids clip or export for slop. Not for a talk deck or its recording (graphe:slides), and not for editing footage outside Google Vids."
 ---
 
-<!-- budget: 900 words -->
+<!-- budget: 1100 words -->
 # Google Vids video maker
 
 `<skill-dir>` is the directory holding this SKILL.md.
 
-Make the video in this order, and stop at the user's approval before anything is generated. Click-level steps: [references/playwright.md](references/playwright.md); script rules: [references/vids-rules.md](references/vids-rules.md). To animate a still image into a seamless idle loop instead, follow [references/idle-loop.md](references/idle-loop.md); the same stop applies, with the user approving the still and the prompt.
+Make the video in this order, and stop at the user's approval before anything is generated. Click-level steps: [references/playwright.md](references/playwright.md); script rules: [references/vids-rules.md](references/vids-rules.md); what each Vids menu offers: [references/features.md](references/features.md). To animate a still image into a seamless idle loop instead, follow [references/idle-loop.md](references/idle-loop.md); the same stop applies, with the user approving the still and the prompt.
 
-**Needs:** a browser signed in to the user's Google account with Vids access (Playwright MCP), `ffmpeg`, and `uv`. Run Python with `uv run --with faster-whisper --with pillow python`; transcribe by loading the audio as a 16 kHz numpy array and using model `base.en`. Scoring an idle loop runs with `uv run --with numpy --with pillow python`.
+**Needs:** a browser signed in to the user's Google account with Vids access (Playwright MCP), `ffmpeg`, and `uv`. The scripts run as `uv run --with faster-whisper python3 <skill-dir>/scripts/transcript_gate.py`, `uv run --with pillow --with fonttools python3 <skill-dir>/scripts/overlay.py`, and plain `python3` for `check_script.py` and `assemble.py`.
 
 ## 1. Write the script and get it approved
 
-Pick the format, length, tone, sets and outfit. Write one segment per clip, 15 seconds or less. Each segment has five fields: `Environment & Lighting`, `Avatar (Wardrobe & Physicality)`, `Visual Overlay`, `Spoken Script` (one line in double quotes) and `Vocal Direction`. Restate the set and the outfit in every segment; each clip is generated alone.
+Pick the format, length, tone, sets and outfit. Write one segment per clip, 15 seconds or less. Each segment has five fields: `Environment & Lighting`, `Avatar (Wardrobe & Physicality)`, `Visual Overlay`, `Spoken Script` (one line in double quotes) and `Vocal Direction`. Restate the set and the outfit in every segment; each clip is generated alone. Add a `Key terms:` line in the header naming, in single quotes, the words the video exists to teach; the transcript gate refuses a mix where one is lost.
 
 Lint it and fix every problem:
 
@@ -22,7 +22,7 @@ Lint it and fix every problem:
 python3 <skill-dir>/scripts/check_script.py path/to/script.md
 ```
 
-Hand the script to the user. They read it aloud and approve it before any generation. Check that enough Vids generations remain for every segment, twice over.
+Hand the script to the user. They read it aloud and approve it before any generation. Vids shows no count of generations left, so check its usage page against the segments plus a retake or two each.
 
 ## 2. Make each segment
 
@@ -30,30 +30,40 @@ Before any upload or post, open the account menu and read the account or channel
 
 Open Vids, start a Blank video and set the canvas with the Video size control (Portrait 9:16 for a Short; playwright.md step 2). Then, for every segment:
 
-1. **AI Video** > **Create**, add the **Me** avatar, then type the prompt (never `fill()`, which deletes the avatar chip).
-2. Add a continuity still from the previous clip as an ingredient, when there is one.
-3. Set orientation, resolution and duration in Generation settings, not in the prompt.
-4. Generate two takes.
-5. Download both and check each without playback: an ffmpeg contact sheet at 2 fps, and a local faster-whisper transcript compared word for word with the script.
-6. Keep the better take and insert it as the next scene (**Insert** for the first, **Insert in new scene** after).
+1. Print its prompt: `check_script.py --prompt S2 script.md`. The script times gestures on the video's clock, but every clip starts at 0:00, so the printed prompt has them made clip-relative.
+2. **AI Video** > **Create**, add the **Me** avatar, then type the prompt (never `fill()`, which deletes the avatar chip).
+3. Add ingredients for continuity: the previous clip's last frame, or a prop rendered locally (a sticky note that must read 'START HERE' comes out legible when given as an image).
+4. Set orientation, resolution and duration in Generation settings, not in the prompt.
+5. Generate one take and download it.
+6. Check it without playback: an ffmpeg contact sheet at 2 fps for the frames, and `transcript_gate.py script.md take.mp4 --segment S2` for the words. A take that fails is retaken, with the prompt refined against what went wrong (a repeated word, a prop that never arrives). The check is the guard; a second take that nobody checked guards nothing.
+7. Insert the take that passes. Press Escape or click the empty timeline first: with a scene selected, **Insert** becomes **Replace** and overwrites that scene.
 
-Takes vanish on reload until inserted, and the tab grows to several GB: insert what you keep, then reload every few clips.
+Trim a silly intro or ending freely. The outfit may change when the script wants it. Takes vanish on reload until inserted, and the tab grows to several GB: insert what you keep, and close and reopen the browser when it lags.
 
-## 3. Music, mix and export
+## 3. Music, overlays, mix and export
 
-Generate the song in Vids' **Music** panel before any outside tool. It lands on its own audio row; start it at 0:00 and trim its end to the video's.
-
-Set the song to a fixed volume with ducking Off; Narrative clips lower it for their whole length, burying it. The slider is not linear: export, measure each part's `mean_volume` with ffmpeg, and adjust until the dialogue sits a few dB above the song.
+Generate the song in Vids' **Music** panel before any outside tool, and press **Insert** the moment it passes its check (`transcript_gate.py --expect-silence song.wav` for an instrumental): a Music result that was never inserted is gone after a reload. Pull the WAV with the recipe in playwright.md step 40.
 
 Wait for **Saved to Drive**, then File > Download > MP4. An export started before the save can be the previous version.
 
-Sung lyrics need local rendering, since Vids captions only speech. First mute every clip for one song-only export and take word times from it, then unmute (playwright.md step 27). Draw the lyrics over the final export with Pillow frames piped to ffmpeg, above the Shorts overlay (step 30).
+Animated overlays and word captions are drawn locally, from a timeline spec timed to the takes' word stamps ([references/overlay-spec.md](references/overlay-spec.md)):
 
-Transcribe the final file: every spoken line must come through word for word. Hand the MP4 to the user.
+```bash
+uv run --with faster-whisper python3 <skill-dir>/scripts/transcript_gate.py script.md cut.mp4 --words-out words.json
+uv run --with pillow --with fonttools python3 <skill-dir>/scripts/overlay.py spec.json bands/
+python3 <skill-dir>/scripts/assemble.py --video cut.mp4 --out final.mp4 \
+    --band bands/s1@0 --band bands/s2@10.2 --music song.wav
+```
+
+`overlay.py` refuses a character its font cannot draw (Inter has no '✦'; use a pill's drawn `icon` instead) and anything under the bottom 600 px of a Short, where the title and buttons sit. `assemble.py` bounds every input, sets the song 24 LU under the measured dialogue and brings the mix to -14 LUFS with one gain and a peak limiter.
+
+Sung lyrics need local rendering, since Vids captions only speech. First mute every clip for one song-only export and take word times from it, then unmute (playwright.md step 27).
+
+**Gate the final file:** `transcript_gate.py script.md final.mp4`. It transcribes with whisper's voice filter on and diffs the words against every spoken line: a word the song buried, a key term lost, or a stock line whisper invents over music fails it. Pass `--alias heff=Heph` for a name whisper always misspells. Hand the MP4 to the user.
 
 ## 4. YouTube
 
-Upload in YouTube Studio as Unlisted, after reading the channel name to the user. Fill in title, description (say an AI avatar of the user narrates, and that the song is AI-generated), thumbnail, not made for kids, and **AI use: Yes**. Post and pin the comment from the same channel. The user checks it on their phone, then makes it Public.
+Upload in YouTube Studio as Unlisted, after reading the channel name to the user (playwright.md steps 46 to 53). Fill in title, description (say an AI avatar of the user narrates, and that the song is AI-generated), thumbnail, not made for kids, and **AI use: Yes**. Post and pin the comment from the same channel. The user checks it on their phone, then makes it Public.
 
 ## Rules that prevent slop
 
@@ -73,3 +83,4 @@ Upload in YouTube Studio as Unlisted, after reading the channel name to the user
 - The panel's last textbox, whose name changes once ingredients are attached.
 - `getByRole('button', { name: /Generation settings/ })`; the duration slider reports its value in `aria-valuetext`.
 - `getByRole('button', { name: 'Zoom to fit timeline' })` before dragging or right-clicking scenes.
+- Menus (File, Insert, Format) open in a frame: click their items by snapshot ref, not with a `[role=menu]` locator.

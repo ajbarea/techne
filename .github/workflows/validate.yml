@@ -53,12 +53,13 @@ jobs:
         run: uv run --no-project --with playwright==1.63.0 playwright install --with-deps chromium
 
       # graphe:slides and graphe:pdf read their PDFs back with poppler (pdftotext, pdfinfo), and
-      # graphe:slides compares its editable .pptx export with the browser through LibreOffice.
+      # graphe:slides compares its editable .pptx export with the browser through LibreOffice;
+      # graphe:vids composites and mixes its test videos with ffmpeg.
       # GitHub's runner docs: run apt-get update before every install.
-      - name: Install poppler and LibreOffice Impress for the document tests
+      - name: Install poppler, LibreOffice Impress and ffmpeg for the document and video tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends poppler-utils libreoffice-impress
+          sudo apt-get install -y --no-install-recommends poppler-utils libreoffice-impress ffmpeg
 
       # phylax's block_secrets guard runs gitleaks; its tests fail rather than skip on CI.
       - name: Install gitleaks for the secret guard tests

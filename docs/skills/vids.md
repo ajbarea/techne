@@ -1,10 +1,10 @@
 ---
-description: "Make a Google Vids video with your digital-twin avatar: script, two takes per clip, checks without playback, song, mix and export."
+description: "Make a Google Vids video with your digital-twin avatar: script, one checked take per clip, animated overlays and word captions, a song, a measured mix and a transcript gate on the final cut."
 ---
 
 # `graphe:vids`
 
-Make a short video in Google Vids with your own AI avatar: write the script, lint it, approve it after reading it aloud, then generate each clip twice in the Vids editor, keep the better take, add a song from Vids' own music generator, mix it and export the MP4.
+Make a short video in Google Vids with your own AI avatar: write the script, lint it, approve it after reading it aloud, then generate one take per clip, check it without playback and retake until it passes. Add a song from Vids' own music generator, draw animated overlays and word captions locally, mix to a measured level, and check that every word survives in the final cut.
 
 Part of [graphe](../plugins/graphe.md): `/plugin install graphe@techne`. It needs `ffmpeg`, `uv` and a browser signed in to your Google account with Vids access.
 
@@ -21,21 +21,30 @@ Part of [graphe](../plugins/graphe.md): `/plugin install graphe@techne`. It need
 /graphe:vids
 ```
 
-It drives the Vids editor in a browser you are signed in to, so sign in to Google first. Lint a script on its own:
+It drives the Vids editor in a browser you are signed in to, so sign in to Google first. The scripts also run on their own:
 
 ```
-python3 plugins/graphe/skills/vids/scripts/check_script.py path/to/script.md
+python3 scripts/check_script.py script.md               # lint the script
+python3 scripts/check_script.py --prompt S2 script.md   # paste-ready prompt, clip-relative times
+uv run --with faster-whisper python3 scripts/transcript_gate.py script.md final.mp4
+uv run --with pillow --with fonttools python3 scripts/overlay.py spec.json bands/
+python3 scripts/assemble.py --video cut.mp4 --out final.mp4 --band bands/s1@0 --music song.wav
 ```
+
+The paths are relative to `plugins/graphe/skills/vids/`. The overlay spec format is in [`references/overlay-spec.md`](https://github.com/ajbarea/techne/blob/main/plugins/graphe/skills/vids/references/overlay-spec.md), and what each Vids menu offers is in [`references/features.md`](https://github.com/ajbarea/techne/blob/main/plugins/graphe/skills/vids/references/features.md).
 
 ## What it checks
 
-- Every clip's spoken line word for word, from a local transcript, and each clip's frames on a contact sheet: props that appear from nowhere, a line said twice, framing wider than asked, lettering that drifts.
-- The final mix: every line still clear under the song.
+- Every take's spoken line word for word against the script, from a local whisper transcript with its voice filter on, and each take's frames on a contact sheet: props that appear from nowhere, a line said twice, framing wider than asked, lettering that drifts.
+- The final mix: every word and every key term still heard under the song, and no stock line whisper invents over music.
+- The overlays, before a frame is drawn: no character the font cannot draw, nothing under a Short's title and buttons, captions that light one word and never overlap.
+- The render itself: every looped image and the output are bounded in time.
 
 ## Notes
 
 - Describe the clothes in every prompt; an avatar left undressed in the prompt renders shirtless.
-- Generated takes are temporary until inserted into the timeline, and a long session can grow the editor tab to several GB; reload the tab every few clips.
+- Generated takes and songs are temporary until inserted into the timeline: insert a song the moment it passes. With a scene selected, Insert becomes Replace and overwrites it.
+- A long session can grow the editor tab to several GB; close and reopen the browser when it lags.
 - Upload in YouTube Studio as Unlisted with **AI use: Yes**; make it public after checking it on a phone.
 
 The click-level steps are in [`references/playwright.md`](https://github.com/ajbarea/techne/blob/main/plugins/graphe/skills/vids/references/playwright.md).
