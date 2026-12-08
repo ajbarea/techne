@@ -141,10 +141,17 @@ def test_bad_image_arguments_are_refused(tmp_path, arg):
         asm.parse_image(str(tmp_path / arg))
 
 
-def test_out_may_not_overwrite_the_video(tmp_path, capsys):
-    video = tmp_path / "cut.mp4"
-    video.write_bytes(b"")
-    assert asm.main(["--video", str(video), "--out", str(video)]) == 2
+@pytest.mark.parametrize("target", ["cut.mp4", "song.wav", "note.png", "band/0003.png"])
+def test_out_may_not_overwrite_any_input(tmp_path, capsys, target):
+    for name in ("cut.mp4", "song.wav", "note.png"):
+        (tmp_path / name).write_bytes(b"")
+    (tmp_path / "band").mkdir()
+    for i in range(4):
+        (tmp_path / "band" / f"{i:04d}.png").write_bytes(b"")
+    argv = ["--video", str(tmp_path / "cut.mp4"), "--out", str(tmp_path / target)]
+    argv += ["--music", str(tmp_path / "song.wav"), "--image", f"{tmp_path / 'note.png'}@0-1"]
+    argv += ["--band", f"{tmp_path / 'band'}@0", "--dry-run"]
+    assert asm.main(argv) == 2
     assert "must not overwrite" in capsys.readouterr().err
 
 

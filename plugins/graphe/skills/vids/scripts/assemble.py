@@ -228,11 +228,14 @@ def main(argv: list[str]) -> int:
     if args.music and not args.music.is_file():
         print(f"{args.music}: no such file", file=sys.stderr)
         return 2
-    if args.out.resolve() == args.video.resolve():
-        print("--out must not overwrite --video", file=sys.stderr)
-        return 2
     try:
         layers = [parse_band(b, args.fps) for b in args.band] + [parse_image(i) for i in args.image]
+        inputs = [args.video, *([args.music] if args.music else []), *(lay.path for lay in layers)]
+        out = args.out.resolve()
+        if any(out == p.resolve() or out.is_relative_to(p.resolve()) for p in inputs):
+            raise ValueError(
+                "--out must not overwrite or sit inside an input (video, song, band, still)"
+            )
         duration = probe_duration(args.video)
         song_db = gain = 0.0
         if not args.no_loudnorm and not args.dry_run:
