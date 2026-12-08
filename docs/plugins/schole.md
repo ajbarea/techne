@@ -70,7 +70,7 @@ Exit codes: `0` success, `1` a missing or bad setting (`schole.toml`, `--site`, 
 | `CONTENT <course> :: <title> :: <time> :: UNREAD\|seen` | Content changed after the window start. |
 | `DUE <course> :: <assignment> :: <due time> :: <state>` | Due within two weeks. The state is `NOT SUBMITTED`, `<n> submitted`, or `NOROW` or `LISTFAIL <status>` when it could not be checked. |
 | `PASTDUE <course> :: <assignment> :: <due time> :: <state>` | Came due inside the window. The state is `NOT SUBMITTED`, `<n> submitted`, or `NOROW` or `LISTFAIL <status>` when it could not be checked. |
-| `SKIP <course> :: <assignment> :: <reason>` | Would be `DUE` or `PASTDUE`, but you skip it: it is on the [skip list](#skip-list), or its title says bonus, extra credit or optional. It is not work to do. |
+| `SKIP <course> :: <assignment> :: <reason>` | Would be `DUE` or `PASTDUE`, but you skip it: it is on the [skip list](#skip-list), or its title is tagged optional. It is not work to do. |
 
 `schole-ledger` prints a header line (`<site>: N courses, N items, N NEW`), then for each course an `OK` or `APIFAIL` line followed by one line per item:
 
@@ -79,7 +79,7 @@ Exit codes: `0` success, `1` a missing or bad setting (`schole.toml`, `--site`, 
 | `OK <course> :: dropbox N quizzes N discussions N events N` | Every list in the course was read. |
 | `APIFAIL <course> :: quizzes:500` | That list could not be read; its items are missing from this run and are not new again once it reads. |
 | `ITEM <course> :: <kind> :: <name> :: <when> :: <state>` | One item. `<kind>` is `dropbox`, `quiz`, `discussion` or `event`. `<when>` is `due <time>`, `due date missing` (with `(closes <time>)` when only the availability end is set), or `on <time>` for an event. A trailing `:: NEW` or `:: NEW (changed)` may follow. |
-| `SKIP <course> :: <kind> :: <name> :: <reason>` | An item you skip, in place of its `ITEM` line: it is on the [skip list](#skip-list), or its title says bonus, extra credit or optional. |
+| `SKIP <course> :: <kind> :: <name> :: <reason>` | An item you skip, in place of its `ITEM` line: it is on the [skip list](#skip-list), or its title is tagged optional. |
 
 The state of a dropbox is `submitted <date>` (`by the group` for a group folder), `NOT SUBMITTED`, or `graded with no submission`, from Brightspace's own record of your submissions; a closed folder refuses that record, so its state comes from the Assignments page (`<n> submitted (list page)`). A quiz is `attempted <used>/<allowed>` or `NOT ATTEMPTED 0/<allowed>`, from the Quizzes page, since the attempts API needs a grader's permission. A discussion topic is `posts not checked`: reading its posts could mark them read. An event is `calendar event`; events that only mirror a listed dropbox, quiz or topic are left out.
 
@@ -115,7 +115,7 @@ The first run records the files already on the site as delivered without downloa
 
 ## Configuration
 
-`~/.config/schole/schole.toml` holds three keys written by `schole-login`, and the skip list you write yourself. An unknown key is an error. `schole-login` rewrites only its three keys and keeps every other line.
+`~/.config/schole/schole.toml` holds three keys written by `schole-login`, and the skip and keep lists you write yourself. An unknown key is an error. `schole-login` rewrites only its three keys' lines and keeps every other line; it refuses, changing nothing, a file that is not valid TOML.
 
 ```toml
 site = "https://mycourses.example.edu"
@@ -129,7 +129,7 @@ Course work you have decided not to do goes in `[[skip]]` entries, each with a `
 
 ```toml
 [[skip]]
-course = "CSCI.739*"       # the course name the sweep prints, or the course code
+course = "CSCI.739*"       # the course name or code
 title = "Homework 5"       # the item's title
 reason = "optional bonus"
 
@@ -143,9 +143,18 @@ id = "1234567:dropbox:2298674"   # one item, by the key in its reminder line's m
 reason = "dropped"
 ```
 
-`course` and `title` are globs (`*`, `?`, `[...]`) matched against the whole text, ignoring case and runs of spaces; give both, or give `id` alone. An item whose own title says bonus, extra credit or optional is skipped without an entry. A malformed entry (no reason, a title without a course, an unknown key) stops every command with a message naming the entry and the shape it needs.
+`course` and `title` take `*` (any text) and `?` (one character) and must match the whole text, ignoring case and runs of spaces; every other character, `[` included, matches itself. `course` matches the course's full name (end it with `*` rather than copying a long name the sweep cut short) or its code. Give both, or give `id` alone.
 
-`SCHOLE_HOME` moves the whole folder, the profile included; it must be absolute or start with `~`.
+An item whose title is tagged optional as a whole is skipped without an entry: the title starts with bonus, extra credit or optional ("Bonus reading", "Optional: paper review"), or carries one of them alone in brackets ("Assignment 4 (bonus)"). A title that only mentions one ("Homework 3 + bonus problem", "Final (non-optional)") is not. To do a tagged item anyway, list it under `[[keep]]`, which takes the same keys; an explicit `[[skip]]` entry still wins.
+
+```toml
+[[keep]]
+course = "CSCI.739*"
+title = "Optional: paper review"
+reason = "doing this one"
+```
+
+A malformed entry (no reason, a title without a course, an unknown key) stops every command with a message naming the entry and the shape it needs, and the daily `schole-remind` puts that message in the to-do file and pushes it once a day.
 
 ## Why the browser
 

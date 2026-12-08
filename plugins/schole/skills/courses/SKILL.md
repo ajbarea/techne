@@ -26,7 +26,7 @@ The output starts with the site and window, then:
   LISTFAIL <status>`, which came due inside the window. `NOROW` and `LISTFAIL` mean the state
   could not be checked: report "could not check", never "missed".
 - `SKIP <course> :: <assignment> :: <reason>`: work the user has decided not to do (the skip
-  list in `schole.toml`, or a title saying bonus, extra credit or optional). Never list it as
+  list in `schole.toml`, or a title tagged optional). Never list it as
   due, never add it to a to-do list or reminder, and never suggest doing it.
 
 `schole-ledger --open` prints `OK` or `APIFAIL` per course, then
@@ -41,7 +41,8 @@ Exit 3 with `needs login` means the site session expired: tell the user to run
 
 If the user says they will not do an item, it belongs on the skip list: show them the
 `[[skip]]` entry (`course` and `title` globs, or the item's `id`, plus a `reason`) to add to
-`~/.config/schole/schole.toml`; this skill does not edit it.
+`~/.config/schole/schole.toml`; to do a `SKIP` item tagged optional anyway, the same keys go
+under `[[keep]]`. This skill does not edit the file.
 
 Answer with what needs the user first: `NOT SUBMITTED` past-due work, then what is due soonest
 (unsubmitted first, then submitted as already in), then open items with a due date missing or

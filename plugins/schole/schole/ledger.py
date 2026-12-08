@@ -320,7 +320,7 @@ def events(get: d2l.Get, c: d2l.Course, now: datetime, covered: set[str]) -> lis
 
 
 def course_ledger(
-    get: d2l.Get, c: d2l.Course, now: datetime, skip: tuple[skiplist.Rule, ...] = ()
+    get: d2l.Get, c: d2l.Course, now: datetime, skip: skiplist.Lists = skiplist.EMPTY
 ) -> CourseLedger:
     """One course's items, each marked with why the user skips it; a list that cannot be read,
     or pages without end, is named in `failed` and the other lists are still read."""
@@ -346,7 +346,7 @@ def course_ledger(
 
 
 def ledger(
-    get: d2l.Get, term: str, now: datetime, skip: tuple[skiplist.Rule, ...] = ()
+    get: d2l.Get, term: str, now: datetime, skip: skiplist.Lists = skiplist.EMPTY
 ) -> list[CourseLedger]:
     get = d2l.guarded(get)
     return [course_ledger(get, c, now, skip) for c in d2l.courses(get, term)]
@@ -409,7 +409,7 @@ def run_lines(
     tz: tzinfo,
     seen: dict[str, str] | None,
     only_open: bool = False,
-    skip: tuple[skiplist.Rule, ...] = (),
+    skip: skiplist.Lists = skiplist.EMPTY,
 ) -> tuple[list[str], dict[str, str], list[CourseLedger]]:
     ledgers = ledger(get, term, now, skip)
     return list(lines(ledgers, seen, tz, only_open)), next_state(seen, ledgers), ledgers

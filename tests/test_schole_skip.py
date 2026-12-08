@@ -30,7 +30,8 @@ run_cli = test_schole_remind.run_cli  # the schole-remind entry point on the rec
 
 
 def rules(text=SEED):
-    return skiplist.parse(tomllib.loads(text).get("skip", []))
+    data = tomllib.loads(text)
+    return skiplist.Lists(*(skiplist.parse(data.get(t, []), t) for t in ("skip", "keep")))
 
 
 def why(course, name, key=None, rs=None):
@@ -68,9 +69,39 @@ def test_an_id_entry_matches_that_item_only():
     assert why(ML, "Anything", key="11:quiz:42", rs=rs) is None
 
 
-def test_a_title_saying_bonus_is_skipped_without_an_entry():
-    assert why(OTHER, "Extra Credit: reading") == skiplist.OPTIONAL_REASON
-    assert why(OTHER, "Optionality study") is None
+@pytest.mark.parametrize(
+    "name",
+    ["Bonus reading", "Extra Credit: reading", "Extra-credit lab", "Optional: paper review",
+     "Assignment 4 (bonus)", "Lab 6 [Optional]", "Quiz 2 (extra credit)", "**Bonus** quiz"],
+)  # fmt: skip
+def test_a_title_tagged_optional_is_skipped_without_an_entry(name):
+    assert why(OTHER, name) == skiplist.OPTIONAL_REASON
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Homework 3 + bonus problem", "Final Project (non-optional)", "Final (not optional)",
+     "Lab 4 - optional data, required writeup", "Optionality study",
+     "Exam (optional for undergrads)", "Homework 5"],
+)  # fmt: skip
+def test_a_title_that_only_mentions_a_bonus_part_is_kept(name):
+    assert why(OTHER, name) is None
+
+
+def test_a_keep_entry_exempts_a_tagged_title_but_not_an_explicit_skip():
+    rs = rules(
+        '[[keep]]\ncourse = "CISC.820*"\ntitle = "Bonus*"\nreason = "doing it"\n'
+        '[[skip]]\ncourse = "CISC.820*"\ntitle = "Bonus quiz"\nreason = "not that one"\n'
+    )
+    assert why(OTHER, "Bonus reading", rs=rs) is None
+    assert why(OTHER, "Bonus quiz", rs=rs) == "not that one"
+    assert why(ML, "Bonus reading", rs=rs) == skiplist.OPTIONAL_REASON
+
+
+def test_brackets_in_a_glob_match_themselves():
+    rs = rules('[[skip]]\ncourse = "*"\ntitle = "Homework [5]"\nreason = "r"\n')
+    assert why(ML, "Homework [5]", rs=rs) == "r"
+    assert why(ML, "Homework 5", rs=rs) is None
 
 
 @pytest.mark.parametrize(
@@ -89,6 +120,7 @@ def test_a_title_saying_bonus_is_skipped_without_an_entry():
         ('[[skip]]\ncours = "X*"\ntitle = "Y"\nreason = "r"\n', "unknown key 'cours'"),
         ('[[skip]]\ncourse = "X*"\ntitle = "Y"\nreason = "r"\n[[skip]]\nreason = "r"\n',
          "skip entry 2 needs an id"),
+        ('[[keep]]\ntitle = "Y"\nreason = "r"\n', "keep entry 1 needs a course"),
     ],
 )  # fmt: skip
 def test_a_malformed_entry_is_a_clear_error(tmp_path, body, says):
@@ -110,7 +142,7 @@ def test_every_command_refuses_a_malformed_entry(tmp_path, monkeypatch, capsys):
 
 def test_a_config_without_skip_loads_as_before(tmp_path):
     (tmp_path / "schole.toml").write_text(SITE)
-    assert config.load(tmp_path).skip == ()
+    assert config.load(tmp_path).skip == skiplist.EMPTY
 
 
 # The sweep: the 12-08 repro printed `DUE CSCI.739.01 - ... :: Homework 5 :: ...`.
@@ -145,6 +177,7 @@ def test_the_sweep_prints_skip_never_due_or_pastdue():
     site = sweep_site()
     rs = rules()
     lines = d2l.sweep(site, "2261", SINCE, NOW, NY, lambda c, k, n: skiplist.reason(rs, c, k, n))
+    assert lines.count(f"SKIP {ML.name} :: Homework 5 :: optional bonus; AJ skips bonus work") == 1
     assert not [x for x in lines if x.startswith(("DUE ", "PASTDUE ")) and "Homework 5" in x]
     assert not [x for x in lines if x.startswith(("DUE ", "PASTDUE ")) and "Weekly" in x]
     assert f"SKIP {ML.name} :: Homework 5 :: optional bonus; AJ skips bonus work" in lines
@@ -267,3 +300,45 @@ def test_needs_you_reminder_keys_match_id_entries():
     item = ledger.Item(ML, "dropbox", "42", "Homework 5", NOW, None, "x", True)
     assert remind.MARK.format(item.key) == "<!-- schole:11:dropbox:42 -->"
     assert skiplist.ITEM_KEY.fullmatch(item.key)
+
+
+def test_login_keeps_term_and_timezone_beside_a_malformed_entry(tmp_path, monkeypatch):
+    body = SITE + 'timezone = "America/New_York"\n[[skip]]\ntitle = "Y"\nreason = "r"\n'
+    (tmp_path / "schole.toml").write_text(body)
+    monkeypatch.setenv("SCHOLE_HOME", str(tmp_path))
+    args = cli.argparse.Namespace(site="https://other.example.test", term=None, timezone=None)
+    cli.update_config(tmp_path, args)
+    data = tomllib.loads((tmp_path / "schole.toml").read_text())
+    assert (data["term"], data["timezone"]) == ("2261", "America/New_York")
+    assert data["site"] == "https://other.example.test" and data["skip"] == [
+        {"title": "Y", "reason": "r"}
+    ]
+
+
+@pytest.mark.parametrize("via", ["save", "login"])
+def test_a_file_that_is_not_toml_is_refused_not_rewritten(tmp_path, via):
+    broken = SITE + '[[skip]]\ncourse = "X*"\ntitle = "Y"\nreason = not done\n'
+    (tmp_path / "schole.toml").write_text(broken)
+    with pytest.raises(config.ConfigError, match="not valid TOML"):
+        if via == "save":
+            config.save(tmp_path, config.Config("https://courses.example.test", "2265", None))
+        else:
+            args = cli.argparse.Namespace(site="https://x.example.test", term="2265", timezone=None)
+            cli.update_config(tmp_path, args)
+    assert (tmp_path / "schole.toml").read_text() == broken
+
+
+def test_a_byte_order_mark_still_loads_and_saves(tmp_path):
+    (tmp_path / "schole.toml").write_text("\ufeff" + SITE + SEED, encoding="utf-8")
+    assert len(config.load(tmp_path).skip.skip) == 2
+    config.save(tmp_path, config.Config("https://courses.example.test", "2262", None))
+    assert config.load(tmp_path).term == "2262" and len(config.load(tmp_path).skip.skip) == 2
+
+
+def test_a_malformed_entry_pushes_once_a_day(run_cli, tmp_path):
+    toml = tmp_path / "home" / "schole.toml"
+    toml.write_text(toml.read_text() + '[[skip]]\ntitle = "Y"\nreason = "r"\n')
+    assert run_cli.run() == 1
+    assert run_cli.run() == 1
+    pushes = run_cli.alerts.read_text().splitlines()
+    assert len(pushes) == 1 and "has a bad setting" in pushes[0]

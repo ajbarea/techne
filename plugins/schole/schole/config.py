@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from schole import skiplist
 
-KEYS = {"site", "term", "timezone", "skip"}
+KEYS = {"site", "term", "timezone", "skip", "keep"}
 SAVED = ("site", "term", "timezone")  # what schole-login writes; the rest of the file is kept
 
 
@@ -27,7 +27,7 @@ class Config(NamedTuple):
     site: str
     term: str
     timezone: str | None
-    skip: tuple[skiplist.Rule, ...] = ()
+    skip: skiplist.Lists = skiplist.EMPTY
 
 
 def home() -> Path:
@@ -72,17 +72,27 @@ def check_zone(name: object) -> str:
     )
 
 
-def load(base: Path) -> Config:
+def raw(base: Path) -> dict | None:
+    """schole.toml as parsed TOML, unchecked; None when there is no file."""
     file = base / "schole.toml"
     if not file.is_file():
+        return None
+    try:
+        return tomllib.loads(file.read_text(encoding="utf-8-sig"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"{file} is not valid TOML: {exc}") from None
+    except OSError as exc:
+        raise ConfigError(f"cannot read {file}: {exc}") from None
+
+
+def load(base: Path) -> Config:
+    file = base / "schole.toml"
+    data = raw(base)
+    if data is None:
         raise ConfigError(
             f"no {file}. Set the site up first: schole-login --site https://<your course site> "
             "--term <term code>."
         )
-    try:
-        data = tomllib.loads(file.read_text())
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
-        raise ConfigError(f"{file} is not valid TOML: {exc}") from None
     unknown = sorted(set(data) - KEYS)
     if unknown:
         raise ConfigError(
@@ -94,10 +104,12 @@ def load(base: Path) -> Config:
         raise ConfigError('term in schole.toml must be a string, such as "2261".')
     zone = check_zone(data["timezone"]) if "timezone" in data else None
     try:
-        skip = skiplist.parse(data["skip"]) if "skip" in data else ()
+        lists = skiplist.Lists(
+            *(skiplist.parse(data[t], t) if t in data else () for t in ("skip", "keep"))
+        )
     except ValueError as exc:
         raise ConfigError(f"{file}: {exc}") from None
-    return Config(site, term, zone, skip)
+    return Config(site, term, zone, lists)
 
 
 def _q(value: str) -> str:
@@ -106,17 +118,14 @@ def _q(value: str) -> str:
 
 def save(base: Path, cfg: Config) -> None:
     """Write site, term and timezone into schole.toml, keeping every other line (the skip list,
-    comments) as it was. ConfigError, writing nothing, when that cannot be done exactly."""
+    comments) as it was. ConfigError, writing nothing, when that cannot be done exactly or the
+    file there is not valid TOML."""
     base.mkdir(parents=True, exist_ok=True)
     file = base / "schole.toml"
     values = {"site": cfg.site, "term": cfg.term, "timezone": cfg.timezone}
-    try:
-        old = file.read_text()
-        before = tomllib.loads(old)
-    except FileNotFoundError:
-        old, before = "", {}
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-        old, before = "", {}  # unreadable: written fresh, as schole-login always did
+    before = raw(base)
+    old = file.read_text(encoding="utf-8-sig") if before is not None else ""
+    before = before or {}
     text = _with_keys(old, values)
     try:
         after = tomllib.loads(text)

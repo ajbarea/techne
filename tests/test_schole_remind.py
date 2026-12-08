@@ -29,7 +29,15 @@ def due_in(days, hour=23, minute=59):
     return datetime(d.year, d.month, d.day, hour, minute, tzinfo=NY)
 
 
-def mk(name="Assignment 4", days=7, todo=True, kind="dropbox", iid="2298674", due=True, skip=()):
+def mk(
+    name="Assignment 4",
+    days=7,
+    todo=True,
+    kind="dropbox",
+    iid="2298674",
+    due=True,
+    skip=skiplist.EMPTY,
+):
     why = skiplist.reason(skip, C, f"{C.ou}:{kind}:{iid}", name)
     return ledger.Item(C, kind, iid, name, due_in(days) if due else None, None, "x", todo, why)
 

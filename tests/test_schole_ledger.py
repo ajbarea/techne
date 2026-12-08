@@ -281,7 +281,7 @@ def test_hidden_inactive_and_idless_entries_are_skipped():
 
 def test_optional_comes_from_the_name_only():
     def why(name):
-        return skiplist.reason((), C, f"{C.ou}:dropbox:1", name)
+        return skiplist.reason(skiplist.EMPTY, C, f"{C.ou}:dropbox:1", name)
 
     assert why("Bonus reading") == why("Extra-credit lab") == skiplist.OPTIONAL_REASON
     assert why("Homework 5") is None and why("Optionality study") is None

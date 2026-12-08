@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import json
 import os
 import sys
@@ -43,8 +44,8 @@ SWEEP_EPILOG = f"""examples:
   schole-sweep --since "$(date -d '7 days ago' +%s)"   (macOS: date -v-7d +%s)
 
 output lines: OK, APIFAIL, ANNOUNCE, CONTENT, DUE, PASTDUE, SKIP (see /schole:courses).
-SKIP is an assignment on schole.toml's skip list, or one whose title says bonus, extra credit
-or optional: it is not due work.
+SKIP is an assignment on schole.toml's skip list, or one whose title is tagged optional
+("Bonus reading", "Lab 6 (optional)"): it is not due work.
 
 {EXIT_CODES}"""
 FETCH_EPILOG = f"""examples:
@@ -71,7 +72,7 @@ LEDGER_EPILOG = f"""examples:
 
 output lines: OK, APIFAIL, ITEM, SKIP (see /schole:courses). NEW marks an item that is new or
 changed since the last --record; the first recorded run marks nothing. SKIP is an item on
-schole.toml's skip list, or one whose title says bonus, extra credit or optional. Reads lists
+schole.toml's skip list, or one whose title is tagged optional. Reads lists
 only: nothing is opened, so nothing is marked read.
 
 {EXIT_CODES}"""
@@ -211,22 +212,27 @@ def signed_in(ctx: Any, site: str) -> bool:
 
 
 def update_config(base: Path, args: argparse.Namespace) -> None:
-    """Save any of --site, --term and --timezone, keeping the saved values for the rest."""
+    """Save any of --site, --term and --timezone, keeping the saved values for the rest. The
+    saved values come from the file as written, so a bad entry elsewhere in it (a malformed
+    skip entry) cannot make them look unset; a file that is not TOML stops here unchanged."""
     if not (args.site or args.term is not None or args.timezone):
         return
-    old = None
-    with contextlib.suppress(config.ConfigError):
-        old = config.load(base)
+    old = config.raw(base) or {}
+
+    def kept(key: str) -> str | None:
+        value = old.get(key)
+        return value if isinstance(value, str) else None
+
     if args.site:
         site = config.check_site(args.site)
-    elif old is not None:
-        site = old.site
+    elif kept("site"):
+        site = config.check_site(kept("site") or "")
     else:
         raise config.ConfigError("give --site the first time, with --term.")
     cfg = config.Config(
         site,
-        args.term if args.term is not None else (old.term if old else ""),
-        config.check_zone(args.timezone) if args.timezone else (old.timezone if old else None),
+        args.term if args.term is not None else (kept("term") or ""),
+        config.check_zone(args.timezone) if args.timezone else kept("timezone"),
     )
     config.save(base, cfg)
 
@@ -280,10 +286,8 @@ def sweep(args: argparse.Namespace) -> int:
     since = datetime.fromtimestamp(args.since, tz) if args.since else now - timedelta(days=1)
     with browser(base, cfg.site, headless=True) as ctx:
         try:
-            lines = d2l.sweep(
-                getter(ctx, cfg.site), cfg.term, since, now, tz,
-                lambda c, key, name: skiplist.reason(cfg.skip, c, key, name),
-            )  # fmt: skip
+            skipped = functools.partial(skiplist.reason, cfg.skip)
+            lines = d2l.sweep(getter(ctx, cfg.site), cfg.term, since, now, tz, skipped)
         except d2l.NoSession:
             print(NEEDS_LOGIN + last_confirmed(base, cfg), file=sys.stderr)
             return 3
@@ -291,10 +295,10 @@ def sweep(args: argparse.Namespace) -> int:
             print(f"schole: the course site failed ({exc}); try again later.", file=sys.stderr)
             return 4
     courses = sum(1 for line in lines if line.startswith(("OK ", "APIFAIL ")))
-    skipped = sum(1 for line in lines if line.startswith("SKIP "))
+    skips = sum(1 for line in lines if line.startswith("SKIP "))
     print(
         f"{cfg.site} since {since.strftime('%a %b %d %Y %H:%M %Z')}: {courses} courses"
-        + (f", {skipped} skipped" if skipped else "")
+        + (f", {skips} skipped" if skips else "")
     )
     print("\n".join(lines))
     return 0
@@ -424,21 +428,35 @@ def push(alerts: Path, site: str, item: Any, line: str, why: str = "needs login"
     return True
 
 
-def bad_config(todo: Path | None, sent_path: Path, exc: config.ConfigError) -> None:
-    """A schole.toml that does not load (a malformed skip entry, say) stops the daily run, so
-    it says so in the to-do file until a run reads again, as a lapsed sign-in does."""
-    if todo is None:
+def bad_config(
+    todo: Path | None, alerts: Path | None, sent_path: Path, exc: config.ConfigError
+) -> None:
+    """A schole.toml that does not load (a malformed skip entry, say) stops the daily run, so it
+    gets the to-do line and the once-a-day push a lapsed sign-in gets, until a run reads again."""
+    if todo is None and alerts is None:
         return
-    line = remind.login_line(
-        f"has a bad setting ({d2l.clean(exc, 200)})", "fix schole.toml, then run `schole-remind`"
-    )
-    done = remind.rewrite(todo, lambda t: remind.set_line(t, remind.LOGIN_KEY, line))
-    if done not in ("written", "unchanged"):
-        print(f"schole: the to-do file was not changed: {done}", file=sys.stderr)
-        return
-    with contextlib.suppress(OSError, state.StateError):
+    why = f"has a bad setting ({d2l.clean(exc, 200)})"
+    line = remind.login_line(why, "fix it, then run `schole-remind --dry-run` to check")
+    if todo is not None:
+        done = remind.rewrite(todo, lambda t: remind.set_line(t, remind.LOGIN_KEY, line))
+        if done not in ("written", "unchanged"):
+            print(f"schole: the to-do file was not changed: {done}", file=sys.stderr)
+            return
+    try:
         sent, seen = remind.load_state(sent_path)
-        sent[remind.LOGIN_KEY] = {**sent.get(remind.LOGIN_KEY, {}), "stage": "failing"}
+    except state.StateError:
+        return
+    entry = {**sent.get(remind.LOGIN_KEY, {}), "stage": "failing"}
+    today = datetime.now().astimezone().date().isoformat()
+    if alerts is not None and entry.get("pushed") != today:
+        try:
+            site = str((config.raw(config.home()) or {}).get("site") or "")
+        except config.ConfigError:
+            site = ""
+        if push(alerts, site, None, line, "bad setting"):
+            entry["pushed"] = today
+    sent[remind.LOGIN_KEY] = entry
+    with contextlib.suppress(OSError):
         remind.save_state(sent_path, sent, seen)
 
 
@@ -453,7 +471,7 @@ def remind_cmd(args: argparse.Namespace) -> int:
         cfg = config.load(base)
     except config.ConfigError as exc:
         if not args.dry_run:
-            bad_config(todo, sent_path, exc)
+            bad_config(todo, alerts, sent_path, exc)
         raise
     tz = config.zone(cfg)
     now = datetime.now(tz)
