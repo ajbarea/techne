@@ -689,6 +689,24 @@ def test_a_folder_another_session_made_first_is_used(dl, state, monkeypatch):
     assert record.stat().st_mode & 0o777 == 0o600
 
 
+@pytest.mark.parametrize(
+    ("now", "want"),
+    [
+        (1700000000.9995, "2023-11-14T22:13:20.999Z"),
+        (1700000000.0, "2023-11-14T22:13:20.000Z"),
+        (1700000001.5, "2023-11-14T22:13:21.500Z"),
+        (86399.123, "1970-01-01T23:59:59.123Z"),
+    ],
+)
+def test_the_time_is_utc_to_the_millisecond(monkeypatch, tmp_path, now, want):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    monkeypatch.setattr(jl.time, "time", lambda: now)
+    assert jl.utc_now() == want
+    path = tmp_path / "log.jsonl"
+    jl.append(str(path), {"n": 1})
+    assert json.loads(path.read_text())["ts"] == want
+
+
 def test_the_log_rotates_past_its_cap(monkeypatch, tmp_path):
     (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
     path = str(tmp_path / "x" / "log.jsonl")

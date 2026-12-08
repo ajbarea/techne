@@ -18,7 +18,10 @@ TRACEPARENT = re.compile(r"00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}")
 def trace_fields() -> dict:
     """The trace and span the session runs under (TRACEPARENT, set by whatever launched it),
     so a hook's line joins the unit of work that made the call. Empty without a valid one."""
-    m = TRACEPARENT.fullmatch(os.environ.get("TRACEPARENT", ""))
+    tp = os.environ.get("TRACEPARENT")
+    if not tp:
+        return {}
+    m = TRACEPARENT.fullmatch(tp)
     if not m or m.group(1) == "0" * 32 or m.group(2) == "0" * 16:
         return {}
     return {"trace_id": m.group(1), "span_id": m.group(2)}
