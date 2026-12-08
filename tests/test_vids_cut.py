@@ -8,6 +8,7 @@ The end-to-end cases run real ffmpeg on generated media, as in test_vids_assembl
 from __future__ import annotations
 
 import importlib.util
+import io
 import itertools
 import json
 import os
@@ -31,6 +32,7 @@ HAVE_FFMPEG = all(shutil.which(t) for t in ("ffmpeg", "ffprobe"))
 NO_FFMPEG = os.environ.get("TECHNE_NO_FFMPEG") == "1"
 needs_ffmpeg = pytest.mark.skipif(not HAVE_FFMPEG and NO_FFMPEG, reason="no ffmpeg (declared)")
 TAKE = (720, 1280)
+PROBE = (*TAKE, True, 60.0)
 
 
 def evaluate(expr: str, n: int) -> float:
@@ -54,7 +56,7 @@ def spec_file(tmp_path, clips: list[dict], **top) -> pathlib.Path:
 
 
 def load(tmp_path, clips, **top):
-    return cut.load(spec_file(tmp_path, clips, **top), sizer=lambda _: TAKE)
+    return cut.load(spec_file(tmp_path, clips, **top), prober=lambda _: PROBE)
 
 
 # ---------- the spec ----------
@@ -84,7 +86,7 @@ def test_a_missing_take_is_refused(tmp_path):
     path = tmp_path / "cut.json"
     path.write_text(json.dumps({"clips": [{"src": "gone.mp4", "in": 0, "out": 1}]}))
     with pytest.raises(ValueError, match="not a file"):
-        cut.load(path, sizer=lambda _: TAKE)
+        cut.load(path, prober=lambda _: PROBE)
 
 
 def test_an_odd_output_size_is_refused(tmp_path):
@@ -165,9 +167,47 @@ def test_a_moving_clip_renders_through_zoompan_on_an_upscale(tmp_path):
     meta, clips = load(tmp_path, [V09_S3, {"src": "s4.mp4", "in": 1.0417, "out": 11.2083}])
     graph = cut.build(clips, meta, tmp_path / "out.mkv")
     graph = graph[graph.index("-filter_complex") + 1]
-    assert "scale=iw*4:ih*4:flags=lanczos,zoompan=" in graph
+    assert "scale=3240:5760:flags=lanczos,zoompan=" in graph
     assert ":d=1:s=1080x1920:fps=24" in graph
-    assert "[1:v]trim=start=1.041667:end=11.208333,setpts=PTS-STARTPTS,scale=1080:1920" in graph
+    assert (
+        "[1:v]fps=24,trim=start_frame=25:end_frame=269,setpts=PTS-STARTPTS,scale=1080:1920" in graph
+    )
+
+
+def test_a_take_of_another_shape_is_refused(tmp_path):
+    for c in ("a.mp4",):
+        (tmp_path / c).touch()
+    path = spec_file(tmp_path, [{"src": "a.mp4", "in": 0, "out": 1}])
+    with pytest.raises(ValueError, match="stretched"):
+        cut.load(path, prober=lambda _: (1920, 1080, True, 60.0))
+
+
+def test_an_out_past_the_takes_end_is_refused(tmp_path):
+    path = spec_file(tmp_path, [{"name": "s3", "src": "a.mp4", "in": 0, "out": 5}])
+    with pytest.raises(ValueError, match="past the take's end"):
+        cut.load(path, prober=lambda _: (*TAKE, True, 3.0))
+
+
+def test_an_out_on_the_takes_last_frame_is_kept(tmp_path):
+    path = spec_file(tmp_path, [{"src": "a.mp4", "in": 0, "out": 12.032}])
+    _, [c] = cut.load(path, prober=lambda _: (*TAKE, True, 12.032))
+    assert c.end == 289
+
+
+def test_a_still_face_is_flagged_after_a_take_with_no_speech():
+    a = cut.Clip("broll", pathlib.Path("a"), 0, 48, 24.0, None)
+    b = cut.Clip("s2", pathlib.Path("b"), 0, 48, 24.0, None)
+    lines = cut.report([a, b], cut.joins([a, b], [None, (0.9, 1.8)]), 0.3, 0.6)
+    assert "no speech on one side" in lines[-1] and "still face" in lines[-1]
+
+
+def test_a_take_with_no_audio_gets_silence_of_its_length(tmp_path):
+    path = spec_file(tmp_path, [{"src": "a.mp4", "in": 0, "out": 2}])
+    meta, clips = cut.load(path, prober=lambda _: (*TAKE, False, 60.0))
+    graph = cut.build(clips, meta, tmp_path / "out.mkv")
+    graph = graph[graph.index("-filter_complex") + 1]
+    assert "anullsrc=r=48000:cl=stereo,atrim=duration=2.000000" in graph
+    assert "[0:a]" not in graph
 
 
 # ---------- the silence at each cut ----------
@@ -306,7 +346,7 @@ def test_end_to_end_cut_has_the_right_length_and_reports_the_gap(tmp_path, capsy
 
 
 def test_the_output_never_overwrites_a_take(tmp_path, capsys, monkeypatch):
-    monkeypatch.setattr(cut, "probe_size", lambda _: TAKE)
+    monkeypatch.setattr(cut, "probe", lambda _: PROBE)
     spec = spec_file(tmp_path, [{"src": "a.mp4", "in": 0, "out": 1}])
     assert cut.main([str(spec), str(tmp_path / "a.mp4")]) == 2
     assert "must not overwrite" in capsys.readouterr().err
@@ -315,3 +355,96 @@ def test_the_output_never_overwrites_a_take(tmp_path, capsys, monkeypatch):
 def test_report_or_out_is_required(tmp_path, capsys):
     spec = spec_file(tmp_path, [{"src": "a.mp4", "in": 0, "out": 1}])
     assert cut.main([str(spec)]) == 2
+
+
+def render(tmp_path, clips: list[dict], name: str = "cut") -> pathlib.Path:
+    spec = tmp_path / f"{name}.json"
+    spec.write_text(json.dumps({"fps": 24, "size": [72, 128], "clips": clips}))
+    out = tmp_path / f"{name}.mkv"
+    assert cut.main([str(spec), str(out)]) == 0
+    return out
+
+
+def stream_info(path: pathlib.Path, kind: str) -> dict:
+    done = subprocess.run(
+        [
+            *("ffprobe", "-v", "error", "-count_frames", "-select_streams", kind),
+            *("-show_entries", "stream=nb_read_frames,duration", "-of", "json", str(path)),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return json.loads(done.stdout)["streams"][0]
+
+
+@needs_ffmpeg
+def test_a_30_fps_take_with_moves_keeps_its_length_and_sync(tmp_path):
+    """zoompan writes one frame per input frame; the take is resampled to 24 fps first."""
+    ffmpeg(
+        *("-f", "lavfi", "-i", "testsrc2=s=72x128:r=30:d=3"),
+        *("-f", "lavfi", "-i", "sine=frequency=300:sample_rate=48000:duration=3"),
+        *("-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest"),
+        str(tmp_path / "t30.mp4"),
+    )
+    moves = [{"t": 0.5, "zoom": 1.5}, {"t": 1.5, "zoom": 1}]
+    out = render(tmp_path, [{"src": "t30.mp4", "in": 0.5, "out": 2.5, "moves": moves}])
+    assert int(stream_info(out, "v")["nb_read_frames"]) == 48
+
+
+@needs_ffmpeg
+def test_a_take_with_no_audio_is_cut_and_reported(tmp_path, capsys):
+    take(tmp_path / "a.mp4", (0.2, 1.5))
+    ffmpeg(
+        *("-f", "lavfi", "-i", "testsrc2=s=72x128:r=24:d=3"),
+        *("-c:v", "libx264", "-pix_fmt", "yuv420p", str(tmp_path / "quiet.mp4")),
+    )
+    out = render(
+        tmp_path,
+        [
+            {"name": "a", "src": "a.mp4", "in": 0, "out": 2},
+            {"name": "b", "src": "quiet.mp4", "in": 0, "out": 1},
+        ],
+    )
+    assert "a | b: no speech on one side" in capsys.readouterr().out
+    assert int(stream_info(out, "v")["nb_read_frames"]) == 72
+
+
+def frame_png(video: pathlib.Path, n: int, dest: pathlib.Path) -> bytes:
+    ffmpeg("-i", str(video), "-vf", f"select=eq(n\\,{n})", "-frames:v", "1", str(dest))
+    return dest.read_bytes()
+
+
+@needs_ffmpeg
+def test_a_move_key_lands_on_its_own_frame(tmp_path):
+    """zoompan counts its input from 0: a key at frame 1 changes frame 1, not frame 0."""
+    take(tmp_path / "a.mp4", (0.2, 1.5))
+    plain = render(tmp_path, [{"src": "a.mp4", "in": 0, "out": 1, "zoom": 1}], "plain")
+    held = [{"t": 0, "zoom": 1}, {"t": 1 / 24, "zoom": 1}, {"t": 2 / 24, "zoom": 2}]
+    moved = render(tmp_path, [{"src": "a.mp4", "in": 0, "out": 1, "moves": held}], "moved")
+
+    def diff(n: int) -> float:
+        from PIL import Image, ImageChops, ImageStat  # ty: ignore[import-not-found]
+
+        a = Image.open(io.BytesIO(frame_png(plain, n, tmp_path / f"p{n}.png"))).convert("L")
+        b = Image.open(io.BytesIO(frame_png(moved, n, tmp_path / f"m{n}.png"))).convert("L")
+        return ImageStat.Stat(ImageChops.difference(a, b)).mean[0]
+
+    assert diff(1) < 4 < diff(2)
+
+
+@needs_ffmpeg
+def test_a_failed_render_leaves_no_partial_output(tmp_path, monkeypatch):
+    take(tmp_path / "a.mp4", (0.2, 1.5))
+    spec = tmp_path / "cut.json"
+    spec.write_text(
+        json.dumps({"fps": 24, "size": [72, 128], "clips": [{"src": "a.mp4", "in": 0, "out": 1}]})
+    )
+    out = tmp_path / "cut.mkv"
+    real = cut.build
+    monkeypatch.setattr(
+        cut, "build", lambda *a: [*real(*a)[:-1], "-f", "nonexistent-muxer", str(out)]
+    )
+    out.write_bytes(b"old")
+    assert cut.main([str(spec), str(out)]) == 1
+    assert not out.exists()

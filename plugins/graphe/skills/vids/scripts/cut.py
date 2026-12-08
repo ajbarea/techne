@@ -1,10 +1,11 @@
 """Join takes into one cut: trim and reframe each take, and report the silence at each cut.
 
 Usage:
-  python3 cut.py cut.json OUT.mp4 [--dry-run]
+  python3 cut.py cut.json cut.mkv [--dry-run]   (.mkv keeps the dialogue as PCM)
   python3 cut.py --report cut.json
 
-cut.json (paths relative to it; times in the take's own seconds, snapped to its frames):
+cut.json (paths relative to it; times in the take's own seconds, snapped to the cut's frames,
+since a take at another rate is resampled to `fps` first):
   {"fps": 24, "size": [1080, 1920],
    "clips": [{"name": "s1", "src": "s1.mp4", "in": 0, "out": 9.875},
              {"name": "s3", "src": "s3.mp4", "in": 0.833, "out": 10.833,
@@ -29,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import array
+import bisect
 import importlib.util
 import itertools
 import json
@@ -44,13 +46,16 @@ RATE = 16000  # the rate the speech envelope is measured at
 WINDOW = 160  # 10 ms
 MIN_RUN = 5  # 50 ms above the threshold counts as speech; a click is shorter
 FADE = 0.01  # a 10 ms fade at each join, so a cut never clicks
-MOVE_SCALE = 4  # a moving reframe works on the take upscaled this much
+MOVE_SCALE = 3  # a moving reframe works on a copy this many times the output's size
+SPEECH_DB = -45.0  # dBFS: a 10 ms window above it counts toward speech
+ASPECT_TOLERANCE = 0.01  # a take's shape may differ from the output's by this fraction
 
 
 def _sibling(name: str):
     spec = importlib.util.spec_from_file_location(f"vids_{name}", HERE / f"{name}.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # a dataclass looks its module up here
     spec.loader.exec_module(module)
     return module
 
@@ -64,6 +69,8 @@ class Clip:
     fps: float
     crop: tuple[int, int, int, int] | None  # w, h, x, y in the take's pixels
     moves: list[tuple[int, float, float, float]] | None = None  # (frame in the clip, zoom, x, y)
+    has_audio: bool = True
+    take_size: tuple[int, int] = (0, 0)
 
     @property
     def t_in(self) -> float:
@@ -78,11 +85,18 @@ class Clip:
         return (self.end - self.first) / self.fps
 
 
-def probe_size(video: pathlib.Path) -> tuple[int, int]:
+def probe(video: pathlib.Path) -> tuple[int, int, bool, float]:
+    """The take's width, height, whether it has an audio stream, and its length in seconds."""
     done = subprocess.run(
         [
-            *("ffprobe", "-v", "error", "-select_streams", "v:0"),
-            *("-show_entries", "stream=width,height", "-of", "json", str(video)),
+            *(
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type,width,height:format=duration",
+            ),
+            *("-of", "json", str(video)),
         ],
         capture_output=True,
         text=True,
@@ -90,8 +104,15 @@ def probe_size(video: pathlib.Path) -> tuple[int, int]:
     )
     if done.returncode:
         raise ValueError(f"{video}: ffprobe cannot read it")
-    stream = json.loads(done.stdout)["streams"][0]
-    return int(stream["width"]), int(stream["height"])
+    found = json.loads(done.stdout)
+    streams = found.get("streams", [])
+    length = float(found.get("format", {}).get("duration", "inf"))
+    video_streams = [st for st in streams if st.get("codec_type") == "video"]
+    if not video_streams:
+        raise ValueError(f"{video}: no video stream")
+    v = video_streams[0]
+    audio = any(st.get("codec_type") == "audio" for st in streams)
+    return int(v["width"]), int(v["height"]), audio, length
 
 
 def even(n: float) -> int:
@@ -159,8 +180,8 @@ def eased(keys: list[tuple[int, float]], var: str = "in") -> str:
     return expr
 
 
-def load(spec_path: pathlib.Path, sizer=None) -> tuple[dict, list[Clip]]:
-    sizer = sizer or probe_size
+def load(spec_path: pathlib.Path, prober=None) -> tuple[dict, list[Clip]]:
+    prober = prober or probe
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     fps = float(spec.get("fps", 24))
     if fps <= 0:
@@ -182,19 +203,28 @@ def load(spec_path: pathlib.Path, sizer=None) -> tuple[dict, list[Clip]]:
         first, end = round(float(c["in"]) * fps), round(float(c["out"]) * fps)
         if first < 0 or end <= first:
             raise ValueError(f"{name}: out ({c['out']}) must come after in ({c['in']})")
+        sw, sh, audio, length = prober(src)
+        if end / fps > length + 0.5 / fps:
+            raise ValueError(f"{name}: out ({c['out']}) runs past the take's end ({length:.3f} s)")
+        out_w, out_h = int(size[0]), int(size[1])
+        if abs((sw / sh) / (out_w / out_h) - 1) > ASPECT_TOLERANCE:
+            raise ValueError(
+                f"{name}: the {sw}x{sh} take is not the shape of the {out_w}x{out_h} output, "
+                "so it would be stretched"
+            )
         if "moves" in c:
             if "zoom" in c or "at" in c:
                 raise ValueError(f"{name}: give zoom and at, or moves, not both")
-            moves = key_moves(c, sizer(src), fps, first, end, name)
-            clips.append(Clip(name, src, first, end, fps, None, moves))
+            moves = key_moves(c, (sw, sh), fps, first, end, name)
+            clips.append(Clip(name, src, first, end, fps, None, moves, audio, (sw, sh)))
             continue
-        crop = crop_box(sizer(src), float(c.get("zoom", 1)), c.get("at"), name)
-        clips.append(Clip(name, src, first, end, fps, crop))
+        crop = crop_box((sw, sh), float(c.get("zoom", 1)), c.get("at"), name)
+        clips.append(Clip(name, src, first, end, fps, crop, has_audio=audio, take_size=(sw, sh)))
     return {"fps": fps, "size": [int(v) for v in size]}, clips
 
 
 def envelope(media: pathlib.Path, start: float, end: float) -> list[float]:
-    """The take's level in dBFS for each 10 ms from START to END s (empty when it has no audio)."""
+    """The take's level in dBFS for each 10 ms from START to END s."""
     done = subprocess.run(
         [
             *(
@@ -220,7 +250,8 @@ def envelope(media: pathlib.Path, start: float, end: float) -> list[float]:
         samples.byteswap()
     out = []
     for i in range(0, len(samples) - WINDOW + 1, WINDOW):
-        power = sum(s * s for s in samples[i : i + WINDOW]) / WINDOW
+        chunk = samples[i : i + WINDOW]
+        power = math.sumprod(chunk, chunk) / WINDOW
         out.append(10 * math.log10(power / 32768**2 + 1e-12))
     return out
 
@@ -251,13 +282,15 @@ def snap_starts(words: list[dict], levels: list[float], threshold: float) -> lis
     """Word stamps whose start lies in silence moved to where the speech starts. Whisper often
     stretches the first word after a pause back into it (Video 09 lit 'Then' 0.46 s early)."""
     runs = speech_runs(levels, threshold)
+    starts = [a for a, _ in runs]
     out = []
     for w in words:
         i0, i1 = round(w["start"] / STEP), round(w["end"] / STEP)
-        if runs and not any(a <= i0 < b for a, b in runs):
-            nxt = next((a for a, _ in runs if i0 < a < i1), None)
-            if nxt is not None and nxt * STEP < w["end"] - 0.05:
-                w = {**w, "start": round(nxt * STEP, 3)}
+        k = bisect.bisect_right(starts, i0)  # runs[k] is the first to start after i0
+        inside = k > 0 and i0 < runs[k - 1][1]
+        if runs and not inside and k < len(runs) and starts[k] < i1:
+            if starts[k] * STEP < w["end"] - 0.05:
+                w = {**w, "start": round(starts[k] * STEP, 3)}
         out.append(w)
     return out
 
@@ -268,12 +301,6 @@ class Join:
     right: str
     tail: float | None  # silence after the outgoing take's last word
     lead: float | None  # silence before the incoming take's first word
-
-    @property
-    def gap(self) -> float | None:
-        if self.tail is None or self.lead is None:
-            return None
-        return self.tail + self.lead
 
 
 def joins(clips: list[Clip], spans: list[tuple[float, float] | None]) -> list[Join]:
@@ -304,16 +331,20 @@ def report(clips: list[Clip], found: list[Join], max_lead: float, max_gap: float
         start += c.duration
     lines.append(f"cut: {start:.3f} s")
     for j in found:
-        if j.gap is None:
-            lines.append(f"{j.left} | {j.right}: no speech on one side")
-            continue
         flags = []
-        if j.lead > max_lead:
+        if j.lead is not None and j.lead > max_lead:
             flags.append(f"lead over {max_lead:g} s: a still face before the first word")
-        if j.gap > max_gap:
+        if j.tail is None or j.lead is None:
+            lines.append(
+                f"{j.left} | {j.right}: no speech on one side"
+                + (f"  CHECK: {'; '.join(flags)}" if flags else "")
+            )
+            continue
+        gap = j.tail + j.lead
+        if gap > max_gap:
             flags.append(f"gap over {max_gap:g} s: dead air unless an action fills it")
         lines.append(
-            f"{j.left} | {j.right}: tail {j.tail:.2f} s + lead {j.lead:.2f} s = gap {j.gap:.2f} s"
+            f"{j.left} | {j.right}: tail {j.tail:.2f} s + lead {j.lead:.2f} s = gap {gap:.2f} s"
             + (f"  CHECK: {'; '.join(flags)}" if flags else "")
         )
     return lines
@@ -326,24 +357,33 @@ def build(clips: list[Clip], meta: dict, out: pathlib.Path) -> list[str]:
         cmd += ["-i", str(c.src)]
     graph, pads = [], []
     for i, c in enumerate(clips):
-        trim = f"[{i}:v]trim=start={c.t_in:.6f}:end={c.t_out:.6f},setpts=PTS-STARTPTS,"
+        # resample to the cut's rate first, so the trim and the move keys count the same frames
+        trim = (
+            f"[{i}:v]fps={fps:g},trim=start_frame={c.first}:end_frame={c.end},setpts=PTS-STARTPTS,"
+        )
         if c.moves:
-            # zoompan crops at whole pixels; on a 4x upscale a step is a quarter of a take pixel,
-            # so a slow ease does not shimmer
+            # zoompan crops at whole pixels of its input; on a copy MOVE_SCALE times the output's
+            # size a step is a third of an output pixel, so a slow ease does not shimmer
+            up = MOVE_SCALE * w / c.take_size[0]
             z = eased([(n, zm) for n, zm, _, _ in c.moves])
-            x = eased([(n, MOVE_SCALE * xv) for n, _, xv, _ in c.moves])
-            y = eased([(n, MOVE_SCALE * yv) for n, _, _, yv in c.moves])
+            x = eased([(n, up * xv) for n, _, xv, _ in c.moves])
+            y = eased([(n, up * yv) for n, _, _, yv in c.moves])
             graph.append(
-                f"{trim}scale=iw*{MOVE_SCALE}:ih*{MOVE_SCALE}:flags=lanczos,"
+                f"{trim}scale={MOVE_SCALE * w}:{MOVE_SCALE * h}:flags=lanczos,"
                 f"zoompan=z='{z}':x='{x}':y='{y}':d=1:s={w}x{h}:fps={fps:g},setsar=1[v{i}]"
             )
         else:
             crop = f"crop={c.crop[0]}:{c.crop[1]}:{c.crop[2]}:{c.crop[3]}," if c.crop else ""
-            graph.append(f"{trim}{crop}scale={w}:{h}:flags=lanczos,setsar=1,fps={fps:g}[v{i}]")
+            graph.append(f"{trim}{crop}scale={w}:{h}:flags=lanczos,setsar=1[v{i}]")
         fade_out = max(c.duration - FADE, 0)
-        graph.append(
+        source = (
             f"[{i}:a]atrim=start={c.t_in:.6f}:end={c.t_out:.6f},asetpts=PTS-STARTPTS,"
-            f"aresample=48000,afade=t=in:d={FADE:g},afade=t=out:st={fade_out:.6f}:d={FADE:g}[a{i}]"
+            if c.has_audio
+            else f"anullsrc=r=48000:cl=stereo,atrim=duration={c.duration:.6f},"
+        )
+        graph.append(
+            f"{source}aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,"
+            f"afade=t=in:d={FADE:g},afade=t=out:st={fade_out:.6f}:d={FADE:g}[a{i}]"
         )
         pads.append(f"[v{i}][a{i}]")
     graph.append(f"{''.join(pads)}concat=n={len(clips)}:v=1:a=1[v][a]")
@@ -384,7 +424,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("out", type=pathlib.Path, nargs="?")
     ap.add_argument("--report", action="store_true", help="print the report and render nothing")
     ap.add_argument("--dry-run", action="store_true", help="print the ffmpeg command too")
-    ap.add_argument("--speech-db", type=float, default=-45.0, help="speech threshold, dBFS")
+    ap.add_argument("--speech-db", type=float, default=SPEECH_DB, help="speech threshold, dBFS")
     ap.add_argument("--max-lead", type=float, default=0.3)
     ap.add_argument("--max-gap", type=float, default=0.6)
     args = ap.parse_args(argv)
@@ -397,7 +437,10 @@ def main(argv: list[str]) -> int:
             args.out, [args.spec, *(c.src for c in clips)]
         ):
             raise ValueError("OUT must not overwrite the spec or a take")
-        spans = [speech_span(envelope(c.src, c.t_in, c.t_out), args.speech_db) for c in clips]
+        spans = [
+            speech_span(envelope(c.src, c.t_in, c.t_out), args.speech_db) if c.has_audio else None
+            for c in clips
+        ]
         print("\n".join(report(clips, joins(clips, spans), args.max_lead, args.max_gap)))
         if args.report:
             return 0
@@ -413,9 +456,12 @@ def main(argv: list[str]) -> int:
         code = proc.wait(timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
         proc.kill()
+        proc.wait()
+        args.out.unlink(missing_ok=True)
         print(f"ffmpeg (pid {proc.pid}) ran past {TIMEOUT} s and was stopped", file=sys.stderr)
         return 1
     if code:
+        args.out.unlink(missing_ok=True)  # a partial cut must not pass for a finished one
         print(f"ffmpeg exited {code}", file=sys.stderr)
         return 1
     print(f"{args.out}: {len(clips)} clips")

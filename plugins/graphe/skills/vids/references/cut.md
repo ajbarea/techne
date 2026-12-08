@@ -15,7 +15,7 @@
 | Key | Meaning |
 |---|---|
 | `src` | the take, relative to the spec |
-| `in`, `out` | the take's own seconds, rounded to its frames |
+| `in`, `out` | the take's own seconds, rounded to the cut's frames (a take at another rate is resampled to `fps` first); `out` may not pass the take's end |
 | `zoom`, `at` | a fixed punch-in (1 or more) and the crop's top-left corner in the take's pixels; centred without `at` |
 | `moves` | a reframe that changes: keys of `t` (take seconds), `zoom` and `at`, eased between keys (smoothstep) and held outside them |
 
@@ -44,6 +44,6 @@ Takes of one set come out with the face at different sizes and places, and a cut
 
 Measure, do not guess: the median face box of the last and first eight frames on each side (OpenCV's frontal Haar cascade is enough; pin `opencv-python-headless<4.13`, whose 4.13 wheel left `CascadeClassifier` out), and a background feature match to see whether the camera or only the person moved. In Video 09 the set matched to 0.2 percent while S3's face was 4.4 percent smaller, so S3 opens at `zoom` 1.044 with `at` placing its face on S2's, then eases to 1 during the turn to the monitor, where the motion hides the move, and so meets S4's first frame. Ending S3 earlier would have cut while the face was still sliding back to centre, 77 px from where S4 opens.
 
-A moving reframe runs through ffmpeg's zoompan on a 4x upscale of the take, since zoompan crops at whole pixels: a step is then a quarter of a take pixel, and phase correlation on Video 09's background measured a smooth 0 to 0.5 px per frame drift with no judder. A fixed zoom is a plain crop.
+A moving reframe runs through ffmpeg's zoompan on a copy three times the output's size, since zoompan crops at whole pixels: a step is then a third of an output pixel. Phase correlation on Video 09's background measured a smooth 0 to 0.5 px per frame drift with no judder. A fixed zoom is a plain crop. The take must have the output's shape (within 1%), or the script refuses it rather than stretch it; a take with no audio gets silence of its length.
 
 Performance: the report reads only the audio, so it is quick (0.96 s for Video 09's four 12 s takes, in pure Python); the render is one ffmpeg pass.

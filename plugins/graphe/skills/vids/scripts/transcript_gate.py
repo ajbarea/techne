@@ -29,7 +29,6 @@ from dataclasses import dataclass
 
 HERE = pathlib.Path(__file__).resolve().parent
 MODEL = "base.en"
-SPEECH_DB = -45.0  # dBFS: a 10 ms window above it counts toward speech
 #: Lines whisper writes over music, silence or noise that nobody said.
 STOCK_PHRASES = (
     "thank you for watching",
@@ -230,7 +229,7 @@ def snapped(words: list[dict], media: pathlib.Path) -> list[dict]:
     under music no window is silent, and nothing moves."""
     cut = _sibling("cut")
     end = max((w["end"] for w in words), default=0.0) + 1.0
-    return cut.snap_starts(words, cut.envelope(media, 0.0, end), SPEECH_DB)
+    return cut.snap_starts(words, cut.envelope(media, 0.0, end), cut.SPEECH_DB)
 
 
 def parse_aliases(pairs: list[str]) -> dict[tuple[str, ...], list[str]]:

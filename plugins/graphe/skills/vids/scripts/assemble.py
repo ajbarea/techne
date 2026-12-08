@@ -48,6 +48,7 @@ def _sibling(name: str):
     spec = importlib.util.spec_from_file_location(f"vids_{name}", HERE / f"{name}.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # a dataclass looks its module up here
     spec.loader.exec_module(module)
     return module
 
@@ -324,9 +325,12 @@ def main(argv: list[str]) -> int:
         code = proc.wait(timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
         proc.kill()
+        proc.wait()
+        args.out.unlink(missing_ok=True)
         print(f"ffmpeg (pid {proc.pid}) ran past {TIMEOUT} s and was stopped", file=sys.stderr)
         return 1
     if code:
+        args.out.unlink(missing_ok=True)  # a partial render must not pass for a finished one
         print(f"ffmpeg exited {code}", file=sys.stderr)
         return 1
     song = ", song mixed" if args.music else ""

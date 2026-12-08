@@ -59,7 +59,7 @@ python3 <skill-dir>/scripts/assemble.py --video cut.mp4 --out final.mp4 \
 
 Take `--words-out` from the cut before the song; it moves starts whisper stretched into a pause.
 
-`overlay.py` refuses a character its font cannot draw (Inter has no '✦'; use a pill's drawn `icon` instead) and anything under the bottom 600 px of a Short, where the title and buttons sit. `assemble.py` bounds every input, keeps the video's frame rate (`--band-fps` is the bands' own), sets the song 24 LU under the measured dialogue and brings the mix toward -14 LUFS; the peak limiter can leave it about 1 LU under, so raise `--lufs`.
+`overlay.py` refuses a character its font cannot draw (Inter has no '✦'; use a pill's drawn `icon` instead) and anything under the bottom 600 px of a Short, where the title and buttons sit. `assemble.py` bounds every input, keeps the video's frame rate (`--band-fps` is the bands' own), sets the song 24 LU under the measured dialogue and brings the mix toward -14 LUFS; the peak limiter can leave it about 1 LU under (1.1 on Video 09), so raise `--lufs`.
 
 Sung lyrics need local rendering, since Vids captions only speech. First mute every clip for one song-only export and take word times from it, then unmute (playwright.md step 27).
 
