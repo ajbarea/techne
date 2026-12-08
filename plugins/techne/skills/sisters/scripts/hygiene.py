@@ -24,8 +24,7 @@ the --repo names, and sorts what it finds into three groups per repo:
            everything is staged and the index is the tree of a commit inside the
            merged PR, which nothing would lose (it is then named and removable); a
            worktree whose branch ref is gone is named orphaned.
-  info     branches of open PRs, stashes, uncommitted changes in the main checkout, and
-           `## sisters` lines of the repo's skill-context that could not be read
+  info     branches of open PRs, stashes, uncommitted changes in the main checkout
 
 Squash merges leave a branch's own commits outside main forever, so "ahead of
 main" says nothing about whether it shipped. The PR's state does: a branch is
@@ -101,8 +100,12 @@ REGENERABLE = {
 }  # fmt: skip
 # Generated directories matched only at the repo root, where their tools write them;
 # deeper down the same name may be a folder a person made. Astro's types and content
-# store, husky's shims (rebuilt on `npm install`), Playwright and Lighthouse CI reports.
-REGENERABLE_PATHS = (".astro", ".husky/_", "test-results", "playwright-report", ".lighthouseci")
+# store, husky's shims (rebuilt on `npm install`), Playwright and Lighthouse CI reports,
+# and klepsydra's fleet-suite shards (scripts/split-fleet-suite.sh writes them).
+REGENERABLE_PATHS = (
+    ".astro", ".husky/_", "test-results", "playwright-report", ".lighthouseci",
+    "fleet/tests/shards",
+)  # fmt: skip
 # chrome-launcher's throwaway Chrome profile (Lighthouse CI): a folder `lighthouse.` plus
 # exactly 8 digits. Under WSL its Windows temp path lands in the repo as one folder name,
 # which git quotes: "C:\\Users\\...\\lighthouse.80415069/".
@@ -137,9 +140,7 @@ def is_latex_main(tex: Path) -> bool:
         return False
 
 
-def regenerable(ignored: str, root: str | None = None, extra: tuple[str, ...] = ()) -> bool:
-    """True when IGNORED (a path `git status` printed) is rebuilt by a command; EXTRA holds the
-    repo's own generated paths from its skill-context (see repo_regenerable)."""
+def regenerable(ignored: str, root: str | None = None) -> bool:
     if root and LIGHTHOUSE_PROFILE.match(ignored):
         return is_chrome_profile(Path(root, unquote(ignored)))
     path = ignored.rstrip("/")
@@ -150,60 +151,9 @@ def regenerable(ignored: str, root: str | None = None, extra: tuple[str, ...] = 
     return bool(
         REGENERABLE & set(parts)
         or any(path == p or path.startswith(p + "/") for p in REGENERABLE_PATHS)
-        # a repo's own entry is a folder: a file of that name (secrets.json) never counts
-        or any(ignored.startswith(p + "/") for p in extra)
         or parts[-1].endswith(REGENERABLE_SUFFIXES)
         or any("cache" in part.lower() for part in parts)
     )
-
-
-SKILL_CONTEXT = ".claude/skill-context.md"
-CONTEXT_CAP = 1 << 20  # bytes of skill-context read; a larger file declares nothing
-
-
-def repo_regenerable(path: str, base: str) -> tuple[tuple[str, ...], list[str]]:
-    """The repo's own generated paths, `- regenerable: <path>` lines under `## sisters` in
-    .claude/skill-context.md as the default branch BASE has it (a branch cannot add one), each
-    a root-relative path such as `fleet/tests/shards`, and what could not be read there.
-
-    Read by cleanup.py's section reader. A path that is absolute, empty, a glob, has `.`,
-    `..` or a dot-name anywhere (`.env`, `.claude`), or names a Markdown file (COMMITS.md)
-    never counts: what is not read holds worktrees, it never removes one."""
-    if not base:
-        return (), []
-    blob = f"{base}:{SKILL_CONTEXT}"
-    size = (_git_ok(path, "cat-file", "-s", blob) or "").strip()
-    if not size.isdigit():
-        return (), []  # no skill-context on the default branch
-    if int(size) > CONTEXT_CAP:
-        return (), [f"{SKILL_CONTEXT} is over {CONTEXT_CAP} bytes, so `## sisters` is not read"]
-    shown = sp(["git", "--no-optional-locks", "-C", path, "cat-file", "blob", blob], raw=True)
-    if shown.returncode != 0:
-        return (), []
-    import cleanup  # ty: ignore[import-not-found]  # loaded only when a repo has a copy
-
-    pairs, problems = cleanup.section_keys(cleanup.context_text(shown.stdout), "sisters")
-    out = []
-    for line, key, value in pairs:
-        rel = value.strip("`").strip().rstrip("/")
-        parts = rel.split("/")
-        ok = (
-            rel
-            and not rel.startswith("/")
-            and not any(part in ("", "..") or part.startswith(".") for part in parts)
-            and not parts[-1].lower().endswith(".md")
-            and not re.search(r"[*?\[\]\\<>\s#]", rel)
-        )
-        if key != "regenerable":
-            problems.append(f"{SKILL_CONTEXT}:{line} `{key}` is not a `## sisters` key")
-        elif not ok:
-            problems.append(
-                f"{SKILL_CONTEXT}:{line} regenerable {value!r} is not a plain folder path in "
-                "the repo (no glob, space, comment, dot-name or Markdown file)"
-            )
-        else:
-            out.append(rel)
-    return tuple(out), problems
 
 
 # Enough to cover every branch a working repo still carries. A branch whose PR
@@ -213,8 +163,7 @@ PR_LIMIT = 500
 
 @dataclass
 class Item:
-    # worktree | local-branch | remote-branch | prune | stash | dirty-main | skill-context
-    # | issue | pr
+    # worktree | local-branch | remote-branch | prune | stash | dirty-main | issue | pr
     kind: str
     name: str
     group: str  # remove | review | info
@@ -242,10 +191,10 @@ class Repo:
     path: str
     items: list[Item] = field(default_factory=list)
     error: str = ""
-    # Set by collect: the default branch as origin has it, and the repo's own generated paths.
-    base: str = ""
-    extra: tuple[str, ...] = ()
+    base: str = ""  # set by collect: the default branch as origin has it, for the proof
 
+
+RESCUE_TIMEOUT = 15  # seconds for a step that undoes a half-done removal
 
 # --auto runs unattended inside an async hook, which Claude Code does not kill on its
 # timeout: it carries its own deadline, a cap on each call, and git that never prompts.
@@ -266,12 +215,17 @@ def git_env() -> dict[str, str]:
 
 
 def sp(
-    cmd: list[str], cwd: str | None = None, raw: bool = False, env: dict[str, str] | None = None
+    cmd: list[str],
+    cwd: str | None = None,
+    raw: bool = False,
+    env: dict[str, str] | None = None,
+    rescue: bool = False,
 ) -> subprocess.CompletedProcess:
     """subprocess.run with captured text (bytes when RAW) and ENV added to git's environment;
-    under --auto it times out and obeys the deadline."""
-    timeout = None
-    if _deadline is not None:
+    under --auto it times out and obeys the deadline. A RESCUE step (one that puts a worktree
+    back) ignores the deadline and has its own short timeout."""
+    timeout = RESCUE_TIMEOUT if rescue else None
+    if _deadline is not None and not rescue:
         timeout = min(CALL_TIMEOUT, _deadline - time.time())
         if timeout <= 0:
             raise RuntimeError("deadline passed")
@@ -312,17 +266,23 @@ def gitdir_of(wpath: str) -> str:
 NOT_OWN_GITDIR = "its .git does not lead to its own git directory"
 
 
+def gitdir_target(gitdir: str) -> str:
+    """The worktree folder a linked worktree's git directory names (its gitdir file holds the
+    folder's `.git` path, maybe relative to the gitdir under worktree.useRelativePaths), as a
+    real path, or "" when it names none."""
+    try:
+        dot_git = Path(gitdir, "gitdir").read_text().strip() if gitdir else ""
+    except OSError:
+        return ""
+    return os.path.dirname(os.path.realpath(os.path.join(gitdir, dot_git))) if dot_git else ""
+
+
 def own_gitdir(wpath: str) -> bool:
     """WPATH's git directory is a linked worktree's own (`.git/worktrees/<id>`, whose gitdir
     file names WPATH/.git), not the enclosing checkout's that git finds when the `.git` file
     is gone or the folder was replaced."""
-    gitdir = gitdir_of(wpath)
-    try:
-        dot_git = Path(gitdir, "gitdir").read_text().strip() if gitdir else ""
-    except OSError:
-        return False
-    named = os.path.realpath(os.path.join(gitdir, dot_git)) if dot_git else ""
-    return bool(named) and named == os.path.realpath(os.path.join(wpath, ".git"))
+    named = gitdir_target(gitdir_of(wpath))
+    return bool(named) and named == os.path.realpath(wpath)
 
 
 # A worktree stopped in one of these keeps state only its git directory holds (an edited
@@ -827,6 +787,9 @@ def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
     tree = index_tree(wpath)
     if not tree:
         return ""
+    cached = _proofs.get((tree, pr_head, base))
+    if cached is not None:
+        return cached
     span = [pr_head]  # a fast-forward merge: the PR's commits are BASE's own, all of them
     if base and not is_ancestor(wpath, pr_head, base):  # squash or rebase merge
         span = ["--boundary", pr_head, "--not", base]
@@ -842,25 +805,32 @@ def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
     if span == [pr_head]:  # a whole history: bounded, and a tree past the cap proves nothing
         span = [f"--max-count={HISTORY_CAP}", pr_head]
     log = _git_ok(wpath, "log", "--no-show-signature", "--format=%H %T", *span, "--") or ""
-    for line in log.splitlines():
-        sha, _, commit_tree = line.partition(" ")
-        if commit_tree == tree:
-            return sha
-    return ""
+    found = next(
+        (sha for sha, _, t in (ln.partition(" ") for ln in log.splitlines()) if t == tree), ""
+    )
+    _proofs[(tree, pr_head, base)] = found
+    return found
+
+
+# One survey and its removals search a PR's history once per index tree: the answer depends
+# only on the tree, the PR head and the default branch, all content-addressed.
+_proofs: dict[tuple[str, str, str], str] = {}
 
 
 UNREADABLE_REPO = "(cannot read the repository)"
 IN_USE_UNKNOWN = "cannot read which worktrees use its branch"
 
 
-def branches_in_use(path: str) -> dict[str, list[str]] | None:
+def branches_in_use(
+    path: str, trees: list[dict[str, str]] | None = None
+) -> dict[str, list[str]] | None:
     """Each branch ref that a worktree of PATH's repo, the main checkout included, has checked
     out, is rebasing (`--update-refs` targets too) or bisecting, with those worktrees' paths:
     deleting one would leave them on a branch that is gone. `update-ref -d`, which removal
     needs for its compare-and-delete, checks none of this. None when git cannot say, which
     holds every branch."""
     try:
-        trees = worktrees(path)
+        trees = worktrees(path) if trees is None else trees
     except RuntimeError:
         return None
     common = (_git_ok(path, "rev-parse", "--git-common-dir") or "").strip()
@@ -876,12 +846,8 @@ def branches_in_use(path: str) -> dict[str, list[str]] | None:
     for gitdir in (common_dir, *sorted(common_dir.glob("worktrees/*"))):
         if gitdir == common_dir:
             where = trees[0]["worktree"]
-        else:  # its gitdir file names the worktree's `.git` file, maybe relative to gitdir
-            try:
-                dot_git = Path(gitdir, "gitdir").read_text().strip()
-                where = os.path.realpath(os.path.join(gitdir, os.path.dirname(dot_git)))
-            except OSError:
-                where = str(gitdir)
+        else:
+            where = gitdir_target(str(gitdir)) or str(gitdir)
             where = listed.get(where, where)
         refs = []
         for name in ("rebase-merge/head-name", "rebase-apply/head-name"):
@@ -931,12 +897,11 @@ def worktree_blockers(
     branch: str | None = None,
     pr_number: int = 0,
     pr_head: str = "",
-    extra: tuple[str, ...] = (),
     base: str = "",
 ) -> Hold:
     """Why a worktree must not be removed now (empty when nothing holds it), and the proof that
     a staged-only index is a stale one when the merged PR (PR_NUMBER at PR_HEAD) holds it.
-    EXTRA is the repo's own generated paths (repo_regenerable), BASE the default branch."""
+    BASE is the default branch."""
     if not own_gitdir(wpath):  # every git call below would read some other repository
         return Hold([NOT_OWN_GITDIR])
     # Explicit flags: a user's status.showUntrackedFiles=no must not hide work.
@@ -947,7 +912,7 @@ def worktree_blockers(
     kept = []
     for ln in lines:
         if ln.startswith("!!"):
-            if not regenerable(ln[3:].strip(), wpath, extra):
+            if not regenerable(ln[3:].strip(), wpath):
                 kept.append(ln[3:].strip())
     nested = [o for o in others if o.startswith(wpath + os.sep)]
     gitdir = gitdir_of(wpath)
@@ -1034,8 +999,7 @@ def leftover(after: str, pr: dict | None, hold: list[str]) -> str:
 def collect(
     name: str, path: str, slug: str, me: str, prs: dict[str, dict], repo: Repo | None = None
 ) -> list[Item]:
-    """Survey one repo. REPO, when given, keeps the default branch and generated paths that
-    execute() uses again."""
+    """Survey one repo. REPO, when given, keeps the default branch that execute() uses again."""
     items: list[Item] = []
     git(path, "fetch", "--quiet", "--prune", "origin")
     default = default_branch(slug)
@@ -1046,12 +1010,10 @@ def collect(
     trees = worktrees(path)
     main_tree = trees[0]["worktree"] if trees else path
     gone = frozenset(t["worktree"] for t in trees if "prunable" in t)
-    extra, unread = repo_regenerable(path, base)
     if repo is not None:
-        repo.base, repo.extra = base, extra
-    items += [Item("skill-context", "## sisters", "info", why) for why in unread]
+        repo.base = base
     # Every worktree holding each branch: a branch two worktrees share goes only with the last.
-    in_use = branches_in_use(path)
+    in_use = branches_in_use(path, trees)
 
     locals_ = {}
     for line in git(
@@ -1095,7 +1057,7 @@ def collect(
             group, reason = "review", "detached with commits not in " + default
         others = [t["worktree"] for t in trees if t["worktree"] != wpath]
         pr_number, pr_head = (landed["number"], landed["headRefOid"]) if landed else (0, "")
-        hold = worktree_blockers(wpath, others, busy, branch, pr_number, pr_head, extra, base)
+        hold = worktree_blockers(wpath, others, busy, branch, pr_number, pr_head, base)
         blockers = (["locked"] if "locked" in wt else []) + hold.blockers
         if branch and in_use is None:
             blockers.append(IN_USE_UNKNOWN)
@@ -1402,9 +1364,6 @@ def execute(repo: Repo, item: Item) -> str:
     return f"removed {item.kind} `{item.name}`"
 
 
-RESCUE_TIMEOUT = 15  # seconds for a step that undoes a half-done removal
-
-
 def rescue(cmd: list[str]) -> bool:
     """Run a git step that puts a worktree back as it was, whatever stopped the removal: past
     the --auto deadline (which sp() enforces), after a timeout or an interrupt."""
@@ -1414,10 +1373,8 @@ def rescue(cmd: list[str]) -> bool:
 def rescue_out(cmd: list[str]) -> str | None:
     """rescue() with git's output: stdout on success, None on any failure."""
     try:
-        done = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=RESCUE_TIMEOUT, env=git_env()
-        )
-    except (OSError, subprocess.SubprocessError):
+        done = sp(cmd, rescue=True)
+    except (OSError, RuntimeError):
         return None
     return done.stdout.strip() if done.returncode == 0 else None
 
@@ -1430,7 +1387,15 @@ def put_back(own: list[str], back: list[str], proof: str) -> bool | None:
     at = rescue_out([*own, "rev-parse", "--verify", "--quiet", "HEAD"]) or ""
     if named or at != proof:
         return None
-    return rescue([*own, *back])
+    # Restoring a commit compares against the proof; a branch (symref) has no such check
+    # before git 2.46, so that write rests on the read just above.
+    cas = [proof] if back[0] == "update-ref" else []
+    return rescue([*own, *back, *cas])
+
+
+class NeedsHand(RuntimeError):
+    """A removal that stopped part-way and left something for a person: the message says
+    what, and the command that finishes or undoes it. --auto reports it as held."""
 
 
 PROVEN = "{what} match commit {sha}, which merged PR #{number}'s head contains"
@@ -1462,16 +1427,19 @@ def remove_proven(repo_path: str, wpath: str, proof: str, proved: str) -> None:
         else ["update-ref", "--no-deref", "HEAD", was_sha]
     )
     put_back_by_hand = f"git --git-dir={shlex.quote(gitdir)} {shlex.join(back)}"
+    still_detached = f"HEAD may still be detached at {proof[:12]}: run `{put_back_by_hand}`"
     # Compare-and-swap on the proved commit. A HEAD naming no commit (an orphan) has none to
-    # compare, and git refuses an all-zero old value on a dangling symref.
+    # compare, and git refuses an all-zero old value on a dangling symref. The detach is a
+    # forward step, so the --auto deadline applies to it; only the undo ignores it.
     detach = [*own, "update-ref", "--no-deref", "HEAD", proof, *([was_sha] if was_sha else [])]
-    if not rescue(detach):  # refused (HEAD moved), or killed after git wrote HEAD
-        put_back(own, back, proof)
-        raise RuntimeError("HEAD moved since the check, or git could not detach it")
     try:
-        git(repo_path, "worktree", "remove", wpath)
+        detached = sp(detach).returncode == 0
+        if detached:
+            git(repo_path, "worktree", "remove", wpath)
     except BaseException as exc:
         if not os.path.isdir(gitdir):
+            if not os.path.exists(wpath):
+                return  # git finished the removal before it was stopped
             why = HALF_REMOVED.format(path=wpath)
         elif not os.path.exists(os.path.join(wpath, ".git")):
             why = (
@@ -1480,16 +1448,17 @@ def remove_proven(repo_path: str, wpath: str, proof: str, proved: str) -> None:
                 "folder is gone"
             )
         elif put_back(own, back, proof) is False:
-            why = (
-                f"removal stopped and HEAD may still be detached at {proof[:12]}: run "
-                f"`{put_back_by_hand}`"
-            )
+            why = f"removal stopped and {still_detached}"
         else:
             raise
         if not isinstance(exc, Exception):  # an interrupt stays an interrupt: say, then stop
             print(why, file=sys.stderr)
             raise
-        raise RuntimeError(why) from None
+        raise NeedsHand(why) from None
+    if not detached:  # refused (HEAD moved) or failed: undo only what is ours
+        if put_back(own, back, proof) is False:
+            raise NeedsHand(f"git could not detach HEAD cleanly; {still_detached}")
+        raise RuntimeError("HEAD moved since the check, or git could not detach it")
 
 
 def remove_worktree(repo: Repo, item: Item) -> str:
@@ -1500,7 +1469,7 @@ def remove_worktree(repo: Repo, item: Item) -> str:
     others = [t["worktree"] for t in worktrees(repo.path) if t["worktree"] != item.path]
     hold = worktree_blockers(
         item.path, others, busy_paths(), item.branch, item.pr_number, item.pr_head,
-        repo.extra, repo.base,
+        repo.base,
     )  # fmt: skip
     if hold.blockers:
         raise RuntimeError("held: " + ", ".join(hold.blockers))
@@ -1702,9 +1671,10 @@ def clean_targets(paths: list[str], names: list[str], sweep: bool, log: Path) ->
                 try:
                     log_removal(log, repo, item)
                     done = execute(repo, item)
-                except (RuntimeError, OSError, ValueError) as exc:
-                    if "half-removed" in str(exc) or "still be detached" in str(exc):
-                        held.append(f"- {repo.name}: {item.kind} `{item.name}`: {exc}")
+                except NeedsHand as exc:  # stopped part-way: a person finishes it
+                    held.append(f"- {repo.name}: {item.kind} `{item.name}`: {exc}")
+                    continue
+                except (RuntimeError, OSError, ValueError):
                     continue  # held at the last moment: next run decides
                 # Whether the branch stayed is known only now: execute() says.
                 kept = done.removeprefix(f"removed {item.kind} `{item.name}`").removeprefix("; ")

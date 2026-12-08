@@ -11,7 +11,8 @@ still has checked out (or is rebasing/bisecting), and the survey names an orphan
 (2) A worktree whose index equals the tree of commit C inside the merged PR's head, with nothing
 unstaged or untracked, is named "stale index: files match commit C, inside merged PR #N" and is
 safe: execute detaches its HEAD at C (index = HEAD = files), then a plain `worktree remove`.
-(3) Per-repo `## sisters` `- regenerable: <path>` in skill-context (klepsydra fleet/tests/shards).
+(3) klepsydra's `fleet/tests/shards` counts as build output (a root-anchored global entry;
+a per-repo skill-context hint was built, then dropped after four review rounds of CommonMark gaps).
 
 **Input matrix** (N sharers x head x tree x PR) -> expected:
 | N | head | tree | PR | expected |
@@ -30,12 +31,11 @@ safe: execute detaches its HEAD at C (index = HEAD = files), then a plain `workt
 | 1 | detached | clean, in default | none | remove (no branch op) |
 | 1 | detached | staged | none | held |
 
-**Done:** PR #543. Review r1-r5 (code-review medium + fresh Opus reader each round) fixed;
-hand mutation checks after each round; scripts/mutation.py on cleanup.py's changed lines clean
-(1 recorded equivalent). klepsydra#806 adds the shards hint. CI git 2.56 refuses a zero old value
-on a dangling symref: the orphan detach passes none (deferred: no CAS there until git 2.46).
+**Done:** PR #543. Review r1-r6 (code-review medium + fresh Opus reader each round) fixed;
+hand mutation checks after each round. CI git 2.56 refuses a zero old value on a dangling
+symref: the orphan detach passes none (deferred: no CAS there until git 2.46).
 
-**Next:** round 6 (fresh pair) on the round-5 fixes until clean; verify pass; CI; merge; close
-#538 #503; run the fixed survey over the sisters and report the held list; PR body refresh.
+**Next:** round 7 (fresh pair) until clean; verify pass; CI; merge; close #538 #503; close
+klepsydra#806 (hint no longer read); run the fixed survey over the sisters; PR body refresh.
 
-**Verify:** `uv run pytest -n 4 tests/test_sisters_hygiene.py tests/test_cleanup_section_differential.py`; `make lint`.
+**Verify:** `uv run pytest -n 4 tests/test_sisters_hygiene.py`; `make lint`.

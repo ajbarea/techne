@@ -2575,61 +2575,14 @@ def test_a_detached_worktree_with_staged_changes_is_held(fleet):
 # ------------------------------------------------- per-repo generated paths --
 
 
-def context(fleet, body: str) -> None:
-    """Commit BODY as skill-context.md on main and push it: origin/main's copy is the one read."""
-    (fleet.path / ".claude").mkdir(exist_ok=True)
-    (fleet.path / ".claude" / "skill-context.md").write_text(body)
-    sh(fleet.path, "add", ".claude/skill-context.md")
-    sh(fleet.path, "commit", "-q", "--allow-empty", "-m", "context")
-    sh(fleet.path, "push", "-q", "origin", "main")
-
-
-@pytest.mark.parametrize(
-    ("body", "expected"),
-    [
-        ("## sisters\n\n- regenerable: fleet/tests/shards\n", ("fleet/tests/shards",)),
-        ("## sisters\n- regenerable: `out/gen/`\n* regenerable: a\n", ("out/gen", "a")),
-        ("## cleanup\n- regenerable: x\n", ()),
-        ("## sisters\n```\n- regenerable: x\n```\n- regenerable: y\n", ("y",)),
-        ("## sisters\n- regenerable: .\n- regenerable: /abs\n- regenerable: a/../b\n", ()),
-        ("## sisters\n- regenerable: *\n- regenerable: \n- regenerable: a//b\n", ()),
-        ("## sisters\nregenerable: x\n", ("x",)),  # a key line needs no bullet, as in cleanup
-        ("## sisters\n- regenerable: <ignored folder, e.g. fleet/tests/shards>\n", ()),
-        ("## sisters\n<!--\n- regenerable: x\n-->\n- regenerable: y\n", ("y",)),
-        ("## sisters\n<!-- - regenerable: x -->\n", ()),
-        ("## sisters\n```md\n```bash\n- regenerable: x\n```\n", ()),
-        ("## sisters\n- regenerable: a\n# Notes\n- regenerable: b\n", ("a",)),
-        (
-            "## sisters\n- regenerable: .env\n- regenerable: COMMITS.md\n"
-            "- regenerable: x/.claude\n",
-            (),
-        ),
-        ("## sisters\n- regenerable: a\n## sisters\n- regenerable: b\n", ()),
-        ("## sisters\n\n    - regenerable: data\n", ()),  # indented: CommonMark code
-        ("", ()),
-    ],
-)
-def test_repo_regenerable_reads_only_plain_paths_under_sisters(fleet, hy, body, expected):
-    context(fleet, body)
-    assert hy.repo_regenerable(str(fleet.path), "origin/main")[0] == expected
-
-
-def test_a_repo_declared_generated_folder_does_not_hold_a_worktree(fleet):
-    ignore(fleet, "fleet/tests/shards/")
+def test_klepsydras_fleet_suite_shards_are_build_output(fleet, hy):
+    ignore(fleet, "fleet/tests/shards/", "notes/")
     fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
     wt = add_worktree(fleet, "a", "feat/a")
     (wt / "fleet" / "tests" / "shards").mkdir(parents=True)
     (wt / "fleet" / "tests" / "shards" / "1.sh").write_text("generated")
-    held = fleet.survey()[("worktree", ".claude/worktrees/a")]
-    assert "ignored files that are not build output: fleet/tests/shards/" in held.reason
-    context(fleet, "## sisters\n\n- regenerable: fleet/tests/shards\n")
     assert fleet.survey()[("worktree", ".claude/worktrees/a")].group == "remove"
-
-
-def test_only_the_default_branchs_skill_context_counts(fleet, hy):
-    (fleet.path / ".claude").mkdir(exist_ok=True)
-    (fleet.path / ".claude" / "skill-context.md").write_text("## sisters\n- regenerable: x\n")
-    assert hy.repo_regenerable(str(fleet.path), "origin/main") == ((), [])  # not on main
+    assert hy.regenerable("fleet/tests/shards/") and not hy.regenerable("src/fleet/tests/shards/")
 
 
 # ------------------------------------------------------ round-1 review regressions --
@@ -2688,7 +2641,7 @@ def test_an_unreadable_repository_holds_every_branch(fleet, hy, monkeypatch, tmp
     tip = fleet.branch("feat/a", "a1")
     wt = add_worktree(fleet, "a", "feat/a")
     repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
-    monkeypatch.setattr(hy, "branches_in_use", lambda path: None)
+    monkeypatch.setattr(hy, "branches_in_use", lambda path, trees=None: None)
     with pytest.raises(RuntimeError, match=re.escape(hy.UNREADABLE_REPO)):
         hy.execute(repo, hy.Item("local-branch", "feat/a", "remove", "", sha=tip))
     item = hy.Item("worktree", "a", "remove", "", sha=tip, path=str(wt), branch="feat/a")
@@ -2728,6 +2681,18 @@ def test_an_interrupted_removal_puts_head_back_on_the_branch(fleet, hy, monkeypa
 
 
 # ------------------------------------------------------ round-2 review regressions --
+
+
+def at_detach(hy, monkeypatch, act):
+    """Call ACT(run_the_detach) in place of remove_proven's detach (a forward sp() call)."""
+    real = hy.sp
+
+    def hooked(cmd, *a, **kw):
+        if "update-ref" in cmd and "--no-deref" in cmd and not kw.get("rescue"):
+            return act(lambda: real(cmd, *a, **kw))
+        return real(cmd, *a, **kw)
+
+    monkeypatch.setattr(hy, "sp", hooked)
 
 
 def proven_item(fleet, hy, monkeypatch):
@@ -2809,7 +2774,7 @@ def test_a_pr_merged_with_a_merge_commit_still_proves(fleet, hy):
 def test_an_unreadable_repository_holds_every_worktree_on_a_branch(fleet, hy, monkeypatch):
     fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
     add_worktree(fleet, "a", "feat/a")
-    monkeypatch.setattr(hy, "branches_in_use", lambda path: None)
+    monkeypatch.setattr(hy, "branches_in_use", lambda path, trees=None: None)
     item = fleet.survey()[("worktree", ".claude/worktrees/a")]
     assert item.group == "review"
     assert hy.IN_USE_UNKNOWN in item.reason
@@ -2865,7 +2830,7 @@ def test_a_failure_at_any_step_of_a_proven_removal_puts_head_back(
     fleet, hy, monkeypatch, call, when
 ):
     repo, item, stale = proven_item(fleet, hy, monkeypatch)
-    real_git, real_rescue = hy.git, hy.rescue
+    real_git = hy.git
 
     def failing_git(path, *args, **kw):
         if call == "worktree" and args[0] == "worktree":
@@ -2874,15 +2839,14 @@ def test_a_failure_at_any_step_of_a_proven_removal_puts_head_back(
             raise RuntimeError("git worktree: timed out")
         return real_git(path, *args, **kw)
 
-    def failing_rescue(cmd):
-        if call == "update-ref" and "update-ref" in cmd and "HEAD" in cmd and len(cmd) > 6:
-            if when == "after":  # the detach was written, then the call was killed
-                real_rescue(cmd)
-            return False
-        return real_rescue(cmd)
+    def failing_detach(run):
+        if when == "after":  # the detach was written, then the call was killed
+            run()
+        raise RuntimeError("git update-ref: timed out")
 
     monkeypatch.setattr(hy, "git", failing_git)
-    monkeypatch.setattr(hy, "rescue", failing_rescue)
+    if call == "update-ref":
+        at_detach(hy, monkeypatch, failing_detach)
     with pytest.raises(RuntimeError):
         hy.execute(repo, item)
     if stale.exists():
@@ -2990,18 +2954,6 @@ def test_a_pr_merged_into_main_proves_its_stale_index(fleet, merge):
     assert "stale index: files match commit" in item.reason, item.reason
 
 
-def test_unreadable_sisters_lines_are_reported_not_dropped(fleet, hy):
-    context(
-        fleet,
-        "## sisters\n- regenerable: fleet/tests/shards  # rebuilt\n- keep: x\nprose here\n",
-    )
-    (repo,) = hy.survey(hy.load_sisters([])[0], ME)
-    said = [i.reason for i in repo.items if i.kind == "skill-context" and i.group == "info"]
-    assert any("is not a plain folder path" in r for r in said)
-    assert any("`keep` is not a `## sisters` key" in r for r in said)
-    assert any("is not a `- key: value` line" in r for r in said)
-
-
 # ------------------------------------------------------ round-4 review regressions --
 
 
@@ -3027,40 +2979,26 @@ def test_a_removal_cut_short_after_its_git_file_never_touches_the_main_checkout(
 
 def test_a_commit_between_the_check_and_the_detach_stops_it(fleet, hy, monkeypatch):
     repo, item, stale = proven_item(fleet, hy, monkeypatch)
-    real = hy.rescue
-    calls = []
+    puts = []
+    real_rescue = hy.rescue
+    monkeypatch.setattr(hy, "rescue", lambda cmd: puts.append(cmd) or real_rescue(cmd))
 
-    def racing(cmd):
-        if not calls:  # the detach: a session commits just before it
-            sh(stale, "commit", "-q", "--allow-empty", "-m", "landed")
-        calls.append(cmd)
-        return real(cmd)
+    def racing(run):
+        sh(stale, "commit", "-q", "--allow-empty", "-m", "landed")  # a session commits first
+        return run()
 
-    monkeypatch.setattr(hy, "rescue", racing)
+    at_detach(hy, monkeypatch, racing)
     with pytest.raises(RuntimeError, match="HEAD moved"):
         hy.execute(repo, item)
-    assert len(calls) == 1  # refused: nothing to put back
+    assert not [c for c in puts if "symbolic-ref" in c and "HEAD" in c and len(c) > 5]
     assert sh(stale, "symbolic-ref", "HEAD") == "refs/heads/feat/s"
     assert sh(stale, "log", "-1", "--format=%s") == "landed"
-
-
-@pytest.mark.parametrize(
-    ("ignored", "expected"),
-    [
-        ("fleet/tests/shards/", True),
-        ("fleet/tests/shards/1.sh", True),
-        ("fleet/tests/shards", False),  # a file of that name
-        ("fleet/tests/shardsx/", False),
-    ],
-)
-def test_a_repo_entry_counts_only_as_a_folder(hy, ignored, expected):
-    assert hy.regenerable(ignored, None, ("fleet/tests/shards",)) is expected
 
 
 def test_a_detached_worktree_gets_no_branch_note_when_the_map_is_unreadable(fleet, hy, monkeypatch):
     wt = fleet.path / ".claude" / "worktrees" / "d"
     sh(fleet.path, "worktree", "add", "-q", "--detach", str(wt), "main")
-    monkeypatch.setattr(hy, "branches_in_use", lambda path: None)
+    monkeypatch.setattr(hy, "branches_in_use", lambda path, trees=None: None)
     item = fleet.survey()[("worktree", ".claude/worktrees/d")]
     assert item.group == "remove"
     assert "its branch stays" not in item.reason
@@ -3096,14 +3034,12 @@ def test_a_session_that_moved_head_mid_removal_keeps_its_checkout(
         return main
 
     seen: list[str] = []
-    real_git, real_rescue = hy.git, hy.rescue
+    real_git = hy.git
 
-    def racing_rescue(cmd):
-        if path == "detach" and not seen and "update-ref" in cmd:
-            real_rescue(cmd)  # git wrote HEAD, then the call was killed
-            seen.append(move())
-            return False
-        return real_rescue(cmd)
+    def racing_detach(run):
+        run()  # git wrote HEAD, then the call was killed
+        seen.append(move())
+        raise RuntimeError("git update-ref: timed out")
 
     def racing_git(where, *args, **kw):
         if path == "remove" and args[:2] == ("worktree", "remove"):
@@ -3112,7 +3048,8 @@ def test_a_session_that_moved_head_mid_removal_keeps_its_checkout(
             raise RuntimeError("git worktree remove: contains modified or untracked files")
         return real_git(where, *args, **kw)
 
-    monkeypatch.setattr(hy, "rescue", racing_rescue)
+    if path == "detach":
+        at_detach(hy, monkeypatch, racing_detach)
     monkeypatch.setattr(hy, "git", racing_git)
     with pytest.raises(RuntimeError):
         hy.execute(repo, item)
@@ -3142,7 +3079,7 @@ def test_an_interrupt_mid_removal_still_stops_the_run(fleet, hy, monkeypatch, ca
 
 def test_auto_reports_a_removal_left_half_done(fleet, hy, auto, monkeypatch):
     def half(repo, item):
-        raise RuntimeError(hy.HALF_REMOVED.format(path=item.path) + " (its .git is gone)")
+        raise hy.NeedsHand(hy.HALF_REMOVED.format(path=item.path) + " (its .git is gone)")
 
     fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
     add_worktree(fleet, "a", "feat/a")
@@ -3169,3 +3106,84 @@ def test_the_docs_quote_the_proof_labels_the_code_prints(hy, doc):
     text = (ROOT / doc).read_text()
     for what in (hy.PROVEN_STALE, hy.PROVEN_ORPHAN):
         assert f"`{hy.PROVEN.format(what=what, sha='<sha>', number='N')}`" in text, what
+
+
+# ------------------------------------------------------ round-6 review regressions --
+
+
+def test_auto_reports_a_detach_it_could_not_undo(fleet, hy, auto, monkeypatch):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    add_worktree(fleet, "a", "feat/a")
+
+    def stuck(repo, item):
+        raise hy.NeedsHand("git could not detach HEAD cleanly; HEAD may still be detached at x")
+
+    monkeypatch.setattr(hy, "execute", stuck)
+    text = auto()
+    assert "Held after merge (1):" in text
+    assert "may still be detached" in text
+
+
+def test_a_detach_killed_after_git_wrote_head_is_undone_or_reported(fleet, hy, monkeypatch):
+    repo, item, stale = proven_item(fleet, hy, monkeypatch)
+    real_sp, real_rescue = hy.sp, hy.rescue
+
+    def killed(run):
+        run()  # git wrote HEAD
+        raise KeyboardInterrupt  # then the run was stopped
+
+    at_detach(hy, monkeypatch, killed)
+    with pytest.raises(KeyboardInterrupt):
+        hy.execute(repo, item)
+    assert sh(stale, "symbolic-ref", "HEAD") == "refs/heads/feat/s"
+
+    monkeypatch.setattr(hy, "rescue", lambda cmd: "symbolic-ref" not in cmd and real_rescue(cmd))
+    monkeypatch.setattr(hy, "sp", real_sp)
+    monkeypatch.setattr(
+        hy,
+        "worktree_blockers",
+        lambda *a, **k: hy.Hold([], sh(stale, "rev-parse", "HEAD~1"), item.sha),
+    )
+    real_git = hy.git
+
+    def refused(where, *args, **kw):
+        if args[:2] == ("worktree", "remove"):
+            raise RuntimeError("git worktree remove: refused")
+        return real_git(where, *args, **kw)
+
+    monkeypatch.setattr(hy, "git", refused)
+    with pytest.raises(hy.NeedsHand, match="may still be detached"):
+        hy.execute(repo, item)
+
+
+def test_a_removal_that_finished_before_it_was_stopped_counts(fleet, hy, monkeypatch):
+    repo, item, stale = proven_item(fleet, hy, monkeypatch)
+    real = hy.git
+
+    def late(where, *args, **kw):
+        if args[:2] == ("worktree", "remove"):
+            real(where, *args, **kw)  # git removed the folder and its git directory
+            raise RuntimeError("git worktree remove: timed out")
+        return real(where, *args, **kw)
+
+    monkeypatch.setattr(hy, "git", late)
+    out = hy.execute(repo, item)
+    assert out == (
+        "removed worktree `stale`; kept branch `feat/s`, which .claude/worktrees/mover still uses"
+    )
+    assert not stale.exists()
+
+
+def test_a_refused_detach_that_cannot_be_undone_needs_a_hand(fleet, hy, monkeypatch):
+    repo, item, stale = proven_item(fleet, hy, monkeypatch)
+    real_rescue = hy.rescue
+
+    def wrote_then_failed(run):
+        done = run()  # HEAD written, yet git exits non-zero
+        return subprocess.CompletedProcess(done.args, 1, done.stdout, done.stderr)
+
+    at_detach(hy, monkeypatch, wrote_then_failed)
+    monkeypatch.setattr(hy, "rescue", lambda cmd: "symbolic-ref" not in cmd and real_rescue(cmd))
+    with pytest.raises(hy.NeedsHand, match="could not detach HEAD cleanly"):
+        hy.execute(repo, item)
+    assert stale.exists()

@@ -32,7 +32,7 @@ The audit report is read-only. It surfaces findings; it does not edit files, pus
 Squash merges leave every merged branch "ahead of main", so ahead counts can't tell finished work from unfinished. The hygiene check judges each branch by its PR instead: finished when the PR merged at that tip. Clean mode shows you the finished branches and worktrees, and removes them after you say yes. It never removes:
 
 - a branch with commits nobody merged, or commits added after the merge
-- a worktree that is dirty, locked, recently active, in use by a running process (another session's), or holding ignored files that are not build output, such as `COMMITS.md`, `.env` or a nested worktree. A repo adds its own generated folders as `- regenerable: <path>` lines under `## sisters` in `.claude/skill-context.md` on its default branch.
+- a worktree that is dirty, locked, recently active, in use by a running process (another session's), or holding ignored files that are not build output, such as `COMMITS.md`, `.env` or a nested worktree. Build output includes klepsydra's `fleet/tests/shards`, which its fleet suite regenerates.
 - a branch another worktree still has checked out, is rebasing or is bisecting: it goes only with the last worktree that uses it
 - a remote branch with no PR, or someone else's
 - a stash
