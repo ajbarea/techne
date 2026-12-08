@@ -36,6 +36,9 @@ legend, a phone twin, one pulse; then bioradio-music, pharos, keryx redesigned t
   the pulse (observer thresholds), twin swap CSS placed as its own style, top-level selector
   split, one node walk, handDrawn warns once, starter deploys on docs_hooks/** changes,
   table entries in --check, bioradio description points to the table.
-- 📋 verify pass on the post-r5 fixes; merge techne then sites; live measure (#522 method).
+- ✅ verify pass: mergeable; minors filed as #532. CI validate hit its 30 min cap (the motion
+  matrix took 255 s locally): the matrix now runs every cell at once in lockstep (26 s), the
+  nine mutants still each fail it.
+- 📋 merge techne (auto-merge set) then sites; live measure (before numbers in hand).
 Verify: `uv run pytest tests/test_mermaid_svg.py tests/test_docs_site_sync.py tests/test_lessons.py`;
 browser: `fleet heavy env TECHNE_NO_BROWSER=0 uv run --with playwright==1.63.0 --with axe-playwright-python==0.1.8 --with pillow pytest tests/test_visual_qa.py`.

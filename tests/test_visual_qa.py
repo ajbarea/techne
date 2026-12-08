@@ -11,6 +11,7 @@ import pathlib
 import subprocess
 import sys
 import threading
+from typing import Any
 
 import pytest
 from test_slides_web import needs_browser
@@ -221,30 +222,40 @@ CLOCK = """() => Math.max(...document.querySelector('figure').getAnimations({ su
   .map((x) => x.playState === 'finished' ? 1e9 : (x.currentTime || 0)))"""
 
 
-def wheel(page, distance: float, steps: int = 20) -> None:
+def wheel(page, distance: float, steps: int = 4) -> None:
+    """Scroll as a wheel does, in a few events (the CSS trigger re-checks on scroll)."""
     page.mouse.move(100, 100)
     for _ in range(steps):
         page.mouse.wheel(0, distance / steps)
-        page.wait_for_timeout(25)
+        page.wait_for_timeout(10)
+
+
+FIGURE_TOP = """(share) => { const r = document.querySelector('figure').getBoundingClientRect();
+  return r.top - (innerHeight - share * Math.min(r.height, innerHeight)); }"""
+CENTRE_GAP = """() => { const r = document.querySelector('figure').getBoundingClientRect();
+  return r.top + r.height / 2 - innerHeight / 2; }"""
+HIDE = """() => { const d = document.querySelector('details'); if (d) d.open = false;
+  const t = document.querySelector('.tab'); if (t) t.style.display = 'none'; }"""
 
 
 @needs_browser
 @pytest.mark.parametrize("scripts", [True, False], ids=["scripts", "no-scripts"])
 def test_the_pulse_starts_wherever_the_figure_sits(scripts):
-    """Idle before the figure comes into view, started once it has, not restarted by more
-    scrolling, and reset then replayed when it leaves and comes back."""
+    """Idle before the figure comes into view and while only a sliver shows, started with 70%
+    of it in view, not restarted by more scrolling, and reset then replayed when it leaves
+    and comes back. Every cell runs at once, one step at a time, so the waits are shared."""
     from playwright.sync_api import sync_playwright  # ty: ignore[import-not-found]
 
     css = (TEMPLATE / "stylesheets/figures.css").read_text()
     js = (TEMPLATE / "javascripts/figures.js").read_text()
-    wrong = []
+    wrong: list[str] = []
     with sync_playwright() as p:
         browser = p.chromium.launch()
+        cells: list[dict[str, Any]] = []
         for name, (above, below, tall, drawn, *hidden) in POSITIONS.items():
             if hidden and not scripts:
                 continue
             for width, height in ((1920, 1080), (390, 844)):
-                cell = f"{name} at {width}"
                 ctx = browser.new_context(
                     viewport={"width": width, "height": height}, java_script_enabled=scripts
                 )
@@ -257,8 +268,9 @@ def test_the_pulse_starts_wherever_the_figure_sits(scripts):
                     "<path d='M10 60H200' stroke='#000'/><path class='fig-pulse' "
                     "d='M10 60H200' pathLength='1' style='--fig-i:0'/></svg></figure>"
                 )
-                if hidden:
-                    figure = WRAPS[hidden[0]][0].format(figure)
+                kind = hidden[0] if hidden else None
+                if kind:
+                    figure = WRAPS[kind][0].format(figure)
                 page.set_content(
                     PAGE.format(
                         f"<style>{css}</style><script>{js}</script>",
@@ -266,77 +278,97 @@ def test_the_pulse_starts_wherever_the_figure_sits(scripts):
                         f"{figure}<div style='height:{below}px'></div></div>",
                     )
                 )
-                page.wait_for_timeout(400)
-                if above >= height and page.evaluate(STATE) != "idle":
-                    wrong.append(f"{cell}: ran before the figure came into view")
-                gap = page.evaluate(
-                    "(() => { const r = document.querySelector('figure').getBoundingClientRect();"
-                    " return r.top + r.height / 2 - innerHeight / 2; })()"
+                cells.append(
+                    {
+                        "name": f"{name} at {width}",
+                        "page": page,
+                        "ctx": ctx,
+                        "kind": kind,
+                        "above": above,
+                        "below": below,
+                        "tall": tall,
+                        "height": height,
+                    }
                 )
-                if hidden and hidden[0] == "tab at load":
-                    gap = 0
-                elif hidden:  # measured open, then hidden before scrolling
-                    page.evaluate(
-                        "(() => { const d = document.querySelector('details');"
-                        " if (d) d.open = false; const t = document.querySelector('.tab');"
-                        " if (t) t.style.display = 'none'; })()"
-                    )
-                # A sliver (20% of the height the rule asks 60% of) must leave it idle, and 70%
-                # must start it (not the trigger's rule for a figure taller than the screen,
-                # so that case is skipped without scripts).
-                reach = (
-                    "(share) => { const r = document.querySelector('figure')"
-                    ".getBoundingClientRect(); return r.top - (innerHeight - share * "
-                    "Math.min(r.height, innerHeight)); }"
-                )
-                sliver = page.evaluate(reach, 0.2)
-                if not hidden and sliver > 0 and (scripts or tall < height):
-                    wheel(page, sliver)
-                    page.wait_for_timeout(600)
-                    if page.evaluate(STATE) != "idle":
-                        wrong.append(f"{cell}: started with only 20% of it in view")
-                    gap -= sliver
-                partial = page.evaluate(reach, 0.7)
-                if not hidden and partial > 0 and (scripts or tall < height):
-                    wheel(page, partial)
-                    page.wait_for_timeout(800)
-                    if page.evaluate(STATE) != "started":
-                        wrong.append(f"{cell}: not started with 70% of it in view")
-                    gap -= partial
-                wheel(page, gap)
-                page.wait_for_timeout(800)
-                if hidden:
-                    page.evaluate(
+
+        def step(act, wait: int) -> None:
+            for c in cells:
+                act(c)
+            cells[0]["page"].wait_for_timeout(wait)
+
+        def expect(c, state: str, what: str) -> None:
+            if c["page"].evaluate(STATE) != state:
+                wrong.append(f"{c['name']}: {what}")
+
+        def measured(c) -> bool:  # the 20% and 70% steps (the trigger's rule differs when tall)
+            return not c["kind"] and (scripts or c["tall"] < c["height"])
+
+        cells[0]["page"].wait_for_timeout(400)
+        for c in cells:
+            if c["above"] >= c["height"]:
+                expect(c, "idle", "ran before the figure came into view")
+            c["gap"] = 0 if c["kind"] == "tab at load" else c["page"].evaluate(CENTRE_GAP)
+            if c["kind"] in ("details", "tab"):  # measured open, then hidden before scrolling
+                c["page"].evaluate(HIDE)
+
+        def to_share(share: float):
+            def act(c):
+                c["moved"] = False
+                if measured(c):
+                    distance = c["page"].evaluate(FIGURE_TOP, share)
+                    if distance > 0:
+                        wheel(c["page"], distance)
+                        c["gap"] -= distance
+                        c["moved"] = True
+
+            return act
+
+        step(to_share(0.2), 600)
+        for c in cells:
+            if c["moved"]:
+                expect(c, "idle", "started with only 20% of it in view")
+        step(to_share(0.7), 800)
+        for c in cells:
+            if c["moved"]:
+                expect(c, "started", "not started with 70% of it in view")
+        step(lambda c: wheel(c["page"], c["gap"]), 800)
+        if any(c["kind"] for c in cells):
+            step(
+                lambda c: (
+                    c["kind"]
+                    and c["page"].evaluate(
                         "(() => { const d = document.querySelector('details');"
                         " const t = document.querySelector('.tab'); "
-                        + WRAPS[hidden[0]][1]
+                        + WRAPS[c["kind"]][1]
                         + "; })()"
                     )
-                    page.wait_for_timeout(800)
-                if page.evaluate(STATE) != "started":
-                    wrong.append(f"{cell}: never started")
-                # With scripts the CSS trigger must stay off, or two controllers fight.
-                trigger = page.evaluate(
-                    "getComputedStyle(document.querySelector('.fig-pulse')).animationTrigger"
-                )
-                if scripts and trigger not in (None, "", "none"):
-                    wrong.append(f"{cell}: CSS trigger on beside the script")
-                # More scrolling while it is on screen must not start it over.
-                before = page.evaluate(CLOCK)
-                wheel(page, 30, steps=3)
-                if page.evaluate(CLOCK) < before:
-                    wrong.append(f"{cell}: restarted while still in view")
-                # Away, then back: reset on leaving, played again on return.
-                if below > 2 * height:
-                    wheel(page, 2 * height + tall)
-                    page.wait_for_timeout(500)
-                    if page.evaluate(STATE) != "idle":
-                        wrong.append(f"{cell}: not reset after leaving")
-                    wheel(page, -(2 * height + tall))
-                    page.wait_for_timeout(1000)
-                    if page.evaluate(STATE) != "started":
-                        wrong.append(f"{cell}: not replayed on return")
-                ctx.close()
+                ),
+                800,
+            )
+        for c in cells:
+            expect(c, "started", "never started")
+            trigger = c["page"].evaluate(
+                "getComputedStyle(document.querySelector('.fig-pulse')).animationTrigger"
+            )
+            if scripts and trigger not in (None, "", "none"):
+                wrong.append(f"{c['name']}: CSS trigger on beside the script")
+            c["clock"] = c["page"].evaluate(CLOCK)
+        step(lambda c: wheel(c["page"], 30, steps=3), 100)
+        for c in cells:
+            if c["page"].evaluate(CLOCK) < c["clock"]:
+                wrong.append(f"{c['name']}: restarted while still in view")
+        away = [c for c in cells if c["below"] > 2 * c["height"]]
+        for c in away:
+            wheel(c["page"], 2 * c["height"] + c["tall"])
+        cells[0]["page"].wait_for_timeout(500)
+        for c in away:
+            expect(c, "idle", "not reset after leaving")
+            wheel(c["page"], -(2 * c["height"] + c["tall"]))
+        cells[0]["page"].wait_for_timeout(1000)
+        for c in away:
+            expect(c, "started", "not replayed on return")
+        for c in cells:
+            c["ctx"].close()
         browser.close()
     assert wrong == [], wrong
 
