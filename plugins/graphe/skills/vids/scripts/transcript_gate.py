@@ -241,13 +241,14 @@ def recheck(
     model: str = RECHECK_MODEL,
     aliases: dict[tuple[str, ...], list[str]] | None = None,
 ):
-    """The heard words with each misheard or unheard run that HEAR(start, stop) (the larger model
-    on that span alone, ALIASES applied) hears as written put back, plus a note per run.
+    """The heard words with each misheard or unheard run put back as written, plus a note per run,
+    when HEAR(start, stop) (the larger model on that span alone, ALIASES applied) hears exactly
+    the script's words for the span.
 
-    The span holds the run, the words either side whole, and the pad, so the larger model must
-    hear the run's words as often as the span says them: a dropped repeat ('no no no') stays lost.
-    A word base.en heard that the script lacks stays when the larger model hears it too, so a
-    line whisper invents is never erased; only base.en's own fragments ('and thropic') go."""
+    The span holds the run, the words either side whole, and the pad; a word the pad cuts into may
+    go unheard at either edge, but nothing else may differ. So a dropped repeat ('no no no'), a
+    line whisper invents and a word the speaker ad-libbed all stay as base.en heard them: only a
+    span the larger model hears as written replaces base.en's fragments ('and thropic')."""
     aliases = aliases or {}
     heard = [t for t, _, _ in stamped]
     fixed, notes, shift = list(heard), [], 0
@@ -265,44 +266,52 @@ def recheck(
         stop = stamped[j1][2] if j1 < len(stamped) else end  # the word after, whole
         lo, hi = max(start - RECHECK_PAD, 0.0), stop + RECHECK_PAD
         again = apply_aliases(tokens(hear(lo, hi)), aliases)
-        core = script_in_span(runs, heard, stamped, lo, hi, j0)
-        if contains(again, want) >= contains(core, want):
-            spare = {t: again.count(t) - core.count(t) for t in set(got)}
-            kept = []
-            for t in got:  # a word heard that the script lacks, as often as the larger model has it
-                if spare[t] > 0:
-                    kept.append(t)
-                    spare[t] -= 1
-            fixed[j0 + shift : j1 + shift] = want + kept
-            shift += len(want) + len(kept) - (j1 - j0)
-            was = f"heard '{' '.join(got)}'" if got else "missed it"
-            at = stamped[j0][1] if j1 > j0 else stamped[j0 - 1][2] if j0 > 0 else 0.0
-            notes.append(f"'{' '.join(want)}' at {at:.1f} s: {MODEL} {was}, {model} hears it")
+        if not heard_as_written(again, script_in_span(runs, heard, stamped, lo, hi, j0)):
+            continue
+        fixed[j0 + shift : j1 + shift] = want
+        shift += len(want) - (j1 - j0)
+        was = f"heard '{' '.join(got)}'" if got else "missed it"
+        at = stamped[j0][1] if j1 > j0 else stamped[j0 - 1][2] if j0 > 0 else 0.0
+        notes.append(f"'{' '.join(want)}' at {at:.1f} s: {MODEL} {was}, {model} hears it")
     return fixed, notes
 
 
-def script_in_span(runs, heard, stamped, lo: float, hi: float, this: int) -> list[str]:
-    """The script's words for the heard words between LO and HI s: a word heard right is itself,
-    and a failing run (this one, starting at heard index THIS, whatever its times) is the words
-    the script has there, so two runs in one span never share one word the larger model hears."""
+def heard_as_written(again: list[str], script: list[tuple[str, bool]]) -> bool:
+    """Whether AGAIN is SCRIPT's words exactly, but for words the span's edges cut into (flagged
+    True), which may be missing from either end."""
+    n = len(script)
+    lead = next((i for i, (_, cut) in enumerate(script) if not cut), n)
+    trail = next((i for i, (_, cut) in enumerate(reversed(script)) if not cut), n)
+    words = [t for t, _ in script]
+    return any(
+        again == words[i : n - k] for i in range(lead + 1) for k in range(min(trail, n - i) + 1)
+    )
+
+
+def script_in_span(runs, heard, stamped, lo: float, hi: float, this: int) -> list[tuple[str, bool]]:
+    """The script's words for the heard words between LO and HI s, each with whether the span's
+    edge cuts into it: a word heard right is itself, and a failing run (this one, starting at
+    heard index THIS, whatever its times) is the words the script has there, whole, so two runs in
+    one span never share one word the larger model hears."""
     by_start = {j0: (want, j1) for want, _, j0, j1 in runs}
 
     def inside(i: int) -> bool:
         return 0 <= i < len(stamped) and stamped[i][2] > lo and stamped[i][1] < hi
 
-    out, k = [], 0
+    out: list[tuple[str, bool]] = []
+    k = 0
     while k <= len(heard):
         if k in by_start:
             want, j1 = by_start.pop(k)
             heard_there = any(inside(i) for i in range(k, j1))
             missed_there = j1 == k and (inside(k) or inside(k - 1))
             if k == this or heard_there or missed_there:
-                out += want
+                out += [(t, False) for t in want]
             if j1 > k:
                 k = j1
                 continue
         if inside(k):
-            out.append(heard[k])
+            out.append((heard[k], stamped[k][1] < lo or stamped[k][2] > hi))
         k += 1
     return out
 

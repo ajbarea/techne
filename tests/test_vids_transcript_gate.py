@@ -557,12 +557,17 @@ def run_media(tmp_path, monkeypatch, words, hear, *extra):
     return code, calls
 
 
+def heard_right(start: float, stop: float) -> str:
+    """The larger model hearing Video 09 as written: every word wholly inside the span."""
+    return " ".join(w["word"] for w in v09_words() if w["start"] >= start and w["end"] <= stop)
+
+
 def test_a_word_the_larger_model_hears_in_its_span_passes(tmp_path, monkeypatch, capsys):
     spans = []
 
     def hear(start, stop):
         spans.append((start, stop))
-        return "Anthropic calls"
+        return heard_right(start, stop)
 
     code, calls = run_media(tmp_path, monkeypatch, misheard_anthropic(), hear)
     assert (code, calls) == (0, ["small.en"])
@@ -584,8 +589,14 @@ def test_a_word_the_larger_model_misses_too_still_fails(tmp_path, monkeypatch, c
 
 def test_a_masked_word_the_larger_model_hears_passes(tmp_path, monkeypatch):
     words = without(v09_words(), "context", "rot")
-    code, _ = run_media(tmp_path, monkeypatch, words, lambda a, b: "calls that context rot.")
+    code, _ = run_media(tmp_path, monkeypatch, words, heard_right)
     assert code == 0
+
+
+def test_a_span_the_larger_model_hears_only_in_part_still_fails(tmp_path, monkeypatch):
+    """'Anthropic calls' leaves out the whole word before it: not the script, so no fix."""
+    code, _ = run_media(tmp_path, monkeypatch, misheard_anthropic(), lambda a, b: "Anthropic calls")
+    assert code == 1
 
 
 def test_an_invented_line_is_not_cleared_by_the_recheck(tmp_path, monkeypatch, capsys):
@@ -700,7 +711,38 @@ def test_two_runs_in_one_span_never_share_one_heard_word():
     assert fixed == ["a", "cat", "a", "dog"] and notes == []
 
 
-def test_an_extra_word_is_kept_only_as_often_as_the_larger_model_hears_it():
+def test_a_span_with_a_word_the_script_lacks_is_never_rewritten():
+    """base.en heard 'uh uh' for 'hi'; small.en hears 'hi uh': not the script, so both stay."""
     stamped = tg.stamped_tokens(stamps_of("say uh uh hello"), {})
-    fixed, _ = tg.recheck("say hi hello", stamped, lambda a, b: "say hi uh hello", 5)
-    assert fixed == ["say", "hi", "uh", "hello"]
+    fixed, notes = tg.recheck("say hi hello", stamped, lambda a, b: "say hi uh hello", 5)
+    assert fixed == ["say", "uh", "uh", "hello"] and notes == []
+
+
+def test_an_ad_lib_the_larger_model_spells_otherwise_is_never_erased():
+    """Said 'today really' for 'today'; base.en: 'toady really', small.en: 'today realy'. The
+    ad-lib is real, so the take still fails on it."""
+    stamped = tg.stamped_tokens(stamps_of("we ship it toady really"), {})
+    fixed, notes = tg.recheck("we ship it today", stamped, lambda a, b: "ship it today realy", 9)
+    assert fixed == ["we", "ship", "it", "toady", "really"] and notes == []
+
+
+CUT = [("one", 0.0, 0.5), ("two", 0.6, 1.0), ("tree", 1.1, 1.5), ("four", 1.6, 2.0)]
+CUT += [("five", 2.1, 2.6)]  # the span is 0.1 to 2.5 s: 'one' and 'five' are cut at its edges
+
+
+@pytest.mark.parametrize(
+    "again, ok",
+    [
+        ("two three four", True),
+        ("one two three four five", True),
+        ("two three four five", True),
+        ("one two three four", True),
+        ("two three", False),  # 'four' is whole in the span
+        ("zero two three four", False),
+        ("two three three four", False),
+        ("", False),
+    ],
+)
+def test_a_word_cut_at_the_spans_edge_may_go_unheard_and_nothing_else(again, ok):
+    fixed, _ = tg.recheck("one two three four five", CUT, lambda a, b: again, 3)
+    assert (fixed[2] == "three") is ok, fixed
