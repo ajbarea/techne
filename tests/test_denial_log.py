@@ -1539,7 +1539,14 @@ def test_a_denial_carries_the_sessions_trace_and_a_utc_time(state, repo):
     command = f"git commit -m 'feat: x' -m '{TRAILER}'"
     tp = f"00-{TRACE}-{SPAN}-01"
     assert denied(
-        bash(state, repo, command, on=["block_attribution_trailers"], env_extra={"TRACEPARENT": tp})
+        bash(
+            state,
+            repo,
+            command,
+            on=["block_attribution_trailers"],
+            # a zone far from UTC, so local time marked Z fails on a UTC runner too
+            env_extra={"TRACEPARENT": tp, "TZ": "Asia/Kolkata"},
+        )
     )
     (deny,) = rows(state)
     assert (deny["trace_id"], deny["span_id"]) == (TRACE, SPAN)

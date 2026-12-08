@@ -69,16 +69,19 @@ no input, CI logs that vanish with the runner, and committed log files.
   is a log record, since span events are deprecated. Without it, generate one id at the entry
   point, pass it down in an environment variable named after the repo (`KLEPSYDRA_RUN_ID`), and log it as
   `run_id`. A Claude Code hook already has `session_id` in its input; log that.
-- **A unit of work is one trace.** A job, a worker or a delegated call starts a new trace and
-  names the trace that started it as `parent_trace`; each process under it logs its own
-  `span_id` and its parent's (`parent_span_id`), so a merged timeline shows what started what.
+- **A unit of work is one trace.** A job, a worker or a delegated call starts a new trace; a job
+  or a delegate names the trace that started it as `parent_trace`, and a worker's launch line
+  names the worker's trace. Each process under it logs its own `span_id` and its parent's
+  (`parent_span_id`), so a merged timeline shows what started what; a process that starts no
+  span of its own (a hook) logs the span it runs under as `span_id`.
   A query for a PR or a commit joins by their own ids, not by trace: a worker's trace is its
   whole life. A long-lived parent (a tmux server, a service manager)
   copies the environment of whatever starts it into every later child, so the launcher drops
   `TRACEPARENT` before it, or every child shares one trace. A tool that runs on a session's
   behalf logs that session as `caller_session`; `session_id` stays the session the line is
-  about. An agent harness may ignore an incoming `TRACEPARENT` (headless Claude Code has since
-  2.1.257, claude-code#99607), so a job also passes its id in its own variable. OpenTelemetry's GenAI names
+  about. An agent harness may ignore an incoming `TRACEPARENT` for its own spans (interactive
+  Claude Code by design; headless `-p` since 2.1.257, claude-code#99607), so a job also passes
+  its id in its own variable. OpenTelemetry's GenAI names
   (`gen_ai.conversation.id`, `execute_tool`) are still in Development; use them when exporting,
   not as log field names. `# research(2026-12)`
 - **Files have a cap.** A log file rotates by size or by time and keeps a fixed number of old
