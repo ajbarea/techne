@@ -20,14 +20,14 @@ cut.mkv fails base.en on 'Anthropic' and passes once small.en re-hears the span.
 Studio steps ran only against stand-in pages (tests/fixtures/vids/studio_harness.js).
 
 **Review:** code-review medium r1 to r3 and a verify pass (see git log). Opus review 12-08: 6
-Should-fix fixed (whole-line handles, `## vids` channel only, .edu refused, owner check,
-`approved_sha256`, `new_channel`, Names false positives, exact small.en hearing). Elenchus r1
-(code-review medium + Opus reader): 10 fixed incl. Names gates only the upload, frozen PUBLIC
-copy, paged list fails closed, Short-only uploads, --out guard. Each with a test and a mutant.
+Should-fix fixed. Elenchus loop (code-review medium + fresh Opus readers), every finding fixed
+with a test and a mutant: r1 Names gates only the upload, frozen PUBLIC copy, paged list; r2
+Short-only, --out guard; r3 post-publish errors say "do not upload again", outpath; r4 one
+protected list for every step, the script as the one source; r5 Description field only, empty
+description refused; r6 frozen names from the resolved video, `version` picks its own section.
 
-**Next:** r3 fixes (protected-input list for every step, the script as the one source of the
-YouTube text, `browser_run_code_unsafe`) → a fresh verify reader → merge; delete branch
-backup/vids-upload-pre-rebase; then talks #195 (pin bump waits on 07's description).
+**Next:** r6 verify reader → merge if clean; delete branch backup/vids-upload-pre-rebase; then
+talks #195 (CI pin bump waits on 07's description glossing Streams and Athena).
 
 **Verify:** `uv run --with pillow --with fonttools --with numpy --with playwright==1.63.0 pytest
 -q tests/test_vids_*.py tests/test_skill_context_sections.py`; `make test-hooks-oldest`; `make lint`.

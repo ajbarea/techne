@@ -84,14 +84,37 @@ def from_script(path: pathlib.Path, version: str | None) -> dict[str, str]:
     lint = _sibling("check_script")
     text = lint.checked(path.read_text(encoding="utf-8"))
     sections = lint.youtube_sections(text)
-    if version and len(sections) > 1:
-        sections = [s for s in sections if version.casefold() in s["heading"].casefold()]
+    if version is not None and not isinstance(version, str):
+        raise ValueError(f'"version" must be text, not {version!r}')
+    if version:
+        cuts = [v for v in lint.versions(text) if v]
+        if cuts and not any(version.casefold() in v.casefold() for v in cuts):
+            raise ValueError(f'{path}: no version "{version}" (the script has {", ".join(cuts)})')
+        picked = [s for s in sections if version.casefold() in s["heading"].casefold()]
+        names_a_cut = len(sections) == 1 and any(
+            v.casefold() in sections[0]["heading"].casefold() for v in cuts
+        )
+        # a sole section that names no cut serves every cut; one naming another cut does not
+        sections = picked or ([] if names_a_cut or len(sections) != 1 else sections)
     if len(sections) != 1:
         found = f"{len(sections)} '## YouTube' sections"
         raise ValueError(f'{path}: {found}; name the one to upload with "version"')
     s = sections[0]
     return {k: s[f] for k, f in (("title", "title"), ("description", "description"),
                                  ("comment", "pinned comment")) if s.get(f)}  # fmt: skip
+
+
+def media_path(spec_path: pathlib.Path, spec: dict) -> pathlib.Path:
+    """The video upload.json names, resolved: the one path the frozen copies are named from and
+    written beside, so the guard and the writer always agree."""
+    return (spec_path.parent / str(spec.get("file", ""))).resolve()
+
+
+def approval(spec: dict) -> str:
+    """upload.json's approved_sha256, lower-cased, or '' when it is not a sha256."""
+    value = spec.get("approved_sha256")
+    value = value.strip().casefold() if isinstance(value, str) else ""
+    return value if SHA256.fullmatch(value) else ""
 
 
 def protected(spec_path: pathlib.Path, spec: dict, context: pathlib.Path) -> list[pathlib.Path]:
@@ -102,9 +125,10 @@ def protected(spec_path: pathlib.Path, spec: dict, context: pathlib.Path) -> lis
     if spec.get("script"):
         files.append(base / str(spec["script"]))
     if spec.get("file"):
-        media = base / str(spec["file"])
-        approved = str(spec.get("approved_sha256", "")).strip().casefold()
-        files += [media, frozen_name(media, approved)]  # outpath resolves each
+        media = media_path(spec_path, spec)
+        files.append(media)
+        if approval(spec):
+            files.append(frozen_name(media, approval(spec)))
         earlier = f"{glob.escape(media.stem)}.approved-*{glob.escape(media.suffix)}"
         files += sorted(media.parent.glob(earlier))  # earlier ones
     return files
@@ -222,6 +246,9 @@ def config(
                     "the script, which the lint checks, and leave it out of upload.json"
                 )
         spec = {**filled, **{k: v for k, v in spec.items() if v not in (None, "")}}
+    for key in ("title", "description", "comment", "file"):
+        if spec.get(key) is not None and not isinstance(spec[key], str):
+            raise ValueError(f'"{key}" must be text, not {spec[key]!r}')
     context = context or find_context(base) or find_context(pathlib.Path.cwd())
     if context is None:
         raise ValueError("no .claude/skill-context.md above upload.json: add a ## vids section")
@@ -245,7 +272,7 @@ def config(
     if "edu" in domain.casefold().split("."):
         raise ValueError(f"channel account {account!r} is a school account: use the personal one")
     out = {"step": step, "channel": {"id": cid, "handle": handle, "account": account}}
-    out["title"] = str(spec.get("title", ""))
+    out["title"] = spec.get("title") or ""  # text, or absent (null counts as absent)
     out["new_channel"] = spec.get("new_channel") is True
     out["allow_duplicate"] = spec.get("allow_duplicate") is True
     if step in ("check", "upload"):
@@ -253,7 +280,7 @@ def config(
         if not 0 < len(title) <= TITLE_MAX or "<" in title or ">" in title:
             raise ValueError(f"title must be 1 to {TITLE_MAX} characters with no < or >")
     if step == "upload":
-        description = str(spec.get("description", ""))
+        description = spec.get("description") or ""
         if not description.strip():
             raise ValueError(
                 "no description: the script's YouTube section needs a **Description:** field "
@@ -261,15 +288,15 @@ def config(
             )
         if len(description) > DESCRIPTION_MAX or "<" in description or ">" in description:
             raise ValueError(f"description must be {DESCRIPTION_MAX} characters or fewer, no < >")
-        media = (base / str(spec.get("file", ""))).resolve()
+        media = media_path(spec_path, spec)
         if not spec.get("file") or not media.is_file():
             raise ValueError(f"file {media} is not a file")
         visibility = str(spec.get("visibility", "UNLISTED")).upper()
         if visibility not in ("UNLISTED", "PUBLIC"):
             raise ValueError("visibility must be UNLISTED or PUBLIC")
         if visibility == "PUBLIC":
-            approved = str(spec.get("approved_sha256", "")).strip().casefold()
-            if not SHA256.fullmatch(approved):
+            approved = approval(spec)
+            if not approved:
                 raise ValueError(
                     'PUBLIC needs "approved_sha256": the sha256 of the file the user watched and '
                     "approved; otherwise upload UNLISTED for their phone check"
@@ -290,7 +317,7 @@ def config(
             radios=list(RADIOS),
         )
     if step == "comment":
-        comment = str(spec.get("comment", ""))
+        comment = spec.get("comment") or ""
         if not 0 < len(comment) <= COMMENT_MAX:
             raise ValueError(f"comment must be 1 to {COMMENT_MAX} characters")
         out["url"] = url or str(spec.get("url", ""))

@@ -706,3 +706,92 @@ def test_no_writer_may_put_a_file_in_the_skills_scripts_folder():
     outpath.loader.exec_module(module)
     assert module.refusal(SCRIPTS / "check_script.py", []) is not None
     assert module.refusal(SCRIPTS / "new-file.json", []) is not None
+
+
+EARLIER = "approved-0123456789ab.mp4"
+
+
+@pytest.mark.parametrize("shape", ["plain", "symlink", "dotdot", "hardlink"])
+def test_the_frozen_copies_are_guarded_where_they_are_written(tmp_path, shape):
+    """The guard names the frozen copies from the resolved video, the path config() writes
+    beside: a symlinked or '..' file name cannot point it at names that are never written."""
+    path = spec(tmp_path)
+    renders = tmp_path / "renders"
+    renders.mkdir()
+    real = renders / "v3.mp4"
+    real.write_bytes(video_bytes())
+    named = {"plain": "renders/v3.mp4", "dotdot": "nosuch/../renders/v3.mp4"}.get(
+        shape, "final.mp4"
+    )
+    (tmp_path / "final.mp4").unlink()
+    if shape == "symlink":
+        (tmp_path / "final.mp4").symlink_to(real)
+    elif shape == "hardlink":
+        (tmp_path / "final.mp4").hardlink_to(real)
+    data = json.loads(path.read_text())
+    sha = video_sha()
+    path.write_text(
+        json.dumps({**data, "file": named, "visibility": "PUBLIC", "approved_sha256": sha})
+    )
+    target = (tmp_path / "final.mp4").resolve() if shape == "hardlink" else real
+    new = target.with_name(f"{target.stem}.approved-{sha[:12]}.mp4")
+    with pytest.raises(ValueError, match="must not overwrite"):
+        su.config(path, "upload", None, out_path=new)
+    earlier = target.with_name(f"{target.stem}.{EARLIER}")
+    earlier.write_bytes(b"the record of an earlier upload")
+    with pytest.raises(ValueError, match="must not overwrite"):
+        su.config(path, "check", None, out_path=earlier)
+    assert earlier.read_bytes() == b"the record of an earlier upload"
+
+
+def test_a_junk_approved_sha256_does_not_break_an_unlisted_step(tmp_path):
+    path = spec(tmp_path, approved_sha256="ab/cd")
+    assert su.main([str(path), "check"]) == 0  # main always guards an --out
+
+
+@pytest.mark.parametrize("value", [0, False, 3.5, ["x"]])
+@pytest.mark.parametrize("key", ["title", "description", "comment"])
+def test_a_field_that_is_not_text_is_refused(tmp_path, key, value):
+    url = "https://youtu.be/abcdefghijk" if key == "comment" else None
+    step = {"title": "check", "description": "upload", "comment": "comment"}[key]
+    with pytest.raises(ValueError, match=f'"{key}" must be text'):
+        su.config(spec(tmp_path, **{key: value}), step, url)
+
+
+def test_a_null_description_is_no_description(tmp_path):
+    with pytest.raises(ValueError, match="no description"):
+        su.config(spec(tmp_path, description=None), "upload", None)
+
+
+def two_cuts(youtube: str) -> str:
+    """SCRIPT's segment as a Long and a Short cut, with the given YouTube sections."""
+    seg = SCRIPT[SCRIPT.index("### Segment 1") : SCRIPT.index("## YouTube metadata")]
+    body = SCRIPT[SCRIPT.index("- **Title:**") :]
+    return (
+        "Names: 'Heph'\n\n## Long version\n\n"
+        + seg
+        + "## Short\n\n"
+        + seg
+        + youtube.format(body=body)
+    )
+
+
+@pytest.mark.parametrize(
+    "youtube, version, ok",
+    [
+        ("## YouTube metadata (Long version)\n\n{body}", "Short", False),
+        ("## YouTube metadata (Long version)\n\n{body}", "Long", True),
+        ("## YouTube metadata\n\n{body}", "Short", True),
+        ("## YouTube (Long version)\n\n{body}\n## YouTube (Short)\n\n{body}", "Short", True),
+        ("## YouTube metadata\n\n{body}", "Shrot", False),
+        ("## YouTube metadata\n\n{body}", 3, False),
+    ],
+)
+def test_version_picks_its_own_youtube_section(tmp_path, youtube, version, ok):
+    (tmp_path / "script.md").write_text(two_cuts(youtube), encoding="utf-8")
+    path = from_script_only(spec(tmp_path, script="script.md", version=version))
+    if ok:
+        assert su.config(path, "upload", None)["title"] == "I Fire My AI Manager"
+    else:
+        with pytest.raises(ValueError, match=r"version|YouTube"):
+            su.config(path, "upload", None)
