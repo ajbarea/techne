@@ -12,9 +12,6 @@ permissions:
 # rather than as a flag, so `make lint` stays the same command locally and in CI.
 env:
   RUFF_OUTPUT_FORMAT: github
-  # pytest-xdist workers for make test-unit and test-hooks-oldest: twice the runner's 4 vCPUs,
-  # since the browser cases spend much of each test waiting on Chromium rather than computing.
-  PYTEST_WORKERS: "8"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
