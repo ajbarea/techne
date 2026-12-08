@@ -234,7 +234,7 @@ def list_lines(text: str, names: bool = True) -> list[tuple[int, str, str, str |
         label = next(
             (x for x in LISTS if strict and strict.group(1).casefold() == x.casefold()), ""
         )
-        shown = label or "Key terms, Names or Known names"
+        shown = label or ("Key terms, Names or Known names" if names else "Key terms")
         quoted = bool(strict) and strict.group(2).lstrip()[:1] in ("'", "‘")  # noqa: RUF001
         if n > end and not (quoted or KEY_TERMS_NEAR.match(raw)):
             continue  # below the header, '- **Name:** Me avatar' is a field, not a misplaced list

@@ -13,7 +13,9 @@
 // otherowner (the video belongs to another channel), noowner (the page names no channel),
 // othervideo (the page served is another video's), paged (the Shorts list has a next page),
 // reply (@someone's comment "Hi?" holds our reply "Hi."), nofooter (the list has no page footer),
-// full (no page footer and twelve rows).
+// full (no page footer and twelve rows), crosspage (the next-page button turns on once the list
+// holds two rows, as a publish onto a full page does), stucktitle (the title box ignores typing),
+// switch (after the publish, the avatar menu shows another account, as a dropped authuser does).
 const vm = require("vm");
 const fs = require("fs");
 const [pkg, stepFile, shown, existing, fault, ownerId] = process.argv.slice(2);
@@ -32,10 +34,10 @@ if (fault === "sibling") state.comments.push({ text: "Hi.", pinned: false, autho
 if (fault === "stranger") state.comments.push({ text: "@ajbarea Hi.", pinned: false, author: "@someone" });
 if (fault === "reply") state.comments.push({ text: "Hi?", pinned: false, author: "@someone", reply: "Hi." });
 
-const menu = `
+const menu = () => `
 <button id="avatar-btn" onclick="document.getElementById('menu').style.display='block'">me</button>
 <tp-yt-iron-dropdown id="menu" style="display:none">
-  <ytd-active-account-header-renderer><div>${fault === "mention" ? "Fan of @ajbarea" : "Someone"}</div><div>${shown}</div></ytd-active-account-header-renderer>
+  <ytd-active-account-header-renderer><div>${fault === "mention" ? "Fan of @ajbarea" : "Someone"}</div><div>${fault === "switch" && state.published ? "@AJBarea-l6s" : shown}</div></ytd-active-account-header-renderer>
 </tp-yt-iron-dropdown>
 <script>
 document.addEventListener('keydown', e => { if (e.key === 'Escape') for (const d of document.querySelectorAll('tp-yt-iron-dropdown')) d.style.display = 'none'; });
@@ -52,9 +54,9 @@ const radios = (group, names) =>
     .map((n) => `<tp-yt-paper-radio-button name="${n}" data-group="${group}" aria-checked="false" onclick="radio(this)">${n}</tp-yt-paper-radio-button>`)
     .join("");
 
-const studio = () => `<!doctype html><html><body>${menu}
+const studio = () => `<!doctype html><html><body>${menu()}
 <div id="rows">${state.titles.map((t, i) => `<ytcp-video-row><div id="video-title">${t}</div><a href="https://youtube.com/shorts/OLDSHORT${i}xx">view</a></ytcp-video-row>`).join("")}</div>
-${fault === "nofooter" || fault === "full" ? "" : `<ytcp-table-footer><ytcp-icon-button id="navigate-after" ${fault === "paged" ? "" : 'aria-disabled="true"'}>next</ytcp-icon-button></ytcp-table-footer>`}
+${fault === "nofooter" || fault === "full" ? "" : `<ytcp-table-footer><ytcp-icon-button id="navigate-after" ${fault === "paged" || (fault === "crosspage" && state.titles.length >= 2) ? "" : 'aria-disabled="true"'}>next</ytcp-icon-button></ytcp-table-footer>`}
 <button onclick="post('/__create', {}); document.getElementById('cm').style.display='block'">Create</button>
 <div id="cm" style="display:none"><div onclick="document.getElementById('picker').style.display='block'">Upload videos</div></div>
 <div id="picker" style="display:none">
@@ -62,7 +64,7 @@ ${fault === "nofooter" || fault === "full" ? "" : `<ytcp-table-footer><ytcp-icon
   <input type="file" id="file" style="display:none" onchange="post('/__file', {name: this.files[0].name}); document.getElementById('d').style.display='block'">
 </div>
 <ytcp-uploads-dialog id="d" style="display:none">
-  <div id="title-textarea"><div id="textbox" contenteditable="true">file name</div></div>
+  <div id="title-textarea"><div id="textbox" contenteditable="${fault === "stucktitle" ? "false" : "true"}">file name</div></div>
   <div id="description-textarea"><div id="textbox" contenteditable="true"
     onkeydown="if (${JSON.stringify(fault === "noshift")} && event.key === 'Enter') event.preventDefault()"></div></div>
   ${radios("kids", ["VIDEO_MADE_FOR_KIDS_MFK", "VIDEO_MADE_FOR_KIDS_NOT_MFK"])}
@@ -88,7 +90,7 @@ function done() {
 }
 </script></body></html>`;
 
-const watch = (video) => `<!doctype html><html><body>${menu}
+const watch = (video) => `<!doctype html><html><body>${menu()}
 ${owner ? `<script>window.ytInitialPlayerResponse = ${JSON.stringify({ videoDetails: { videoId: fault === "othervideo" ? "zzzzzzzzzzz" : video, channelId: owner } })};</script>` : ""}
 <div id="simplebox-placeholder" onclick="document.getElementById('contenteditable-root').style.display='block'">Add a comment</div>
 <div id="contenteditable-root" contenteditable="true" style="display:none"></div>

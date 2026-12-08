@@ -573,8 +573,9 @@ def test_with_the_names_rule_off_no_names_line_is_read(line):
 @pytest.mark.parametrize("line", ["Key words: 'x'", "**Key terms**: context rot"])
 def test_with_the_names_rule_off_a_key_terms_near_miss_is_still_refused(line):
     text = line + "\n\n" + segment(1, "0:00 – 0:12", "context rot.")
-    with pytest.raises(ValueError, match="Key terms"):
+    with pytest.raises(ValueError, match="Key terms") as err:
         cs.checked(text, names=False)
+    assert "Names" not in str(err.value)
 
 
 @pytest.mark.parametrize("word", ["LDQIS", "SEELE", "NASA"])

@@ -61,7 +61,8 @@ async (page) => {
 
   // The first page of the Shorts list, newest first. An empty list throws, since a list still
   // loading would read as no copies: a channel with no Shorts yet sets new_channel.
-  async function shortTitles() {
+  // PAGING off for the recount after a publish: the new Short is the newest, so on page one
+  async function shortTitles({ paging = true } = {}) {
     const rows = page.locator("ytcp-video-row");
     const shown = await rows
       .first()
@@ -82,7 +83,7 @@ async (page) => {
           (el) => el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true"
         ))
       : (await rows.count()) >= PAGE_ROWS;
-    if (more && !CFG.allow_duplicate) {
+    if (paging && more && !CFG.allow_duplicate) {
       throw new Error(
         "the Shorts list runs past one page, so a copy of the title could be on a later one; " +
           'look through every page by hand, then set "allow_duplicate": true and run again'
@@ -136,26 +137,10 @@ async (page) => {
     if (before && !CFG.allow_duplicate) {
       throw new Error(`"${CFG.title}" is already on the channel ${before} time(s); nothing was uploaded`);
     }
-    await page.getByRole("button", { name: "Create" }).first().click();
-    await page.getByText("Upload videos", { exact: true }).first().click();
-    const chooser = page.waitForEvent("filechooser");
-    await page.locator("#select-files-button").first().click();
-    await (await chooser).setFiles(CFG.file);
-    log.push("file set: cancel the MCP's own pending file chooser (browser_file_upload, no paths)");
+    // from the file chooser to Done, a failure leaves a draft in Studio; after Done the Short
+    // may be up, so no error from there on may read as "run again"
+    let early = "";
     const dialog = page.locator("ytcp-uploads-dialog");
-    const titleBox = dialog.locator("#title-textarea #textbox");
-    await titleBox.waitFor({ state: "visible", timeout: 120000 });
-    await fillBox(titleBox, CFG.title);
-    await fillBox(dialog.locator("#description-textarea #textbox"), CFG.description);
-    log.push("title and description read back as written");
-    for (const name of CFG.radios) await setRadio(name);
-    for (let i = 0; i < 3; i++) {
-      await dialog.locator("#next-button").click();
-      await page.waitForTimeout(800);
-    }
-    await setRadio(CFG.visibility);
-    // the Short's link, read from the upload dialog before Done and from whichever dialog says
-    // "Video published" after it, never from the list of older Shorts under them
     const LINK = 'a[href*="youtube.com/shorts/"], a[href*="youtu.be/"]';
     const readLink = (where) =>
       where
@@ -163,29 +148,73 @@ async (page) => {
         .first()
         .getAttribute("href", { timeout: 5000 })
         .catch(() => "");
-    const early = await readLink(dialog);
-    await dialog.locator("#done-button").click();
-    const published = page.getByText("Video published").first();
-    await published.waitFor({ state: "visible", timeout: 600000 });
-    const box = page
-      .locator("ytcp-uploads-dialog, tp-yt-paper-dialog, ytcp-dialog")
-      .filter({ has: page.getByText("Video published") })
-      .last();
-    const url = (await readLink(box)) || early;
-    if (!url) throw new Error("published, but no Short link was found in the dialog; copy it from Studio");
+    try {
+      await page.getByRole("button", { name: "Create" }).first().click();
+      await page.getByText("Upload videos", { exact: true }).first().click();
+      const chooser = page.waitForEvent("filechooser");
+      await page.locator("#select-files-button").first().click();
+      await (await chooser).setFiles(CFG.file);
+      log.push("file set: cancel the MCP's own pending file chooser (browser_file_upload, no paths)");
+      const titleBox = dialog.locator("#title-textarea #textbox");
+      await titleBox.waitFor({ state: "visible", timeout: 120000 });
+      await fillBox(titleBox, CFG.title);
+      await fillBox(dialog.locator("#description-textarea #textbox"), CFG.description);
+      log.push("title and description read back as written");
+      for (const name of CFG.radios) await setRadio(name);
+      for (let i = 0; i < 3; i++) {
+        await dialog.locator("#next-button").click();
+        await page.waitForTimeout(800);
+      }
+      await setRadio(CFG.visibility);
+      // the Short's link, read from the upload dialog before Done and from whichever dialog
+      // says "Video published" after it, never from the list of older Shorts under them
+      early = await readLink(dialog);
+    } catch (err) {
+      throw new Error(
+        `${err.message}. Nothing was published, but a draft of this upload may sit in Studio ` +
+          "(Content): delete it there before running again"
+      );
+    }
+    let url = "";
+    try {
+      await dialog.locator("#done-button").click();
+      const published = page.getByText("Video published").first();
+      await published.waitFor({ state: "visible", timeout: 600000 });
+      const box = page
+        .locator("ytcp-uploads-dialog, tp-yt-paper-dialog, ytcp-dialog")
+        .filter({ has: page.getByText("Video published") })
+        .last();
+      url = (await readLink(box)) || early;
+    } catch (err) {
+      throw new Error(
+        `${err.message}, after Done was pressed: the Short may be up ${early || ""}. ` +
+          "Do not upload again: look at /videos/short by hand"
+      );
+    }
+    if (!url) {
+      throw new Error("published, but no Short link was found in the dialog; copy it from Studio. Do not upload again");
+    }
     log.push(`published ${CFG.visibility}: ${url}`);
     // a new Short can take a moment to reach the list: look again a few times
     let copies = 0;
-    for (let i = 0; i < 5; i++) {
-      if (i) await page.waitForTimeout(3000);
-      await openStudio("/videos/short");
-      copies = (await shortTitles()).filter((t) => t === title).length;
-      if (copies === before + 1) break;
+    try {
+      for (let i = 0; i < 5; i++) {
+        if (i) await page.waitForTimeout(3000);
+        await openStudio("/videos/short");
+        copies = (await shortTitles({ paging: false })).filter((t) => t === title).length;
+        if (copies === before + 1) break;
+      }
+    } catch (err) {
+      throw new Error(
+        // the inner error's first clause only: its own advice ("run again") does not hold here
+        `published ${url} (${CFG.visibility}), but the recount failed: ${err.message.split(";")[0]}. ` +
+          "Do not upload again: look at /videos/short by hand"
+      );
     }
     if (copies !== before + 1) {
       throw new Error(
         `published ${url}, but the Shorts list shows ${copies} copies of "${CFG.title}", ` +
-          `not ${before + 1}: look at /videos/short by hand before uploading again`
+          `not ${before + 1}. Do not upload again: look at /videos/short by hand`
       );
     }
     return { step: "upload", url, copies, log };

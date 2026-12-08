@@ -204,6 +204,9 @@ def config(
     if "edu" in domain.casefold().split("."):
         raise ValueError(f"channel account {account!r} is a school account: use the personal one")
     out = {"step": step, "channel": {"id": cid, "handle": handle, "account": account}}
+    # every file this step reads, which --out must never overwrite (main drops this key)
+    read = [spec_path, context, *([base / spec["script"]] if spec.get("script") else [])]
+    out["inputs"] = [str(p) for p in read]
     out["title"] = str(spec.get("title", ""))
     out["new_channel"] = spec.get("new_channel") is True
     out["allow_duplicate"] = spec.get("allow_duplicate") is True
@@ -228,11 +231,18 @@ def config(
                     'PUBLIC needs "approved_sha256": the sha256 of the file the user watched and '
                     "approved; otherwise upload UNLISTED for their phone check"
                 )
-            media = frozen_copy(media, approved)
-        check_short(media)
+            frozen = frozen_copy(media, approved)
+            try:
+                check_short(frozen)
+            except ValueError:
+                frozen.unlink()
+                raise
+            media = frozen
+        else:
+            check_short(media)
+        out["inputs"] += [str(base / str(spec["file"])), str(media)]
         out.update(
             description=description,
-            source=str((base / str(spec["file"])).resolve()),
             file=str(media),
             visibility=visibility,
             radios=list(RADIOS),
@@ -267,9 +277,10 @@ def main(argv: list[str]) -> int:
     out = args.out or args.spec.with_name(f"{args.spec.stem}.{args.step}.js")
     try:
         cfg = config(args.spec, args.step, args.url, args.context)
-        kept = [args.spec, *(pathlib.Path(cfg[k]) for k in ("file", "source") if k in cfg)]
-        if out.resolve() in {p.resolve() for p in kept}:
-            raise ValueError("--out must not overwrite the spec or the video")
+        inputs = [pathlib.Path(p) for p in cfg.pop("inputs")]
+        why = _sibling("outpath").refusal(out, inputs)
+        if why:
+            raise ValueError(f"--out {out} {why}")
         out.write_text(render(cfg), encoding="utf-8")
     except (OSError, ValueError, json.JSONDecodeError) as err:
         print(f"{args.spec}: {err}", file=sys.stderr)

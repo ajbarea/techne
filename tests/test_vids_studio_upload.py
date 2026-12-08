@@ -248,12 +248,20 @@ def test_main_writes_the_step_beside_the_spec(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("public", [False, True])
-def test_main_refuses_to_overwrite_the_video(tmp_path, public):
-    """PUBLIC uploads a frozen copy, and the video it was copied from is still kept."""
+@pytest.mark.parametrize("target", ["final.mp4", "hard.mp4", "FINAL.MP4", "script.md", "ctx"])
+def test_main_never_overwrites_an_input(tmp_path, public, target):
+    """The video (also by a hard link), the script and the skill-context are all kept; PUBLIC
+    uploads a frozen copy, and the video it was copied from is still kept."""
+    (tmp_path / "script.md").write_text(SCRIPT, encoding="utf-8")
     fields = {"visibility": "PUBLIC", "approved_sha256": video_sha()} if public else {}
-    path = spec(tmp_path, **fields)
-    assert su.main([str(path), "upload", "--out", str(tmp_path / "final.mp4")]) == 2
-    assert (tmp_path / "final.mp4").read_bytes() == video_bytes()
+    path = spec(tmp_path, script="script.md", **fields)
+    (tmp_path / "hard.mp4").hardlink_to(tmp_path / "final.mp4")
+    out = {"ctx": tmp_path / ".claude" / "skill-context.md"}.get(target, tmp_path / target)
+    if target == "FINAL.MP4" and not out.exists():
+        pytest.skip("a case-sensitive file system: FINAL.MP4 is another file")
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    assert su.main([str(path), "upload", "--out", str(out)]) == 2
+    assert all(p.read_bytes() == data for p, data in before.items())
 
 
 @pytest.mark.parametrize(
@@ -565,3 +573,45 @@ def test_public_uploads_the_frozen_copy(tmp_path):
 def test_with_no_page_footer_a_full_page_is_refused(tmp_path, fault, refused):
     out = run_step(tmp_path, "upload", fault=fault)
     assert ("runs past one page" in out.get("error", "")) is refused, out
+
+
+@needs_driver
+def test_a_failure_after_publishing_never_says_run_again(tmp_path):
+    """The publish fills the list's page: the recount must not refuse as if nothing went up."""
+    out = run_step(tmp_path, "upload", fault="crosspage")
+    assert "error" not in out, out
+    assert out["result"]["copies"] == 1
+
+
+@needs_driver
+def test_a_recount_failure_carries_the_url_and_forbids_a_rerun(tmp_path):
+    out = run_step(tmp_path, "upload", fault="double")
+    assert "abcdefghijk" in out["error"] and "Do not upload again" in out["error"], out
+    assert "run again" not in out["error"]
+
+
+@needs_driver
+def test_a_failure_before_publishing_names_the_draft(tmp_path):
+    out = run_step(tmp_path, "upload", fault="stucktitle")
+    assert "Nothing was published" in out["error"] and "draft" in out["error"], out
+    assert "published" not in out["state"]
+
+
+def test_a_refused_non_short_leaves_no_frozen_copy(tmp_path):
+    path = spec(tmp_path)
+    (tmp_path / "final.mp4").write_bytes(video_bytes(128, 72, 1.0))
+    sha = hashlib.sha256(video_bytes(128, 72, 1.0)).hexdigest()
+    data = json.loads(path.read_text())
+    path.write_text(json.dumps({**data, "visibility": "PUBLIC", "approved_sha256": sha}))
+    with pytest.raises(ValueError, match="not a Short"):
+        su.config(path, "upload", None)
+    assert sorted(p.name for p in tmp_path.glob("final*")) == ["final.mp4"]
+
+
+@needs_driver
+def test_a_wrong_channel_after_publishing_carries_the_url_and_forbids_a_rerun(tmp_path):
+    out = run_step(tmp_path, "upload", fault="switch")
+    error = out.get("error", "")
+    assert error.startswith("published https://youtube.com/shorts/abcdefghijk"), out
+    assert "wrong channel" in error and "Do not upload again" in error
+    assert "run again" not in error
