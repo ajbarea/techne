@@ -19,16 +19,14 @@ check; alimiter's latency option (FFmpeg 5.1) is used only where ffmpeg has it.
 cut.mkv fails base.en on 'Anthropic' and passes once small.en re-hears the span. Not live: the
 Studio steps ran only against stand-in pages (tests/fixtures/vids/studio_harness.js).
 
-**Review:** code-review medium r1 to r3 and a verify pass fixed (see git log). Opus review 12-08
-(6 Should-fix), each fixed with a test that fails before and a mutant per guard: the avatar menu
-and comment author read as whole lines; the channel only from `## vids` (techne's added), .edu
-refused; comment checks the video's channel id; PUBLIC needs `approved_sha256` of the file;
-`new_channel` split from `allow_duplicate`; Names skips clause starts, acronyms, days, months and
-reads quoted words; small.en replaces a run only on an exact hearing of its span.
+**Review:** code-review medium r1 to r3 and a verify pass (see git log). Opus review 12-08: 6
+Should-fix fixed (whole-line handles, `## vids` channel only, .edu refused, owner check,
+`approved_sha256`, `new_channel`, Names false positives, exact small.en hearing). Elenchus r1
+(code-review medium + Opus reader): 10 fixed incl. Names gates only the upload, frozen PUBLIC
+copy, paged list fails closed, Short-only uploads, --out guard. Each with a test and a mutant.
 
-**Next:** rebase on main once #552 merges, retarget, elenchus (code-review medium + a fresh Opus
-reader) to a clean round plus a verify pass, merge; then talks #195. Live Studio run on the next
-upload (the owner check reads `ytInitialPlayerResponse`, verified only on stand-in pages).
+**Next:** r2 Opus reader (running) → fix → verify pass → merge; delete branch
+backup/vids-upload-pre-rebase; then talks #195 (pin bump waits on 07's description).
 
 **Verify:** `uv run --with pillow --with fonttools --with numpy --with playwright==1.63.0 pytest
 -q tests/test_vids_*.py tests/test_skill_context_sections.py`; `make test-hooks-oldest`; `make lint`.
