@@ -486,7 +486,8 @@ def _youtube_parse(
         if label:
             groups = label.groups()
             name, body = next((groups[i], groups[i + 1]) for i in (0, 2, 4) if groups[i])
-            if field_name in UPLOADED and name.strip().casefold() in ("http", "https"):
+            # '- See https://x' parses as a field 'See https' whose value starts '//': a link
+            if field_name in UPLOADED and body.lstrip().startswith("//"):
                 problems.append(
                     (n, f"a link under '{field_name}' is not indented, so it is not part of it: "
                         "indent it to keep it")

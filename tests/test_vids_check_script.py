@@ -677,7 +677,13 @@ def test_a_heading_naming_a_cut_in_another_form_is_refused():
 
 @pytest.mark.parametrize(
     "after, ok",
-    [("---\n", True), ("- https://example.com\n", False), ("  - https://example.com\n", True)],
+    [
+        ("---\n", True),
+        ("- https://example.com\n", False),
+        ("- See https://example.com\n", False),
+        ("- Slides at ftp://example.com/s\n", False),
+        ("  - https://example.com\n", True),
+    ],
 )
 def test_a_rule_or_an_indented_link_may_follow_the_description_and_a_bare_link_may_not(after, ok):
     youtube = (
