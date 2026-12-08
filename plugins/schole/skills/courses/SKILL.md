@@ -40,7 +40,7 @@ Exit 3 with `needs login` means the site session expired: tell the user to run
 `!schole-login`. A missing `schole.toml` means schole is not set up: use `schole:setup`.
 
 If the user says they will not do an item, it belongs on the skip list: show them the
-`[[skip]]` entry (`course` and `title` globs, or the item's `id`, plus a `reason`) to add to
+`[[skip]]` entry (`course` and `title` globs and a `reason`, copied from the line) to add to
 `~/.config/schole/schole.toml`; to do a `SKIP` item tagged optional anyway, the same keys go
 under `[[keep]]`. This skill does not edit the file.
 

@@ -221,7 +221,9 @@ def update_config(base: Path, args: argparse.Namespace) -> None:
 
     def kept(key: str) -> str | None:
         value = old.get(key)
-        return value if isinstance(value, str) else None
+        if value is not None and not isinstance(value, str):
+            raise config.ConfigError(f"{key} in schole.toml must be a string; fix it by hand.")
+        return value
 
     if args.site:
         site = config.check_site(args.site)
@@ -240,7 +242,7 @@ def update_config(base: Path, args: argparse.Namespace) -> None:
 def login(args: argparse.Namespace) -> int:
     base = config.home()
     update_config(base, args)
-    cfg = config.load(base)
+    cfg = config.load(base, lists=False)
     if args.status:
         with browser(base, cfg.site, headless=True) as ctx:
             ok = signed_in(ctx, cfg.site)
@@ -329,7 +331,7 @@ def bytes_getter(ctx: Any, site: str) -> sync.GetBytes:
 
 def fetch_download(args: argparse.Namespace) -> int:
     base = config.home()
-    cfg = config.load(base)
+    cfg = config.load(base, lists=False)
     tz = config.zone(cfg)
     if args.classes is None:
         raise config.ConfigError("--download needs --classes, the folder of class repos.")
@@ -364,7 +366,7 @@ def fetch_download(args: argparse.Namespace) -> int:
 
 def fetch_list(args: argparse.Namespace) -> int:
     base = config.home()
-    cfg = config.load(base)
+    cfg = config.load(base, lists=False)
     path = fetch.state_path() if args.state is None else user_path(args.state)
     seen = fetch.load_state(path)
     classes = None if args.classes is None else user_path(args.classes)
@@ -432,16 +434,16 @@ def bad_config(
     todo: Path | None, alerts: Path | None, sent_path: Path, exc: config.ConfigError
 ) -> None:
     """A schole.toml that does not load (a malformed skip entry, say) stops the daily run, so it
-    gets the to-do line and the once-a-day push a lapsed sign-in gets, until a run reads again."""
-    if todo is None and alerts is None:
+    gets the to-do line and the once-a-day push a lapsed sign-in gets, until a run reads again.
+    With no to-do file the run only prints and records nothing, as every other failure does."""
+    if todo is None:
         return
     why = f"has a bad setting ({d2l.clean(exc, 200)})"
     line = remind.login_line(why, "fix it, then run `schole-remind --dry-run` to check")
-    if todo is not None:
-        done = remind.rewrite(todo, lambda t: remind.set_line(t, remind.LOGIN_KEY, line))
-        if done not in ("written", "unchanged"):
-            print(f"schole: the to-do file was not changed: {done}", file=sys.stderr)
-            return
+    done = remind.rewrite(todo, lambda t: remind.set_line(t, remind.LOGIN_KEY, line))
+    if done not in ("written", "unchanged"):
+        print(f"schole: the to-do file was not changed: {done}", file=sys.stderr)
+        return
     try:
         sent, seen = remind.load_state(sent_path)
     except state.StateError:

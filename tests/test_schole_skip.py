@@ -72,7 +72,8 @@ def test_an_id_entry_matches_that_item_only():
 @pytest.mark.parametrize(
     "name",
     ["Bonus reading", "Extra Credit: reading", "Extra-credit lab", "Optional: paper review",
-     "Assignment 4 (bonus)", "Lab 6 [Optional]", "Quiz 2 (extra credit)", "**Bonus** quiz"],
+     "Assignment 4 (bonus)", "Lab 6 [Optional]", "Quiz 2 (extra credit)", "**Bonus** quiz",
+     "Quiz 5 - Extra Credit", "Homework 3: Bonus", "Lab 6 \u2013 optional"],
 )  # fmt: skip
 def test_a_title_tagged_optional_is_skipped_without_an_entry(name):
     assert why(OTHER, name) == skiplist.OPTIONAL_REASON
@@ -82,7 +83,8 @@ def test_a_title_tagged_optional_is_skipped_without_an_entry(name):
     "name",
     ["Homework 3 + bonus problem", "Final Project (non-optional)", "Final (not optional)",
      "Lab 4 - optional data, required writeup", "Optionality study",
-     "Exam (optional for undergrads)", "Homework 5"],
+     "Exam (optional for undergrads)", "Homework 5", "Homework 3 Bonus", "Final-optional",
+     "Final Project (non-optional)."],
 )  # fmt: skip
 def test_a_title_that_only_mentions_a_bonus_part_is_kept(name):
     assert why(OTHER, name) is None
@@ -128,6 +130,21 @@ def test_a_malformed_entry_is_a_clear_error(tmp_path, body, says):
     with pytest.raises(config.ConfigError) as caught:
         config.load(tmp_path)
     assert says in str(caught.value) and "schole.toml" in str(caught.value)
+
+
+def test_signing_in_still_works_beside_a_malformed_entry(tmp_path, monkeypatch):
+    (tmp_path / "schole.toml").write_text(SITE + '[[skip]]\ntitle = "Y"\nreason = "r"\n')
+    cfg = config.load(tmp_path, lists=False)
+    assert cfg.site == "https://courses.example.test" and cfg.skip == skiplist.EMPTY
+    monkeypatch.setenv("SCHOLE_HOME", str(tmp_path))
+
+    @contextlib.contextmanager
+    def fake_browser(base, url, headless):
+        yield object()
+
+    monkeypatch.setattr(cli, "browser", fake_browser)
+    monkeypatch.setattr(cli, "signed_in", lambda ctx, url: True)
+    assert cli.main(["login", "--status"]) == 0
 
 
 def test_every_command_refuses_a_malformed_entry(tmp_path, monkeypatch, capsys):
@@ -288,7 +305,9 @@ def test_save_refuses_rather_than_drop_what_it_cannot_place(tmp_path):
     config.load(tmp_path)
     config.save(tmp_path, config.Config("https://courses.example.test", "2262", None))
     assert config.load(tmp_path).term == "2262" and config.load(tmp_path).skip
-    tricky = 'note = """\nsite = 1\n"""\nterm = "2261"\n'  # a key line inside a string
+    # a key line inside a string: the edit would change another value, so it is refused
+    tricky = 'note = """\ntimezone = x\n"""\nsite = "https://a.example.test"\nterm = "2261"\n'
+
     (tmp_path / "schole.toml").write_text(tricky)
     with pytest.raises(config.ConfigError, match="edit it by hand"):
         config.save(tmp_path, config.Config("https://courses.example.test", "2262", None))
@@ -342,3 +361,20 @@ def test_a_malformed_entry_pushes_once_a_day(run_cli, tmp_path):
     assert run_cli.run() == 1
     pushes = run_cli.alerts.read_text().splitlines()
     assert len(pushes) == 1 and "has a bad setting" in pushes[0]
+
+
+def test_a_malformed_entry_with_no_todo_file_only_prints(tmp_path, monkeypatch, capsys):
+    (tmp_path / "schole.toml").write_text(SITE + '[[skip]]\ntitle = "Y"\nreason = "r"\n')
+    monkeypatch.setenv("SCHOLE_HOME", str(tmp_path))
+    monkeypatch.setenv("SCHOLE_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("SCHOLE_NEEDS_YOU", raising=False)
+    alerts = tmp_path / "alerts.jsonl"
+    assert cli.main(["remind", "--alerts", str(alerts)]) == 1
+    assert not alerts.exists() and not (tmp_path / "state").exists()
+
+
+def test_login_refuses_a_saved_value_that_is_not_a_string(tmp_path):
+    (tmp_path / "schole.toml").write_text(SITE + "timezone = 5\n")
+    args = cli.argparse.Namespace(site=None, term="2262", timezone=None)
+    with pytest.raises(config.ConfigError, match=r"timezone in schole\.toml must be a string"):
+        cli.update_config(tmp_path, args)

@@ -19,10 +19,10 @@ schole.toml holds the list as arrays of tables:
 
 Globs take `*` (any text) and `?` (one character), matched against the whole text, ignoring case
 and runs of spaces; every other character is literal. An item whose title is tagged optional as
-a whole (it starts with bonus, extra credit or optional, or carries one of them alone in
-brackets, such as "(bonus)") is skipped with no entry, unless a [[keep]] entry matches it. A
-title that only mentions a bonus part ("Homework 3 + bonus problem", "Final (non-optional)") is
-never skipped by that rule.
+a whole (it starts with bonus, extra credit or optional, carries one of them alone in brackets,
+such as "(bonus)", or ends with one after a colon or a spaced dash) is skipped with no entry,
+unless a [[keep]] entry matches it. A title that only mentions a bonus part ("Homework 3 + bonus
+problem", "Final (non-optional)") is never skipped by that rule.
 """
 
 from __future__ import annotations
@@ -38,7 +38,13 @@ ITEM_KEY = re.compile(r"\d+:(dropbox|quiz|discussion|event):\d+")
 # Only the item's own title decides this, and only a title tagged optional as a whole: a graded
 # item that merely mentions a bonus part must never be hidden.
 _WORD = r"(?:bonus|extra[- ]?credit|optional)"
-OPTIONAL = re.compile(rf"^\W*{_WORD}\b|[(\[]\s*{_WORD}\s*[)\]]", re.I)
+_SEP = r"(?::|\s[\-\u2013\u2014])"  # a colon, or a dash with a space before it
+OPTIONAL = re.compile(
+    rf"^\W*{_WORD}\b"  # leads the title: "Bonus reading", "Optional: paper review"
+    rf"|[(\[]\s*{_WORD}\s*[)\]]"  # alone in brackets: "Assignment 4 (bonus)"
+    rf"|{_SEP}\s*{_WORD}\W*$",  # ends it after a separator: "Quiz 5 - Extra Credit"
+    re.I,
+)
 OPTIONAL_REASON = "optional by its title"
 SHAPE = (
     'each [[{0}]] entry takes reason = "...", and either id = "<course>:<kind>:<item>" '
@@ -47,7 +53,7 @@ SHAPE = (
 
 
 def _fold(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip().casefold()
+    return d2l._squash(text).casefold()
 
 
 @lru_cache(maxsize=256)

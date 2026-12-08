@@ -85,7 +85,9 @@ def raw(base: Path) -> dict | None:
         raise ConfigError(f"cannot read {file}: {exc}") from None
 
 
-def load(base: Path) -> Config:
+def load(base: Path, lists: bool = True) -> Config:
+    """The settings; `lists=False` leaves the skip and keep lists unread, so a malformed entry
+    cannot stop a command that never uses them (signing in, fetching files)."""
     file = base / "schole.toml"
     data = raw(base)
     if data is None:
@@ -103,13 +105,15 @@ def load(base: Path) -> Config:
     if not isinstance(term, str):
         raise ConfigError('term in schole.toml must be a string, such as "2261".')
     zone = check_zone(data["timezone"]) if "timezone" in data else None
+    if not lists:
+        return Config(site, term, zone)
     try:
-        lists = skiplist.Lists(
+        found = skiplist.Lists(
             *(skiplist.parse(data[t], t) if t in data else () for t in ("skip", "keep"))
         )
     except ValueError as exc:
         raise ConfigError(f"{file}: {exc}") from None
-    return Config(site, term, zone, lists)
+    return Config(site, term, zone, found)
 
 
 def _q(value: str) -> str:
@@ -175,7 +179,7 @@ def write_private(path: Path, data: str) -> None:
     path = Path(os.path.realpath(path))
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
-        with os.fdopen(fd, "w") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
