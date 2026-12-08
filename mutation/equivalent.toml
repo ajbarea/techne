@@ -424,3 +424,7 @@ why = "lesson_link.known_slugs: codec names are case-insensitive"
 [[mutant]]
 hash = "8c93dd1383741660e4e918175b620fdf6b5aa4e7f7b9e27d59dae9c2740c806c"
 why = "lesson_link._prose_lines: str.count with start None counts from 0"
+
+[[mutant]]
+hash = "551817b83bd1950e1d3553ae028b92b55db71a7798a5822f1ecc864e7b7995a0"
+why = "section_keys: the doubt line is the unsure fence's opener, always in scan.fenced, so >= and > read the same lines"

@@ -338,12 +338,12 @@ def letters(text: str) -> str:
 
 def section_keys(text: str, name: str) -> tuple[list[tuple[int, str, str]], list[str]]:
     """The `- key: value` lines of TEXT's `## NAME` section, as (line number, key, value), and
-    what could not be read there. For a section whose settings only ever hold something back
-    (a wrong reading keeps more), so an unsure line is skipped and named, never guessed: a line
-    in a code fence, an HTML block or a block quote, a line past a block CommonMark may end
-    elsewhere, a non-key line, and a second `## NAME` heading (then no line is read). A complete
-    `<!-- -->` comment is a note and is skipped without a word. `## cleanup`, whose prune
-    setting deletes, keeps its stricter reader."""
+    what could not be read there. An unsure line is never read, only named: a line in a code
+    fence, an HTML block or a block quote, a line indented 4 or more columns (CommonMark may show
+    it as code), a line past a block CommonMark may end elsewhere, a non-key line, and every
+    line of a section whose heading appears twice. A complete `<!-- -->` comment is a note and
+    is skipped without a word. `## cleanup` keeps its own stricter reader, which refuses the
+    whole section on any such line."""
     scan = Scan(text)
     lines = scan.lines
     where = ".claude/skill-context.md"
@@ -359,11 +359,14 @@ def section_keys(text: str, name: str) -> tuple[list[tuple[int, str, str]], list
     pairs, problems = [], []
     for i in range(found[0] + 1, end):
         raw = lines[i]
-        if not raw.strip() or i in scan.underlines or i in notes:
-            continue
+        if not raw.strip() or i in scan.underlines or i in notes or i in scan.atx:
+            continue  # a blank line, a note, or a subheading (### ...) inside the section
         shown = f"{where}:{i + 1} {raw.strip()[:40]!r}"
         if i in scan.fenced or i in scan.hazards or i >= doubt:
             problems.append(f"{shown} is in a block that is not read (a fence, HTML or a quote)")
+            continue
+        if indent(raw) >= 4:
+            problems.append(f"{shown} is indented 4 or more columns, which may show as code")
             continue
         key = KEY_LINE.match(COMMENT.sub("", raw))
         if key is None or BLOCK_START.match(raw):

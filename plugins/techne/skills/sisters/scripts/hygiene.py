@@ -24,7 +24,8 @@ the --repo names, and sorts what it finds into three groups per repo:
            everything is staged and the index is the tree of a commit inside the
            merged PR, which nothing would lose (it is then named and removable); a
            worktree whose branch ref is gone is named orphaned.
-  info     branches of open PRs, stashes, uncommitted changes in the main checkout
+  info     branches of open PRs, stashes, uncommitted changes in the main checkout, and
+           `## sisters` lines of the repo's skill-context that could not be read
 
 Squash merges leave a branch's own commits outside main forever, so "ahead of
 main" says nothing about whether it shipped. The PR's state does: a branch is
@@ -148,7 +149,9 @@ def regenerable(ignored: str, root: str | None = None, extra: tuple[str, ...] = 
         return True
     return bool(
         REGENERABLE & set(parts)
-        or any(path == p or path.startswith(p + "/") for p in (*REGENERABLE_PATHS, *extra))
+        or any(path == p or path.startswith(p + "/") for p in REGENERABLE_PATHS)
+        # a repo's own entry is a folder: a file of that name (secrets.json) never counts
+        or any(ignored.startswith(p + "/") for p in extra)
         or parts[-1].endswith(REGENERABLE_SUFFIXES)
         or any("cache" in part.lower() for part in parts)
     )
@@ -168,13 +171,15 @@ def repo_regenerable(path: str, base: str) -> tuple[tuple[str, ...], list[str]]:
     never counts: what is not read holds worktrees, it never removes one."""
     if not base:
         return (), []
-    shown = sp(
-        ["git", "--no-optional-locks", "-C", path, "show", f"{base}:{SKILL_CONTEXT}"], raw=True
-    )
-    if shown.returncode != 0:
+    blob = f"{base}:{SKILL_CONTEXT}"
+    size = (_git_ok(path, "cat-file", "-s", blob) or "").strip()
+    if not size.isdigit():
         return (), []  # no skill-context on the default branch
-    if len(shown.stdout) > CONTEXT_CAP:
+    if int(size) > CONTEXT_CAP:
         return (), [f"{SKILL_CONTEXT} is over {CONTEXT_CAP} bytes, so `## sisters` is not read"]
+    shown = sp(["git", "--no-optional-locks", "-C", path, "cat-file", "blob", blob], raw=True)
+    if shown.returncode != 0:
+        return (), []
     import cleanup  # ty: ignore[import-not-found]  # loaded only when a repo has a copy
 
     pairs, problems = cleanup.section_keys(cleanup.context_text(shown.stdout), "sisters")
@@ -254,6 +259,12 @@ def over_deadline() -> bool:
     return _deadline is not None and time.time() >= _deadline
 
 
+def git_env() -> dict[str, str]:
+    """The environment every git call runs in: the --auto one when set, else the user's without
+    the variables that point git at another repository."""
+    return without_repo_overrides() if _env is None else _env
+
+
 def sp(
     cmd: list[str], cwd: str | None = None, raw: bool = False, env: dict[str, str] | None = None
 ) -> subprocess.CompletedProcess:
@@ -264,7 +275,7 @@ def sp(
         timeout = min(CALL_TIMEOUT, _deadline - time.time())
         if timeout <= 0:
             raise RuntimeError("deadline passed")
-    base = without_repo_overrides() if _env is None else _env
+    base = git_env()
     try:
         return subprocess.run(
             cmd,
@@ -796,6 +807,9 @@ def index_tree(wpath: str) -> str:
     return tree if proc.returncode == 0 and _SHA.fullmatch(tree) else ""
 
 
+HISTORY_CAP = 20000  # commits searched when the PR's own commits cannot be told apart
+
+
 def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
     """The commit in the merged PR's history whose tree is this worktree's index, or "". The
     history is PR_HEAD's commits that BASE (the default branch) lacks, plus the commits where
@@ -819,8 +833,14 @@ def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
     elif base:  # a merge commit: the PR's commits are those its first parent lacks
         line = _git_ok(wpath, "rev-list", "--first-parent", "--ancestry-path", f"{pr_head}..{base}")
         merge = (line or "").split()[-1:]
-        if merge and is_ancestor(wpath, pr_head, f"{merge[0]}^2"):
+        if (
+            merge
+            and is_ancestor(wpath, pr_head, f"{merge[0]}^2")
+            and not is_ancestor(wpath, pr_head, f"{merge[0]}^1")
+        ):
             span = ["--boundary", pr_head, "--not", f"{merge[0]}^1"]
+    if span == [pr_head]:  # a whole history: bounded, and a tree past the cap proves nothing
+        span = [f"--max-count={HISTORY_CAP}", pr_head]
     log = _git_ok(wpath, "log", "--no-show-signature", "--format=%H %T", *span, "--") or ""
     for line in log.splitlines():
         sha, _, commit_tree = line.partition(" ")
@@ -1081,7 +1101,10 @@ def collect(
             blockers.append(IN_USE_UNKNOWN)
         if hold.proof:
             what = "its files" if orphan else "stale index: files"
-            reason += f"; {what} match commit {hold.proof[:7]}, in merged PR #{pr_number}'s history"
+            reason += (
+                f"; {what} match commit {hold.proof[:7]}, which merged PR #{pr_number}'s head "
+                "contains"
+            )
         elif orphan and group == "remove" and not blockers:
             # An empty unborn branch has nothing to prove; it is a person's to remove.
             group, reason = "review", reason + f"; no commit in PR #{pr_number} matches its index"
@@ -1090,7 +1113,12 @@ def collect(
             gap = resume_gap(wpath, branch, base, blockers, merged)
             reason += f"; {gap}" if gap else ""
         ref = f"refs/heads/{branch}"
-        shared = [u for u in users_of(in_use, ref, path, gone) if u != label]
+        shared = (
+            [u if u != "." else "the main checkout" for u in users_of(in_use, ref, path, gone)]
+            if branch and in_use is not None
+            else []
+        )
+        shared = [u for u in shared if u != label]
         if shared and group == "remove":
             reason += f"{SHARED}{', '.join(shared)} still has it"
         left = leftover(group, prs.get(branch), blockers) if group == "review" else ""
@@ -1384,10 +1412,7 @@ def rescue(cmd: list[str]) -> bool:
     """Run a git step that puts a worktree back as it was, whatever stopped the removal: past
     the --auto deadline (which sp() enforces), after a timeout or an interrupt."""
     try:
-        done = subprocess.run(
-            cmd, capture_output=True, timeout=RESCUE_TIMEOUT,
-            env=without_repo_overrides() if _env is None else _env,
-        )  # fmt: skip
+        done = subprocess.run(cmd, capture_output=True, timeout=RESCUE_TIMEOUT, env=git_env())
     except (OSError, subprocess.SubprocessError):
         return False
     return done.returncode == 0
@@ -1396,11 +1421,19 @@ def rescue(cmd: list[str]) -> bool:
 def remove_proven(repo_path: str, wpath: str, proof: str, proved: str) -> None:
     """Remove a worktree whose index is commit PROOF's tree: detach HEAD there (index = HEAD =
     files, so git's own clean check passes and still refuses anything that landed since), then
-    `git worktree remove`. HEAD is put back as it was after any failure on the way, a
-    timeout, the --auto deadline or an interrupt included; PROVED is the commit HEAD named
-    when the proof was made ("" when it named none), which the detach compares against."""
-    was_ref = (_git_ok(wpath, "symbolic-ref", "--quiet", "HEAD") or "").strip()
-    was_sha = (_git_ok(wpath, "rev-parse", "--verify", "--quiet", "HEAD") or "").strip()
+    `git worktree remove`. PROVED is the commit HEAD named when the proof was made ("" when it
+    named none).
+
+    Every step on the worktree's HEAD names its own git directory (`--git-dir`), never the
+    folder: a removal cut short may already have deleted the folder's `.git` file, and git
+    would then find the enclosing main checkout. HEAD is put back as it was only once the
+    detach happened, and only while that git directory exists."""
+    gitdir = gitdir_of(wpath)  # worktree_blockers checked just now that it is the worktree's own
+    if not gitdir:
+        raise RuntimeError(NOT_OWN_GITDIR)
+    own = ["git", "--no-optional-locks", f"--git-dir={gitdir}"]
+    was_ref = sp([*own, "symbolic-ref", "--quiet", "HEAD"]).stdout.strip()
+    was_sha = sp([*own, "rev-parse", "--verify", "--quiet", "HEAD"]).stdout.strip()
     if was_sha != proved or not (was_ref or was_sha):
         raise RuntimeError("HEAD moved since the check")
     back = (
@@ -1408,16 +1441,32 @@ def remove_proven(repo_path: str, wpath: str, proof: str, proved: str) -> None:
         if was_ref
         else ["update-ref", "--no-deref", "HEAD", was_sha]
     )
+    # Compare-and-swap on the proved commit. A HEAD naming no commit (an orphan) has none to
+    # compare, and git refuses an all-zero old value on a dangling symref.
+    detach = [*own, "update-ref", "--no-deref", "HEAD", proof, *([was_sha] if was_sha else [])]
+    if not rescue(detach):
+        # Refused (HEAD moved), or killed after git wrote HEAD: put back only our own write,
+        # HEAD detached at the proof, never a checkout someone made since.
+        now_ref = sp([*own, "symbolic-ref", "--quiet", "HEAD"]).stdout.strip()
+        now_sha = sp([*own, "rev-parse", "--verify", "--quiet", "HEAD"]).stdout.strip()
+        if not now_ref and now_sha == proof and (was_ref or was_sha != proof):
+            rescue([*own, *back])
+        raise RuntimeError("HEAD moved since the check, or git could not detach it")
     try:
-        # Compare-and-swap on the proved commit. A HEAD naming no commit (an orphan) has none
-        # to compare, and git refuses an all-zero old value on a dangling symref.
-        git(wpath, "update-ref", "--no-deref", "HEAD", proof, *([was_sha] if was_sha else []))
         git(repo_path, "worktree", "remove", wpath)
     except BaseException:
-        if os.path.isdir(wpath) and not rescue(["git", "-C", wpath, *back]):
+        put_back = f"git --git-dir={shlex.quote(gitdir)} {shlex.join(back)}"
+        if not os.path.isdir(gitdir):
+            raise RuntimeError(f"removal stopped with {wpath} half-removed") from None
+        if not os.path.exists(os.path.join(wpath, ".git")):
             raise RuntimeError(
-                f"removal stopped and HEAD may still be detached at {proof[:12]}: run "
-                f"`git -C {shlex.quote(wpath)} {shlex.join(back)}`"
+                f"removal stopped with {wpath} half-removed (its .git is gone); its HEAD is "
+                f"detached at {proof[:12]}: `{put_back}`, or `git worktree prune` once the "
+                "folder is gone"
+            ) from None
+        if not rescue([*own, *back]):
+            raise RuntimeError(
+                f"removal stopped and HEAD may still be detached at {proof[:12]}: run `{put_back}`"
             ) from None
         raise
 
