@@ -1177,7 +1177,7 @@ def test_a_success_word_does_not_hide_a_python_refusal(tmp_path: Path) -> None:
 def test_a_long_line_of_arrows_is_read_in_linear_time(tmp_path: Path) -> None:
     import time
 
-    files = {"run.sh": '#!/bin/sh\necho "denied' + " >a" * 16000 + '"\n'}
+    files: dict[str, str] = {"run.sh": '#!/bin/sh\necho "denied' + " >a" * 16000 + '"\n'}
     start = time.perf_counter()
     refusal_hits(tmp_path, files, "run.sh")
     assert time.perf_counter() - start < 2.0
