@@ -261,6 +261,7 @@ def context_text(raw: bytes) -> str:
 # a bold key such as `- **prune:** off` read too).
 KEY_LINE = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*|__)?([A-Za-z_]+)\s*:(?:\*\*|__)?\s*(.*?)\s*$")
 COMMENT = re.compile(r"<!--.*?-->")
+BULLET = re.compile(r"^\s*[-*+]\s")  # a list item; a bare `key: value` line may continue one
 
 
 def comment_lines(lines: list[str], fenced: set[int]) -> set[int]:
@@ -371,6 +372,12 @@ def section_keys(text: str, name: str) -> tuple[list[tuple[int, str, str]], list
         key = KEY_LINE.match(COMMENT.sub("", raw))
         if key is None or BLOCK_START.match(raw):
             problems.append(f"{shown} in `## {name}` is not a `- key: value` line")
+            continue
+        # The line above is never past the heading: the section starts on the heading's line.
+        above = i - 1
+        prose = lines[above].strip() and above not in scan.atx and above not in scan.underlines
+        if not BULLET.match(raw) and prose:
+            problems.append(f"{shown} continues the line above, so it is not a key of its own")
             continue
         pairs.append((i + 1, key.group(1).lower(), key.group(2)))
     return pairs, problems

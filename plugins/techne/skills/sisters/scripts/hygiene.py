@@ -1100,11 +1100,8 @@ def collect(
         if branch and in_use is None:
             blockers.append(IN_USE_UNKNOWN)
         if hold.proof:
-            what = "its files" if orphan else "stale index: files"
-            reason += (
-                f"; {what} match commit {hold.proof[:7]}, which merged PR #{pr_number}'s head "
-                "contains"
-            )
+            what = PROVEN_ORPHAN if orphan else PROVEN_STALE
+            reason += "; " + PROVEN.format(what=what, sha=hold.proof[:7], number=pr_number)
         elif orphan and group == "remove" and not blockers:
             # An empty unborn branch has nothing to prove; it is a person's to remove.
             group, reason = "review", reason + f"; no commit in PR #{pr_number} matches its index"
@@ -1411,11 +1408,34 @@ RESCUE_TIMEOUT = 15  # seconds for a step that undoes a half-done removal
 def rescue(cmd: list[str]) -> bool:
     """Run a git step that puts a worktree back as it was, whatever stopped the removal: past
     the --auto deadline (which sp() enforces), after a timeout or an interrupt."""
+    return rescue_out(cmd) is not None
+
+
+def rescue_out(cmd: list[str]) -> str | None:
+    """rescue() with git's output: stdout on success, None on any failure."""
     try:
-        done = subprocess.run(cmd, capture_output=True, timeout=RESCUE_TIMEOUT, env=git_env())
+        done = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=RESCUE_TIMEOUT, env=git_env()
+        )
     except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0
+        return None
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def put_back(own: list[str], back: list[str], proof: str) -> bool | None:
+    """Undo our detach: run BACK only while HEAD is still detached at PROOF, so a checkout or
+    commit a session made since is never overwritten. True when put back, False when that
+    failed, None when HEAD is no longer ours to touch."""
+    named = rescue_out([*own, "symbolic-ref", "--quiet", "HEAD"]) or ""
+    at = rescue_out([*own, "rev-parse", "--verify", "--quiet", "HEAD"]) or ""
+    if named or at != proof:
+        return None
+    return rescue([*own, *back])
+
+
+PROVEN = "{what} match commit {sha}, which merged PR #{number}'s head contains"
+PROVEN_STALE, PROVEN_ORPHAN = "stale index: files", "its files"
+HALF_REMOVED = "removal stopped with {path} half-removed"
 
 
 def remove_proven(repo_path: str, wpath: str, proof: str, proved: str) -> None:
@@ -1426,8 +1446,8 @@ def remove_proven(repo_path: str, wpath: str, proof: str, proved: str) -> None:
 
     Every step on the worktree's HEAD names its own git directory (`--git-dir`), never the
     folder: a removal cut short may already have deleted the folder's `.git` file, and git
-    would then find the enclosing main checkout. HEAD is put back as it was only once the
-    detach happened, and only while that git directory exists."""
+    would then find the enclosing main checkout. When a step fails, put_back() undoes the
+    detach only while HEAD is still ours, on both paths."""
     gitdir = gitdir_of(wpath)  # worktree_blockers checked just now that it is the worktree's own
     if not gitdir:
         raise RuntimeError(NOT_OWN_GITDIR)
@@ -1441,34 +1461,35 @@ def remove_proven(repo_path: str, wpath: str, proof: str, proved: str) -> None:
         if was_ref
         else ["update-ref", "--no-deref", "HEAD", was_sha]
     )
+    put_back_by_hand = f"git --git-dir={shlex.quote(gitdir)} {shlex.join(back)}"
     # Compare-and-swap on the proved commit. A HEAD naming no commit (an orphan) has none to
     # compare, and git refuses an all-zero old value on a dangling symref.
     detach = [*own, "update-ref", "--no-deref", "HEAD", proof, *([was_sha] if was_sha else [])]
-    if not rescue(detach):
-        # Refused (HEAD moved), or killed after git wrote HEAD: put back only our own write,
-        # HEAD detached at the proof, never a checkout someone made since.
-        now_ref = sp([*own, "symbolic-ref", "--quiet", "HEAD"]).stdout.strip()
-        now_sha = sp([*own, "rev-parse", "--verify", "--quiet", "HEAD"]).stdout.strip()
-        if not now_ref and now_sha == proof and (was_ref or was_sha != proof):
-            rescue([*own, *back])
+    if not rescue(detach):  # refused (HEAD moved), or killed after git wrote HEAD
+        put_back(own, back, proof)
         raise RuntimeError("HEAD moved since the check, or git could not detach it")
     try:
         git(repo_path, "worktree", "remove", wpath)
-    except BaseException:
-        put_back = f"git --git-dir={shlex.quote(gitdir)} {shlex.join(back)}"
+    except BaseException as exc:
         if not os.path.isdir(gitdir):
-            raise RuntimeError(f"removal stopped with {wpath} half-removed") from None
-        if not os.path.exists(os.path.join(wpath, ".git")):
-            raise RuntimeError(
-                f"removal stopped with {wpath} half-removed (its .git is gone); its HEAD is "
-                f"detached at {proof[:12]}: `{put_back}`, or `git worktree prune` once the "
+            why = HALF_REMOVED.format(path=wpath)
+        elif not os.path.exists(os.path.join(wpath, ".git")):
+            why = (
+                f"{HALF_REMOVED.format(path=wpath)} (its .git is gone); its HEAD is detached "
+                f"at {proof[:12]}: `{put_back_by_hand}`, or `git worktree prune` once the "
                 "folder is gone"
-            ) from None
-        if not rescue([*own, *back]):
-            raise RuntimeError(
-                f"removal stopped and HEAD may still be detached at {proof[:12]}: run `{put_back}`"
-            ) from None
-        raise
+            )
+        elif put_back(own, back, proof) is False:
+            why = (
+                f"removal stopped and HEAD may still be detached at {proof[:12]}: run "
+                f"`{put_back_by_hand}`"
+            )
+        else:
+            raise
+        if not isinstance(exc, Exception):  # an interrupt stays an interrupt: say, then stop
+            print(why, file=sys.stderr)
+            raise
+        raise RuntimeError(why) from None
 
 
 def remove_worktree(repo: Repo, item: Item) -> str:
@@ -1518,9 +1539,11 @@ def apply(plan_file: Path) -> int:
             failures += 1
             continue
         still = {key(repo.name, i): i for i in repo.items if i.group == "remove"}
-        # Prunes first: a branch a gone worktree held is free once its record is pruned.
+        # Prunes, then worktrees, then branches: a branch a gone worktree held is free once its
+        # record is pruned, and a worktree held at the last moment keeps its branches.
+        order = {"prune": 0, "worktree": 1, "local-branch": 2, "remote-branch": 3}
         for k in sorted(
-            (a for a in approved if a[0] == repo.name), key=lambda a: (a[1] != "prune", a)
+            (a for a in approved if a[0] == repo.name), key=lambda a: (order.get(a[1], 4), a)
         ):
             item = still.get(k)
             if not item:
@@ -1679,7 +1702,9 @@ def clean_targets(paths: list[str], names: list[str], sweep: bool, log: Path) ->
                 try:
                     log_removal(log, repo, item)
                     done = execute(repo, item)
-                except (RuntimeError, OSError, ValueError):
+                except (RuntimeError, OSError, ValueError) as exc:
+                    if "half-removed" in str(exc) or "still be detached" in str(exc):
+                        held.append(f"- {repo.name}: {item.kind} `{item.name}`: {exc}")
                     continue  # held at the last moment: next run decides
                 # Whether the branch stayed is known only now: execute() says.
                 kept = done.removeprefix(f"removed {item.kind} `{item.name}`").removeprefix("; ")

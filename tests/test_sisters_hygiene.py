@@ -3075,3 +3075,97 @@ def test_a_fast_forward_pr_before_a_later_merge_commit_still_proves(fleet):
     fleet.prs["feat/s"] = pr(5, "MERGED", head)
     item = fleet.survey()[("worktree", ".claude/worktrees/stale")]
     assert "stale index: files match commit" in item.reason, item.reason
+
+
+# ------------------------------------------------------ round-5 review regressions --
+
+
+@pytest.mark.parametrize("path", ["detach", "remove"])
+@pytest.mark.parametrize("session", ["switch", "detach"])
+def test_a_session_that_moved_head_mid_removal_keeps_its_checkout(
+    fleet, hy, monkeypatch, path, session
+):
+    repo, item, stale = proven_item(fleet, hy, monkeypatch)
+    main = sh(fleet.path, "rev-parse", "main")
+
+    def move() -> str:
+        if session == "switch":
+            sh(stale, "switch", "-q", "-c", "session-work")
+            return "refs/heads/session-work"
+        sh(stale, "update-ref", "--no-deref", "HEAD", main)  # as `git checkout --detach main`
+        return main
+
+    seen: list[str] = []
+    real_git, real_rescue = hy.git, hy.rescue
+
+    def racing_rescue(cmd):
+        if path == "detach" and not seen and "update-ref" in cmd:
+            real_rescue(cmd)  # git wrote HEAD, then the call was killed
+            seen.append(move())
+            return False
+        return real_rescue(cmd)
+
+    def racing_git(where, *args, **kw):
+        if path == "remove" and args[:2] == ("worktree", "remove"):
+            seen.append(move())
+            (stale / "work.txt").write_text("the session's own file")
+            raise RuntimeError("git worktree remove: contains modified or untracked files")
+        return real_git(where, *args, **kw)
+
+    monkeypatch.setattr(hy, "rescue", racing_rescue)
+    monkeypatch.setattr(hy, "git", racing_git)
+    with pytest.raises(RuntimeError):
+        hy.execute(repo, item)
+    now = (
+        sh(stale, "symbolic-ref", "-q", "HEAD")
+        if session == "switch"
+        else sh(stale, "rev-parse", "HEAD")
+    )
+    assert now == seen[0]  # the session's checkout stands; nothing was put back over it
+
+
+def test_an_interrupt_mid_removal_still_stops_the_run(fleet, hy, monkeypatch, capsys):
+    repo, item, stale = proven_item(fleet, hy, monkeypatch)
+    real = hy.git
+
+    def interrupted(where, *args, **kw):
+        if args[:2] == ("worktree", "remove"):
+            (stale / ".git").unlink()
+            raise KeyboardInterrupt
+        return real(where, *args, **kw)
+
+    monkeypatch.setattr(hy, "git", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        hy.execute(repo, item)
+    assert "half-removed" in capsys.readouterr().err
+
+
+def test_auto_reports_a_removal_left_half_done(fleet, hy, auto, monkeypatch):
+    def half(repo, item):
+        raise RuntimeError(hy.HALF_REMOVED.format(path=item.path) + " (its .git is gone)")
+
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    add_worktree(fleet, "a", "feat/a")
+    monkeypatch.setattr(hy, "execute", half)
+    assert "half-removed" in auto()
+
+
+def test_apply_tries_worktrees_before_branches(fleet, hy, tmp_path, monkeypatch):
+    tip = fleet.branch("feat/a", "a1")
+    sh(fleet.path, "push", "-q", "origin", "feat/a")
+    fleet.prs["feat/a"] = pr(1, "MERGED", tip)
+    add_worktree(fleet, "a", "feat/a")
+    order = []
+    monkeypatch.setattr(hy, "execute", lambda repo, item: order.append(item.kind) or "ok")
+    hy.apply(fleet.plan(tmp_path))
+    assert order == sorted(order, key=["worktree", "local-branch", "remote-branch"].index)
+    assert order[0] == "worktree"
+
+
+@pytest.mark.parametrize(
+    "doc", ["plugins/techne/skills/sisters/SKILL.md", "docs/skills/sisters.md"]
+)
+def test_the_docs_quote_the_proof_labels_the_code_prints(hy, doc):
+    text = (ROOT / doc).read_text()
+    for what in (hy.PROVEN_STALE, hy.PROVEN_ORPHAN):
+        assert f"`{hy.PROVEN.format(what=what, sha='<sha>', number='N')}`" in text, what

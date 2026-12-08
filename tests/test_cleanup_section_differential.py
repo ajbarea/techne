@@ -376,9 +376,9 @@ def keys(text: str, name: str = "sisters") -> tuple[list[tuple[int, str, str]], 
 
 
 def test_section_keys_reads_key_lines_with_their_line_numbers():
-    text = "# ctx\n\n## sisters\n\n- regenerable: a/b\n* Regenerable : c\nkeep: d\n"
+    text = "# ctx\n\n## sisters\n\n- regenerable: a/b\n* Regenerable : c\n\nkeep: d\n"
     assert keys(text) == (
-        [(5, "regenerable", "a/b"), (6, "regenerable", "c"), (7, "keep", "d")],
+        [(5, "regenerable", "a/b"), (6, "regenerable", "c"), (8, "keep", "d")],
         [],
     )
 
@@ -467,3 +467,34 @@ def test_section_keys_keeps_reading_after_a_line_it_will_not_read(unread):
 
 def test_section_keys_drops_an_inline_note_from_a_value():
     assert keys("## sisters\n- a: 1 <!-- why -->\n") == ([(2, "a", "1")], [])
+
+
+def test_section_keys_leaves_a_line_that_continues_the_item_above():
+    # CommonMark renders these two lines as one item: "fleet regenerable: build".
+    pairs, problems = keys("## sisters\n- regenerable: fleet\nregenerable: build\n")
+    assert pairs == [(2, "regenerable", "fleet")]
+    assert problems == [
+        ".claude/skill-context.md:3 'regenerable: build' continues the line above, so it is "
+        "not a key of its own"
+    ]
+    assert keys("## sisters\nregenerable: first\n") == ([(2, "regenerable", "first")], [])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "## sisters\nk: v\n",
+        "sisters\n-------\nk: v\n",
+        "## sisters\n### sub\nk: v\n",
+        "## sisters\n\nk: v\n",
+    ],
+)
+def test_section_keys_reads_a_bare_key_that_starts_its_own_line(text):
+    pairs, problems = keys(text)
+    assert [(k, v) for _, k, v in pairs] == [("k", "v")]
+    assert problems == []
+
+
+def test_section_keys_keeps_reading_after_a_continued_line():
+    pairs, _ = keys("## sisters\n- a: 1\nb: 2\n\n- c: 3\n")
+    assert [(k, v) for _, k, v in pairs] == [("a", "1"), ("c", "3")]

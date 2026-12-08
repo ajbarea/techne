@@ -30,12 +30,12 @@ safe: execute detaches its HEAD at C (index = HEAD = files), then a plain `workt
 | 1 | detached | clean, in default | none | remove (no branch op) |
 | 1 | detached | staged | none | held |
 
-**Done:** PR #543. Review r1-r3 (code-review medium + fresh Opus reader each round) fixed;
-hand mutation checks after each round, all guards killed except equivalents (staged `?` code,
-zero old-value delete). klepsydra#806 adds the shards hint. CI git 2.56 refuses a zero old value
-on a dangling symref: the orphan detach now passes none (checked on git 2.54 in docker).
+**Done:** PR #543. Review r1-r5 (code-review medium + fresh Opus reader each round) fixed;
+hand mutation checks after each round; scripts/mutation.py on cleanup.py's changed lines clean
+(1 recorded equivalent). klepsydra#806 adds the shards hint. CI git 2.56 refuses a zero old value
+on a dangling symref: the orphan detach passes none (deferred: no CAS there until git 2.46).
 
-**Next:** round 4 (fresh pair) on the round-3 fixes; verify pass; CI; merge; close #538 #503;
-run the fixed survey over the sisters and report the held list; PR body counts refresh.
+**Next:** round 6 (fresh pair) on the round-5 fixes until clean; verify pass; CI; merge; close
+#538 #503; run the fixed survey over the sisters and report the held list; PR body refresh.
 
-**Verify:** `uv run pytest -n 4 tests/test_sisters_hygiene.py`; `make lint`.
+**Verify:** `uv run pytest -n 4 tests/test_sisters_hygiene.py tests/test_cleanup_section_differential.py`; `make lint`.
