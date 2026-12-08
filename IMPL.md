@@ -25,18 +25,18 @@ a per-repo skill-context hint was built, then dropped after four review rounds o
 | 1-2 | attached | staged = tree of C in PR head | merged | named stale index; removed (detach at C) |
 | 1 | attached | staged + real edit / + unstaged / + untracked | merged | held, N uncommitted |
 | 1 | attached | staged = tree of C | closed / none | held (no proof without a merged PR) |
-| 1 | orphaned (ref gone) | index = tree of C in PR head, reflog commits reachable | merged | named orphaned; removed, no ref op |
+| 1 | orphaned (ref gone) | index = tree of C in PR head, HEAD reflog commits reachable | merged | named orphaned; removed, no ref op |
 | 1 | orphaned | index matches no PR commit | merged | named orphaned, "K file(s) differ from PR head", held |
 | 1 | orphaned | any | closed / none | named orphaned, held |
 | 1 | detached | clean, in default | none | remove (no branch op) |
 | 1 | detached | staged | none | held |
 
-**Done:** PR #543. Review r1-r10 (code-review medium + fresh Opus reader each round) fixed;
+**Done:** PR #543. Review r1-r11 (code-review medium + fresh Opus reader each round) fixed;
 r9 found bugs in r8's own fixes, so the removal path was simplified (deadline once before any
 write; a started delete runs to its end; one outcome sorter that cannot raise). Hand mutants
 of every guard killed after each round. Pre-existing gaps filed as #545; klepsydra#806 closed.
 
-**Next:** round 11 as the verify pass; CI; merge; close #538 #503; run the fixed survey over
+**Next:** round 12 as the verify pass; CI; merge; close #538 #503; run the fixed survey over
 the sisters and report the held list.
 
 **Verify:** `uv run pytest -n 4 tests/test_sisters_hygiene.py`; `make lint`.

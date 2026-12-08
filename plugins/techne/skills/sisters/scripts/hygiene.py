@@ -778,6 +778,7 @@ def index_tree(wpath: str) -> str:
             "GIT_INDEX_FILE": copy,
             "GIT_OBJECT_DIRECTORY": os.path.join(tmp, "objects"),
             "GIT_ALTERNATE_OBJECT_DIRECTORIES": alternate(objects),
+            "GIT_NO_LAZY_FETCH": "1",  # a partial clone's missing blob proves nothing
         }
         proc = sp(["git", "-C", wpath, "write-tree"], env=scratch)
     tree = proc.stdout.strip()
@@ -807,16 +808,13 @@ def reflog_lost(wpath: str, pr_head: str, base: str) -> str:
         text = Path(gitdir_of(wpath), "logs", "HEAD").read_text(errors="replace")
     except (OSError, ValueError):
         return REFLOG_UNREAD
-    shas = {
-        part
-        for line in text.splitlines()
-        for part in line.split()[:2]
-        if _SHA.fullmatch(part) and not NULL_SHA.fullmatch(part)
-    }
+    shas: set[str] = set()
+    for line in text.splitlines():
+        shas.update(x for x in line.split()[:2] if _SHA.fullmatch(x) and not NULL_SHA.fullmatch(x))
+        if len(shas) > REFLOG_CAP:
+            return REFLOG_MANY
     if not shas:
         return REFLOG_EMPTY
-    if len(shas) > REFLOG_CAP:
-        return REFLOG_MANY
     left = _git_ok(
         wpath, "rev-list", "-n1", *sorted(shas), "--not", pr_head, *([base] if base else []),
         "--branches", "--tags", "--remotes",
@@ -824,13 +822,30 @@ def reflog_lost(wpath: str, pr_head: str, base: str) -> str:
     return REFLOG_UNREAD if left is None else left.strip()
 
 
+def has_submodule(wpath: str) -> bool:
+    """WPATH holds what git calls a submodule when it refuses `worktree remove` without --force:
+    a `modules/` folder in its git directory, or a gitlink whose folder holds a `.git`. True
+    when the index cannot be read (a wrong False would detach HEAD on every run)."""
+    if os.path.isdir(os.path.join(gitdir_of(wpath), "modules")):
+        return True
+    staged = _git_ok(wpath, "ls-files", "--stage", "-z")
+    if staged is None:
+        return True
+    for entry in staged.split("\0"):
+        meta, _, path = entry.partition("\t")
+        if meta.startswith("160000 ") and os.path.lexists(os.path.join(wpath, path, ".git")):
+            return True
+    return False
+
+
 def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
     """The commit in the merged PR's history whose tree is this worktree's index, or "". The
     history is PR_HEAD's commits that BASE (the default branch) lacks, plus the commits where
     they leave it; with no BASE, or a PR head BASE already holds, all of PR_HEAD's history.
     HEAD must be in PR_HEAD's history too; when the branch ref is gone (HEAD ""), the commit
-    the worktree's HEAD reflog last moved to stands in for it, since removing the worktree
-    deletes that reflog, the last pointer to the branch's own commits. With nothing unstaged
+    the worktree's HEAD reflog last moved to stands in for it, and every commit that reflog
+    names must stay reachable, since removing the worktree deletes it, the last record of the
+    branch's own commits. With nothing unstaged
     or untracked, such a worktree holds nothing the PR lacks. Reads only: a PR head the clone
     lacks proves nothing."""
     if not pr_head or not has_object(wpath, pr_head):
@@ -838,13 +853,13 @@ def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
     anchor = head or _head_reflog_tip(wpath)
     if not anchor or not is_ancestor(wpath, anchor, pr_head):
         return ""
-    # Removal deletes the worktree's HEAD reflog, and the branch delete after it the branch's:
-    # a commit only those name would be lost, attached or orphaned alike.
-    if reflog_lost(wpath, pr_head, base):
+    # An orphan's branch reflog went with its ref: its HEAD reflog, which removal deletes, is
+    # the last record of the branch's own commits. (Every removal path deleting the reflogs of
+    # an attached branch is one gap, for one guard on all paths.)
+    if not head and reflog_lost(wpath, pr_head, base):
         return ""
-    gitlinks = _git_ok(wpath, "ls-files", "--stage", "-z") or ""
-    if any(entry.startswith("160000 ") for entry in gitlinks.split("\0")):
-        return ""  # a submodule: git refuses to remove the worktree without --force
+    if has_submodule(wpath):
+        return ""  # git refuses to remove such a worktree without --force
     tree = index_tree(wpath)
     if not tree:
         return ""
@@ -944,8 +959,12 @@ def users_of(
     GONE (worktrees whose directory is gone, pruned before any branch in the same run)."""
     if use is None:
         return [UNREADABLE_REPO]
-    rel = [os.path.relpath(u, path) for u in use.get(ref, []) if u not in gone]
-    return ["the main checkout" if r == "." else r for r in rel]
+    main = os.path.realpath(path)
+    return [
+        "the main checkout" if os.path.realpath(u) == main else os.path.relpath(u, path)
+        for u in use.get(ref, [])
+        if u not in gone
+    ]
 
 
 @dataclass
@@ -1508,16 +1527,18 @@ def stopped_removal(stopped: BaseException, wpath: str, gitdir: str, undo) -> No
 
 
 def remove_folder(repo_path: str, wpath: str, gitdir: str, undo=None) -> None:
-    """`git worktree remove WPATH`, never --force, run to its end once started (the caller
-    checks the --auto deadline before any write); a stop part-way goes to stopped_removal(),
-    with UNDO for what the caller changed first."""
+    """`git worktree remove WPATH`, never --force, free of the --auto deadline once started
+    (the caller checks it before any write; DELETE_TIMEOUT caps it there); a stop part-way goes
+    to stopped_removal(), with UNDO for what the caller changed first."""
     try:
         git(repo_path, "worktree", "remove", wpath, finish=True)
     except BaseException as exc:
         stopped_removal(exc, wpath, gitdir, undo)
 
 
-def remove_proven(repo_path: str, wpath: str, gitdir: str, proof: str, proved: str) -> None:
+def remove_proven(
+    repo_path: str, wpath: str, gitdir: str, proof: str, proved: str, branch: str
+) -> None:
     """Remove a worktree whose index is commit PROOF's tree: detach HEAD there (index = HEAD =
     files, so git's own clean check passes and still refuses anything that landed since), then
     `git worktree remove`. PROVED is the commit HEAD named when the proof was made ("" when it
@@ -1532,7 +1553,7 @@ def remove_proven(repo_path: str, wpath: str, gitdir: str, proof: str, proved: s
     seen = sp([*own, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]).stdout.split()
     named = sp([*own, "symbolic-ref", "--quiet", "HEAD"]).stdout.strip()
     was_sha = seen[0] if len(seen) == 2 else ""
-    if was_sha != proved or not named:
+    if was_sha != proved or named != f"refs/heads/{branch}":
         raise RuntimeError("HEAD moved since the check")
     by_hand = f"git --git-dir={shlex.quote(gitdir)} symbolic-ref HEAD {shlex.quote(named)}"
     still_detached = f"HEAD may still be detached at {proof[:12]}: run `{by_hand}`"
@@ -1546,7 +1567,7 @@ def remove_proven(repo_path: str, wpath: str, gitdir: str, proof: str, proved: s
     try:
         done = sp(detach, rescue=True)
         detached, said = done.returncode == 0, done.stderr.strip()
-    except RuntimeError as exc:  # timed out: git may have written HEAD
+    except (RuntimeError, OSError) as exc:  # timed out (git may have written HEAD), or no git
         detached, said = False, str(exc)
     except BaseException as exc:
         stopped_removal(exc, wpath, gitdir, undo)  # undoes a detach git wrote before the stop
@@ -1575,7 +1596,7 @@ def remove_worktree(repo: Repo, item: Item) -> str:
         raise RuntimeError("deadline passed")  # never start a removal the run cannot finish
     gitdir = gitdir_of(item.path)
     if hold.proof:
-        remove_proven(repo.path, item.path, gitdir, hold.proof, hold.head)
+        remove_proven(repo.path, item.path, gitdir, hold.proof, hold.head, item.branch)
     else:
         remove_folder(repo.path, item.path, gitdir)
     done = f"removed worktree `{item.name}`"

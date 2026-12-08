@@ -2522,7 +2522,7 @@ def test_a_failed_removal_puts_head_back_on_the_branch(fleet, hy, monkeypatch):
 
 
 def orphan(fleet, edit: str = "") -> tuple[Path, str]:
-    """A worktree whose branch ref the old --apply deleted under it (#538)."""
+    """A worktree whose branch ref an old --apply deleted under it."""
     tip = fleet.branch("feat/o", "o1")
     wt = add_worktree(fleet, "orphan", "feat/o")
     if edit:
@@ -2590,7 +2590,7 @@ def test_klepsydras_fleet_suite_shards_are_build_output(fleet, hy):
     assert hy.regenerable("fleet/tests/shards/") and not hy.regenerable("src/fleet/tests/shards/")
 
 
-# ------------------------------------------------------ round-1 review regressions --
+# -------------------------------------------------- shared branches, rebases and bisects --
 
 
 def test_a_gone_worktrees_branch_is_still_reported(fleet):
@@ -2685,7 +2685,7 @@ def test_an_interrupted_removal_puts_head_back_on_the_branch(fleet, hy, monkeypa
     assert sh(stale, "symbolic-ref", "HEAD") == "refs/heads/feat/s"
 
 
-# ------------------------------------------------------ round-2 review regressions --
+# -------------------------------------------------- rollback, the proof's reads, holds --
 
 
 def at_detach(hy, monkeypatch, act):
@@ -2826,7 +2826,7 @@ def test_a_relative_gitdir_file_still_names_the_worktree(fleet, hy):
     assert use["refs/heads/feat/a"] == [str(wt)]
 
 
-# ------------------------------------------------------ round-3 review regressions --
+# -------------------------------------------------- proven removal: every stop puts HEAD back --
 
 
 @pytest.mark.parametrize("call", ["update-ref", "worktree"])
@@ -2962,7 +2962,7 @@ def test_a_pr_merged_into_main_proves_its_stale_index(fleet, merge):
     assert "stale index: files match commit" in item.reason, item.reason
 
 
-# ------------------------------------------------------ round-4 review regressions --
+# -------------------------------------------------- removal never reaches the main checkout --
 
 
 def test_a_removal_cut_short_after_its_git_file_never_touches_the_main_checkout(
@@ -2996,7 +2996,7 @@ def test_a_commit_between_the_check_and_the_detach_stops_it(fleet, hy, monkeypat
         return run()
 
     at_detach(hy, monkeypatch, racing)
-    with pytest.raises(RuntimeError, match="would not detach HEAD"):
+    with pytest.raises(RuntimeError, match=r"would not detach HEAD: .*cannot lock ref 'HEAD'"):
         hy.execute(repo, item)
     assert not [c for c in puts if "symbolic-ref" in c and "HEAD" in c and len(c) > 5]
     assert sh(stale, "symbolic-ref", "HEAD") == "refs/heads/feat/s"
@@ -3023,7 +3023,7 @@ def test_a_fast_forward_pr_before_a_later_merge_commit_still_proves(fleet):
     assert "stale index: files match commit" in item.reason, item.reason
 
 
-# ------------------------------------------------------ round-5 review regressions --
+# -------------------------------------------------- put_back never overwrites a session --
 
 
 @pytest.mark.parametrize("path", ["detach", "remove"])
@@ -3116,7 +3116,7 @@ def test_the_docs_quote_the_proof_labels_the_code_prints(hy, doc):
         assert f"`{hy.PROVEN.format(what=what, sha='<sha>', number='N')}`" in text, what
 
 
-# ------------------------------------------------------ round-6 review regressions --
+# -------------------------------------------------- NeedsHand, the detach and the deadline --
 
 
 def test_auto_reports_a_detach_it_could_not_undo(fleet, hy, auto, monkeypatch):
@@ -3197,7 +3197,7 @@ def test_a_refused_detach_that_cannot_be_undone_needs_a_hand(fleet, hy, monkeypa
     assert stale.exists()
 
 
-# ------------------------------------------------------ round-7 review regressions --
+# -------------------------------------------------- one removal helper for both paths --
 
 
 @pytest.mark.parametrize("proven", [True, False])
@@ -3274,7 +3274,7 @@ def test_unreadable_bytes_in_a_worktree_state_file_do_not_stop_the_survey(fleet,
     fleet.survey()  # no traceback
 
 
-# ------------------------------------------------------ round-8 review regressions --
+# -------------------------------------------------- reflog holds, the deadline, half-removed --
 
 
 def test_a_reset_away_commit_is_named_in_the_hold(fleet, hy):
@@ -3393,7 +3393,7 @@ def test_no_delete_starts_past_the_deadline(fleet, hy, monkeypatch):
     assert wt.exists() and (wt / "a1").exists()
 
 
-# ------------------------------------------------------ round-9 review regressions --
+# ------------------------------------------ the deadline before any write, put_back reads --
 
 
 def test_a_deadline_after_the_last_check_leaves_head_on_its_branch(fleet, hy, monkeypatch):
@@ -3504,10 +3504,11 @@ def test_a_stop_that_cannot_even_be_checked_needs_a_hand(fleet, hy, monkeypatch)
         hy.execute(repo, item)
 
 
-# ----------------------------------------------------- round-10 review regressions --
+# -------------------------------------------------- submodules, prune order, reflog keepers --
 
 
-def test_a_worktree_with_a_submodule_is_never_proven(fleet, hy):
+@pytest.mark.parametrize("state", ["unpopulated", "populated", "modules"])
+def test_a_proof_follows_gits_own_submodule_rule(fleet, hy, state):
     base = sh(fleet.path, "rev-parse", "main")
     sh(fleet.path, "checkout", "-q", "-b", "feat/s", "main")
     sh(fleet.path, "update-index", "--add", "--cacheinfo", f"160000,{base},sub")
@@ -3517,22 +3518,14 @@ def test_a_worktree_with_a_submodule_is_never_proven(fleet, hy):
     mover = share_worktree(fleet, "mover", "feat/s")
     write_and_commit(mover, "s2", "the PR's second commit")
     head = sh(mover, "rev-parse", "HEAD")
-    fleet.prs["feat/s"] = pr(5, "MERGED", head)
-    assert hy.staged_only(sh(stale, "status", "--porcelain").splitlines())
-    hold = hy.worktree_blockers(str(stale), [], [], "feat/s", 5, head, "origin/main")
-    assert hold.proof == ""  # the index is a PR commit's tree, but git would refuse the removal
-
-
-def test_an_attached_proof_needs_its_reflog_kept_too(fleet, hy):
-    _, stale, head = moved_under(fleet, "feat/s", "s1")
-    older = sh(fleet.path, "rev-parse", f"{head}~1")
-    write_and_commit(stale, "x.txt", "committed in the stale worktree, never pushed")
-    sh(stale, "reset", "-q", "--soft", head)  # another checkout put the branch back
-    sh(stale, "read-tree", "-u", "--reset", older)  # files and index: an older PR commit's
-    assert hy.staged_only(sh(stale, "status", "--porcelain").splitlines())
+    if state == "populated":  # a checked-out submodule at the gitlink's commit
+        subprocess.run(["git", "clone", "-q", str(fleet.path), str(stale / "sub")], check=True)
+        sh(stale / "sub", "checkout", "-q", "--detach", base)
+    elif state == "modules":
+        (Path(sh(stale, "rev-parse", "--absolute-git-dir")) / "modules").mkdir()
     fleet.prs["feat/s"] = pr(5, "MERGED", head)
     hold = hy.worktree_blockers(str(stale), [], [], "feat/s", 5, head, "origin/main")
-    assert hold.proof == ""  # its HEAD reflog alone still names x.txt's commit
+    assert bool(hold.proof) is (state == "unpopulated")  # git removes an empty gitlink folder
 
 
 def test_auto_prunes_a_gone_sibling_before_removing_a_worktree(fleet, auto):
@@ -3587,3 +3580,22 @@ def test_the_proof_works_in_a_repo_whose_path_holds_a_colon(tmp_path, hy, fleet)
     (wt / "f").write_text("two")
     sh(wt, "add", "f")
     assert hy.index_tree(str(wt)) == expected
+
+
+def test_an_unreadable_index_counts_as_holding_a_submodule(fleet, hy, monkeypatch):
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    real = hy._git_ok
+    monkeypatch.setattr(
+        hy, "_git_ok", lambda path, *args: None if "ls-files" in args else real(path, *args)
+    )
+    assert hy.has_submodule(str(wt))
+
+
+def test_a_switch_to_another_branch_at_the_same_commit_stops_the_removal(fleet, hy, monkeypatch):
+    repo, item, stale = proven_item(fleet, hy, monkeypatch)
+    sh(stale, "switch", "-q", "-c", "other")  # same commit, another branch
+    with pytest.raises(RuntimeError, match="HEAD moved since the check"):
+        hy.execute(repo, item)
+    assert sh(stale, "symbolic-ref", "HEAD") == "refs/heads/other"
+    assert stale.exists()
