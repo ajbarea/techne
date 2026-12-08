@@ -315,3 +315,71 @@ def test_a_missing_ffprobe_is_a_clean_refusal(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     assert asm.main(["--video", str(video), "--out", str(tmp_path / "o.mp4")]) == 2
     assert "ffprobe" in capsys.readouterr().err
+
+
+def test_an_ffmpeg_without_alimiter_latency_gets_the_limiter_without_it():
+    """alimiter's latency option arrived in FFmpeg 5.1; Ubuntu 22.04's 4.4 refuses it (#537)."""
+    old = asm.build(pathlib.Path("cut.mkv"), pathlib.Path("o.mp4"), 5.0, [], 24.0, latency=False)
+    graph = old[old.index("-filter_complex") + 1]
+    assert "alimiter=limit=0.794:level=false[aout]" in graph and "latency" not in graph
+
+
+def test_this_ffmpeg_is_asked_whether_its_limiter_compensates(monkeypatch):
+    help_text = {"yes": "  latency           <boolean>    ..AF....... compensate delay", "no": ""}
+    for answer, want in (("yes", True), ("no", False)):
+        done = subprocess.CompletedProcess([], 0, stdout=help_text[answer], stderr="")
+        monkeypatch.setattr(asm.subprocess, "run", lambda *a, _d=done, **k: _d)
+        assert asm.limiter_compensates() is want
+
+
+def band_dir(tmp_path, frames: int, meta: dict | None) -> pathlib.Path:
+    band = tmp_path / "s1"
+    band.mkdir()
+    for i in range(frames):
+        (band / f"{i:04d}.png").write_bytes(b"")
+    if meta is not None:
+        (band / "band.json").write_text(json.dumps(meta))
+    return band
+
+
+def test_a_band_takes_its_fps_and_corner_from_band_json(tmp_path):
+    band = band_dir(tmp_path, 60, {"fps": 30, "x": 0, "y": 440, "frames": 60})
+    got = asm.parse_band(f"{band}@1", None)
+    assert (got.end, got.x, got.y, got.fps) == (3.0, 0, 440, 30.0)
+    assert asm.parse_band(f"{band}@1,10,20", None).y == 20  # an explicit corner wins
+    argv = asm.build(pathlib.Path("v.mkv"), pathlib.Path("o.mp4"), 5.0, [got], 24.0)
+    assert (
+        argv[argv.index(str(band / "%04d.png")) - 5 : argv.index(str(band / "%04d.png"))][1] == "30"
+    )
+
+
+def test_a_band_fps_flag_that_disagrees_with_band_json_is_refused(tmp_path):
+    band = band_dir(tmp_path, 24, {"fps": 30, "x": 0, "y": 0})
+    with pytest.raises(ValueError, match=r"band\.json says 30 fps, --band-fps says 24"):
+        asm.parse_band(f"{band}@0", 24.0)
+
+
+@pytest.mark.parametrize(
+    "meta", [{"fps": "x", "x": 0, "y": 0}, {"fps": 24}, {"fps": 0, "x": 0, "y": 0}]
+)
+def test_an_unreadable_band_json_is_refused(tmp_path, meta):
+    with pytest.raises(ValueError, match=r"band\.json"):
+        asm.parse_band(f"{band_dir(tmp_path, 24, meta)}@0", None)
+
+
+def test_a_band_without_band_json_keeps_the_old_defaults(tmp_path):
+    got = asm.parse_band(f"{band_dir(tmp_path, 48, None)}@0", None)
+    assert (got.end, got.x, got.y, got.fps) == (2.0, 0, 0, 24.0)
+
+
+@pytest.mark.parametrize("flags", [["--no-loudnorm"], []])
+def test_ffmpeg_is_asked_about_the_limiter_only_when_one_runs(tmp_path, monkeypatch, capsys, flags):
+    """A video with no audio and no song has no limiter: no probe, no 5 ms warning."""
+    video = tmp_path / "quiet.mp4"
+    video.write_bytes(b"")
+    monkeypatch.setattr(asm, "probe_duration", lambda v: 2.0)
+    monkeypatch.setattr(asm, "has_audio", lambda v: False)
+    monkeypatch.setattr(asm, "limiter_compensates", lambda: pytest.fail("asked ffmpeg"))
+    argv = ["--video", str(video), "--out", str(tmp_path / "o.mp4"), "--dry-run", *flags]
+    assert asm.main(argv) == 0
+    assert "5 ms" not in capsys.readouterr().out

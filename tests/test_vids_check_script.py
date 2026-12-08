@@ -340,3 +340,152 @@ def test_checked_raises_with_every_problem_listed():
         cs.checked(segment(1, "0:00 – 0:20"))
     clean = segment(1, "0:00 – 0:12")
     assert cs.checked(clean) == clean
+
+
+# ---------- Names and Known names: a name the video says is explained where viewers read ----------
+YOUTUBE = (
+    "\n## YouTube metadata\n\n- **Title:** A title\n- **Description:**\n  {desc}\n"
+    "- **Pinned comment:** Hi.\n"
+)
+
+
+def named(spoken: str, header: str = "", desc: str = "Plain words.", overlay: str = "None.") -> str:
+    seg = segment(1, "0:00 – 0:12", spoken).replace(
+        "Visual Overlay:** None.", f"Visual Overlay:** {overlay}"
+    )
+    return header + "\n\n" + seg + YOUTUBE.format(desc=desc)
+
+
+def test_a_name_on_no_list_is_flagged_once_by_name():
+    out = messages(named("I fire my manager, Heph. Then Heph rests."))
+    assert sum("'Heph' is spoken as a name" in m for m in out) == 1
+
+
+def test_a_listed_name_must_be_explained_in_the_description():
+    out = messages(named("I fire my manager, Heph.", "Names: 'Heph'"))
+    assert any("name 'Heph' is explained nowhere" in m for m in out)
+
+
+def test_a_name_explained_in_the_description_passes():
+    text = named(
+        "I fire my manager, Heph.", "Names: 'Heph'", "Heph, short for Hephaestus, runs it."
+    )
+    assert cs.check(text) == []
+
+
+def test_a_name_shown_on_screen_passes():
+    text = named("I fire my manager, Heph.", "Names: 'Heph'", overlay="a name tag reading 'Heph'.")
+    assert cs.check(text) == []
+
+
+def test_a_known_name_needs_no_gloss():
+    assert cs.check(named("I use Claude Code daily.", "Known names: 'Claude Code'")) == []
+
+
+def test_adjacent_capitals_are_one_name_and_a_key_term_still_needs_a_names_entry():
+    """A coined name taught as a key term is still explained to viewers, so Key terms alone does
+    not list it."""
+    out = messages(named("Write START HERE on the note.", "Key terms: 'START HERE'"))
+    assert any("'START HERE' is spoken as a name" in m for m in out)
+    out = messages(named("I use Claude Code daily."))
+    assert any("'Claude Code' is spoken as a name" in m for m in out)
+
+
+def test_a_hyphenated_word_is_a_name_only_in_its_capitalised_part():
+    assert cs.check(named("It is a Claude-powered tool.", "Known names: 'Claude'")) == []
+
+
+@pytest.mark.parametrize(
+    "line", ["- **Keywords:** claude, agents", "Names - the people we met", "Key words matter: yes"]
+)
+def test_a_youtube_keywords_field_or_prose_is_not_a_header_list(line):
+    text = line + "\n\n" + segment(1, "0:00 – 0:12") + "\n## YouTube metadata\n\n" + line + "\n"
+    assert cs.check(text) == []
+
+
+def test_a_sentence_start_a_possessive_and_common_capitals_are_not_names():
+    assert cs.check(named("Heph rests. AI is fine, and I'm OK with it.")) == []
+    out = messages(named("It is Chroma's test."))
+    assert any("'Chroma' is spoken as a name" in m for m in out)
+
+
+def test_a_name_no_line_says_is_refused():
+    out = messages(named("Plain words here.", "Names: 'Heph'", "Heph is my orchestrator."))
+    assert any("name 'Heph' is in no spoken line" in m for m in out)
+
+
+def test_with_no_youtube_section_only_an_overlay_explains_a_name():
+    text = "Names: 'Heph'\n\n" + segment(1, "0:00 – 0:12", "I fire my manager, Heph.")
+    assert any("a '## YouTube' description" in m for m in messages(text))
+
+
+def test_every_description_must_explain_a_name():
+    text = named("I fire Heph.", "Names: 'Heph'", "Heph is my orchestrator.") + YOUTUBE.format(
+        desc="Nothing here."
+    )
+    assert any("explained nowhere" in m for m in messages(text))
+
+
+def test_a_description_field_runs_over_indented_lines_and_stops_at_the_next_field():
+    text = YOUTUBE.format(desc="one\n\n  two") + "- **Tags:** x\n"
+    [section] = cs.youtube_sections(text)
+    assert section["description"] == "one\n\ntwo" and section["tags"] == "x"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "| Key terms | 'a' |",
+        "<!-- Key terms: 'a' -->",
+        "Key words: 'a'",
+        "Name: 'Heph'",
+        "**Names**: Heph",
+        "Names - 'Heph'",
+        "Known name: 'Claude'",
+        "Names 'Heph'",
+    ],
+)
+def test_a_near_miss_header_list_is_flagged_not_dropped(line):
+    out = messages(line + "\n\n" + segment(1, "0:00 – 0:12"))
+    assert any("Key terms" in m or "Names" in m for m in out), out
+
+
+@pytest.mark.parametrize("line", ["Names are drawn from the deck.", "Key words matter here."])
+def test_prose_that_starts_with_a_list_word_is_not_flagged(line):
+    assert cs.check(line + "\n\n" + segment(1, "0:00 – 0:12")) == []
+
+
+def test_video09_as_published_fails_on_heph_and_passes_once_glossed():
+    """AJ, 12-08: nobody knows Heph is the orchestrator, short for Hephaestus."""
+    fixed = (pathlib.Path(__file__).parent / "fixtures/vids/video09-script.md").read_text()
+    assert cs.check(fixed) == []
+    published = fixed.replace(", Heph (short for Hephaestus, my orchestrator),", "")
+    assert [m for _, m in cs.check(published)] == [
+        "name 'Heph' is explained nowhere a viewer reads: say what it is in every YouTube "
+        "description or an overlay"
+    ]
+
+
+def test_a_title_that_says_youtube_is_not_a_youtube_section():
+    text = "# My YouTube Short\n\nNames: 'Heph'\n\n" + segment(1, "0:00 – 0:12", "I fire Heph.")
+    assert any("explained nowhere" in m for m in messages(text))
+    assert cs.youtube_sections(text) == []
+
+
+def test_a_name_after_a_number_is_still_a_name():
+    out = messages(named("I fire my manager. 3 Claude agents help."))
+    assert any("'Claude' is spoken as a name" in m for m in out)
+
+
+@pytest.mark.parametrize("line", ["Name ideas for later: x", "- Name of the series: Foo"])
+def test_header_prose_that_starts_with_name_is_not_a_names_line(line):
+    assert cs.check(line + "\n\n" + segment(1, "0:00 – 0:12")) == []
+
+
+def test_a_segment_heading_that_says_youtube_is_not_a_youtube_section():
+    text = "## Segment 1: Why YouTube Shorts (0:00 – 0:12)\n" + YOUTUBE.format(desc="Plain.")
+    assert [s["heading"] for s in cs.youtube_sections(text)] == ["## YouTube metadata"]
+
+
+def test_a_possessive_after_name_is_prose_not_a_names_line():
+    assert cs.check("Name's origin is Greek: x\n\n" + segment(1, "0:00 – 0:12")) == []

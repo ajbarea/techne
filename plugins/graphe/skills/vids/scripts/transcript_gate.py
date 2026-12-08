@@ -14,6 +14,9 @@ Options:
   --words-out FILE    save the word stamps (JSON) for the overlay renderer's captions, each start
                       moved out of any silence whisper stretched it into
   --words-in FILE     reuse saved word stamps instead of transcribing
+  --recheck-model M   on a failing word, transcribe that span again with M (default small.en;
+                      'none' skips it) before calling the word lost; it reads MEDIA at the
+                      stamps' times, so --words-in must share MEDIA's timeline
 
 Exits 0 when the transcript passes, 1 when it fails, 2 on a usage error. Whisper runs with its
 voice-activity filter on, since without it whisper writes stock lines over music and silence.
@@ -25,12 +28,20 @@ import argparse
 import importlib.util
 import json
 import pathlib
+import re
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 HERE = pathlib.Path(__file__).resolve().parent
 MODEL = "base.en"
+#: A failing word's span is heard again with this larger model before the word counts as lost:
+#: base.en misplaces 30 s windows, and heard Video 09's 'Anthropic' as 'and thropic' once a cut
+#: moved its window, where small.en heard it right.
+RECHECK_MODEL = "small.en"
+#: A failing run is heard with the words either side of it whole, plus this much (seconds): a
+#: span cut at a word's edge lost that word, and on Video 09's cut, the word after it.
+RECHECK_PAD = 0.5
 #: Lines whisper writes over music, silence or noise that nobody said.
 STOCK_PHRASES = (
     "thank you for watching",
@@ -88,6 +99,8 @@ class Diff:
 
     words: int
     edits: list[tuple[str, list[str], list[str]]]
+    #: for each edit, the heard words it covers as [first, end) indexes
+    spans: list[tuple[int, int]] = field(default_factory=list)
 
     @property
     def errors(self) -> int:
@@ -127,9 +140,13 @@ def align(expected: list[str], heard: list[str]) -> Diff:
             steps.append(("extra", None, heard[j - 1]))
             j -= 1
     edits: list[tuple[str, list[str], list[str]]] = []
+    spans: list[list[int]] = []
+    j = 0  # heard words consumed so far
     for op, a, b in reversed(steps):
         if op == "ok":
             edits.append(("ok", [], []))
+            spans.append([j, j + 1])
+            j += 1
             continue
         kind = "sub" if op == "sub" else op
         if edits and edits[-1][0] in ("sub", "missing", "extra") and edits[-1][0] == kind:
@@ -137,11 +154,15 @@ def align(expected: list[str], heard: list[str]) -> Diff:
         else:
             prev = (kind, [], [])
             edits.append(prev)
+            spans.append([j, j])
         if a is not None:
             prev[1].append(a)
         if b is not None:
             prev[2].append(b)
-    return Diff(n, [e for e in edits if e[0] != "ok"])
+            j += 1
+            spans[-1][1] = j
+    kept = [i for i, e in enumerate(edits) if e[0] != "ok"]
+    return Diff(n, [edits[i] for i in kept], [(spans[i][0], spans[i][1]) for i in kept])
 
 
 def judge(
@@ -179,6 +200,128 @@ def judge(
             else:
                 problems.append(f"  heard but not in the script: '{' '.join(b)}'")
     return problems
+
+
+def stamped_tokens(
+    words: list[dict], aliases: dict[tuple[str, ...], list[str]]
+) -> list[tuple[str, float, float]]:
+    """The heard words as (token, start, end), aliases applied; a phrase an alias rewrites spans
+    its words' times, and each written word takes that whole span."""
+    merged: list[dict] = []
+    for w in words:  # whisper's '300' ',000' is one number, as tokens() reads the joined text
+        if merged and re.match(r"^\s*,\d{3}\b", w["word"]) and merged[-1]["word"][-1:].isdigit():
+            merged[-1] = {
+                **merged[-1],
+                "word": merged[-1]["word"] + w["word"].strip(),
+                "end": w["end"],
+            }
+        else:
+            merged.append(w)
+    flat = [(t, w["start"], w["end"]) for w in merged for t in tokens(w["word"])]
+    out, i = [], 0
+    order = sorted(aliases, key=len, reverse=True)
+    while i < len(flat):
+        for phrase in order:
+            if tuple(t for t, _, _ in flat[i : i + len(phrase)]) == phrase:
+                start, end = flat[i][1], flat[i + len(phrase) - 1][2]
+                out += [(t, start, end) for t in aliases[phrase]]
+                i += len(phrase)
+                break
+        else:
+            out.append(flat[i])
+            i += 1
+    return out
+
+
+def recheck(
+    expected_text: str,
+    stamped: list[tuple[str, float, float]],
+    hear,
+    end: float,
+    model: str = RECHECK_MODEL,
+    aliases: dict[tuple[str, ...], list[str]] | None = None,
+):
+    """The heard words with each misheard or unheard run that HEAR(start, stop) (the larger model
+    on that span alone, ALIASES applied) hears as written put back, plus a note per run.
+
+    The span holds the run, the words either side whole, and the pad, so the larger model must
+    hear the run's words as often as the span says them: a dropped repeat ('no no no') stays lost.
+    A word base.en heard that the script lacks stays when the larger model hears it too, so a
+    line whisper invents is never erased; only base.en's own fragments ('and thropic') go."""
+    aliases = aliases or {}
+    heard = [t for t, _, _ in stamped]
+    fixed, notes, shift = list(heard), [], 0
+    diff = align(tokens(expected_text), heard)
+    runs: list[tuple[list[str], list[str], int, int]] = []  # edits with no word heard right between
+    for (_, want, got), (j0, j1) in zip(diff.edits, diff.spans, strict=True):
+        if runs and runs[-1][3] == j0:
+            runs[-1] = (runs[-1][0] + want, runs[-1][1] + got, runs[-1][2], j1)
+        else:
+            runs.append((list(want), list(got), j0, j1))
+    for want, got, j0, j1 in runs:
+        if not want:  # only words the script lacks: an invented line is not a mishearing
+            continue
+        start = stamped[j0 - 1][1] if j0 > 0 else 0.0  # the word before, whole
+        stop = stamped[j1][2] if j1 < len(stamped) else end  # the word after, whole
+        lo, hi = max(start - RECHECK_PAD, 0.0), stop + RECHECK_PAD
+        again = apply_aliases(tokens(hear(lo, hi)), aliases)
+        core = script_in_span(runs, heard, stamped, lo, hi, j0)
+        if contains(again, want) >= contains(core, want):
+            spare = {t: again.count(t) - core.count(t) for t in set(got)}
+            kept = []
+            for t in got:  # a word heard that the script lacks, as often as the larger model has it
+                if spare[t] > 0:
+                    kept.append(t)
+                    spare[t] -= 1
+            fixed[j0 + shift : j1 + shift] = want + kept
+            shift += len(want) + len(kept) - (j1 - j0)
+            was = f"heard '{' '.join(got)}'" if got else "missed it"
+            at = stamped[j0][1] if j1 > j0 else stamped[j0 - 1][2] if j0 > 0 else 0.0
+            notes.append(f"'{' '.join(want)}' at {at:.1f} s: {MODEL} {was}, {model} hears it")
+    return fixed, notes
+
+
+def script_in_span(runs, heard, stamped, lo: float, hi: float, this: int) -> list[str]:
+    """The script's words for the heard words between LO and HI s: a word heard right is itself,
+    and a failing run (this one, starting at heard index THIS, whatever its times) is the words
+    the script has there, so two runs in one span never share one word the larger model hears."""
+    by_start = {j0: (want, j1) for want, _, j0, j1 in runs}
+
+    def inside(i: int) -> bool:
+        return 0 <= i < len(stamped) and stamped[i][2] > lo and stamped[i][1] < hi
+
+    out, k = [], 0
+    while k <= len(heard):
+        if k in by_start:
+            want, j1 = by_start.pop(k)
+            heard_there = any(inside(i) for i in range(k, j1))
+            missed_there = j1 == k and (inside(k) or inside(k - 1))
+            if k == this or heard_there or missed_there:
+                out += want
+            if j1 > k:
+                k = j1
+                continue
+        if inside(k):
+            out.append(heard[k])
+        k += 1
+    return out
+
+
+def span_hearer(media: pathlib.Path, model_name: str):
+    """HEAR(start, stop): MODEL_NAME's words for that span of MEDIA, heard alone."""
+    from faster_whisper import WhisperModel  # ty: ignore[import-not-found]
+
+    model = WhisperModel(model_name, compute_type="int8")
+    audio = decode(media)
+
+    def hear(start: float, stop: float) -> str:
+        clip = audio[int(start * 16000) : int(stop * 16000)]
+        segments, _ = model.transcribe(
+            clip, language="en", vad_filter=True, condition_on_previous_text=False
+        )
+        return " ".join(s.text for s in segments)
+
+    return hear
 
 
 def decode(media: pathlib.Path):
@@ -333,6 +476,22 @@ def what_to_hear(args) -> tuple[str, list[str]]:
     return expected, keys
 
 
+def rechecked(args, media, words, expected, keys, aliases) -> list[str] | None:
+    """The problems left once each failing span is heard again with --recheck-model (an empty
+    list passes), or None when the recheck cannot run, so the first verdict stands."""
+    stamped = stamped_tokens(words, aliases)
+    end = max((w["end"] for w in words), default=0.0) + 1.0
+    try:
+        hear = span_hearer(media, args.recheck_model)
+        fixed, notes = recheck(expected, stamped, hear, end, args.recheck_model, aliases)
+    except Exception as err:  # a model download or ffmpeg: say so, keep the first verdict
+        print(f"{media}: {args.recheck_model} recheck could not run: {err}", file=sys.stderr)
+        return None
+    for note in notes:
+        print(f"{media}: {note}")
+    return judge(expected, " ".join(fixed), keys, {}, args.max_wer)
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="transcript_gate.py", description=__doc__.splitlines()[0])
     ap.add_argument("paths", nargs="+", metavar="SCRIPT MEDIA")
@@ -344,6 +503,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--max-wer", type=float, default=0.0)
     ap.add_argument("--words-out", type=pathlib.Path)
     ap.add_argument("--words-in", type=pathlib.Path)
+    ap.add_argument("--recheck-model", default=RECHECK_MODEL)
     args = ap.parse_args(argv)
     want = 1 if args.expect_silence else 2
     if len(args.paths) != want or not 0 <= args.max_wer <= 1:
@@ -367,6 +527,9 @@ def main(argv: list[str]) -> int:
         print(f"{media}: ok, no speech")
         return 0
     problems = judge(expected, heard, keys, aliases, args.max_wer)
+    if problems and args.recheck_model != "none" and media.is_file():
+        again = rechecked(args, media, words, expected, keys, aliases)
+        problems = problems if again is None else again
     for problem in problems:
         print(f"{media}: {problem}", file=sys.stderr)
     if not problems:

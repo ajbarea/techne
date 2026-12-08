@@ -1,6 +1,6 @@
 # Driving Google Vids from Playwright
 
-Verified in live sessions. Where a step records one session's observation, it says so. Steps 39 to 45 and the YouTube Studio steps come from Video 09 (2026-12-07).
+Verified in live sessions. Where a step records one session's observation, it says so. Steps 39 to 45 come from making Video 09 (2026-12-07) and the YouTube Studio steps from uploading it (2026-12-08).
 
 1. **Open** `docs.google.com/videos/?authuser=<personal email>`; with several Google accounts signed in, `authuser` picks the right one (one session got a 403 page without it), but it does not prove which account opened: confirm the name in the account menu. The user signs in first.
 2. **New video:** Blank video. Set the canvas with the toolbar's Video size combobox: Landscape 16:9, Portrait 9:16 (a Short) or Square 1:1.
@@ -68,13 +68,17 @@ Verified in one session on 2026-11-18. The method for an idle loop is in [idle-l
 44. **"Could not play media":** a fresh browser once showed this with blank scene thumbnails. A page reload fixed it, with nothing lost.
 45. **Screenshots:** the Playwright MCP saves screenshots only under its allowed roots (it refused a scratchpad folder); save under the project and move them after.
 
-## YouTube Studio upload (one upload, 2026-12-07)
+## YouTube Studio (verified in one upload, 2026-12-08)
 
-46. **Channel first:** open studio.youtube.com, open the avatar menu and read the channel handle aloud before anything else. A handle shown on the dashboard can belong to a commenter.
-47. **Upload:** Create > Upload videos; answer the file chooser with `setFiles()` and cancel the MCP's own pending chooser (step 25).
-48. **Title and description:** both are rich-text boxes. Click one, select all, then `page.keyboard.insertText(text)`; it enters the whole text at once, where per-key typing is slow.
-49. **Audience:** "No, it's not made for kids".
-50. **Show more:** under it sit Paid promotion (leave it unticked: No) and the **AI use** (altered or synthetic content) radio: choose **Yes**.
-51. **Visibility:** Unlisted, for the user's phone check.
-52. **Checks:** while YouTube is "still checking" for copyright, a popup covers the **Save** button and swallows the click. Wait until the page says **Checks complete** (Video 09: no issues found), then Save.
-53. **After:** copy the short link from the visibility page, and post and pin the comment from the same channel once the user makes it Public.
+`scripts/studio_upload.py` runs these steps as three `browser_run_code` calls (check, upload, comment); here they are by hand.
+
+46. **Channel:** www.youtube.com and Studio open the account Google lists first, which can be another channel (on 12-08, the user's school account). Open Studio as `https://studio.youtube.com/channel/<channel id>?authuser=<email>` and a watch page with `&authuser=<email>`, then read the handle in the avatar menu (`#avatar-btn`; on youtube.com, `ytd-active-account-header-renderer`). A handle on the dashboard can be a commenter's. The channel id and email come from the `## vids` section of the repo's `.claude/skill-context.md`.
+47. **Again after every navigation or reload:** `authuser` drops on a reload. One reload fell back to the other account, whose comment menu offered only "Report". Read the handle again before any action.
+48. **One upload:** the Shorts list, `/videos/short` (rows `ytcp-video-row`), shows what is already up. Read it before uploading and after, to prove there is one copy.
+49. **Upload:** Create > Upload videos > `#select-files-button`; answer the file chooser with `setFiles()`, then cancel the MCP's own pending chooser (step 25).
+50. **Title and description:** `ytcp-uploads-dialog #title-textarea #textbox` and `#description-textarea #textbox` are rich-text boxes. Click one, press Control+A, then `keyboard.type` each line with Shift+Enter between lines, and read the text back.
+51. **Settings:** force-click each `tp-yt-paper-radio-button[name=...]`: `VIDEO_MADE_FOR_KIDS_NOT_MFK`, `VIDEO_HAS_ALTERED_CONTENT_YES` (AI use: Yes) and `VIDEO_PAID_PRODUCT_PLACEMENT_NO`. Read each one's `aria-checked` back.
+52. **Publish:** `#next-button` three times, the `PUBLIC` or `UNLISTED` radio, then `#done-button`. Wait for "Video published"; the dialog shows the Short's link.
+53. **Which visibility:** a file the user has already watched and approved goes straight to Public. Unlisted, then the user's phone check, is for a file they have not seen.
+54. **Pinned comment:** on the watch page, click `#simplebox-placeholder`, type into `#contenteditable-root` and press `#submit-button`. Pin it from the thread's `#action-menu button` > the menu item "Pin" > `yt-confirm-dialog-renderer:visible` `getByRole('button', { name: 'Pin' })`. A JS `element.click()` on `#confirm-button` silently did nothing. The thread then reads "Pinned by @<handle>" and its menu offers "Unpin".
+55. **Copyright checks:** while YouTube is still checking, a popup can cover a button and swallow the click (12-07, over the edit page's **Save**). Wait for **Checks complete**.

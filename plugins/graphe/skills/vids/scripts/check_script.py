@@ -45,9 +45,18 @@ TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
 SCALES = ((10**9, "billion"), (10**6, "million"), (1000, "thousand"))
 #: A '## ' heading that is not a segment names the version (cut) the segments under it belong to.
 VERSION = re.compile(r"^##\s+(?!#)(.+)$")
-#: A line that tries to be the Key terms line but is not in its one form.
-#: Any line that starts (after markdown markers) like a key terms line, in whatever form.
-KEY_NEAR = re.compile(r"^\s*(?:(?:[>*+-]|\d+[.)]|#+)\s*)*(?:\*\*)?\s*key[\s_-]*terms?\b", re.I)
+#: Markdown that can sit before a header list's label: a quote, a bullet, a number, a heading, a
+#: table cell or an HTML comment.
+_MARKS = r"^\s*(?:(?:[>*+|-]|<!--|\d+[.)]|#+)\s*)*(?:\*\*)?\s*"
+#: A line that tries to be a header list (Key terms, Names, Known names) but may not be in its one
+#: form: any line that starts like one. 'Key words' and the names lines need a colon or a quote
+#: right after the label (a note in parentheses or a dash may sit between), so prose that starts
+#: with the word ('Name ideas for later:'), or a YouTube 'Keywords:' field, is not taken for one.
+LIST_NEAR = re.compile(
+    _MARKS + r"(?:key[\s_-]*terms?\b|(?:key[\s_-]+words?|(?:known[\s_-]*)?names?)"
+    r"\s*(?:\*\*)?\s*(?:\([^)]*\))?\s*(?:\*\*)?\s*[-—–]?(?:\s*:|\s+['‘]))",  # noqa: RUF001
+    re.I,
+)
 END = re.compile(r"^(#{1,6}\s|---\s*$)")
 BULLET = re.compile(r"^[*-]\s+(.*)$")
 LABEL = re.compile(
@@ -56,8 +65,17 @@ LABEL = re.compile(
 DOUBLE = re.compile(r"[\"“”„‟«»″]")
 QUOTED = re.compile(r"[\"“„]([^\"“”„]*)[\"”]")
 WORD = re.compile(r"\w[\w'’-]*")  # noqa: RUF001
-#: The header line naming the terms a transcript must keep: "Key terms: 'context rot', 'note'."
-KEY_LINE = re.compile(r"^\s*(?:[*-]\s+)?(?:\*\*)?Key terms(?::\*\*|\*\*:|:)\s*(.*)$", re.I)
+#: A header list in its one form: "Key terms: 'context rot', 'note'." names the terms a transcript
+#: must keep; "Names: 'Heph'" the coined or in-house names the video says, each explained in the
+#: YouTube description or on screen; "Known names: 'Claude'" public names that need no gloss.
+LIST_LINE = re.compile(
+    r"^\s*(?:[*-]\s+)?(?:\*\*)?(Key terms|Known names|Names)(?::\*\*|\*\*:|:)\s*(.*)$", re.I
+)
+LISTS = ("Key terms", "Names", "Known names")
+#: Capitalised words a spoken line may use with no Names or Known names entry.
+COMMON_CAPS = frozenset({"i", "ok", "ai"})
+#: A word as written in a spoken line, apostrophes and hyphens kept.
+WRITTEN = re.compile(r"[\w'’]+")  # noqa: RUF001  (a hyphen splits: 'Claude-powered')
 #: One quoted term in straight or curly quotes. A quote inside a term must sit between letters
 #: (an apostrophe: 'Heph's note'), so "'a' and 'b'" cannot read as one term.
 KEY_TERM = re.compile(r"\s*['‘]((?:[^'‘’]|(?<=\w)['’](?=\w))+)['’]\s*(?:,|$)")  # noqa: RUF001
@@ -152,22 +170,23 @@ def contains(haystack: list[str], needle: list[str]) -> int:
     return sum(haystack[i : i + k] == needle for i in range(len(haystack) - k + 1)) if k else 0
 
 
-def parse_key_terms(body: str) -> list[str]:
-    """The terms of one 'Key terms:' line, which must read 'one', 'two' (a final period is fine);
-    anything else is a ValueError, so a term is never dropped silently."""
+def parse_key_terms(body: str, label: str = "Key terms") -> list[str]:
+    """The entries of one header list ('Key terms:', 'Names:' or 'Known names:'), which must read
+    'one', 'two' (a final period is fine); anything else is a ValueError, so an entry is never
+    dropped silently."""
     rest = body.strip().removesuffix(".").rstrip()
     terms, pos = [], 0
     while pos < len(rest):
         m = KEY_TERM.match(rest, pos)
         if not m or not m.group(1).strip():
             raise ValueError(
-                f"Key terms must read 'one', 'two' (single quotes, commas between); "
+                f"{label} must read 'one', 'two' (single quotes, commas between); "
                 f"could not read from: {rest[pos:]!r}"
             )
         terms.append(m.group(1).strip())
         pos = m.end()
     if not terms:
-        raise ValueError("Key terms names no terms")
+        raise ValueError(f"{label} names nothing")
     return terms
 
 
@@ -179,58 +198,77 @@ def header_end(text: str) -> int:
     return len(text.splitlines())
 
 
-def key_lines(text: str) -> list[tuple[int, str, str | None]]:
-    """Every line that looks like a key terms line: (line, problem or '', body or None).
+def list_lines(text: str) -> list[tuple[int, str, str, str | None]]:
+    """Every line that looks like a header list: (line, list name, problem or '', body or None).
 
-    The one form is a header line 'Key terms: 'one', 'two'', so a near miss or a stray line is
-    a problem rather than a term dropped unread."""
+    The one form is a header line such as 'Key terms: 'one', 'two'', so a near miss or a stray
+    line is a problem rather than an entry dropped unread."""
     out = []
     end = header_end(text)
     for n, raw in enumerate(text.splitlines(), 1):
-        if not KEY_NEAR.match(raw):
+        if not LIST_NEAR.match(raw):
             continue
-        strict = KEY_LINE.match(raw)
+        strict = LIST_LINE.match(raw)
+        label = next(
+            (x for x in LISTS if strict and strict.group(1).casefold() == x.casefold()), ""
+        )
+        shown = label or "Key terms, Names or Known names"
         if n > end:
             out.append(
-                (n, "the Key terms line belongs in the header, before the first ## heading", None)
+                (
+                    n,
+                    label,
+                    f"the {shown} line belongs in the header, before the first ## heading",
+                    None,
+                )
             )
         elif not strict:
-            out.append((n, "write the key terms line as: Key terms: 'one', 'two'", None))
+            out.append((n, label, f"write the line as: {shown}: 'one', 'two'", None))
         else:
-            out.append((n, "", strict.group(1)))
+            out.append((n, label, "", strict.group(2)))
     return out
 
 
-def key_terms(text: str) -> list[str]:
-    """Every term on the header's 'Key terms:' line; a ValueError names a line that is not in
-    the one form."""
-    terms = []
-    for n, problem, body in key_lines(text):
+def list_entries(text: str, label: str) -> list[str]:
+    """Every entry on the header's LABEL lines; a ValueError names a line that is not in the one
+    form (any header list's, since a near miss could be meant for this one)."""
+    entries = []
+    for n, found, problem, body in list_lines(text):
         try:
             if problem:
                 raise ValueError(problem)
-            terms += parse_key_terms(body or "")
+            if found == label:
+                entries += parse_key_terms(body or "", label)
         except ValueError as err:
             raise ValueError(f"line {n}: {err}") from None
-    return terms
+    return entries
+
+
+def key_terms(text: str) -> list[str]:
+    """Every term on the header's 'Key terms:' line."""
+    return list_entries(text, "Key terms")
 
 
 def check(text: str) -> list[tuple[int, str]]:
     """Every problem as (line, message); an empty list means the script passes."""
     problems: list[tuple[int, str]] = []
     said = [tokens(line) for _, line in all_spoken(text)]
-    for n, problem, body in key_lines(text):
+    lists: dict[str, list[tuple[int, str]]] = {label: [] for label in LISTS}
+    for n, label, problem, body in list_lines(text):
         if problem:
             problems.append((n, problem))
             continue
         try:
-            terms = parse_key_terms(body or "")
+            entries = parse_key_terms(body or "", label)
         except ValueError as err:
             problems.append((n, str(err)))
             continue
-        for term in terms:
-            if not any(contains(words, tokens(term)) for words in said):
-                problems.append((n, f"key term '{term}' is in no spoken line"))
+        for entry in entries:
+            lists[label].append((n, entry))
+            if not any(contains(words, tokens(entry)) for words in said):
+                what = "key term" if label == "Key terms" else "name"
+                problems.append((n, f"{what} '{entry}' is in no spoken line"))
+    problems += name_problems(text, lists)
     problems += numbering(segments(text))
     for n, raw in enumerate(text.splitlines(), 1):
         if not SEGMENT.match(raw) and (
@@ -320,6 +358,117 @@ def check(text: str) -> list[tuple[int, str]]:
                     )
                 )
     return sorted(problems)
+
+
+def youtube_sections(text: str) -> list[dict[str, str]]:
+    """Each '## ... YouTube ...' section: its fields ('- **Description:** ...', a field running on
+    over indented lines) by lower-case label, and its whole text as 'text'."""
+    out: list[dict[str, str]] = []
+    current: dict[str, str] | None = None
+    field_name = None
+    for raw in text.splitlines():
+        if re.match(r"^#{1,2}\s", raw):  # only a '## ' heading opens one; the title never does
+            youtube = (
+                raw.startswith("## ") and "youtube" in raw.casefold() and not SEGMENT.match(raw)
+            )
+            current = {"text": "", "heading": raw} if youtube else None
+            if current is not None:
+                out.append(current)
+            field_name = None
+            continue
+        if current is None:
+            continue
+        current["text"] += raw + "\n"
+        bullet = BULLET.match(raw)
+        label = LABEL.match(bullet.group(1)) if bullet else None
+        if label:
+            groups = label.groups()
+            name, body = next((groups[i], groups[i + 1]) for i in (0, 2, 4) if groups[i])
+            field_name = name.strip().casefold()
+            current[field_name] = body.strip()
+        elif field_name and (not raw.strip() or raw[:1].isspace()):
+            current[field_name] += "\n" + raw.strip()
+        else:
+            field_name = None
+    for section in out:
+        for key in section:
+            section[key] = section[key].strip()
+    return out
+
+
+def spoken_names(text: str) -> list[tuple[int, str]]:
+    """Words a spoken line capitalises mid-sentence, read as names: (line, word). The first word
+    of a sentence cannot be told from a name, so a name there needs its Names entry by hand."""
+    out = []
+    for seg in segments(text):
+        for label, n, body in seg.fields:
+            if not FIELDS["Spoken Script"].search(label):
+                continue
+            for line in QUOTED.findall(body):
+                for sentence in re.split(r"(?<=[.!?…:;])\s+", line.replace("...", "… ")):
+                    run: list[str] = []  # adjacent capitalised words are one name: 'Claude Code'
+                    for word in [*WRITTEN.findall(sentence)[1:], ""]:
+                        bare = re.sub(r"['’]s$", "", word)  # noqa: RUF001
+                        if (
+                            bare[:1].isupper()
+                            and bare.casefold() not in COMMON_CAPS
+                            and not re.match(r"^I['’]", word)  # noqa: RUF001
+                        ):
+                            run.append(bare)
+                            if bare == word:
+                                continue  # a possessive ends the name
+                        if run:
+                            out.append((n, " ".join(run)))
+                            run = []
+    return out
+
+
+def name_problems(text: str, lists: dict[str, list[tuple[int, str]]]) -> list[tuple[int, str]]:
+    """A name the video says must be explained where a viewer can read it: every entry on Names
+    in each YouTube description (or the section, with no Description field), or in an overlay; a
+    capitalised spoken word on no list is a name nobody decided about."""
+    problems: list[tuple[int, str]] = []
+    # Key terms do not count: a coined name taught as a key term still needs explaining
+    named = lists["Names"] + lists["Known names"]
+    declared = {t for _, e in named for t in tokens(e)}
+    seen = set()
+    for n, word in spoken_names(text):
+        key = word.casefold()
+        if key in seen or set(tokens(word)) <= declared:
+            continue
+        seen.add(key)
+        problems.append(
+            (
+                n,
+                f"'{word}' is spoken as a name: list it on Names: (a coined or in-house name, "
+                "explained in the YouTube description or an overlay) or on Known names:",
+            )
+        )
+    sections = youtube_sections(text)
+    descriptions = [tokens(s.get("description", s["text"])) for s in sections]
+    overlays = tokens(
+        " ".join(
+            body
+            for seg in segments(text)
+            for label, _, body in seg.fields
+            if FIELDS["Visual Overlay"].search(label)
+        )
+    )
+    for n, name in lists["Names"]:
+        want = tokens(name)
+        if contains(overlays, want) or (
+            descriptions and all(contains(d, want) for d in descriptions)
+        ):
+            continue
+        where = "every YouTube description" if descriptions else "a '## YouTube' description"
+        problems.append(
+            (
+                n,
+                f"name '{name}' is explained nowhere a viewer reads: say what it is in {where} "
+                "or an overlay",
+            )
+        )
+    return problems
 
 
 def segment_number(text: str) -> int | None:

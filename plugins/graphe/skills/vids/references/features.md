@@ -5,7 +5,7 @@ A tour of the Vids editor's menus on 2026-12-07 (Video 09), with what each find 
 
 ## Export and conversion (File menu)
 
-- **Export to YouTube** uploads the export straight to a channel as Private ([Google, 2026-04-02](https://workspaceupdates.googleblog.com/2026/04/export-google-vids-directly-to-youtube.html)). It skips the download; the AI-use answer, the audience and the thumbnail are still set in YouTube Studio (playwright.md steps 46 to 53). For a Short with local overlays, upload the local final instead: Vids never sees those overlays.
+- **Export to YouTube** uploads the export straight to a channel as Private ([Google, 2026-04-02](https://workspaceupdates.googleblog.com/2026/04/export-google-vids-directly-to-youtube.html)). It skips the download; the AI-use answer, the audience and the thumbnail are still set in YouTube Studio (playwright.md steps 46 to 55). For a Short with local overlays, upload the local final instead: Vids never sees those overlays.
 - **Docs to video** turns a Doc, a PDF or a Word file into a summary video with script and narration ([Google, 2026-09-02](https://workspaceupdates.googleblog.com/2026/09/turn-google-docs-pdfs-and-word-files-into-video-summaries-in-Google-Vids.html)). It is a fast first draft of a script from a paper; the script still goes through `check_script.py` and the user's approval.
 - **Slides to video**, **Download**, **Export to Drive** and **Version history** sit beside them. Version history is the way back from an overwrite such as an unnoticed Replace (playwright.md step 14).
 

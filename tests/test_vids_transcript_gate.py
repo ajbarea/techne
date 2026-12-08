@@ -525,3 +525,182 @@ def test_words_out_moves_starts_out_of_silence(tmp_path, monkeypatch):
     tg.main([str(V09_SCRIPT), str(media), "--words-out", str(out)])
     saved = json.loads(out.read_text(encoding="utf-8"))
     assert saved[0]["start"] == pytest.approx(1.6) and saved[1] == heard[1]
+
+
+# ---------- a failing span is heard again with a larger model before it counts as lost ----------
+def misheard_anthropic() -> list[dict]:
+    """Video 09 v3's final as base.en heard it once the cut moved its window: 'and thropic'."""
+    words = v09_words()
+    i = next(k for k, w in enumerate(words) if w["word"] == "Anthropic")
+    a = words[i]
+    return [
+        *words[:i],
+        {**a, "word": "and", "end": 17.3},
+        {**a, "word": "thropic", "start": 17.3},
+        *words[i + 1 :],
+    ]
+
+
+def run_media(tmp_path, monkeypatch, words, hear, *extra):
+    media = tmp_path / "final.mp4"
+    media.write_bytes(b"")
+    calls = []
+
+    def hearer(path, model):
+        calls.append(model)
+        return hear
+
+    monkeypatch.setattr(tg, "span_hearer", hearer)
+    saved = tmp_path / "words.json"
+    saved.write_text(json.dumps(words), encoding="utf-8")
+    code = tg.main([str(V09_SCRIPT), str(media), "--words-in", str(saved), *HEPH, *extra])
+    return code, calls
+
+
+def test_a_word_the_larger_model_hears_in_its_span_passes(tmp_path, monkeypatch, capsys):
+    spans = []
+
+    def hear(start, stop):
+        spans.append((start, stop))
+        return "Anthropic calls"
+
+    code, calls = run_media(tmp_path, monkeypatch, misheard_anthropic(), hear)
+    assert (code, calls) == (0, ["small.en"])
+    out = capsys.readouterr().out
+    assert "'anthropic' at 17.2 s: base.en heard 'and thropic', small.en hears it" in out
+    [(start, stop)] = spans
+    words = v09_words()
+    i = next(k for k, w in enumerate(words) if w["word"] == "Anthropic")
+    # the word before and the word after, whole, plus the pad on each side
+    assert start == pytest.approx(words[i - 1]["start"] - tg.RECHECK_PAD)
+    assert stop == pytest.approx(words[i + 1]["end"] + tg.RECHECK_PAD)
+
+
+def test_a_word_the_larger_model_misses_too_still_fails(tmp_path, monkeypatch, capsys):
+    code, _ = run_media(tmp_path, monkeypatch, misheard_anthropic(), lambda a, b: "and thropic")
+    assert code == 1
+    assert "said 'anthropic', heard 'thropic'" in capsys.readouterr().err
+
+
+def test_a_masked_word_the_larger_model_hears_passes(tmp_path, monkeypatch):
+    words = without(v09_words(), "context", "rot")
+    code, _ = run_media(tmp_path, monkeypatch, words, lambda a, b: "calls that context rot.")
+    assert code == 0
+
+
+def test_an_invented_line_is_not_cleared_by_the_recheck(tmp_path, monkeypatch, capsys):
+    """Words the script lacks are not re-heard: no larger-model run is spent on them."""
+    words = [*v09_words(), {"word": "Thanks for watching.", "start": 40.0, "end": 41.0}]
+    spans = []
+    code, _ = run_media(tmp_path, monkeypatch, words, lambda a, b: spans.append((a, b)) or "")
+    assert code == 1 and spans == []
+    assert "heard 'thanks for watching'" in capsys.readouterr().err
+
+
+def test_recheck_none_keeps_the_first_verdict(tmp_path, monkeypatch):
+    code, calls = run_media(
+        tmp_path,
+        monkeypatch,
+        misheard_anthropic(),
+        lambda a, b: "Anthropic",
+        "--recheck-model",
+        "none",
+    )
+    assert (code, calls) == (1, [])
+
+
+def test_a_recheck_that_cannot_run_says_so_and_keeps_the_verdict(tmp_path, monkeypatch, capsys):
+    def broken(path, model):
+        raise OSError("no network for the model")
+
+    monkeypatch.setattr(tg, "span_hearer", broken)
+    saved = tmp_path / "words.json"
+    saved.write_text(json.dumps(misheard_anthropic()), encoding="utf-8")
+    media = tmp_path / "final.mp4"
+    media.write_bytes(b"")
+    assert tg.main([str(V09_SCRIPT), str(media), "--words-in", str(saved), *HEPH]) == 1
+    assert "small.en recheck could not run: no network" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "expected, heard",
+    [
+        ("a b c d", "a x y c e d"),
+        ("a b c", "a c"),
+        ("a b", "x y z"),
+        ("", "a b"),
+        ("a b", ""),
+        ("the context rot", "the context"),
+    ],
+)
+def test_alignment_spans_point_at_the_heard_words_of_each_edit(expected, heard):
+    exp, got = expected.split(), heard.split()
+    diff = tg.align(exp, got)
+    assert len(diff.spans) == len(diff.edits)
+    for (op, _, words), (j0, j1) in zip(diff.edits, diff.spans, strict=True):
+        assert got[j0:j1] == words, (op, j0, j1)
+
+
+def test_a_number_whisper_splits_keeps_its_stamps_and_its_reading():
+    words = [{"word": "300", "start": 1.0, "end": 1.4}, {"word": ",000", "start": 1.4, "end": 1.9}]
+    assert tg.stamped_tokens(words, {}) == [
+        ("three", 1.0, 1.9),
+        ("hundred", 1.0, 1.9),
+        ("thousand", 1.0, 1.9),
+    ]
+
+
+def test_an_alias_spans_the_words_it_rewrites():
+    words = [
+        {"word": "and", "start": 1.0, "end": 1.2},
+        {"word": "thropic", "start": 1.2, "end": 1.5},
+    ]
+    stamped = tg.stamped_tokens(words, tg.parse_aliases(["and thropic=Anthropic"]))
+    assert stamped == [("anthropic", 1.0, 1.5)]
+
+
+def stamps_of(text: str, step: float = 0.4) -> list[dict]:
+    return [
+        {"word": w, "start": round(i * step, 2), "end": round(i * step + 0.3, 2)}
+        for i, w in enumerate(text.split())
+    ]
+
+
+def test_a_recheck_never_erases_an_invented_line_next_to_a_misheard_word():
+    """base.en: 'today thank you for watching' for 'today goodbye'. small.en hears goodbye and the
+    invented outro too, so the outro stays for the stock-phrase check."""
+    stamped = tg.stamped_tokens(stamps_of("we ship it today thank you for watching"), {})
+    fixed, _ = tg.recheck(
+        "we ship it today goodbye", stamped, lambda a, b: "today goodbye thank you for watching", 9
+    )
+    problems = tg.judge("we ship it today goodbye", " ".join(fixed), [], {}, 0.0)
+    assert any("thank you for watching" in p for p in problems)
+
+
+def test_a_dropped_repeat_stays_lost_when_the_larger_model_drops_it_too():
+    stamped = tg.stamped_tokens(stamps_of("no no stop"), {})
+    fixed, notes = tg.recheck("no no no stop", stamped, lambda a, b: "no no stop", 5)
+    assert fixed == ["no", "no", "stop"] and notes == []
+
+
+def test_the_recheck_applies_the_aliases_to_what_the_larger_model_hears():
+    aliases = tg.parse_aliases(["hef=Heph"])
+    stamped = tg.stamped_tokens(stamps_of("meet half today"), aliases)
+    fixed, _ = tg.recheck(
+        "meet Heph today", stamped, lambda a, b: "meet Hef today", 5, aliases=aliases
+    )
+    assert fixed == ["meet", "heph", "today"]
+
+
+def test_two_runs_in_one_span_never_share_one_heard_word():
+    """Said 'the cat a dog' for 'the cat the dog'; base.en heard 'a cat a dog'. Each span holds
+    both runs, which need two 'the' where small.en has one, so the take still fails."""
+    stamped = tg.stamped_tokens(stamps_of("a cat a dog"), {})
+    fixed, notes = tg.recheck("the cat the dog", stamped, lambda a, b: "the cat a dog", 5)
+    assert fixed == ["a", "cat", "a", "dog"] and notes == []
+
+
+def test_an_extra_word_is_kept_only_as_often_as_the_larger_model_hears_it():
+    stamped = tg.stamped_tokens(stamps_of("say uh uh hello"), {})
+    fixed, _ = tg.recheck("say hi hello", stamped, lambda a, b: "say hi uh hello", 5)
+    assert fixed == ["say", "hi", "uh", "hello"]

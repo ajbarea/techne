@@ -71,3 +71,13 @@ def test_cut_and_assemble_run(tmp_path):
         "--dry-run",
     )
     assert done.returncode == 0, done.stderr
+
+
+def test_studio_upload_writes_a_step(tmp_path):
+    (tmp_path / "final.mp4").write_bytes(b"v")
+    channel = {"id": "UC" + "b" * 22, "handle": "@someone", "account": "a@example.com"}
+    spec = {"channel": channel, "file": "final.mp4", "title": "T", "description": "D"}
+    (tmp_path / "upload.json").write_text(json.dumps(spec))
+    done = run(str(SCRIPTS / "studio_upload.py"), str(tmp_path / "upload.json"), "upload")
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "upload.upload.js").is_file()
