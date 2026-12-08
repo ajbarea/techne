@@ -46,4 +46,4 @@ Measure, do not guess: the median face box of the last and first eight frames on
 
 A moving reframe runs through ffmpeg's zoompan on a copy three times the output's size, since zoompan crops at whole pixels: a step is then a third of an output pixel. Phase correlation on Video 09's background measured a smooth 0 to 0.5 px per frame drift with no judder. A fixed zoom is a plain crop. The take must have the output's shape (within 1%), or the script refuses it rather than stretch it; a take with no audio gets silence of its length.
 
-Performance: the report reads only the audio, so it is quick (0.96 s for Video 09's four 12 s takes, in pure Python); the render is one ffmpeg pass.
+Performance, measured on Video 09's four 12 s takes: the report reads only the audio (0.96 s); the render is one ffmpeg pass (40.9 s, 846 MB peak, most of it the moving clip's upscaled copy).
