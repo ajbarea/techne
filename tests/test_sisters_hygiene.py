@@ -459,16 +459,19 @@ def test_stale_index_warns_before_reset_when_unstaged_edits_coexist(fleet, hy):
     assert "reset --hard" not in item.reason
 
 
-def test_stale_index_holds_merged_worktree_in_auto_and_execute(fleet, auto, hy):
+def test_stale_index_with_a_real_edit_holds_merged_worktree_in_auto_and_execute(fleet, auto, hy):
     fleet.branch("feat/moved", "m1")
     wt = add_worktree(fleet, "moved", "feat/moved")
     new = advance_branch_elsewhere(fleet, "feat/moved", {"m1": "updated"})
     fleet.prs["feat/moved"] = pr(7, "MERGED", new)
+    (wt / "mine.txt").write_text("a real staged edit on the old files")
+    sh(wt, "add", "mine.txt")
 
     text = auto()
     assert wt.exists()
     assert "Held after merge (1):" in text
     assert hy.STALE_INDEX in text
+    assert "1 uncommitted change(s)" in text
     assert "Removed" not in text
 
     repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
@@ -480,10 +483,13 @@ def test_stale_index_holds_merged_worktree_in_auto_and_execute(fleet, auto, hy):
         sha=new,
         path=str(wt),
         branch="feat/moved",
+        pr_number=7,
+        pr_head=new,
     )
     with pytest.raises(RuntimeError, match=hy.STALE_INDEX):
         hy.execute(repo, item)
     assert wt.exists()
+    assert sh(wt, "symbolic-ref", "HEAD") == "refs/heads/feat/moved"
 
 
 def test_stale_index_ignores_intentional_checkout_of_ancestor_tree(fleet, hy):
@@ -2277,3 +2283,323 @@ def test_the_stale_index_check_passes_no_path_per_moved_file(fleet, hy, monkeypa
     monkeypatch.setattr(hy, "_git_ok", lambda path, *a: widest.append(len(a)) or real(path, *a))
     assert hy.STALE_INDEX in fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
     assert max(widest) < 20
+
+
+# ------------------------------- shared branches, orphans, proven stale index --
+# The input matrix: worktrees sharing a branch (1-3, the main checkout among them, one rebasing
+# or bisecting it) x attached / detached / orphaned x clean / staged / unstaged / untracked x
+# PR merged / closed / none.
+
+
+def share_worktree(fleet, name: str, branch: str) -> Path:
+    """A second worktree on BRANCH, as `worktree add -f` (or a headless relaunch) makes one."""
+    path = fleet.path / ".claude" / "worktrees" / name
+    sh(fleet.path, "worktree", "add", "-q", "-f", str(path), branch)
+    return path
+
+
+def heads(fleet) -> dict[str, str]:
+    """Each linked worktree's HEAD as `git worktree list` sees it: a SHA, or 0s when orphaned."""
+    out, cur = {}, ""
+    for line in sh(fleet.path, "worktree", "list", "--porcelain").splitlines():
+        if line.startswith("worktree "):
+            cur = line.split(" ", 1)[1]
+        elif line.startswith("HEAD ") and cur != str(fleet.path):
+            out[cur] = line.split(" ", 1)[1]
+    return out
+
+
+def no_orphans(fleet) -> None:
+    assert not [p for p, h in heads(fleet).items() if set(h) == {"0"}]
+
+
+@pytest.mark.parametrize("sharers", [2, 3])
+def test_apply_deletes_a_shared_branch_only_with_its_last_worktree(
+    fleet, hy, tmp_path, capsys, sharers
+):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wts = [add_worktree(fleet, "a0", "feat/a")]
+    wts += [share_worktree(fleet, f"a{n}", "feat/a") for n in range(1, sharers)]
+    items = fleet.survey()
+    for n in range(sharers):
+        item = items[("worktree", f".claude/worktrees/a{n}")]
+        assert item.group == "remove", item.reason
+        assert "its branch stays while" in item.reason
+
+    real_remove = hy.remove_worktree
+
+    def checked(repo, item):  # after every removal, no worktree may be left orphaned
+        out = real_remove(repo, item)
+        no_orphans(fleet)
+        return out
+
+    hy.remove_worktree = checked
+    try:
+        assert hy.apply(fleet.plan(tmp_path)) == 0
+    finally:
+        hy.remove_worktree = real_remove
+    assert not any(w.exists() for w in wts)
+    assert "feat/a" not in local_branches(fleet.path)
+    out = capsys.readouterr().out
+    assert out.count("kept branch `feat/a`") == sharers - 1
+
+
+def test_a_held_sharer_keeps_the_branch_its_clean_sibling_leaves(fleet, auto):
+    tip = fleet.branch("feat/a", "a1")
+    fleet.prs["feat/a"] = pr(1, "MERGED", tip)
+    clean = add_worktree(fleet, "clean", "feat/a")
+    dirty = share_worktree(fleet, "dirty", "feat/a")
+    (dirty / "notes.txt").write_text("unsaved work")
+    text = auto()
+    assert not clean.exists()
+    assert dirty.exists() and (dirty / "notes.txt").exists()
+    assert "feat/a" in local_branches(fleet.path)
+    assert sh(dirty, "rev-parse", "HEAD") == tip
+    no_orphans(fleet)
+    assert "Removed (1):" in text
+    assert "dirty`: PR #1 merged; 1 uncommitted change(s)" in text
+
+
+def test_the_main_checkout_on_the_branch_keeps_it(fleet, hy, tmp_path):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    sh(fleet.path, "checkout", "-q", "--ignore-other-worktrees", "feat/a")
+    item = fleet.survey()[("worktree", ".claude/worktrees/a")]
+    assert item.group == "remove"
+    assert hy.apply(fleet.plan(tmp_path)) == 0
+    assert not wt.exists()
+    assert "feat/a" in local_branches(fleet.path)
+    assert sh(fleet.path, "symbolic-ref", "HEAD") == "refs/heads/feat/a"
+    sh(fleet.path, "rev-parse", "--verify", "HEAD")
+
+
+def conflicting_main(fleet, name: str) -> None:
+    """A commit on main that conflicts with NAME's version on a feature branch."""
+    write_and_commit(fleet.path, name, "main's version")
+    sh(fleet.path, "push", "-q", "origin", "main")
+
+
+@pytest.mark.parametrize("how", ["rebase", "bisect"])
+def test_a_worktree_rebasing_or_bisecting_the_branch_keeps_it(fleet, hy, how):
+    tip = fleet.branch("feat/a", "a1", "a2", "a3")
+    fleet.prs["feat/a"] = pr(1, "MERGED", tip)
+    wt = add_worktree(fleet, "a", "feat/a")
+    busy = share_worktree(fleet, "busy", "feat/a")
+    if how == "rebase":
+        conflicting_main(fleet, "a1")
+        subprocess.run(["git", "-C", str(busy), "rebase", "main"], capture_output=True)
+        assert (Path(sh(busy, "rev-parse", "--absolute-git-dir")) / "rebase-merge").is_dir()
+    else:
+        sh(busy, "bisect", "start", tip, f"{tip}~3")
+    repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
+    item = fleet.survey()[("worktree", ".claude/worktrees/a")]
+    assert item.group == "remove"
+    assert "kept branch `feat/a`" in hy.execute(repo, item)
+    assert not wt.exists()
+    assert "feat/a" in local_branches(fleet.path)
+
+
+def test_a_local_branch_a_worktree_is_rebasing_is_not_deleted(fleet, hy):
+    tip = fleet.branch("feat/a", "a1")
+    busy = add_worktree(fleet, "busy", "feat/a")
+    conflicting_main(fleet, "a1")
+    subprocess.run(["git", "-C", str(busy), "rebase", "main"], capture_output=True)
+    repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
+    item = hy.Item("local-branch", "feat/a", "remove", "", sha=tip)
+    with pytest.raises(RuntimeError, match="checked out in a worktree"):
+        hy.execute(repo, item)
+    assert "feat/a" in local_branches(fleet.path)
+
+
+def moved_under(fleet, branch: str, *files: str) -> tuple[Path, Path, str]:
+    """Two worktrees on BRANCH; the first commits FILES, leaving the second's index stale."""
+    fleet.branch(branch, "s1")
+    mover = add_worktree(fleet, "mover", branch)
+    stale = share_worktree(fleet, "stale", branch)
+    for name in files:
+        write_and_commit(mover, name, f"{name} from the mover")
+    return mover, stale, sh(mover, "rev-parse", "HEAD")
+
+
+def test_a_proven_stale_index_is_named_and_removed_with_its_sibling(fleet, hy, auto):
+    mover, stale, head = moved_under(fleet, "feat/s", "s1", "s2")
+    old = sh(fleet.path, "rev-parse", f"{head}~2")
+    fleet.prs["feat/s"] = pr(5, "MERGED", head)
+    item = fleet.survey()[("worktree", ".claude/worktrees/stale")]
+    assert item.group == "remove", item.reason
+    assert f"stale index: files match commit {old[:7]}, inside merged PR #5" in item.reason
+    assert hy.UNCOMMITTED not in item.reason
+    assert hy.STALE_INDEX not in item.reason
+    text = auto()
+    assert not mover.exists() and not stale.exists()
+    assert "feat/s" not in local_branches(fleet.path)
+    assert "Removed (2):" in text
+
+
+def test_apply_removes_a_proven_stale_index_alone(fleet, hy, tmp_path):
+    fleet.branch("feat/moved", "m1")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    new = advance_branch_elsewhere(fleet, "feat/moved", {"m1": "updated", "m3": "added"})
+    fleet.prs["feat/moved"] = pr(7, "MERGED", new)
+    assert hy.apply(fleet.plan(tmp_path)) == 0
+    assert not wt.exists()
+    assert "feat/moved" not in local_branches(fleet.path)
+
+
+@pytest.mark.parametrize("extra", ["staged-edit", "unstaged", "unstaged-on-staged", "untracked"])
+def test_a_stale_index_with_any_work_of_its_own_is_held(fleet, hy, extra):
+    _, stale, head = moved_under(fleet, "feat/s", "s1")
+    fleet.prs["feat/s"] = pr(5, "MERGED", head)
+    if extra == "staged-edit":
+        (stale / "base").write_text("my edit")
+        sh(stale, "add", "base")
+    elif extra == "unstaged":
+        (stale / "base").write_text("my edit")
+    elif extra == "unstaged-on-staged":  # `MM`: the stale file, edited again
+        (stale / "s1").write_text("my edit on the old version")
+        assert sh(stale, "status", "--porcelain").startswith("MM s1")
+    else:
+        (stale / "new.txt").write_text("new")
+    item = fleet.survey()[("worktree", ".claude/worktrees/stale")]
+    assert item.group == "review"
+    assert "stale index: files match" not in item.reason
+
+
+@pytest.mark.parametrize("state", ["CLOSED", "none", "other-base"])
+def test_a_stale_index_is_proven_only_against_a_pr_merged_into_main(fleet, state):
+    _, stale, head = moved_under(fleet, "feat/s", "s1")
+    if state == "CLOSED":
+        fleet.prs["feat/s"] = pr(5, "CLOSED", head)
+    elif state == "other-base":
+        fleet.prs["feat/s"] = pr(5, "MERGED", head, base="feat/parent")
+    item = fleet.survey()[("worktree", ".claude/worktrees/stale")]
+    assert item.group == "review"
+    assert "stale index: files match" not in item.reason
+    assert stale.exists()
+
+
+def test_a_head_past_the_pr_head_is_not_proven(fleet, hy):
+    _, stale, head = moved_under(fleet, "feat/s", "s1")
+    fleet.prs["feat/s"] = pr(5, "MERGED", sh(fleet.path, "rev-parse", f"{head}~1"))
+    hold = hy.worktree_blockers(
+        str(stale), [], [], "feat/s", 5, sh(fleet.path, "rev-parse", f"{head}~1")
+    )
+    assert hold.proof == ""
+
+
+def test_the_proof_does_not_write_the_index(fleet, hy):
+    _, stale, head = moved_under(fleet, "feat/s", "s1")
+    index = Path(sh(stale, "rev-parse", "--absolute-git-dir")) / "index"
+    before = index.stat().st_mtime_ns
+    hold = hy.worktree_blockers(str(stale), [], [], "feat/s", 5, head)
+    assert hold.proof
+    assert index.stat().st_mtime_ns == before
+
+
+def test_a_failed_removal_puts_head_back_on_the_branch(fleet, hy, monkeypatch):
+    _, stale, head = moved_under(fleet, "feat/s", "s1")
+    (stale / "landed.txt").write_text("landed after the last check")
+    proof = sh(fleet.path, "rev-parse", f"{head}~1")
+    monkeypatch.setattr(hy, "worktree_blockers", lambda *a, **k: hy.Hold([], proof))
+    repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
+    item = hy.Item("worktree", "stale", "remove", "", sha=head, path=str(stale), branch="feat/s")
+    with pytest.raises(RuntimeError):
+        hy.execute(repo, item)
+    assert stale.exists() and (stale / "landed.txt").exists()
+    assert sh(stale, "symbolic-ref", "HEAD") == "refs/heads/feat/s"
+    assert "feat/s" in local_branches(fleet.path)
+
+
+def orphan(fleet, edit: str = "") -> tuple[Path, str]:
+    """A worktree whose branch ref the old --apply deleted under it (#538)."""
+    tip = fleet.branch("feat/o", "o1")
+    wt = add_worktree(fleet, "orphan", "feat/o")
+    if edit:
+        (wt / "o1").write_text(edit)
+        sh(wt, "add", "o1")
+    sh(fleet.path, "update-ref", "-d", "refs/heads/feat/o")
+    return wt, tip
+
+
+def test_an_orphan_matching_its_merged_pr_is_named_and_removed(fleet, hy, auto):
+    wt, tip = orphan(fleet)
+    fleet.prs["feat/o"] = pr(9, "MERGED", tip)
+    item = fleet.survey()[("worktree", ".claude/worktrees/orphan")]
+    assert item.group == "remove", item.reason
+    assert item.reason.startswith("orphaned: HEAD names deleted branch `feat/o`; PR #9 merged")
+    assert f"files match commit {tip[:7]}, inside merged PR #9" in item.reason
+    text = auto()
+    assert not wt.exists()
+    assert "Removed (1):" in text
+
+
+def test_an_orphan_with_its_own_edit_says_how_far_it_is_from_the_pr(fleet):
+    wt, tip = orphan(fleet, edit="kept edit")
+    fleet.prs["feat/o"] = pr(9, "MERGED", tip)
+    item = fleet.survey()[("worktree", ".claude/worktrees/orphan")]
+    assert item.group == "review"
+    assert item.reason.startswith("orphaned: HEAD names deleted branch `feat/o`")
+    assert "its index differs from PR #9's head in 1 file(s)" in item.reason
+    assert "uncommitted" not in item.reason
+    assert wt.exists()
+
+
+@pytest.mark.parametrize("state", ["CLOSED", "OPEN", "none"])
+def test_an_orphan_without_a_merged_pr_is_named_and_held(fleet, state):
+    wt, tip = orphan(fleet)
+    if state != "none":
+        fleet.prs["feat/o"] = pr(9, state, tip)
+    item = fleet.survey()[("worktree", ".claude/worktrees/orphan")]
+    assert item.group == "review"
+    assert item.reason.startswith("orphaned: HEAD names deleted branch `feat/o`")
+    assert "files match" not in item.reason
+    assert wt.exists()
+
+
+def test_a_detached_worktree_with_staged_changes_is_held(fleet):
+    wt = fleet.path / ".claude" / "worktrees" / "d"
+    sh(fleet.path, "worktree", "add", "-q", "--detach", str(wt), "main")
+    (wt / "base").write_text("staged")
+    sh(wt, "add", "base")
+    item = fleet.survey()[("worktree", ".claude/worktrees/d")]
+    assert item.group == "review"
+    assert "1 uncommitted change(s)" in item.reason
+
+
+# ------------------------------------------------- per-repo generated paths --
+
+
+def context(fleet, body: str) -> None:
+    (fleet.path / ".claude").mkdir(exist_ok=True)
+    (fleet.path / ".claude" / "skill-context.md").write_text(body)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("## sisters\n\n- regenerable: fleet/tests/shards\n", ("fleet/tests/shards",)),
+        ("## sisters\n- regenerable: `out/gen/`\n* regenerable: a\n", ("out/gen", "a")),
+        ("## cleanup\n- regenerable: x\n", ()),
+        ("## sisters\n```\n- regenerable: x\n```\n- regenerable: y\n", ("y",)),
+        ("## sisters\n- regenerable: .\n- regenerable: /abs\n- regenerable: a/../b\n", ()),
+        ("## sisters\n- regenerable: *\n- regenerable: \n- regenerable: a//b\n", ()),
+        ("## sisters\nregenerable: x\n", ()),
+        ("## sisters\n- regenerable: <ignored folder, e.g. fleet/tests/shards>\n", ()),
+        ("", ()),
+    ],
+)
+def test_repo_regenerable_reads_only_plain_paths_under_sisters(fleet, hy, body, expected):
+    context(fleet, body)
+    assert hy.repo_regenerable(str(fleet.path)) == expected
+
+
+def test_a_repo_declared_generated_folder_does_not_hold_a_worktree(fleet):
+    ignore(fleet, "fleet/tests/shards/")
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    (wt / "fleet" / "tests" / "shards").mkdir(parents=True)
+    (wt / "fleet" / "tests" / "shards" / "1.sh").write_text("generated")
+    held = fleet.survey()[("worktree", ".claude/worktrees/a")]
+    assert "ignored files that are not build output: fleet/tests/shards/" in held.reason
+    context(fleet, "## sisters\n\n- regenerable: fleet/tests/shards\n")
+    assert fleet.survey()[("worktree", ".claude/worktrees/a")].group == "remove"

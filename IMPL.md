@@ -4,17 +4,37 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## Branch perf/pytest-speed-382 (issue #382), 12-08
+## Branch fix/hygiene-538-503 (issues #538, #503), 12-08
 
-**Slice:** validate's pytest outgrew the 30-min cap. Makefile `pytest_passes` runs the suite on
-pytest-xdist (one worker per CPU from nproc, `--dist worksteal`, `-m "not serial"`), then the
-`serial` cases (tight wall-clock bounds) alone, for test-unit and test-hooks-oldest. The notes
-test compares pixels within raster noise (byte equality failed 2/24 under load).
+**Slice:** sisters hygiene.py. (1) `--apply`/`--auto` must never delete a branch another worktree
+still has checked out (or is rebasing/bisecting), and the survey names an orphaned worktree.
+(2) A worktree whose index equals the tree of commit C inside the merged PR's head, with nothing
+unstaged or untracked, is named "stale index: files match commit C, inside merged PR #N" and is
+safe: execute detaches its HEAD at C (index = HEAD = files), then a plain `worktree remove`.
+(3) Per-repo `## sisters` `- regenerable: <path>` in skill-context (klepsydra fleet/tests/shards).
 
-**Done:** PR #540; CI validate 10.9-12.8 min (main 21.6-28.6), pytest step 8.2-9.9 (18.4-24.0);
-8 workers measured, not kept; review r1-r5 (recipe test runs both targets against a stub uv over
-the exit-code matrix); follow-ups #541 (installs), #542 (enforce serial), #446 (bench noise).
+**Input matrix** (N sharers x head x tree x PR) -> expected:
+| N | head | tree | PR | expected |
+|---|---|---|---|---|
+| 1 | attached | clean | merged | remove wt + branch (CAS on tip) |
+| 2-3 | attached | all clean | merged | each wt removed; branch deleted only with the last |
+| 2 | attached | one dirty, one clean | merged | clean wt removed, branch kept for the held one |
+| 2 | one is the main checkout | clean | merged | wt removed, branch kept |
+| 2 | other worktree rebasing the branch | clean | merged | wt removed, branch kept |
+| 1-2 | attached | staged = tree of C in PR head | merged | named stale index; removed (detach at C) |
+| 1 | attached | staged + real edit / + unstaged / + untracked | merged | held, N uncommitted |
+| 1 | attached | staged = tree of C | closed / none | held (no proof without a merged PR) |
+| 1 | orphaned (ref gone) | index = tree of C in PR head | merged | named orphaned; removed, no ref op |
+| 1 | orphaned | index matches no PR commit | merged | named orphaned, "K file(s) differ from PR head", held |
+| 1 | orphaned | any | closed / none | named orphaned, held |
+| 1 | detached | clean, in default | none | remove (no branch op) |
+| 1 | detached | staged | none | held |
 
-**Next:** verify pass on the r5 fixes; PR body counts from the final CI log; merge; close #382.
+**Done:** code + matrix tests (all cells above); hand mutation check of 23 guard mutants: all
+killed except two equivalents (`?` in staged_only's X set, already refused by the Y check; deleting
+an already-gone ref with a zero old-value is a no-op). klepsydra#806 adds the shards hint.
 
-**Verify:** `make lint`; `uv run pytest tests/test_make_test_passes.py`; CI validate wall time.
+**Next:** review rounds (code-review medium + fresh Opus reader) until clean; verify pass; CI;
+merge; close #538 #503; run the fixed survey over the sisters and report the held list.
+
+**Verify:** `uv run pytest -n 4 tests/test_sisters_hygiene.py`; `make lint`.
