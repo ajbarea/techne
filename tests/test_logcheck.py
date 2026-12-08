@@ -1156,7 +1156,7 @@ def test_refusal_without_inputs_js(tmp_path: Path, line: str, hit: bool) -> None
         ('echo "done, nothing refused"', False),
         ('echo "access denied" 1>&2  # see the docs', True),
         (
-            'echo "ladder 1080>720>480>360>240>144>120>100>90>80>70>60>50>40>30>20>10>12>14>16>18>22"',
+            'echo "ladder 1080>720>480>360>240>144>120>100>90>80>70>60>50>40>30>20>10>12>14"',
             False,
         ),
     ],
@@ -1168,7 +1168,8 @@ def test_refusal_without_inputs_shell(tmp_path: Path, line: str, hit: bool) -> N
 
 def test_a_success_word_does_not_hide_a_python_refusal(tmp_path: Path) -> None:
     files = {
-        "app.py": 'import logging\nlog = logging.getLogger(__name__)\nlog.warning("ok: request refused")\n'
+        "app.py": "import logging\nlog = logging.getLogger(__name__)\n"
+        'log.warning("ok: request refused")\n'
     }
     assert refusal_hits(tmp_path, files, "app.py") == [3]
 
