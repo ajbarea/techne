@@ -31,12 +31,12 @@ a per-repo skill-context hint was built, then dropped after four review rounds o
 | 1 | detached | clean, in default | none | remove (no branch op) |
 | 1 | detached | staged | none | held |
 
-**Done:** PR #543. Review r1-r13 (code-review medium + fresh Opus reader each round) fixed;
-hand mutants of every guard killed after each round. Heph converged it after r13: a partial
-clone proves nothing (no version logic). Pre-existing gaps #545; remaining lows #547;
-klepsydra#806 closed.
+**Done:** PR #543 reviewed r1-r13 + a final verify pass (clean of Blocking/Should-fix);
+squash auto-merge queued on CI green (closes #538 #503). Applied the fixed survey's plan: 5
+worktrees removed (techne headless-fix-394r5; klepsydra headless-ci787h2, headless-v787h,
+rot-770, trace-1202). Follow-ups: #545 (gaps on every removal path), #547 (lows).
 
-**Next:** one verify pass; if clean of Blocking/Should-fix: merge, close #538 #503, run the
-fixed survey over the sisters, `fleet done`.
+**Next:** none on this branch once it merges. techne headless-fix-394r6 stays held: its HEAD
+reflog names c7abdb34e66a, which neither PR #394 nor main holds (AJ decides).
 
 **Verify:** `uv run pytest -n 4 tests/test_sisters_hygiene.py`; `make lint`.
