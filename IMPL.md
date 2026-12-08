@@ -9,10 +9,11 @@ cleanup check holds this file to 50 lines.
 **Slice:** schole skip list. `schole.toml` takes `[[skip]]` entries (`course` + `title` globs,
 or one item `id`, each with a `reason`). `skiplist.reason()` is the one decision the sweep
 (`SKIP` in place of `DUE`/`PASTDUE`), the ledger (`SKIP` in place of `ITEM`) and
-`schole-remind` (no line, old line dropped) all ask; titles saying bonus / extra credit /
-optional are skipped with no entry. A malformed entry is a `ConfigError` everywhere, and the
-daily remind run writes it into needs-you. `config.save` now edits only site/term/timezone
-lines and refuses when other values would change.
+`schole-remind` (no line, old line dropped) all ask; a title tagged optional at an edge
+("Bonus: x", "x (bonus)", "x - Extra Credit") is skipped with no entry, `[[keep]]` overrides.
+A malformed entry stops sweep/ledger/remind (login and fetch load without the lists); remind
+sends it through its one failure path. `config.save` edits only site/term/timezone lines and
+refuses non-TOML files or edits that would change other values.
 
 **Done:** PR #554, reviewed r1-r3 (/code-review medium + a fresh Opus reader each round) and a
 verify pass, whose two Should-fix items are fixed with tests; schole tests 374 passed; every
