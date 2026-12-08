@@ -273,6 +273,15 @@ def _no_inherited_git_repo():
         yield
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _no_inherited_trace():
+    """Unset TRACEPARENT for the whole suite: a launcher that exports one (the fleet does) adds
+    trace_id and span_id to every row phylax logs in-process, and exact-row tests then fail."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.delenv("TRACEPARENT", raising=False)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _private_state_home(monkeypatch, tmp_path):
     """Every test, and every hook it runs (hook_env copies os.environ), writes state under
