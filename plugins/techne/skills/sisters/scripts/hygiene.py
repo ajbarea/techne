@@ -153,50 +153,51 @@ def regenerable(ignored: str, root: str | None = None, extra: tuple[str, ...] = 
     )
 
 
-SKILL_CONTEXT = Path(".claude", "skill-context.md")
-_KEY_LINE = re.compile(r"^\s*[-*+]\s+([A-Za-z_]+)\s*:\s*(.*?)\s*$")
-_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+SKILL_CONTEXT = ".claude/skill-context.md"
+CONTEXT_CAP = 1 << 20  # bytes of skill-context read; a larger file declares nothing
 
 
-def repo_regenerable(main: str) -> tuple[str, ...]:
-    """The repo's own generated paths: `- regenerable: <path>` lines under `## sisters` in the
-    main checkout's .claude/skill-context.md, each a root-relative path (`fleet/tests/shards`).
+def repo_regenerable(path: str, base: str) -> tuple[str, ...]:
+    """The repo's own generated paths: `- regenerable: <path>` lines under `## sisters` in
+    .claude/skill-context.md as the default branch BASE has it (a branch cannot add one), each
+    a root-relative path such as `fleet/tests/shards`.
 
-    Unreadable lines are skipped, which only ever holds a worktree that might have been removed;
-    a path that is absolute, empty, `.`/`..` anywhere, or a glob never counts."""
-    try:
-        text = Path(main, SKILL_CONTEXT).read_bytes()[: 1 << 20].decode("utf-8", "replace")
-    except OSError:
+    Read with cleanup.py's Markdown scanner, so a line in a code fence, an HTML comment, a block
+    quote or an unsure block is not read. A path that is absolute, empty, a glob, has `.`, `..`
+    or a dot-name anywhere (`.env`, `.claude`), or names a Markdown file (COMMITS.md) never
+    counts: unreadable means held, never removed."""
+    if not base:
         return ()
-    out, section, fence = [], "", ""
-    for line in text.splitlines():
-        m = _FENCE.match(line)
-        mark = m.group(1) if m else ""
-        if mark and not fence:
-            fence = mark
+    shown = sp(
+        ["git", "--no-optional-locks", "-C", path, "show", f"{base}:{SKILL_CONTEXT}"], raw=True
+    )
+    if shown.returncode != 0 or len(shown.stdout) > CONTEXT_CAP:
+        return ()
+    import cleanup  # ty: ignore[import-not-found]  # loaded only when a repo has a copy
+
+    scan = cleanup.Scan(cleanup.context_text(shown.stdout))
+    lines = scan.lines
+    found = [i for i, level, title in scan.heads if level == 2 and title.lower() == "sisters"]
+    if len(found) != 1:
+        return ()
+    end = next((i for i, level, _ in scan.heads if i > found[0] and level <= 2), len(lines))
+    end = min(end, len(lines) if scan.doubt_from is None else scan.doubt_from)
+    skip = scan.fenced | scan.hazards  # an HTML comment is an HTML block, so a hazard
+    out = []
+    for i in range(found[0] + 1, end):
+        key = None if i in skip else cleanup.KEY_LINE.match(cleanup.COMMENT.sub("", lines[i]))
+        if not key or key.group(1).lower() != "regenerable":
             continue
-        if mark and fence.startswith(mark[0]) and len(mark) >= len(fence):  # the fence closes
-            fence = ""
-            continue
-        if fence:
-            continue
-        if line.startswith("## "):
-            section = line[3:].strip().lower()
-            continue
-        key = _KEY_LINE.match(line)
-        if section != "sisters" or not key or key.group(1).lower() != "regenerable":
-            continue
-        path = key.group(2).strip("`").strip().rstrip("/")
-        if path.startswith("<"):  # the setup template's placeholder, not yet filled in
-            continue
-        parts = path.split("/")
+        rel = key.group(2).strip("`").strip().rstrip("/")
+        parts = rel.split("/")
         if (
-            path
-            and not path.startswith("/")
-            and not any(part in ("", ".", "..") for part in parts)
-            and not re.search(r"[*?\[\]\\]", path)
+            rel
+            and not rel.startswith("/")
+            and not any(part in ("", "..") or part.startswith(".") for part in parts)
+            and not parts[-1].lower().endswith(".md")
+            and not re.search(r"[*?\[\]\\<>]", rel)
         ):
-            out.append(path)
+            out.append(rel)
     return tuple(out)
 
 
@@ -234,6 +235,9 @@ class Repo:
     path: str
     items: list[Item] = field(default_factory=list)
     error: str = ""
+    # Set by collect: the default branch as origin has it, and the repo's own generated paths.
+    base: str = ""
+    extra: tuple[str, ...] = ()
 
 
 # --auto runs unattended inside an async hook, which Claude Code does not kill on its
@@ -457,7 +461,8 @@ ACTIVITY_UNKNOWN = "too many ignored files"
 BUSY_LIVE = "a live process is using it"
 ACTIVE_PREFIX = "active "
 STALE_INDEX = "stale index on branch "
-ORPHANED = "orphaned: HEAD names deleted branch "
+ORPHANED = "orphaned: HEAD names a branch that does not exist, "
+SHARED = "; its branch stays while "
 
 
 def _git_ok(path: str, *args: str) -> str | None:
@@ -728,17 +733,6 @@ def staged_only(changes: list[str]) -> bool:
     )
 
 
-def has_pr_head(path: str, pr_number: int, pr_head: str) -> bool:
-    """PR_HEAD is in the clone, fetched from GitHub's pull ref when a deleted branch took it."""
-    if has_object(path, pr_head):
-        return True
-    if not pr_number:
-        return False
-    sp(["git", "-C", path, "fetch", "--quiet", "--no-write-fetch-head", "origin",
-        f"refs/pull/{pr_number}/head"])  # fmt: skip
-    return has_object(path, pr_head)
-
-
 def index_tree(wpath: str) -> str:
     """The tree of WPATH's index, or "". Built from a copy of the index: `write-tree` on the
     index itself would take index.lock and reset the idle clock last_activity reads."""
@@ -752,22 +746,25 @@ def index_tree(wpath: str) -> str:
         except OSError:
             return ""
         proc = sp(["git", "-C", wpath, "write-tree"], env={"GIT_INDEX_FILE": copy})
-    tree = proc.stdout.strip()
+    tree = proc.stdout.strip()  # git writes any tree object it lacks, as `git add` would
     return tree if proc.returncode == 0 and _SHA.fullmatch(tree) else ""
 
 
-def index_commit(wpath: str, head: str, pr_number: int, pr_head: str) -> str:
-    """The commit in the merged PR's history (PR_HEAD and its ancestors) whose tree is this
-    worktree's index, or "". HEAD, unless the branch ref is gone (""), must be in that history
-    too. With nothing unstaged or untracked, such a worktree holds nothing the PR lacks."""
-    if not pr_head or not has_pr_head(wpath, pr_number, pr_head):
+def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
+    """The commit in the merged PR's history whose tree is this worktree's index, or "". The
+    history is PR_HEAD's commits that BASE (the default branch) lacks, plus the commits where
+    they leave it; with no BASE, all of PR_HEAD's history. HEAD, unless the branch ref is gone
+    (""), must be in PR_HEAD's history too. With nothing unstaged or untracked, such a worktree
+    holds nothing the PR lacks. Reads only: a PR head the clone lacks proves nothing."""
+    if not pr_head or not has_object(wpath, pr_head):
         return ""
     if head and not is_ancestor(wpath, head, pr_head):
         return ""
     tree = index_tree(wpath)
     if not tree:
         return ""
-    log = _git_ok(wpath, "log", "--no-show-signature", "--format=%H %T", pr_head, "--") or ""
+    span = ["--boundary", pr_head, "--not", base] if base else [pr_head]
+    log = _git_ok(wpath, "log", "--no-show-signature", "--format=%H %T", *span, "--") or ""
     for line in log.splitlines():
         sha, _, commit_tree = line.partition(" ")
         if commit_tree == tree:
@@ -775,30 +772,61 @@ def index_commit(wpath: str, head: str, pr_number: int, pr_head: str) -> str:
     return ""
 
 
-def branch_users(path: str, ref: str) -> list[str]:
-    """Worktrees of PATH's repo, the main checkout included, that have REF checked out or are
-    rebasing or bisecting it: deleting REF would leave them on a branch that is gone. git's own
-    `branch -D` refuses for the same set; `update-ref -d`, which the removal needs for its
-    compare-and-delete, checks none of it."""
-    users = [t["worktree"] for t in worktrees(path) if t.get("branch") == ref]
+UNREADABLE_REPO = "(cannot read the repository)"
+
+
+def branches_in_use(path: str) -> dict[str, list[str]] | None:
+    """Each branch ref that a worktree of PATH's repo, the main checkout included, has checked
+    out, is rebasing (`--update-refs` targets too) or bisecting, with those worktrees' paths:
+    deleting one would leave them on a branch that is gone. `update-ref -d`, which removal
+    needs for its compare-and-delete, checks none of this. None when git cannot say, which
+    holds every branch."""
+    try:
+        trees = worktrees(path)
+    except RuntimeError:
+        return None
     common = (_git_ok(path, "rev-parse", "--git-common-dir") or "").strip()
-    if not common:
-        return [*users, "(cannot read the repository)"]
+    if not common or not trees:
+        return None
+    use: dict[str, list[str]] = {}
+    for t in trees:
+        if "branch" in t:
+            use.setdefault(t["branch"], []).append(t["worktree"])
     common_dir = Path(path, common)
-    short = ref.removeprefix("refs/heads/")
     for gitdir in (common_dir, *sorted(common_dir.glob("worktrees/*"))):
-        for name, want in (
-            ("rebase-merge/head-name", ref),
-            ("rebase-apply/head-name", ref),
-            ("BISECT_START", short),
-        ):
+        if gitdir == common_dir:
+            where = trees[0]["worktree"]
+        else:  # a linked worktree's gitdir file names its `.git` file
             try:
-                said = Path(gitdir, name).read_text(errors="replace").strip()
+                where = os.path.dirname(Path(gitdir, "gitdir").read_text().strip()) or str(gitdir)
             except OSError:
-                continue
-            if said == want:
-                users.append(str(gitdir))
-    return users
+                where = str(gitdir)
+        refs = []
+        for name in ("rebase-merge/head-name", "rebase-apply/head-name"):
+            try:
+                refs.append(Path(gitdir, name).read_text(errors="replace").strip())
+            except OSError:
+                pass
+        try:  # `git rebase --update-refs`: blocks of ref, old commit, new commit
+            todo = Path(gitdir, "rebase-merge", "update-refs").read_text(errors="replace")
+            refs += [ln.strip() for ln in todo.splitlines() if ln.startswith("refs/")]
+        except OSError:
+            pass
+        try:  # the branch name a bisect started from, or a commit when it was detached
+            refs.append("refs/heads/" + Path(gitdir, "BISECT_START").read_text().strip())
+        except OSError:
+            pass
+        for ref in refs:
+            if ref.startswith("refs/heads/") and where not in use.get(ref, []):
+                use.setdefault(ref, []).append(where)
+    return use
+
+
+def users_of(use: dict[str, list[str]] | None, ref: str, path: str) -> list[str]:
+    """The worktrees in USE (branches_in_use) that hold REF, as paths relative to PATH."""
+    if use is None:
+        return [UNREADABLE_REPO]
+    return [os.path.relpath(u, path) for u in use.get(ref, [])]
 
 
 @dataclass
@@ -818,10 +846,11 @@ def worktree_blockers(
     pr_number: int = 0,
     pr_head: str = "",
     extra: tuple[str, ...] = (),
+    base: str = "",
 ) -> Hold:
     """Why a worktree must not be removed now (empty when nothing holds it), and the proof that
     a staged-only index is a stale one when the merged PR (PR_NUMBER at PR_HEAD) holds it.
-    EXTRA is the repo's own generated paths (repo_regenerable)."""
+    EXTRA is the repo's own generated paths (repo_regenerable), BASE the default branch."""
     # Explicit flags: a user's status.showUntrackedFiles=no must not hide work.
     lines = git(
         wpath, "status", "--porcelain", "--untracked-files=all", "--ignored=matching"
@@ -843,7 +872,7 @@ def worktree_blockers(
         named = (_git_ok(wpath, "symbolic-ref", "--quiet", "HEAD") or "").strip()
         orphan = not head and bool(named)
         if head or orphan:
-            proof = index_commit(wpath, head, pr_number, pr_head)
+            proof = index_commit(wpath, head, pr_head, base)
         if not proof and orphan and has_object(wpath, pr_head):
             # An orphaned worktree's index shows as all new files: say how far it is from the PR.
             names = _paths(_git_ok(wpath, "diff-index", "--cached", "--name-only", "-z", pr_head))
@@ -906,7 +935,11 @@ def leftover(after: str, pr: dict | None, hold: list[str]) -> str:
     return "held" if finished and after == "review" else ""
 
 
-def collect(name: str, path: str, slug: str, me: str, prs: dict[str, dict]) -> list[Item]:
+def collect(
+    name: str, path: str, slug: str, me: str, prs: dict[str, dict], repo: Repo | None = None
+) -> list[Item]:
+    """Survey one repo. REPO, when given, keeps the default branch and generated paths that
+    execute() uses again."""
     items: list[Item] = []
     git(path, "fetch", "--quiet", "--prune", "origin")
     default = default_branch(slug)
@@ -915,12 +948,11 @@ def collect(name: str, path: str, slug: str, me: str, prs: dict[str, dict]) -> l
 
     trees = worktrees(path)
     main_tree = trees[0]["worktree"] if trees else path
-    extra = repo_regenerable(main_tree)
-    # Every worktree on each branch: a branch two worktrees share goes only with the last.
-    sharers: dict[str, list[str]] = {}
-    for wt in trees:
-        if "branch" in wt:
-            sharers.setdefault(wt["branch"].removeprefix("refs/heads/"), []).append(wt["worktree"])
+    extra = repo_regenerable(path, base)
+    if repo is not None:
+        repo.base, repo.extra = base, extra
+    # Every worktree holding each branch: a branch two worktrees share goes only with the last.
+    in_use = branches_in_use(path)
 
     locals_ = {}
     for line in git(
@@ -947,7 +979,8 @@ def collect(name: str, path: str, slug: str, me: str, prs: dict[str, dict]) -> l
         # The merged PR a staged-only index is proven against (index_commit), when it went
         # into the default branch.
         landed = pr if pr and merged and pr.get("baseRefName") == default else None
-        if branch and branch not in locals_:  # the ref was deleted under this worktree
+        orphan = bool(branch) and branch not in locals_  # deleted under it, or not yet born
+        if orphan:
             if landed:
                 group, reason = "remove", f"PR #{landed['number']} merged"
             elif pr:
@@ -963,18 +996,22 @@ def collect(name: str, path: str, slug: str, me: str, prs: dict[str, dict]) -> l
             group, reason = "review", "detached with commits not in " + default
         others = [t["worktree"] for t in trees if t["worktree"] != wpath]
         pr_number, pr_head = (landed["number"], landed["headRefOid"]) if landed else (0, "")
-        hold = worktree_blockers(wpath, others, busy, branch, pr_number, pr_head, extra)
+        hold = worktree_blockers(wpath, others, busy, branch, pr_number, pr_head, extra, base)
         blockers = (["locked"] if "locked" in wt else []) + hold.blockers
         if hold.proof:
-            what = "its files" if reason.startswith(ORPHANED) else "stale index: files"
+            what = "its files" if orphan else "stale index: files"
             reason += f"; {what} match commit {hold.proof[:7]}, inside merged PR #{pr_number}"
+        elif orphan and group == "remove" and not blockers:
+            # An empty unborn branch has nothing to prove; it is a person's to remove.
+            group, reason = "review", reason + f"; no commit in PR #{pr_number} matches its index"
         if blockers:
             group, reason = "review", reason + "; " + ", ".join(blockers)
             gap = resume_gap(wpath, branch, base, blockers, merged)
             reason += f"; {gap}" if gap else ""
-        shared = [os.path.relpath(o, path) for o in sharers.get(branch, []) if o != wpath]
+        ref = f"refs/heads/{branch}"
+        shared = [u for u in users_of(in_use, ref, path) if u != label] if branch else []
         if shared and group == "remove":
-            reason += f"; its branch stays while {', '.join(shared)} still has it"
+            reason += f"{SHARED}{', '.join(shared)} still has it"
         left = leftover(group, prs.get(branch), blockers) if group == "review" else ""
         items.append(
             Item(
@@ -984,11 +1021,16 @@ def collect(name: str, path: str, slug: str, me: str, prs: dict[str, dict]) -> l
             )
         )  # fmt: skip
     for wt in trees[1:]:  # a branch only the main checkout has stays a local-branch item
-        judged.pop(wt.get("branch", "").removeprefix("refs/heads/"), None)
+        if "prunable" not in wt:  # a gone worktree's branch is judged on its own
+            judged.pop(wt.get("branch", "").removeprefix("refs/heads/"), None)
 
     for branch, (group, reason) in judged.items():
-        if main_tree in sharers.get(branch, []):
+        ref = f"refs/heads/{branch}"
+        users = users_of(in_use, ref, path)
+        if in_use is not None and main_tree in in_use.get(ref, []):
             group, reason = "review", reason + "; checked out in the main checkout"
+        elif users:  # a gone worktree's record, a rebase or a bisect: execute() would refuse
+            group, reason = "review", reason + f"; in use by {', '.join(users)}"
         left = leftover(group, prs.get(branch), []) if group == "review" else ""
         merged = bool(prs.get(branch) and prs[branch]["state"] == "MERGED")
         items.append(
@@ -1190,7 +1232,7 @@ def survey(targets: list[tuple[str, str, str]], me: str) -> list[Repo]:
     for name, slug, path in targets:
         repo = Repo(name, slug, path)
         try:
-            repo.items = collect(name, path, slug, me, fetch_prs(slug))
+            repo.items = collect(name, path, slug, me, fetch_prs(slug), repo)
         except (RuntimeError, OSError) as exc:  # one broken repo never stops the rest
             repo.error = str(exc)
         repos.append(repo)
@@ -1233,8 +1275,9 @@ def execute(repo: Repo, item: Item) -> str:
     elif item.kind == "local-branch":
         ref = f"refs/heads/{item.name}"
         # A worktree may have taken the branch since the survey (the main checkout included).
-        if branch_users(repo.path, ref):
-            raise RuntimeError("checked out in a worktree")
+        users = users_of(branches_in_use(repo.path), ref, repo.path)
+        if users:
+            raise RuntimeError(f"checked out, rebased or bisected in {', '.join(users)}")
         git(repo.path, "update-ref", "-d", ref, item.sha)
     elif item.kind == "remote-branch":
         ref = f"refs/heads/{item.name}"
@@ -1260,7 +1303,7 @@ def remove_worktree(repo: Repo, item: Item) -> str:
     others = [t["worktree"] for t in worktrees(repo.path) if t["worktree"] != item.path]
     hold = worktree_blockers(
         item.path, others, busy_paths(), item.branch, item.pr_number, item.pr_head,
-        repo_regenerable(repo.path),
+        repo.extra, repo.base,
     )  # fmt: skip
     if hold.blockers:
         raise RuntimeError("held: " + ", ".join(hold.blockers))
@@ -1272,18 +1315,17 @@ def remove_worktree(repo: Repo, item: Item) -> str:
         git(item.path, "update-ref", "--no-deref", "HEAD", hold.proof)
     try:
         git(repo.path, "worktree", "remove", item.path)
-    except RuntimeError:
+    except BaseException:  # a timeout or an interrupt too: never leave it detached
         if hold.proof and was:
-            git(item.path, "symbolic-ref", "HEAD", was, check=False)
+            sp(["git", "-C", item.path, "symbolic-ref", "HEAD", was])
         raise
     done = f"removed worktree `{item.name}`"
     if not item.branch or NULL_SHA.fullmatch(item.sha):
         return done  # detached, or the branch ref was already gone
     ref = f"refs/heads/{item.branch}"
-    users = branch_users(repo.path, ref)
+    users = users_of(branches_in_use(repo.path), ref, repo.path)
     if users:
-        names = ", ".join(os.path.relpath(u, repo.path) for u in users)
-        return f"{done}; kept branch `{item.branch}`, which {names} still uses"
+        return f"{done}; kept branch `{item.branch}`, which {', '.join(users)} still uses"
     git(repo.path, "update-ref", "-d", ref, item.sha)
     return done
 
@@ -1455,10 +1497,13 @@ def clean_targets(paths: list[str], names: list[str], sweep: bool, log: Path) ->
                     continue
                 try:
                     log_removal(log, repo, item)
-                    execute(repo, item)
+                    done = execute(repo, item)
                 except (RuntimeError, OSError, ValueError):
                     continue  # held at the last moment: next run decides
-                removed.append(f"- {repo.name}: {item.kind} `{item.name}`: {item.reason}")
+                # Whether the branch stayed is known only now: execute() says.
+                kept = done.partition("; ")[2]
+                reason = item.reason.partition(SHARED)[0] + (f"; {kept}" if kept else "")
+                removed.append(f"- {repo.name}: {item.kind} `{item.name}`: {reason}")
             lines = held_lines(repo)
             held += lines["held"]
             closed += lines["closed"]
