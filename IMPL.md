@@ -18,8 +18,19 @@ confirmed the end check and found a late video cut from 0 pulled onto the audio'
 (`fps=F:start_time=0`) with a test and a mutant, no sixth reader; real takes cut identical frames. Mutants kill every new guard. Rejected: zoompan `in` is 0-based
 (test_a_move_key_lands_on_its_own_frame).
 
-**Next:** Heph reviews and merges (CI on the pushed branch). Residual nits left: SAR ignored in the shape check;
-an .mkv take with no stream durations falls back to the format duration.
+**Round 6 (independent review, 12-08):** a late audio stream played early (asetpts pulled its
+first sample to 0). Every reader of a take's audio (cut.py's build and envelope, assemble.py,
+transcript_gate's decode) now pads it from 0 through one `cut.LATE_AUDIO_PAD`
+(`aresample=first_pts=0`; swresample turns async on with it). `math.sumprod`, `itertools.pairwise`
+and a missing `from __future__ import annotations` kept plain python3 3.9 from running cut.py and
+check_script.py; `tests/test_vids_plain_python.py` (in `make test-hooks-oldest`) runs them on 3.9.
+Bad spec values and shapes, a folder OUT, zoom over 10, a crop over 1% off the output's shape and
+an unknown duration get exit-2 messages; the uv commands pin `--python '>=3.10'`. Three
+code-review medium rounds on it, each fixed with tests and mutants.
+
+**Next:** one verify pass on round 3's fixes, then Heph reviews and merges. Residual nits left:
+SAR ignored in the shape check; an .mkv take with no stream durations falls back to the format
+duration.
 
 **Verify:** `uv run --with pillow --with numpy --with fonttools pytest -q tests/test_vids_cut.py
-tests/test_vids_transcript_gate.py tests/test_vids_assemble.py`; `make lint`.
+tests/test_vids_transcript_gate.py tests/test_vids_assemble.py`; `make test-hooks-oldest`; `make lint`.

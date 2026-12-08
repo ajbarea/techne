@@ -66,8 +66,8 @@ A re-render removes only the scene folder's old frames past the new count (`NNNN
 Render, then composite with each scene's start time on the video's clock:
 
 ```bash
-uv run --no-project --with pillow --with fonttools python3 overlay.py spec.json bands/
-python3 assemble.py --video cut.mp4 --out final.mp4 --band bands/s3@24 --music song.wav
+uv run --no-project --python '>=3.10' --with pillow --with fonttools python3 overlay.py spec.json bands/
+python3 assemble.py --video cut.mkv --out final.mp4 --band bands/s3@24 --music song.wav
 ```
 
 Performance: Video 09's four scenes (1,013 frames at 1080x1440) rendered in 27 s with 109 MB peak memory; sprites that do not change are drawn once, and an empty frame is written from one encoded blank.

@@ -72,7 +72,8 @@ def test_times_snap_to_whole_frames(tmp_path):
         ({"src": "a.mp4", "in": 2, "out": 2}, "must come after"),
         ({"src": "a.mp4", "in": 3, "out": 1}, "must come after"),
         ({"src": "a.mp4", "in": 0}, "no 'out'"),
-        ({"src": "a.mp4", "in": 0, "out": 1, "zoom": 0.9}, "below 1"),
+        ({"src": "a.mp4", "in": 0, "out": 1, "zoom": 0.9}, "must run from 1 to 10"),
+        ({"src": "a.mp4", "in": 0, "out": 1, "zoom": 11}, "must run from 1 to 10"),
         ({"src": "a.mp4", "in": 0, "out": 1, "zoom": 1.1, "at": [100, 0]}, "leaves the 720x1280"),
         ({"src": "a.mp4", "in": 0, "out": 1, "zoom": 1.1, "at": [-1, 0]}, "leaves the 720x1280"),
     ],
@@ -520,3 +521,171 @@ def test_a_late_video_cut_from_zero_keeps_its_offset(tmp_path):
     want = Image.open(tmp_path / "want.png").convert("L")
     got = Image.open(tmp_path / "got.png").convert("L")
     assert ImageStat.Stat(ImageChops.difference(want, got)).mean[0] < 4
+
+
+def late_audio_take(path: pathlib.Path) -> None:
+    """A 3 s take whose audio stream starts 0.5 s late, with a tone 0.5 to 1.0 s into the audio,
+    so the tone plays 1.0 to 1.5 s on the take's clock."""
+    ffmpeg(
+        *("-f", "lavfi", "-i", "testsrc2=s=72x128:r=24:d=3"),
+        *("-f", "lavfi", "-i", "sine=frequency=300:sample_rate=48000:duration=2.5"),
+        *("-filter_complex", "[1:a]volume=enable='not(between(t,0.5,1.0))':volume=0[a]"),
+        *("-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-pix_fmt", "yuv420p"),
+        *("-c:a", "pcm_s16le", str(path.with_suffix(".tmp.mkv"))),
+    )
+    ffmpeg(
+        *("-i", str(path.with_suffix(".tmp.mkv")), "-itsoffset", "0.5"),
+        *("-i", str(path.with_suffix(".tmp.mkv")), "-map", "0:v", "-map", "1:a"),
+        *("-c:v", "copy", "-c:a", "aac", str(path)),
+    )
+
+
+@needs_ffmpeg
+def test_the_report_reads_a_late_audio_on_the_takes_clock(tmp_path):
+    """The envelope pads a late first sample: speech heard from the audio's own start would
+    land 0.5 s early in the lead and tail."""
+    late_audio_take(tmp_path / "late.mp4")
+    span = cut.speech_span(cut.envelope(tmp_path / "late.mp4", 0, 3), cut.SPEECH_DB)
+    assert span and span[0] == pytest.approx(1.0, abs=0.05)
+    assert span[1] == pytest.approx(1.5, abs=0.05)
+
+
+@needs_ffmpeg
+def test_a_late_audio_cut_from_zero_keeps_its_offset(tmp_path):
+    """The audio twin of the late video: the cut's tone starts at 1.0 s, not 0.5 s."""
+    late_audio_take(tmp_path / "late.mp4")
+    out = render(tmp_path, [{"src": "late.mp4", "in": 0, "out": 3}])
+    span = cut.speech_span(cut.envelope(out, 0, 3), cut.SPEECH_DB)
+    assert span and span[0] == pytest.approx(1.0, abs=0.05)
+
+
+@needs_ffmpeg
+def test_a_late_audio_cut_from_inside_stays_in_sync(tmp_path):
+    late_audio_take(tmp_path / "late.mp4")
+    out = render(tmp_path, [{"src": "late.mp4", "in": 0.25, "out": 2.5}])
+    span = cut.speech_span(cut.envelope(out, 0, 2.25), cut.SPEECH_DB)
+    assert span and span[0] == pytest.approx(0.75, abs=0.05)
+
+
+@pytest.mark.parametrize(
+    "clip, message",
+    [
+        ({"src": "a.mp4", "in": 0, "out": 1, "zoom": 1.1, "at": ["a", 0]}, "at's x must be"),
+        ({"src": "a.mp4", "in": 0, "out": 1, "zoom": 1.1, "at": 5}, "at must be [x, y]"),
+        ({"src": "a.mp4", "in": 0, "out": 1, "zoom": 1.1, "at": [1, 2, 3]}, "at must be [x, y]"),
+        ({"src": "a.mp4", "in": 0, "out": 1, "zoom": 1.1, "at": list(range(500))}, "...]"[:3]),
+        ({"src": "a.mp4", "in": 0, "out": 1, "zoom": None}, "zoom must be a number"),
+        ({"src": "a.mp4", "in": "x", "out": 1}, "in must be a number"),
+        ({"src": "a.mp4", "in": 0, "out": True}, "out must be a number"),
+        (
+            {"src": "a.mp4", "in": 0, "out": 1, "moves": [{"t": 0, "at": [0, "y"]}, {"t": 1}]},
+            "at's y must be",
+        ),
+        ({"src": "a.mp4", "in": 0, "out": 1, "moves": [{"t": "0"}, {"t": 1}]}, "t must be"),
+        ({"src": "a.mp4", "in": 0, "out": 10**400}, "out must be a number"),
+        ({"src": "a.mp4", "in": 0, "out": 1, "moves": 5}, "moves must be a list"),
+        ({"src": "a.mp4", "in": 0, "out": 1, "moves": [3, 4]}, "each move must be an object"),
+        ({"src": 7, "in": 0, "out": 1}, "src must be a file name"),
+    ],
+)
+def test_a_value_of_the_wrong_type_is_refused_by_name(tmp_path, capsys, monkeypatch, clip, message):
+    monkeypatch.setattr(cut, "probe", lambda _: PROBE)
+    path = tmp_path / "cut.json"
+    path.write_text(
+        json.dumps({"fps": 24, "size": [1080, 1920], "clips": [{"name": "s1", **clip}]})
+    )
+    if isinstance(clip["src"], str):
+        (tmp_path / clip["src"]).touch()
+    spec = path
+    assert cut.main([str(spec), "--report"]) == 2
+    err = capsys.readouterr().err
+    assert "s1: " in err and message in err
+
+
+def test_an_out_that_is_a_folder_is_refused_before_rendering(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cut, "probe", lambda _: PROBE)
+    monkeypatch.setattr(cut, "envelope", lambda *a: pytest.fail("measured before refusing"))
+    spec = spec_file(tmp_path, [{"src": "a.mp4", "in": 0, "out": 1}])
+    (tmp_path / "out").mkdir()
+    assert cut.main([str(spec), str(tmp_path / "out")]) == 2
+    assert "is a folder" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("duration", ["N/A", "abc", None])
+def test_a_take_whose_length_is_unknown_skips_the_end_check(monkeypatch, duration):
+    """ffprobe can print N/A for a format's duration; that is an unknown length, not a crash."""
+    fmt = {} if duration is None else {"duration": duration}
+    found = {"streams": [{"codec_type": "video", "width": 72, "height": 128}], "format": fmt}
+    done = subprocess.CompletedProcess([], 0, stdout=json.dumps(found), stderr="")
+    monkeypatch.setattr(cut.subprocess, "run", lambda *a, **k: done)
+    assert cut.probe(pathlib.Path("x.mp4")) == (72, 128, False, float("inf"))
+
+
+@pytest.mark.parametrize(
+    "spec, message",
+    [
+        ([1, 2], "must be a JSON object"),
+        ({"size": [1080, "a"], "clips": [{}]}, "size must be a number"),
+        ({"size": 5, "clips": [{}]}, "two even numbers"),
+        ({"size": [1080, 1919], "clips": [{}]}, "two even numbers"),
+        ({"clips": {"a": 1}}, "no clips"),
+        ({"clips": ["a.mp4"]}, "clip 1 must be an object"),
+        ({"fps": 1e308, "clips": [{}]}, "fps must run from 1 to 240"),
+        ({"fps": 0.001, "clips": [{}]}, "fps must run from 1 to 240"),
+        ({"size": "x" * 1000, "clips": [{}]}, "..."),
+        ({"size": [1080, 1919], "clips": [{}]}, "size [1080, 1919]"),
+    ],
+)
+def test_a_spec_of_the_wrong_shape_is_refused(tmp_path, capsys, spec, message):
+    path = tmp_path / "cut.json"
+    path.write_text(json.dumps(spec))
+    assert cut.main([str(path), "--report"]) == 2
+    assert message in capsys.readouterr().err
+
+
+@needs_ffmpeg
+def test_assemble_mixes_a_late_audio_on_the_videos_clock(tmp_path):
+    """assemble.py pads the dialogue from the video's 0, as cut.py does: unpadded, amix starts the
+    mix at the dialogue's first sample and the song lands 0.5 s late."""
+    late_audio_take(tmp_path / "late.mp4")
+    ffmpeg(
+        *("-f", "lavfi", "-i", "sine=frequency=500:sample_rate=48000:duration=3"),
+        *("-af", "volume=enable='not(between(t,0.1,0.3))':volume=0", str(tmp_path / "song.wav")),
+    )
+    asm = cut._sibling("assemble")
+    out = tmp_path / "final.mp4"
+    argv = ["--video", str(tmp_path / "late.mp4"), "--out", str(out), "--no-loudnorm"]
+    assert asm.main([*argv, "--music", str(tmp_path / "song.wav"), "--music-under", "0"]) == 0
+    runs = cut.speech_runs(cut.envelope(out, 0, 3), cut.SPEECH_DB)
+    assert [round(a * cut.STEP, 1) for a, _ in runs] == [0.1, 1.0]
+
+
+@needs_ffmpeg
+def test_the_gates_audio_counts_from_the_medias_zero(tmp_path):
+    """transcript_gate.py's word stamps share cut.py's clock, so captions meet the words."""
+    np = pytest.importorskip("numpy")
+    late_audio_take(tmp_path / "late.mp4")
+    audio = cut._sibling("transcript_gate").decode(tmp_path / "late.mp4")
+    first = int(np.argmax(np.abs(audio) > 0.05))
+    assert first / 16000 == pytest.approx(1.0, abs=0.05)
+
+
+def test_a_time_too_large_for_the_frame_count_is_refused(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cut, "probe", lambda _: PROBE)
+    spec = spec_file(tmp_path, [{"src": "a.mp4", "in": 0, "out": 1e307}])
+    assert cut.main([str(spec), "--report"]) == 2
+    assert "too large" in capsys.readouterr().err
+
+
+def test_a_zoom_too_deep_for_the_take_is_refused():
+    for zoom in (3, 4.5, 10):  # 24x42, 16x28, 8x12: each over 1% off the output's shape
+        with pytest.raises(ValueError, match="too few pixels"):
+            cut.crop_box((72, 128), zoom, None, "s1", (72, 128))
+    assert cut.crop_box((720, 1280), 10, None, "s1", (1080, 1920)) == (72, 128, 324, 576)
+
+
+def test_a_clip_whose_name_is_not_text_is_numbered(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cut, "probe", lambda _: PROBE)
+    spec = spec_file(tmp_path, [{"name": None, "src": "a.mp4", "in": 2, "out": 1}])
+    assert cut.main([str(spec), "--report"]) == 2
+    assert capsys.readouterr().err.startswith("clip 1: out")

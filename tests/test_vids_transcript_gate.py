@@ -515,12 +515,9 @@ def test_words_out_moves_starts_out_of_silence(tmp_path, monkeypatch):
     """Whisper stretched 'Then' back over a pause (Video 09 lit it 0.46 s early); the saved
     stamps start where the speech does. Stamps read back with --words-in are kept as given."""
     heard = [{"word": "Then", "start": 1.0, "end": 1.9}, {"word": "a", "start": 2.0, "end": 2.2}]
-    cut = tg._sibling("cut")
     quiet, loud = -60.0, -15.0
     env = [loud if 160 <= i < 240 else quiet for i in range(300)]
-    monkeypatch.setattr(cut, "envelope", lambda media, start, end: env)
-    real = tg._sibling
-    monkeypatch.setattr(tg, "_sibling", lambda name: cut if name == "cut" else real(name))
+    monkeypatch.setattr(tg.CUT, "envelope", lambda media, start, end: env)
     monkeypatch.setattr(tg, "transcribe", lambda media: [dict(w) for w in heard])
     media = tmp_path / "cut.wav"
     media.touch()

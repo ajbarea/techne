@@ -26,9 +26,9 @@ It drives the Vids editor in a browser you are signed in to, so sign in to Googl
 ```
 python3 scripts/check_script.py script.md               # lint the script
 python3 scripts/check_script.py --prompt S2 script.md --version Short   # paste-ready prompt
-uv run --no-project --with faster-whisper python3 scripts/transcript_gate.py script.md final.mp4 --version Short
-uv run --no-project --with pillow --with fonttools python3 scripts/overlay.py spec.json bands/
-python3 scripts/assemble.py --video cut.mp4 --out final.mp4 --band bands/s1@0 --music song.wav
+uv run --no-project --python '>=3.10' --with faster-whisper python3 scripts/transcript_gate.py script.md final.mp4 --version Short
+uv run --no-project --python '>=3.10' --with pillow --with fonttools python3 scripts/overlay.py spec.json bands/
+python3 scripts/assemble.py --video cut.mkv --out final.mp4 --band bands/s1@0 --music song.wav
 ```
 
 The paths are relative to `plugins/graphe/skills/vids/`. The overlay spec format is in [`references/overlay-spec.md`](https://github.com/ajbarea/techne/blob/main/plugins/graphe/skills/vids/references/overlay-spec.md), and what each Vids menu offers is in [`references/features.md`](https://github.com/ajbarea/techne/blob/main/plugins/graphe/skills/vids/references/features.md).

@@ -8,6 +8,8 @@ Usage: python3 check_script.py script.md [script.md ...]
 The rules it enforces are in ../references/vids-rules.md.
 """
 
+from __future__ import annotations
+
 import math
 import pathlib
 import re

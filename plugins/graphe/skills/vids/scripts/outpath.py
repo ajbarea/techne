@@ -16,3 +16,12 @@ def overwrites(out: pathlib.Path, inputs: list[pathlib.Path]) -> bool:
         if target.exists() and src.exists() and target.samefile(src):
             return True
     return False
+
+
+def refusal(out: pathlib.Path, inputs: list[pathlib.Path]) -> str | None:
+    """Why OUT cannot be written, checked before any work starts, or None when it can."""
+    if out.is_dir():
+        return "is a folder; give a file name"
+    if overwrites(out, inputs):
+        return "must not overwrite or sit inside an input"
+    return None

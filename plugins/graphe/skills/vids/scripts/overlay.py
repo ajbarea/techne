@@ -1,6 +1,6 @@
 """Render animated overlays for a Vids export as RGBA PNG bands, one folder of frames per scene.
 
-Usage (uv run --no-project --with pillow --with fonttools python3 ...):
+Usage (uv run --no-project --python '>=3.10' --with pillow --with fonttools python3 ...):
   overlay.py SPEC.json OUT_DIR [SCENE ...]
   overlay.py --check SPEC.json
 

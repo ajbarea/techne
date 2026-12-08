@@ -32,9 +32,9 @@ import argparse
 import array
 import bisect
 import importlib.util
-import itertools
 import json
 import math
+import operator
 import pathlib
 import subprocess
 import sys
@@ -49,6 +49,12 @@ FADE = 0.01  # a 10 ms fade at each join, so a cut never clicks
 MOVE_SCALE = 3  # a moving reframe works on a copy this many times the output's size
 SPEECH_DB = -45.0  # dBFS: a 10 ms window above it counts toward speech
 ASPECT_TOLERANCE = 0.01  # a take's shape may differ from the output's by this fraction
+MAX_ZOOM = 10.0  # zoompan's own ceiling, and far past any punch-in a cut needs
+MAX_FPS = 240.0
+#: Every reader of a take's audio counts it from the file's 0, as the video is: a late first
+#: sample is padded with silence. swresample turns its async mode on whenever first_pts is set,
+#: so a gap later in the stream is filled too, keeping later words in sync.
+LATE_AUDIO_PAD = "aresample=first_pts=0"
 
 
 def _sibling(name: str):
@@ -106,16 +112,18 @@ def probe(video: pathlib.Path) -> tuple[int, int, bool, float]:
         raise ValueError(f"{video}: ffprobe cannot read it")
     found = json.loads(done.stdout)
     streams = found.get("streams", [])
-    length = float(found.get("format", {}).get("duration", "inf"))
+    fmt_duration = found.get("format", {}).get("duration")
+    # an unknown length (a stream with no index) skips the end check rather than failing it
+    length = float(fmt_duration) if _is_number_text(fmt_duration) else math.inf
     video_streams = [st for st in streams if st.get("codec_type") == "video"]
     if not video_streams:
         raise ValueError(f"{video}: no video stream")
     v = video_streams[0]
-    if v.get("duration") not in (None, "N/A"):
+    if _is_number_text(v.get("duration")):
         # the video's own end, counted from the file's start as trim and atrim count:
         # a late video ends later, a file whose clock starts late does not
         def seconds(value) -> float:
-            return float(value) if value not in (None, "N/A") else 0.0
+            return float(value) if _is_number_text(value) else 0.0
 
         file_start = seconds(found.get("format", {}).get("start_time"))
         length = seconds(v.get("start_time")) - file_start + float(v["duration"])
@@ -123,21 +131,64 @@ def probe(video: pathlib.Path) -> tuple[int, int, bool, float]:
     return int(v["width"]), int(v["height"]), audio, length
 
 
+def _is_number_text(value) -> bool:
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+
+
+def shown(value) -> str:
+    """VALUE as JSON, cut short so a huge wrong value cannot flood a message."""
+    text = json.dumps(value)
+    return text if len(text) <= 40 else text[:37] + "..."
+
+
+def number(value, what: str) -> float:
+    """VALUE as a float, or a ValueError that names WHAT (a string, null or a list is refused)."""
+    try:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError
+        out = float(value)  # an int past a float's range raises OverflowError
+        if not math.isfinite(out):
+            raise ValueError
+    except (ValueError, OverflowError):
+        raise ValueError(f"{what} must be a number, got {shown(value)}") from None
+    return out
+
+
+def corner(at, name: str) -> tuple[float, float] | None:
+    """A crop's top-left corner, [x, y], or None when AT is absent."""
+    if at is None:
+        return None
+    if not isinstance(at, list) or len(at) != 2:
+        raise ValueError(f"{name}: at must be [x, y], got {shown(at)}")
+    return number(at[0], f"{name}: at's x"), number(at[1], f"{name}: at's y")
+
+
 def even(n: float) -> int:
     return max(2, round(n / 2) * 2)
 
 
 def crop_box(
-    src_size: tuple[int, int], zoom: float, at: list[float] | None, name: str
+    src_size: tuple[int, int],
+    zoom: float,
+    at: list[float] | None,
+    name: str,
+    out_size: tuple[int, int] | None = None,
 ) -> tuple[int, int, int, int] | None:
     """The crop (w, h, x, y) that punches in by ZOOM with its corner at AT, or None for no zoom."""
-    if zoom < 1:
-        raise ValueError(f"{name}: zoom {zoom} is below 1; a take cannot be zoomed out")
+    if not 1 <= zoom <= MAX_ZOOM:
+        raise ValueError(f"{name}: zoom {zoom:g} must run from 1 to {MAX_ZOOM:g}")
     sw, sh = src_size
     if zoom == 1 and at is None:
         return None
     w, h = min(even(sw / zoom), sw), min(even(sh / zoom), sh)
-    x, y = ((sw - w) / 2, (sh - h) / 2) if at is None else at
+    ow, oh = out_size or src_size  # the crop is scaled to the output: never stretch it past 1%
+    if abs((w / h) / (ow / oh) - 1) > ASPECT_TOLERANCE:
+        raise ValueError(f"{name}: zoom {zoom:g} leaves a {w}x{h} crop, too few pixels to keep")
+    xy = corner(at, name)
+    x, y = ((sw - w) / 2, (sh - h) / 2) if xy is None else xy
     x, y = round(x), round(y)
     if not (0 <= x <= sw - w and 0 <= y <= sh - h):
         raise ValueError(
@@ -154,18 +205,23 @@ def key_moves(
     hold keep every frame between two valid keys inside it: x and zoom move by the same eased
     fraction, and the room a crop has, w * (1 - 1/zoom), is concave in zoom."""
     keys, last = [], -1
+    if not isinstance(c["moves"], list):
+        raise ValueError(f"{name}: moves must be a list of keys")
     for k in c["moves"]:
+        if not isinstance(k, dict):
+            raise ValueError(f"{name}: each move must be an object with t, zoom and at")
         if "t" not in k:
             raise ValueError(f"{name}: a move has no 't'")
-        n = round(float(k["t"]) * fps) - first
+        n = round(number(k["t"], f"{name}: a move's t") * fps) - first
         if not 0 <= n <= end - first or n <= last:
             raise ValueError(f"{name}: move times must rise and fall inside the clip ({k['t']})")
-        zoom = float(k.get("zoom", 1))
-        if zoom < 1:
-            raise ValueError(f"{name}: zoom {zoom} is below 1; a take cannot be zoomed out")
+        zoom = number(k.get("zoom", 1), f"{name}: a move's zoom")
+        if not 1 <= zoom <= MAX_ZOOM:
+            raise ValueError(f"{name}: zoom {zoom:g} must run from 1 to {MAX_ZOOM:g}")
         sw, sh = src_size
         w, h = sw / zoom, sh / zoom
-        x, y = ((sw - w) / 2, (sh - h) / 2) if k.get("at") is None else map(float, k["at"])
+        xy = corner(k.get("at"), name)
+        x, y = ((sw - w) / 2, (sh - h) / 2) if xy is None else xy
         if not (0 <= x <= sw - w + 0.5 and 0 <= y <= sh - h + 0.5):
             raise ValueError(
                 f"{name}: the move at {k['t']} s puts a {w:.0f}x{h:.0f} crop at ({x:.0f}, {y:.0f}),"
@@ -182,7 +238,8 @@ def eased(keys: list[tuple[int, float]], var: str = "in") -> str:
     """An ffmpeg expression in VAR that holds the first value, eases (smoothstep) from key to key,
     and holds the last."""
     expr = f"{keys[-1][1]:.6f}"
-    for (n0, v0), (n1, v1) in reversed(list(itertools.pairwise(keys))):
+    for k in range(len(keys) - 1, 0, -1):  # no itertools.pairwise: plain python3 may be 3.9
+        (n0, v0), (n1, v1) = keys[k - 1], keys[k]
         u = f"clip(({var}-{n0})/{n1 - n0},0,1)"
         expr = f"if(lt({var},{n1}),{v0:.6f}+({v1 - v0:.6f})*{u}*{u}*(3-2*{u}),{expr})"
     return expr
@@ -191,24 +248,35 @@ def eased(keys: list[tuple[int, float]], var: str = "in") -> str:
 def load(spec_path: pathlib.Path, prober=None) -> tuple[dict, list[Clip]]:
     prober = prober or probe
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    fps = float(spec.get("fps", 24))
-    if fps <= 0:
-        raise ValueError("fps must be above 0")
+    if not isinstance(spec, dict):
+        raise ValueError("the spec must be a JSON object with fps, size and clips")
+    fps = number(spec.get("fps", 24), "fps")
+    if not 1 <= fps <= MAX_FPS:
+        raise ValueError(f"fps must run from 1 to {MAX_FPS:g}")
     size = spec.get("size", [1080, 1920])
-    if len(size) != 2 or min(size) <= 0 or any(int(v) % 2 for v in size):
-        raise ValueError(f"size {size}: two even numbers above 0")
-    if not spec.get("clips"):
-        raise ValueError("no clips")
+    if not isinstance(size, list) or len(size) != 2:
+        raise ValueError(f"size {shown(size)}: two even numbers above 0")
+    written = shown(size)
+    size = [number(v, "size") for v in size]
+    if min(size) <= 0 or any(v % 2 for v in size):
+        raise ValueError(f"size {written}: two even numbers above 0")
+    if not spec.get("clips") or not isinstance(spec["clips"], list):
+        raise ValueError("no clips (a list of objects)")
     clips = []
     for i, c in enumerate(spec["clips"]):
-        name = str(c.get("name", f"clip {i + 1}"))
+        if not isinstance(c, dict):
+            raise ValueError(f"clip {i + 1} must be an object")
+        name = c["name"] if isinstance(c.get("name"), str) else f"clip {i + 1}"
         for key in ("src", "in", "out"):
             if key not in c:
                 raise ValueError(f"{name}: no '{key}'")
+        if not isinstance(c["src"], str):
+            raise ValueError(f"{name}: src must be a file name")
         src = (spec_path.parent / c["src"]).resolve()
         if not src.is_file():
             raise ValueError(f"{name}: {src} is not a file")
-        first, end = round(float(c["in"]) * fps), round(float(c["out"]) * fps)
+        first = round(number(c["in"], f"{name}: in") * fps)
+        end = round(number(c["out"], f"{name}: out") * fps)
         if first < 0 or end <= first:
             raise ValueError(f"{name}: out ({c['out']}) must come after in ({c['in']})")
         sw, sh, audio, length = prober(src)
@@ -226,7 +294,8 @@ def load(spec_path: pathlib.Path, prober=None) -> tuple[dict, list[Clip]]:
             moves = key_moves(c, (sw, sh), fps, first, end, name)
             clips.append(Clip(name, src, first, end, fps, None, moves, audio, (sw, sh)))
             continue
-        crop = crop_box((sw, sh), float(c.get("zoom", 1)), c.get("at"), name)
+        zoom = number(c.get("zoom", 1), f"{name}: zoom")
+        crop = crop_box((sw, sh), zoom, c.get("at"), name, (out_w, out_h))
         clips.append(Clip(name, src, first, end, fps, crop, has_audio=audio, take_size=(sw, sh)))
     return {"fps": fps, "size": [int(v) for v in size]}, clips
 
@@ -245,7 +314,8 @@ def envelope(media: pathlib.Path, start: float, end: float) -> list[float]:
                 "-t",
                 f"{end - start:.4f}",
             ),
-            *("-i", str(media), "-vn", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"),
+            *("-i", str(media), "-vn", "-af", LATE_AUDIO_PAD),
+            *("-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"),
         ],
         capture_output=True,
         timeout=600,
@@ -259,7 +329,7 @@ def envelope(media: pathlib.Path, start: float, end: float) -> list[float]:
     out = []
     for i in range(0, len(samples) - WINDOW + 1, WINDOW):
         chunk = samples[i : i + WINDOW]
-        power = math.sumprod(chunk, chunk) / WINDOW
+        power = sum(map(operator.mul, chunk, chunk)) / WINDOW  # math.sumprod needs 3.12
         out.append(10 * math.log10(power / 32768**2 + 1e-12))
     return out
 
@@ -387,12 +457,14 @@ def build(clips: list[Clip], meta: dict, out: pathlib.Path) -> list[str]:
             graph.append(f"{trim}{crop}scale={w}:{h}:flags=lanczos,setsar=1[v{i}]")
         fade_out = max(c.duration - FADE, 0)
         source = (
-            f"[{i}:a]atrim=start={c.t_in:.6f}:end={c.t_out:.6f},asetpts=PTS-STARTPTS,"
+            # padded from 0, as start_time=0 holds the video, so atrim counts the take's clock
+            f"[{i}:a]{LATE_AUDIO_PAD},"
+            f"atrim=start={c.t_in:.6f}:end={c.t_out:.6f},asetpts=PTS-STARTPTS,"
             if c.has_audio
             else f"anullsrc=r=48000:cl=stereo,atrim=duration={c.duration:.6f},"
         )
         graph.append(
-            f"{source}aresample=48000,aformat=sample_rates=48000:channel_layouts=stereo,"
+            f"{source}aformat=sample_rates=48000:channel_layouts=stereo,"
             f"afade=t=in:d={FADE:g},afade=t=out:st={fade_out:.6f}:d={FADE:g}[a{i}]"
         )
         pads.append(f"[v{i}][a{i}]")
@@ -443,10 +515,11 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         meta, clips = load(args.spec)
-        if args.out and _sibling("outpath").overwrites(
+        why = args.out and _sibling("outpath").refusal(
             args.out, [args.spec, *(c.src for c in clips)]
-        ):
-            raise ValueError("OUT must not overwrite the spec or a take")
+        )
+        if why:
+            raise ValueError(f"OUT {args.out} {why}")
         spans = [
             speech_span(envelope(c.src, c.t_in, c.t_out), args.speech_db) if c.has_audio else None
             for c in clips
@@ -455,6 +528,9 @@ def main(argv: list[str]) -> int:
         if args.report:
             return 0
         cmd = build(clips, meta, args.out)
+    except OverflowError:  # a time so large that times fps leaves a float's range
+        print("a time or fps in the spec is too large", file=sys.stderr)
+        return 2
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as err:
         print(err, file=sys.stderr)
         return 2
