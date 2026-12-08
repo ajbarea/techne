@@ -4,18 +4,17 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## Branch feat/workflow-trace (issue #486), 12-08
+## Branch perf/pytest-speed-382 (issue #382), 12-08
 
-**Slice:** phylax denials join the fleet trace: `jsonl_log.append` writes `ts` in UTC with ms
-and, under a valid W3C `TRACEPARENT`, `trace_id` + `span_id`; the logging standard gains
-"a unit of work is one trace" (env carrier, launcher drops TRACEPARENT, parent_trace,
-caller_session, claude-code#99607). Sister work: klepsydra#804 (`fleet trace`), claude-prefs#76.
+**Slice:** validate's pytest outgrew the 30-min job cap. `make test-unit` runs the suite on
+pytest-xdist (`-n auto --dist worksteal`), then the 11 `serial` hook-latency cases alone;
+test-hooks-oldest uses the same workers. The editable-export notes test compares pixels
+within a shade of raster noise (byte equality failed 2/24 under load).
 
-**Done:** rebased onto main after #487 merged; tests in tests/test_denial_log.py (valid context
-stamped, invalid shapes write nothing, UTC); 5 mutants of `trace_fields`/`utc_now`, all caught.
+**Done:** baseline 1574 s serial locally (slides_web 44%, mutation 16%); xdist 386 s with 6
+workers; serial + not-serial collect all 10,396; the notes test kills a showNotes mutant.
 
-**Next:** PR (enhancement, engine:opus, assignee ajbarea, Part of #486); elenchus high tier
-(phylax = guard code): code-review medium + fresh Opus reader until clean; merge; reinstall
-phylax so the live hook logs.
+**Next:** PR (bug, engine:opus, assignee ajbarea, Closes #382); CI before/after table; follow-up
+issue for the slow-apt cause; elenchus (code-review medium + Opus reader); merge.
 
-**Verify:** `uv run pytest -q tests/test_denial_log.py`; `make lint`.
+**Verify:** `make lint`; `uv run pytest -m serial` (with TEST_WITH); CI validate wall time.
