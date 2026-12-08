@@ -28,7 +28,8 @@ description refused; r6 frozen names from the resolved video; r7 one version res
 lint, the gate and the upload, Names checked per cut (overlays and section of the cut uploaded);
 r8 '## YouTube (cut)' headings through the same resolver, each cut owes only the names it says;
 r9 says() reads "Heph's" as Heph, one section parser refuses repeated fields and '###' blocks;
-r10 one forms() rule for names, unindented lines under a field refused, whole-word cut names.
+r10 one forms() rule for names, unindented lines under a field refused; r11 a heading names a cut
+in any form (says()), bare links under a field refused, plain zip for python 3.9.
 
 **Next:** final verify reader (loop past its ceiling; security guards stable since r6) → merge
 if it finds nothing reachable, else report what is open; delete branch backup/vids-upload-pre-rebase; then

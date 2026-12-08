@@ -431,7 +431,7 @@ def youtube_problems(text: str) -> list[tuple[int, str]]:
     sections, problems, lines = _youtube_parse(text)
     cuts = [c for c in versions(text) if c]
     owner: dict[str | None, list[int]] = {}
-    for section, n in zip(sections, lines, strict=True):
+    for section, n in zip(sections, lines):  # noqa: B905  appended together; 3.9 has no strict=
         try:
             owner.setdefault(section_cut(section["heading"], cuts), []).append(n)
         except ValueError:
@@ -486,6 +486,11 @@ def _youtube_parse(
         if label:
             groups = label.groups()
             name, body = next((groups[i], groups[i + 1]) for i in (0, 2, 4) if groups[i])
+            if field_name in UPLOADED and name.strip().casefold() in ("http", "https"):
+                problems.append(
+                    (n, f"a link under '{field_name}' is not indented, so it is not part of it: "
+                        "indent it to keep it")
+                )  # fmt: skip
             field_name = name.strip().casefold()
             if field_name in ("text", "heading"):
                 problems.append((n, f"a field may not be called '{name.strip()}': rename it"))
@@ -694,7 +699,7 @@ def section_cut(heading: str, cuts: list[str]) -> str | None:
     m = re.search(r"\(([^()]*)\)\s*$", heading)
     if cuts and m:
         return resolve_name(cuts, m.group(1))
-    if any(contains(tokens(heading), tokens(c)) for c in cuts):  # whole words: 'Ad' in 'metadata'?
+    if any(says(tokens(heading), c) for c in cuts):  # 'Shorts' names Short; 'Ad' is no word here
         raise ValueError("it names a cut outside parentheses: end it with the cut, as (Short)")
     return None
 

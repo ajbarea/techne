@@ -664,3 +664,23 @@ def test_a_name_and_its_suffixed_form_are_one_name():
 
 def test_a_run_of_acronyms_needs_no_entry():
     assert cs.check(named("So I read the AWS API docs.")) == []
+
+
+def test_a_heading_naming_a_cut_in_another_form_is_refused():
+    seg = segment(1, "0:00 – 0:12")
+    youtube = YOUTUBE.format(desc="Plain.").replace(
+        "## YouTube metadata", "## YouTube Shorts metadata"
+    )
+    text = f"## Short\n\n{seg}## Teaser\n\n{seg}" + youtube
+    assert any("outside parentheses" in m for m in messages(text)), messages(text)
+
+
+@pytest.mark.parametrize(
+    "after, ok",
+    [("---\n", True), ("- https://example.com\n", False), ("  - https://example.com\n", True)],
+)
+def test_a_rule_or_an_indented_link_may_follow_the_description_and_a_bare_link_may_not(after, ok):
+    youtube = (
+        "\n## YouTube metadata\n\n- **Title:** A title\n- **Description:** Line one.\n" + after
+    )
+    assert (cs.check(segment(1, "0:00 – 0:12") + youtube) == []) is ok
