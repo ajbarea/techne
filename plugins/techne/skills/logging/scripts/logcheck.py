@@ -1132,14 +1132,11 @@ HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
 # One redirection at the end of a shell command (`1>&2`, `2>/dev/null`, `>> log`). Possessive
 # throughout, so a line of digits and arrows cannot backtrack; stripped one at a time.
 SH_REDIRECT_LAST = re.compile(r"\s*+\d*+(?:&>>?|>>?|<)&?\s*+[^\s'\"<>]++\s*+$")
-SH_COMMENT = re.compile(r"(?:^|\s)#")
 
 
-def shell_message(rest: str, bare: str) -> str:
-    """An echo's arguments without a trailing comment or its trailing redirections: a stream
-    number (`1>&2`) is no count. BARE is REST with quoted text blanked, the same length."""
-    if m := SH_COMMENT.search(bare):
-        rest = rest[: m.start()]
+def shell_message(rest: str) -> str:
+    """An echo's arguments without their trailing redirections: a stream number (`1>&2`) is
+    no count."""
     for _ in range(8):  # a real command ends in a few redirections at most
         m = SH_REDIRECT_LAST.search(rest)
         if not m:
@@ -1275,7 +1272,7 @@ def scan_shell_line(
         if names or (workflow and GHA_SECRET.search(rest)):
             report.add_line(path, lines, span, "secret-in-log", SECRET_MSG)
         text = unquote(rest.strip())
-        said = shell_message(rest, bare)
+        said = shell_message(rest)
         # One word on stdout (`echo denied; return`) is a function's result, not a message.
         returned = not to_stderr and not workflow and len(text.split()) == 1
         if (
