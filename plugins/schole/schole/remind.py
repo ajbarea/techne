@@ -221,6 +221,7 @@ def plan(
             if item.skipped:  # on the skip list, or optional by its title
                 if prev:
                     out.lines[item.key] = None
+                if prev.get("stage") != DONE:  # known done stays known, should it be unskipped
                     out.state.pop(item.key, None)
                 continue
             if item.todo is False:
@@ -289,6 +290,7 @@ def alert(
 
 
 def login_line(why: str, fix: str = "run `!schole-login`") -> str:
+    why = re.sub(r"[<>]", "", why)  # error text carrying a marker would break the line's own
     return (
         f"- 🔴 **Course site (schole) {why}:** reminders are paused until it reads again; "
         f"{fix}. {MARK.format(LOGIN_KEY)}"

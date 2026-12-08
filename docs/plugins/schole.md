@@ -145,7 +145,7 @@ reason = "dropped"
 
 `course` and `title` take `*` (any text) and `?` (one character) and must match the whole text, ignoring case and runs of spaces; every other character, `[` included, matches itself. `course` matches the course's full name or its code. Output cuts text over 90 characters short with `…`, so end a glob with `*` rather than copying a cut name or title. Give both, or give `id` alone.
 
-An item whose title is tagged optional as a whole is skipped without an entry: the title starts with bonus, extra credit or optional ("Bonus reading", "Optional: paper review"), carries one of them alone in brackets ("Assignment 4 (bonus)"), or ends with one after a dash or colon ("Quiz 5 - Extra Credit"). A title that only mentions one ("Homework 3 + bonus problem", "Final (non-optional)") is not. To do a tagged item anyway, list it under `[[keep]]`, which takes the same keys; an explicit `[[skip]]` entry still wins.
+An item whose title carries an optional tag (bonus, extra credit or optional) as a label at either end is skipped without an entry: "Bonus: reading" or "Optional - essay" at the start (a colon, or a dash with a space after it), "Assignment 4 (bonus)" in brackets at the end, or "Quiz 5 - Extra Credit" after a colon or a spaced dash at the end. A title that only mentions one ("Homework 3 + bonus problem", "Bonus reading", "Lab 6 (optional) and Lab 7 report", "Final (non-optional)") is not. To do a tagged item anyway, list it under `[[keep]]`, which takes the same keys; an explicit `[[skip]]` entry still wins.
 
 ```toml
 [[keep]]
@@ -155,6 +155,8 @@ reason = "doing this one"
 ```
 
 A malformed entry (no reason, a title without a course, an unknown key) stops the sweep, the ledger and the reminders with a message naming the entry and the shape it needs (signing in and fetching files still work), and the daily `schole-remind` puts that message in the to-do file and pushes it once a day.
+
+`SCHOLE_HOME` moves the whole folder, the profile included; it must be absolute or start with `~`.
 
 ## Why the browser
 

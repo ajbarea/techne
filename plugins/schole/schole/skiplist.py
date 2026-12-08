@@ -18,11 +18,11 @@ schole.toml holds the list as arrays of tables:
     reason = "doing this one"
 
 Globs take `*` (any text) and `?` (one character), matched against the whole text, ignoring case
-and runs of spaces; every other character is literal. An item whose title is tagged optional as
-a whole (it starts with bonus, extra credit or optional, carries one of them alone in brackets,
-such as "(bonus)", or ends with one after a colon or a spaced dash) is skipped with no entry,
-unless a [[keep]] entry matches it. A title that only mentions a bonus part ("Homework 3 + bonus
-problem", "Final (non-optional)") is never skipped by that rule.
+and runs of spaces; every other character is literal. An item whose title carries an optional
+tag (bonus, extra credit or optional) as a label at either end, "Bonus: reading",
+"Assignment 4 (bonus)" or "Quiz 5 - Extra Credit", is skipped with no entry unless a [[keep]]
+entry matches it. A title that only mentions one ("Homework 3 + bonus problem", "Bonus reading",
+"Lab 6 (optional) and Lab 7") is never skipped by that rule.
 """
 
 from __future__ import annotations
@@ -35,14 +35,14 @@ from schole import d2l
 
 KEYS = {"id", "course", "title", "reason"}
 ITEM_KEY = re.compile(r"\d+:(dropbox|quiz|discussion|event):\d+")
-# Only the item's own title decides this, and only a title tagged optional as a whole: a graded
-# item that merely mentions a bonus part must never be hidden.
+# Only the item's own title decides this, and only a tag that labels the whole item at an edge
+# of the title: a graded item that merely mentions a bonus part must never be hidden.
 _WORD = r"(?:bonus|extra[- ]?credit|optional)"
-_SEP = r"(?::|\s[\-\u2013\u2014])"  # a colon, or a dash with a space before it
+_DASH = r"[\-\u2013\u2014]"
 OPTIONAL = re.compile(
-    rf"^\W*{_WORD}\b"  # leads the title: "Bonus reading", "Optional: paper review"
-    rf"|[(\[]\s*{_WORD}\s*[)\]]"  # alone in brackets: "Assignment 4 (bonus)"
-    rf"|{_SEP}\s*{_WORD}\W*$",  # ends it after a separator: "Quiz 5 - Extra Credit"
+    rf"^\W*{_WORD}[*_\s]*(?::|{_DASH}\s)"  # labels the start: "Bonus: reading", "Optional - essay"
+    rf"|[(\[]\s*{_WORD}\s*[)\]]\W*$"  # bracketed at the end: "Assignment 4 (bonus)"
+    rf"|(?::|\s{_DASH})\s*{_WORD}\W*$",  # labels the end: "Quiz 5 - Extra Credit"
     re.I,
 )
 OPTIONAL_REASON = "optional by its title"

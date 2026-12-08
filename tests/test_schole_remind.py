@@ -57,7 +57,7 @@ def test_stage_by_calendar_days(days, want):
 
 def test_stage_skips_done_optional_and_unreminded_kinds():
     assert remind.stage(mk(days=1, todo=False), True, NOW) is None
-    assert remind.stage(mk("Bonus reading", days=1), True, NOW) is None
+    assert remind.stage(mk("Reading (bonus)", days=1), True, NOW) is None
     assert remind.stage(mk(kind="event", days=0), False, NOW) is None
     assert remind.stage(mk(kind="event", days=0), True, NOW) == "new"
     assert remind.stage(mk(due=False), False, NOW) is None

@@ -45,7 +45,7 @@ SWEEP_EPILOG = f"""examples:
 
 output lines: OK, APIFAIL, ANNOUNCE, CONTENT, DUE, PASTDUE, SKIP (see /schole:courses).
 SKIP is an assignment on schole.toml's skip list, or one whose title is tagged optional
-("Bonus reading", "Lab 6 (optional)"): it is not due work.
+("Bonus: reading", "Lab 6 (optional)"): it is not due work.
 
 {EXIT_CODES}"""
 FETCH_EPILOG = f"""examples:
@@ -82,10 +82,11 @@ REMIND_EPILOG = f"""examples:
 
 Reads the ledger and records it, then keeps one line per open item under the file's
 "Needs you" heading: new items, then 7, 2, 1 and 0 days before they are due, and once if they
-came due unsubmitted. Done items lose their line. On an item's due day it appends one wake line
-to --alerts. A sign-in or site failure gets its own line until a run reads again. Without
---needs-you it only prints. SCHOLE_NEEDS_YOU and SCHOLE_ALERTS set the defaults. It never
-submits anything.
+came due unsubmitted. Done and skipped items (schole.toml's skip list, or a title tagged
+optional) lose their line. On an item's due day it appends one wake line to --alerts. A sign-in
+or site failure, or a schole.toml that does not load, gets its own line until a run reads
+again. Without --needs-you it only prints. SCHOLE_NEEDS_YOU and SCHOLE_ALERTS set the defaults.
+It never submits anything.
 
 output lines: LINE, DROP, PUSH, APIFAIL, then what was written
 
@@ -430,38 +431,6 @@ def push(alerts: Path, site: str, item: Any, line: str, why: str = "needs login"
     return True
 
 
-def bad_config(
-    todo: Path | None, alerts: Path | None, sent_path: Path, exc: config.ConfigError
-) -> None:
-    """A schole.toml that does not load (a malformed skip entry, say) stops the daily run, so it
-    gets the to-do line and the once-a-day push a lapsed sign-in gets, until a run reads again.
-    With no to-do file the run only prints and records nothing, as every other failure does."""
-    if todo is None:
-        return
-    why = f"has a bad setting ({d2l.clean(exc, 200)})"
-    line = remind.login_line(why, "fix it, then run `schole-remind --dry-run` to check")
-    done = remind.rewrite(todo, lambda t: remind.set_line(t, remind.LOGIN_KEY, line))
-    if done not in ("written", "unchanged"):
-        print(f"schole: the to-do file was not changed: {done}", file=sys.stderr)
-        return
-    try:
-        sent, seen = remind.load_state(sent_path)
-    except state.StateError:
-        return
-    entry = {**sent.get(remind.LOGIN_KEY, {}), "stage": "failing"}
-    today = datetime.now().astimezone().date().isoformat()
-    if alerts is not None and entry.get("pushed") != today:
-        try:
-            site = str((config.raw(config.home()) or {}).get("site") or "")
-        except config.ConfigError:
-            site = ""
-        if push(alerts, site, None, line, "bad setting"):
-            entry["pushed"] = today
-    sent[remind.LOGIN_KEY] = entry
-    with contextlib.suppress(OSError):
-        remind.save_state(sent_path, sent, seen)
-
-
 def remind_cmd(args: argparse.Namespace) -> int:
     base = config.home()
     todo_path = args.needs_you or os.environ.get("SCHOLE_NEEDS_YOU") or None
@@ -469,25 +438,29 @@ def remind_cmd(args: argparse.Namespace) -> int:
     todo = user_path(todo_path) if todo_path else None
     alerts = user_path(alerts_path) if alerts_path else None
     sent_path = remind.state_path()
-    try:
-        cfg = config.load(base)
-    except config.ConfigError as exc:
-        if not args.dry_run:
-            bad_config(todo, alerts, sent_path, exc)
-        raise
-    tz = config.zone(cfg)
-    now = datetime.now(tz)
-    today = now.date()
     sent, seen = remind.load_state(sent_path)
     if todo is None and not args.dry_run:
         print("schole: no --needs-you (or SCHOLE_NEEDS_YOU): printing only, nothing recorded.")
         args.dry_run = True
     failure, code, fix = None, 0, "run `schole-remind` by hand to see why"
+    ledgers: list[ledger.CourseLedger] = []
+    led_state: dict[str, str] = {}
+    try:  # a schole.toml that does not load (a malformed skip entry) is a failed read too
+        cfg: config.Config | None = config.load(base)
+    except config.ConfigError as exc:
+        cfg = None
+        failure, code = f"has a bad setting ({d2l.clean(exc, 200)})", 1
+        fix = "fix it, then run `schole-remind --dry-run` to check"
+        print(f"schole: {exc}", file=sys.stderr)
+    tz = config.zone(cfg)
+    now = datetime.now(tz)
+    today = now.date()
     try:
-        with browser(base, cfg.site, headless=True) as ctx:
-            _, led_state, ledgers = ledger.run_lines(
-                getter(ctx, cfg.site), cfg.term, now, tz, seen, skip=cfg.skip
-            )
+        if cfg is not None:
+            with browser(base, cfg.site, headless=True) as ctx:
+                _, led_state, ledgers = ledger.run_lines(
+                    getter(ctx, cfg.site), cfg.term, now, tz, seen, skip=cfg.skip
+                )
     except d2l.NoSession:
         failure, code, fix = "needs login", 3, "run `!schole-login`"
         print(NEEDS_LOGIN + last_confirmed(base, cfg), file=sys.stderr)
@@ -504,7 +477,8 @@ def remind_cmd(args: argparse.Namespace) -> int:
         failure, code = "could not be read (every list failed)", 4  # a closed browser, say
     if failure is None and not ledgers:
         failure, code = "found no course for the term", 5
-        fix = f"check the term code ({cfg.term!r}) with `!schole-login --term <code>`"
+        term = cfg.term if cfg else ""
+        fix = f"check the term code ({term!r}) with `!schole-login --term <code>`"
     if failure is not None:
         line = remind.login_line(failure, fix)
         print(f"LINE {line}")
@@ -520,7 +494,8 @@ def remind_cmd(args: argparse.Namespace) -> int:
                 print(f"schole: the to-do file was not changed: {done}", file=sys.stderr)
                 return code  # nothing recorded, so the next run writes and pushes again
         sent[remind.LOGIN_KEY] = {**sent.get(remind.LOGIN_KEY, {}), "stage": "failing"}
-        if alerts is not None and first and push(alerts, cfg.site, None, line, failure):
+        site = cfg.site if cfg else ""
+        if alerts is not None and first and push(alerts, site, None, line, failure):
             sent[remind.LOGIN_KEY]["pushed"] = today.isoformat()
         try:  # recorded before anything more is printed: a closed pipe cannot undo it
             remind.save_state(sent_path, sent, seen)
@@ -528,6 +503,7 @@ def remind_cmd(args: argparse.Namespace) -> int:
             print(f"schole: could not save the state: {exc}", file=sys.stderr)
         print(f"{todo}: {done}")
         return code
+    assert cfg is not None  # a settings failure returned above
     p = remind.plan(ledgers, seen, sent, now, tz)
     if remind.LOGIN_KEY in p.state:
         p.lines[remind.LOGIN_KEY] = None

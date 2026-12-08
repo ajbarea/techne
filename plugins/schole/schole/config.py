@@ -72,17 +72,24 @@ def check_zone(name: object) -> str:
     )
 
 
-def raw(base: Path) -> dict | None:
-    """schole.toml as parsed TOML, unchecked; None when there is no file."""
+def _read(base: Path) -> tuple[str, dict] | None:
+    """schole.toml's text and its parsed TOML, unchecked; None when there is no file."""
     file = base / "schole.toml"
     if not file.is_file():
         return None
     try:
-        return tomllib.loads(file.read_text(encoding="utf-8-sig"))
+        text = file.read_text(encoding="utf-8-sig")
+        return text, tomllib.loads(text)
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         raise ConfigError(f"{file} is not valid TOML: {exc}") from None
     except OSError as exc:
         raise ConfigError(f"cannot read {file}: {exc}") from None
+
+
+def raw(base: Path) -> dict | None:
+    """schole.toml as parsed TOML, unchecked; None when there is no file."""
+    found = _read(base)
+    return found[1] if found else None
 
 
 def load(base: Path, lists: bool = True) -> Config:
@@ -127,9 +134,7 @@ def save(base: Path, cfg: Config) -> None:
     base.mkdir(parents=True, exist_ok=True)
     file = base / "schole.toml"
     values = {"site": cfg.site, "term": cfg.term, "timezone": cfg.timezone}
-    before = raw(base)
-    old = file.read_text(encoding="utf-8-sig") if before is not None else ""
-    before = before or {}
+    old, before = _read(base) or ("", {})
     text = _with_keys(old, values)
     try:
         after = tomllib.loads(text)
@@ -152,7 +157,8 @@ _KEY = re.compile(r"\s*(site|term|timezone)\s*=")
 
 def _with_keys(old: str, values: dict[str, str | None]) -> str:
     """`old` with each saved key's line set to its value (or removed for None). Keys belong
-    before the first table header; a key not there yet goes after the last top-level line."""
+    before the first table header; a key not there yet goes after the last top-level key line,
+    so a comment heading the first table stays with it."""
     lines = old.splitlines()
     end = next((i for i, ln in enumerate(lines) if _TABLE.match(ln)), len(lines))
     head, tail, done = [], lines[end:], set()
@@ -165,12 +171,19 @@ def _with_keys(old: str, values: dict[str, str | None]) -> str:
         if key not in done and value is not None:
             head.append(f"{key} = {_q(value)}")
         done.add(key)
-    while head and not head[-1].strip():
-        head.pop()
+    cut = len(head)  # blank and comment lines after the last key belong to what follows
+    while cut and (not head[cut - 1].strip() or head[cut - 1].lstrip().startswith("#")):
+        cut -= 1
+    if not cut:  # no key line at all: a leading comment block stays on top
+        cut = next((i for i, ln in enumerate(head) if not ln.strip()), len(head))
     if not lines:
         head.append("# Written by schole-login; edit freely.")
-    head += [f"{k} = {_q(v)}" for k, v in values.items() if k not in done and v is not None]
-    return "\n".join(head + (["", *tail] if tail else [])) + "\n"
+        cut = 1
+    new = [f"{k} = {_q(v)}" for k, v in values.items() if k not in done and v is not None]
+    rest = head[cut:]
+    if tail and not rest:
+        rest = [""]
+    return "\n".join(head[:cut] + new + rest + tail) + "\n"
 
 
 def write_private(path: Path, data: str) -> None:

@@ -71,8 +71,8 @@ def test_an_id_entry_matches_that_item_only():
 
 @pytest.mark.parametrize(
     "name",
-    ["Bonus reading", "Extra Credit: reading", "Extra-credit lab", "Optional: paper review",
-     "Assignment 4 (bonus)", "Lab 6 [Optional]", "Quiz 2 (extra credit)", "**Bonus** quiz",
+    ["Bonus: reading", "Extra Credit: reading", "Optional - paper review", "Optional \u2013 essay",
+     "Assignment 4 (bonus)", "Lab 6 [Optional]", "Quiz 2 (extra credit).", "**Bonus**: quiz",
      "Quiz 5 - Extra Credit", "Homework 3: Bonus", "Lab 6 \u2013 optional"],
 )  # fmt: skip
 def test_a_title_tagged_optional_is_skipped_without_an_entry(name):
@@ -82,9 +82,10 @@ def test_a_title_tagged_optional_is_skipped_without_an_entry(name):
 @pytest.mark.parametrize(
     "name",
     ["Homework 3 + bonus problem", "Final Project (non-optional)", "Final (not optional)",
-     "Lab 4 - optional data, required writeup", "Optionality study",
-     "Exam (optional for undergrads)", "Homework 5", "Homework 3 Bonus", "Final-optional",
-     "Final Project (non-optional)."],
+     "Lab 4 - optional data, required writeup", "Optionality study", "Bonus reading",
+     "Extra-credit lab", "Optional vs Required Features Essay", "Bonus Round Presentation",
+     "Lab 6 (optional) and Lab 7 report", "Exam (optional for undergrads)", "Homework 5",
+     "Homework 3 Bonus", "Final-optional", "Final Project (non-optional).", "Optional"],
 )  # fmt: skip
 def test_a_title_that_only_mentions_a_bonus_part_is_kept(name):
     assert why(OTHER, name) is None
@@ -95,9 +96,9 @@ def test_a_keep_entry_exempts_a_tagged_title_but_not_an_explicit_skip():
         '[[keep]]\ncourse = "CISC.820*"\ntitle = "Bonus*"\nreason = "doing it"\n'
         '[[skip]]\ncourse = "CISC.820*"\ntitle = "Bonus quiz"\nreason = "not that one"\n'
     )
-    assert why(OTHER, "Bonus reading", rs=rs) is None
+    assert why(OTHER, "Bonus: reading", rs=rs) is None
     assert why(OTHER, "Bonus quiz", rs=rs) == "not that one"
-    assert why(ML, "Bonus reading", rs=rs) == skiplist.OPTIONAL_REASON
+    assert why(ML, "Bonus: reading", rs=rs) == skiplist.OPTIONAL_REASON
 
 
 def test_brackets_in_a_glob_match_themselves():
@@ -378,3 +379,28 @@ def test_login_refuses_a_saved_value_that_is_not_a_string(tmp_path):
     args = cli.argparse.Namespace(site=None, term="2262", timezone=None)
     with pytest.raises(config.ConfigError, match=r"timezone in schole\.toml must be a string"):
         cli.update_config(tmp_path, args)
+
+
+def test_a_comment_heading_the_first_table_stays_with_it(tmp_path):
+    body = SITE + "\n# what I skip\n" + SEED.lstrip()
+    (tmp_path / "schole.toml").write_text(body)
+    config.save(tmp_path, config.Config("https://courses.example.test", "2261", "America/New_York"))
+    text = (tmp_path / "schole.toml").read_text()
+    assert '"2261"\ntimezone = "America/New_York"\n\n# what I skip\n[[skip]]' in text
+
+
+def test_the_bad_setting_line_strips_marker_characters(run_cli, tmp_path):
+    toml = tmp_path / "home" / "schole.toml"
+    toml.write_text(toml.read_text() + '[[skip]]\nid = "<!-- schole:x -->"\nreason = "r"\n')
+    assert run_cli.run() == 1
+    line = next(x for x in run_cli.todo.read_text().splitlines() if "bad setting" in x)
+    assert line.count("<") == 1 and line.endswith("<!-- schole:login -->")
+
+
+def test_a_done_item_stays_known_done_while_skipped():
+    rs = rules('[[skip]]\ncourse = "*"\ntitle = "Assignment 4"\nreason = "r"\n')
+    item = test_schole_remind.mk(days=1)
+    skipped = test_schole_remind.mk(days=1, skip=rs)
+    sent = {item.key: {"stage": remind.DONE}}
+    p = remind.plan(test_schole_remind.led(skipped), {}, sent, test_schole_remind.NOW, NY)
+    assert p.state[item.key] == {"stage": remind.DONE}
