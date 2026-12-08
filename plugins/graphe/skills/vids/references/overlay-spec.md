@@ -66,7 +66,7 @@ A re-render removes only the scene folder's old frames past the new count (`NNNN
 Render, then composite with each scene's start time on the video's clock:
 
 ```bash
-uv run --with pillow --with fonttools python3 overlay.py spec.json bands/
+uv run --no-project --with pillow --with fonttools python3 overlay.py spec.json bands/
 python3 assemble.py --video cut.mp4 --out final.mp4 --band bands/s3@24 --music song.wav
 ```
 

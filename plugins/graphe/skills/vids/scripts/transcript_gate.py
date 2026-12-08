@@ -1,8 +1,8 @@
 """Gate a take or the final mix on what a listener hears: transcribe it, diff it against the script.
 
 Usage:
-  uv run --with faster-whisper python3 transcript_gate.py SCRIPT MEDIA [options]
-  uv run --with faster-whisper python3 transcript_gate.py --expect-silence MEDIA
+  uv run --no-project --with faster-whisper python3 transcript_gate.py SCRIPT MEDIA [options]
+  uv run --no-project --with faster-whisper python3 transcript_gate.py --expect-silence MEDIA
 Options:
   --segment S2        compare one take with that segment's line only
   --version Short     the script's version (cut) to check; needed when it holds several

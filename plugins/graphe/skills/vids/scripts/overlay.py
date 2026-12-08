@@ -1,7 +1,8 @@
 """Render animated overlays for a Vids export as RGBA PNG bands, one folder of frames per scene.
 
-Usage: uv run --with pillow --with fonttools python3 overlay.py SPEC.json OUT_DIR [SCENE ...]
-       uv run --with pillow --with fonttools python3 overlay.py --check SPEC.json
+Usage (uv run --no-project --with pillow --with fonttools python3 ...):
+  overlay.py SPEC.json OUT_DIR [SCENE ...]
+  overlay.py --check SPEC.json
 
 SPEC.json is a timeline: fonts, the band's size and place in the frame, and per scene its items
 (pill, note, stamp, meter, counter) and word captions. Times are scene seconds, read from
