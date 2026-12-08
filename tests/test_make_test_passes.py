@@ -91,14 +91,16 @@ def test_both_passes_run_and_either_failing_fails_the_target(
         assert f"serial pass failed (exit {serial})" in done.stderr
 
 
-@pytest.mark.parametrize("setting", ["", "PYTEST_WORKERS=", "PYTEST_WORKERS=3"])
+@pytest.mark.parametrize("setting", ["", "PYTEST_WORKERS=", "PYTEST_WORKERS= ", "PYTEST_WORKERS=3"])
 def test_the_worker_count_is_never_empty(setting):
     """An unset or empty PYTEST_WORKERS falls back to the CPU count; a number is used as given.
     nproc would count OMP_NUM_THREADS instead, so the recipe clears it."""
     env = {k: v for k, v in os.environ.items() if k not in ("PYTEST_WORKERS", "MAKEFLAGS")}
     env["OMP_NUM_THREADS"] = "1"
+    if setting:  # from the environment, which make does not strip as it does its command line
+        env["PYTEST_WORKERS"] = setting.partition("=")[2]
     recipe = subprocess.run(
-        ["make", "-n", "test-unit", *filter(None, [setting])],
+        ["make", "-n", "test-unit"],
         cwd=ROOT,
         env=env,
         capture_output=True,
@@ -107,7 +109,7 @@ def test_the_worker_count_is_never_empty(setting):
     ).stdout
     workers = re.search(r" -n (\S+) --dist worksteal", recipe)
     assert workers, recipe
-    given = setting.partition("=")[2]
+    given = setting.partition("=")[2].strip()
     if given:
         assert workers.group(1) == given
     elif hasattr(os, "sched_getaffinity"):
