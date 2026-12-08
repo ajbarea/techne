@@ -582,3 +582,18 @@ def test_with_the_names_rule_off_a_key_terms_near_miss_is_still_refused(line):
 def test_an_acronym_of_four_capitals_or_more_needs_a_list(word):
     out = messages(named(f"I work at the {word} lab."))
     assert any(f"'{word}' is spoken as a name" in m for m in out), out
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        "- **Description:** Plain words.\n- **Notes:** Heph is my orchestrator.\n",
+        "- **YouTube description:** Heph is my orchestrator.\n",
+        "Heph is my orchestrator.\n",
+    ],
+)
+def test_only_the_description_field_explains_a_name(section):
+    """The upload publishes the Description field alone, so nothing else in the section counts."""
+    text = "Names: 'Heph'\n\n" + segment(1, "0:00 – 0:12", "I fire my manager, Heph.")
+    text += "\n## YouTube metadata\n\n- **Title:** A title\n" + section
+    assert any("name 'Heph' is explained nowhere" in m for m in messages(text)), messages(text)

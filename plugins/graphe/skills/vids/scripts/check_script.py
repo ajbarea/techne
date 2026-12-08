@@ -454,8 +454,9 @@ def spoken_names(text: str) -> list[tuple[int, str]]:
 
 def name_problems(text: str, lists: dict[str, list[tuple[int, str]]]) -> list[tuple[int, str]]:
     """A name the video says must be explained where a viewer can read it: every entry on Names
-    in each YouTube description (or the section, with no Description field), or in an overlay; a
-    capitalised spoken word on no list is a name nobody decided about."""
+    in each YouTube section's Description field (the text the upload publishes, nothing else in
+    the section), or in an overlay; a capitalised spoken word on no list is a name nobody decided
+    about."""
     problems: list[tuple[int, str]] = []
     # Key terms do not count: a coined name taught as a key term still needs explaining
     named = lists["Names"] + lists["Known names"]
@@ -479,7 +480,7 @@ def name_problems(text: str, lists: dict[str, list[tuple[int, str]]]) -> list[tu
             )
         )
     sections = youtube_sections(text)
-    descriptions = [tokens(s.get("description", s["text"])) for s in sections]
+    descriptions = [tokens(s.get("description", "")) for s in sections]
     overlays = tokens(
         " ".join(
             body

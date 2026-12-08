@@ -80,6 +80,17 @@ SCRIPT = """Names: 'Heph'
 """  # noqa: RUF001
 
 
+DESCRIPTION = {"description": "Plain words.\n\nAn AI avatar narrates."}
+SCRIPT_FIELDS = ("title", "description", "comment")
+
+
+def from_script_only(path: pathlib.Path) -> pathlib.Path:
+    """Leave title, description and comment to the script, as upload.json should."""
+    data = json.loads(path.read_text())
+    path.write_text(json.dumps({k: v for k, v in data.items() if k not in SCRIPT_FIELDS}))
+    return path
+
+
 def context_text(channel: dict[str, str]) -> str:
     return (
         "# skill-context\n\n## vids\n```yaml\n"
@@ -94,7 +105,7 @@ def spec(tmp_path, channel=None, **fields) -> pathlib.Path:
     (tmp_path / ".claude").mkdir(exist_ok=True)
     (tmp_path / ".claude" / "skill-context.md").write_text(context_text(channel or CHANNEL))
     (tmp_path / "final.mp4").write_bytes(video_bytes())
-    data = {"file": "final.mp4", "title": "A title", "comment": "Hi.", **fields}
+    data = {"file": "final.mp4", "title": "A title", "comment": "Hi.", **DESCRIPTION, **fields}
     path = tmp_path / "upload.json"
     path.write_text(json.dumps(data), encoding="utf-8")
     return path
@@ -219,11 +230,7 @@ def test_a_comment_needs_the_video_url(tmp_path):
 
 def test_the_script_fills_title_description_and_comment(tmp_path):
     (tmp_path / "script.md").write_text(SCRIPT, encoding="utf-8")
-    path = spec(tmp_path, script="script.md")
-    data = json.loads(path.read_text())
-    for key in ("title", "comment"):
-        del data[key]
-    path.write_text(json.dumps(data))
+    path = from_script_only(spec(tmp_path, script="script.md"))
     cfg = su.config(path, "upload", None)
     assert cfg["title"] == "I Fire My AI Manager"
     assert cfg["description"] == "Heph, my orchestrator, retires.\n\nAn AI avatar of AJ narrates."
@@ -254,7 +261,8 @@ def test_main_never_overwrites_an_input(tmp_path, public, target):
     uploads a frozen copy, and the video it was copied from is still kept."""
     (tmp_path / "script.md").write_text(SCRIPT, encoding="utf-8")
     fields = {"visibility": "PUBLIC", "approved_sha256": video_sha()} if public else {}
-    path = spec(tmp_path, script="script.md", **fields)
+    path = from_script_only(spec(tmp_path, script="script.md", **fields))
+    assert su.main([str(path), "upload", "--out", str(tmp_path / "step.js")]) == 0  # the control
     (tmp_path / "hard.mp4").hardlink_to(tmp_path / "final.mp4")
     out = {"ctx": tmp_path / ".claude" / "skill-context.md"}.get(target, tmp_path / target)
     if target == "FINAL.MP4" and not out.exists():
@@ -627,9 +635,7 @@ def test_out_is_refused_on_every_step_before_any_work(tmp_path, step, target):
     skill's own scripts; PUBLIC's frozen copy is not even made."""
     (tmp_path / "script.md").write_text(SCRIPT, encoding="utf-8")
     fields = {"visibility": "PUBLIC", "approved_sha256": video_sha()} if step == "upload" else {}
-    path = spec(tmp_path, script="script.md", **fields)
-    data = json.loads(path.read_text())
-    path.write_text(json.dumps({k: v for k, v in data.items() if k not in ("title", "comment")}))
+    path = from_script_only(spec(tmp_path, script="script.md", **fields))
     out = {
         "ctx": tmp_path / ".claude" / "skill-context.md",
         "spec": path,
@@ -651,8 +657,8 @@ def test_upload_json_may_not_change_what_the_script_says(tmp_path, key):
     """The lint checked the script's text (Heph explained); a different description here would
     go up unchecked."""
     (tmp_path / "script.md").write_text(SCRIPT, encoding="utf-8")
-    path = spec(tmp_path, script="script.md")
-    data = {k: v for k, v in json.loads(path.read_text()).items() if k not in ("title", "comment")}
+    path = from_script_only(spec(tmp_path, script="script.md"))
+    data = json.loads(path.read_text())
     path.write_text(json.dumps({**data, key: "A short about my week."}))
     with pytest.raises(ValueError, match=f'"{key}" differs from the script'):
         su.config(path, "upload", None)
@@ -660,5 +666,43 @@ def test_upload_json_may_not_change_what_the_script_says(tmp_path, key):
 
 def test_upload_json_may_repeat_what_the_script_says(tmp_path):
     (tmp_path / "script.md").write_text(SCRIPT, encoding="utf-8")
-    path = spec(tmp_path, script="script.md", title="I Fire My AI Manager", comment="")
+    fields = {"title": "I Fire My AI Manager", "comment": "", "description": ""}
+    path = spec(tmp_path, script="script.md", **fields)
     assert su.config(path, "upload", None)["title"] == "I Fire My AI Manager"
+
+
+def test_an_upload_with_no_description_is_refused(tmp_path):
+    with pytest.raises(ValueError, match="no description"):
+        su.config(spec(tmp_path, description="  "), "upload", None)
+    no_field = SCRIPT.replace("- **Description:**\n", "- **Notes:**\n").replace(
+        "Visual Overlay:** None.", "Visual Overlay:** a name tag reading 'Heph'."
+    )  # the overlay explains Heph, so the lint passes and only the upload refuses
+    (tmp_path / "script.md").write_text(no_field, encoding="utf-8")
+    with pytest.raises(ValueError, match="no description"):
+        su.config(from_script_only(spec(tmp_path, script="script.md")), "upload", None)
+
+
+def test_a_field_the_script_lacks_is_named_as_missing(tmp_path):
+    (tmp_path / "script.md").write_text(SCRIPT.replace("- **Pinned comment:**", "- **Note:**"))
+    path = from_script_only(spec(tmp_path, script="script.md"))
+    path.write_text(json.dumps({**json.loads(path.read_text()), "comment": "Hi."}))
+    with pytest.raises(ValueError, match='"comment" is missing from the script'):
+        su.config(path, "comment", "https://youtu.be/abcdefghijk")
+
+
+def test_an_earlier_copy_of_a_video_with_glob_characters_is_kept(tmp_path):
+    path = spec(tmp_path, file="final[1].mp4")
+    (tmp_path / "final[1].mp4").write_bytes(video_bytes())
+    earlier = tmp_path / "final[1].approved-0123456789ab.mp4"
+    earlier.write_bytes(video_bytes())
+    with pytest.raises(ValueError, match="must not overwrite"):
+        su.config(path, "check", None, out_path=earlier)
+
+
+def test_no_writer_may_put_a_file_in_the_skills_scripts_folder():
+    outpath = importlib.util.spec_from_file_location("vids_outpath", SCRIPTS / "outpath.py")
+    assert outpath and outpath.loader
+    module = importlib.util.module_from_spec(outpath)
+    outpath.loader.exec_module(module)
+    assert module.refusal(SCRIPTS / "check_script.py", []) is not None
+    assert module.refusal(SCRIPTS / "new-file.json", []) is not None

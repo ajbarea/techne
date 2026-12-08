@@ -27,7 +27,8 @@ visibility       UNLISTED, or PUBLIC once the user has watched this exact file a
 new_channel      true when the channel has no Shorts yet: an empty Shorts list then reads as none
                  rather than as a list still loading
 allow_duplicate  true to upload although the title is already on the channel
-script           the video's script: it must pass check_script.py, and its '## YouTube' section
+script           the video's script (name it for every upload: without one nothing is linted):
+                 it must pass check_script.py, and its '## YouTube' section
                  is the one source of title, description and comment: upload.json may leave
                  them out or repeat them, never change them
 Settings are fixed: not made for kids, AI use (altered or synthetic content) Yes, no paid promotion.
@@ -36,6 +37,7 @@ Settings are fixed: not made for kids, AI use (altered or synthetic content) Yes
 from __future__ import annotations
 
 import argparse
+import glob
 import hashlib
 import importlib.util
 import json
@@ -86,7 +88,7 @@ def from_script(path: pathlib.Path, version: str | None) -> dict[str, str]:
         sections = [s for s in sections if version.casefold() in s["heading"].casefold()]
     if len(sections) != 1:
         found = f"{len(sections)} '## YouTube' sections"
-        raise ValueError(f'{path}: {found}; name one with "version" or give the fields')
+        raise ValueError(f'{path}: {found}; name the one to upload with "version"')
     s = sections[0]
     return {k: s[f] for k, f in (("title", "title"), ("description", "description"),
                                  ("comment", "pinned comment")) if s.get(f)}  # fmt: skip
@@ -94,17 +96,17 @@ def from_script(path: pathlib.Path, version: str | None) -> dict[str, str]:
 
 def protected(spec_path: pathlib.Path, spec: dict, context: pathlib.Path) -> list[pathlib.Path]:
     """Every file a step reads or writes, for every step: upload.json, the skill-context, the
-    script, the named video and its frozen copies (this one's and earlier ones), and this skill's
-    own scripts folder."""
+    script, and the named video and its frozen copies (this one's and earlier ones)."""
     base = spec_path.parent
-    files = [spec_path, context, HERE]
+    files = [spec_path, context]  # outpath.refusal adds the scripts folder itself
     if spec.get("script"):
         files.append(base / str(spec["script"]))
     if spec.get("file"):
         media = base / str(spec["file"])
         approved = str(spec.get("approved_sha256", "")).strip().casefold()
         files += [media, frozen_name(media, approved)]  # outpath resolves each
-        files += sorted(media.parent.glob(f"{media.stem}.approved-*{media.suffix}"))  # earlier ones
+        earlier = f"{glob.escape(media.stem)}.approved-*{glob.escape(media.suffix)}"
+        files += sorted(media.parent.glob(earlier))  # earlier ones
     return files
 
 
@@ -214,9 +216,10 @@ def config(
         for key in ("title", "description", "comment"):  # the script is the one source: the lint
             given = spec.get(key)  # checked its text, so a different one here would go up unchecked
             if given not in (None, "") and given != filled.get(key):
+                how = "differs from" if filled.get(key) else "is missing from"
                 raise ValueError(
-                    f"upload.json's \"{key}\" differs from the script's YouTube section; edit it "
-                    "in the script, which the lint checks, and leave it out of upload.json"
+                    f"upload.json's \"{key}\" {how} the script's YouTube section; write it in "
+                    "the script, which the lint checks, and leave it out of upload.json"
                 )
         spec = {**filled, **{k: v for k, v in spec.items() if v not in (None, "")}}
     context = context or find_context(base) or find_context(pathlib.Path.cwd())
@@ -251,6 +254,11 @@ def config(
             raise ValueError(f"title must be 1 to {TITLE_MAX} characters with no < or >")
     if step == "upload":
         description = str(spec.get("description", ""))
+        if not description.strip():
+            raise ValueError(
+                "no description: the script's YouTube section needs a **Description:** field "
+                "(it explains each name and says an AI avatar narrates)"
+            )
         if len(description) > DESCRIPTION_MAX or "<" in description or ">" in description:
             raise ValueError(f"description must be {DESCRIPTION_MAX} characters or fewer, no < >")
         media = (base / str(spec.get("file", ""))).resolve()
