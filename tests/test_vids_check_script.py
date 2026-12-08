@@ -230,4 +230,19 @@ def test_prompt_needs_a_segment_and_a_file(capsys):
 
 def test_spoken_lines_keeps_script_order_and_numbers():
     text = segment(1, "0:00 – 0:12", "First line.") + TIMED_SEGMENT
-    assert cs.spoken_lines(text) == [("1", "First line."), ("S2", "Second line.")]
+    assert cs.spoken_lines(text) == [(1, "First line."), (2, "Second line.")]
+
+
+@pytest.mark.parametrize(
+    ("text", "n"), [("2", 2), ("S2", 2), ("s02", 2), (" S12 ", 12), ("x", None), ("", None)]
+)
+def test_segment_numbers_read_every_spelling(text, n):
+    assert cs.segment_number(text) == n
+
+
+def test_prompt_leaves_a_time_in_the_spoken_line_as_said():
+    seg_text = TIMED_SEGMENT.replace('"Second line."', '"Meet me at 3:15 sharp."')
+    seg = cs.find_segment(segment(1, "0:00 – 0:12") + seg_text, "S2")
+    assert seg is not None
+    assert '"Meet me at 3:15 sharp."' in cs.prompt(seg)
+    assert "At 0:02, waves." in cs.prompt(seg)

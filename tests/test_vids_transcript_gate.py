@@ -127,6 +127,44 @@ def test_a_key_term_said_twice_must_be_heard_twice():
     assert out == ["key term 'rot' was not heard (1 of 2)"]
 
 
+@pytest.mark.parametrize(
+    ("line", "terms"),
+    [
+        ("Key terms: 'Heph's notes', 'Claude'", ["Heph's notes", "Claude"]),
+        ("Key terms: 'it's', 'don't stop'", ["it's", "don't stop"]),
+        ("Key terms: 'one'", ["one"]),
+        ("Key terms:", []),
+    ],
+)
+def test_key_terms_keep_an_apostrophe_inside_a_term(line, terms):
+    assert tg.key_terms(line + "\n") == terms
+
+
+def test_unreadable_words_are_a_setup_error_not_a_failed_take(tmp_path, capsys):
+    assert tg.main([str(V09_SCRIPT), "x.mp4", "--words-in", str(tmp_path / "missing.json")]) == 2
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    assert tg.main([str(V09_SCRIPT), "x.mp4", "--words-in", str(bad)]) == 2
+    assert "could not read the words" in capsys.readouterr().err
+
+
+def test_a_media_file_ffmpeg_cannot_decode_is_a_setup_error(tmp_path, monkeypatch, capsys):
+    import subprocess
+
+    def broken(media):
+        raise subprocess.CalledProcessError(1, ["ffmpeg"])
+
+    monkeypatch.setattr(tg, "transcribe", broken)
+    media = tmp_path / "take.mp4"
+    media.write_bytes(b"not a video")
+    assert tg.main([str(V09_SCRIPT), str(media)]) == 2
+
+
+def test_segment_spellings_all_match(tmp_path):
+    for spelling in ("S1", "s1", "1", "S01"):
+        assert run(tmp_path, v09_words()[:21], *HEPH, "--segment", spelling) == 0
+
+
 def test_key_terms_line_in_the_script_is_read():
     assert tg.key_terms("Key terms: 'context rot', 'START HERE'\n") == ["context rot", "START HERE"]
     assert tg.key_terms("- **Key terms:** 'one'\n") == ["one"]

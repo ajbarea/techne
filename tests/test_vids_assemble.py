@@ -59,6 +59,13 @@ def test_a_looped_still_gets_an_input_duration():
     assert argv[i : i + 6] == ["-loop", "1", "-t", "3.500", "-i", "note.png"]
 
 
+def test_the_output_keeps_the_source_frame_rate_and_bands_keep_theirs():
+    argv = cmd(layer())
+    assert "-r" not in argv
+    i = argv.index("-framerate")
+    assert argv[i + 1] == "24"
+
+
 def test_the_output_stops_at_the_video_length():
     argv = cmd(layer())
     assert argv[-3:] == ["-t", "10.000", "out.mp4"]
@@ -211,4 +218,18 @@ def test_end_to_end_dry_run_prints_without_running(media, tmp_path, capsys):
     video, *_ = media
     out = tmp_path / "final.mp4"
     assert asm.main(["--video", str(video), "--out", str(out), "--dry-run"]) == 0
-    assert capsys.readouterr().out.startswith("ffmpeg ") and not out.exists()
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("dialogue ") and lines[-1].startswith("ffmpeg ")
+    assert not out.exists()
+
+
+@needs_ffmpeg
+def test_end_to_end_no_loudnorm_still_sets_the_song_under_the_dialogue(media, tmp_path, capsys):
+    video, song, *_ = media
+    argv = ["--video", str(video), "--out", str(tmp_path / "f.mp4"), "--music", str(song)]
+    assert asm.main([*argv, "--no-loudnorm", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "LU under it" in out and "gain" not in out.splitlines()[0]
+    command = out.splitlines()[-1]
+    assert "volume=0.00dB,afade" not in command  # the song was measured and turned down
+    assert "alimiter" not in command

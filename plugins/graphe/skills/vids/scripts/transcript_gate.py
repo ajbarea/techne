@@ -43,7 +43,9 @@ STOCK_PHRASES = (
     "amara org",
 )
 KEY_LINE = re.compile(r"^\s*(?:[*-]\s*)?(?:\*\*)?Key terms:?(?:\*\*)?:?\s*(.*)$", re.I | re.M)
-SINGLE = re.compile(r"'([^']+)'")
+#: A quoted term ends at a quote followed by a comma or the line's end, so "'Heph's notes'"
+#: stays one term.
+SINGLE = re.compile(r"(?:^|,)\s*'(.+?)'\s*(?=,|$)")
 TOKEN = re.compile(r"[a-z0-9]+(?:'[a-z0-9]+)*")
 ONES = (
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
@@ -177,7 +179,7 @@ def contains(haystack: list[str], needle: list[str]) -> int:
 
 def key_terms(script: str) -> list[str]:
     """The single-quoted terms on the script's 'Key terms:' line."""
-    return [t for line in KEY_LINE.findall(script) for t in SINGLE.findall(line)]
+    return [t for line in KEY_LINE.findall(script) for t in SINGLE.findall(line.strip())]
 
 
 def judge(
@@ -294,13 +296,18 @@ def main(argv: list[str]) -> int:
     except ValueError as err:
         print(err, file=sys.stderr)
         return 2
-    if args.words_in:
-        words = json.loads(args.words_in.read_text(encoding="utf-8"))
-    elif not media.is_file():
-        print(f"{media}: no such file", file=sys.stderr)
+    try:
+        if args.words_in:
+            words = json.loads(args.words_in.read_text(encoding="utf-8"))
+        elif not media.is_file():
+            print(f"{media}: no such file", file=sys.stderr)
+            return 2
+        else:
+            words = transcribe(media)
+    except (OSError, ValueError, subprocess.SubprocessError) as err:
+        # exit 2, not 1: the input or the tooling failed, not the take
+        print(f"{args.words_in or media}: could not read the words: {err}", file=sys.stderr)
         return 2
-    else:
-        words = transcribe(media)
     if args.words_out:
         args.words_out.write_text(json.dumps(words, indent=1) + "\n", encoding="utf-8")
     heard = " ".join(w["word"] for w in words)
@@ -312,10 +319,11 @@ def main(argv: list[str]) -> int:
         return 0
     script_path = pathlib.Path(args.paths[0])
     script = script_path.read_text(encoding="utf-8")
-    lines = _sibling("check_script").spoken_lines(script)
+    lint = _sibling("check_script")
+    lines = lint.spoken_lines(script)
     if args.segment:
-        key = args.segment.strip().upper().removeprefix("S")
-        lines = [ln for ln in lines if ln[0].upper().removeprefix("S") == key]
+        key = lint.segment_number(args.segment)
+        lines = [ln for ln in lines if key is not None and ln[0] == key]
         if not lines:
             print(f"{script_path}: no segment {args.segment}", file=sys.stderr)
             return 2
@@ -323,10 +331,10 @@ def main(argv: list[str]) -> int:
         print(f"{script_path}: no spoken lines found", file=sys.stderr)
         return 2
     expected = " ".join(text for _, text in lines)
-    keys = list(dict.fromkeys(args.key + key_terms(script)))
+    owed = key_terms(script)
     if args.segment:  # the script's key terms that this one segment does not say are not owed
-        owed = [k for k in key_terms(script) if contains(tokens(expected), tokens(k))]
-        keys = list(dict.fromkeys(args.key + owed))
+        owed = [k for k in owed if contains(tokens(expected), tokens(k))]
+    keys = list(dict.fromkeys(args.key + owed))
     problems = judge(expected, heard, keys, aliases, args.max_wer)
     for problem in problems:
         print(f"{media}: {problem}", file=sys.stderr)

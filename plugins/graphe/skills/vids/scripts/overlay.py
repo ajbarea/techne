@@ -384,6 +384,10 @@ def load(path: pathlib.Path) -> Spec:
             items.append(Item(it["kind"], at, until, {**DEFAULTS[it["kind"]], **it}, where))
         cap = sc.get("captions") or {}
         words = load_words(cap.get("words"), base, f"scene {name} captions") if cap else []
+        if cap and "offset" in cap:
+            # words on the whole cut's clock: keep this scene's, moved to scene time
+            off = number(cap, "offset", f"scene {name} captions")
+            words = [(w, s - off, min(e - off, dur)) for w, s, e in words if off <= s < off + dur]
         if words and words[-1][2] > dur + 1e-9:
             raise SpecError(f"scene {name} captions: the last word ends after the scene's {dur} s")
         if cap and cap.get("font", "sans") not in fonts:
@@ -609,11 +613,43 @@ def draw_captions(spec: Spec, si: int, t: float, canvas: Image.Image) -> None:
 
 
 # ---------- checks ----------
-def solid_below_centre(sprite: Image.Image) -> float:
-    """How far the sprite's solid part (alpha over half, so not its soft shadow) reaches below
-    its centre, in pixels."""
-    box = sprite.getchannel("A").point(lambda v: 255 if v > 128 else 0).getbbox()
-    return (box[3] if box else 0) - sprite.height / 2
+def solid_box(sprite: Image.Image, scale: float = 1.0, rot: float = 0.0):
+    """The sprite's solid part (alpha over half, so not its soft shadow) once scaled and rotated,
+    as (left, top, right, bottom) relative to its centre, in pixels."""
+    mask = sprite.getchannel("A").point(lambda v: 255 if v > 128 else 0)
+    if scale != 1.0:
+        size = (max(1, int(mask.width * scale)), max(1, int(mask.height * scale)))
+        mask = mask.resize(size, Image.Resampling.NEAREST)
+    if rot:
+        mask = mask.rotate(rot, expand=True, resample=Image.Resampling.NEAREST)
+    box = mask.getbbox() or (mask.width // 2, mask.height // 2) * 2
+    cx, cy = mask.width / 2, mask.height / 2
+    return box[0] - cx, box[1] - cy, box[2] - cx, box[3] - cy
+
+
+def item_box(spec: Spec, si: int, ii: int) -> tuple[float, float, float, float]:
+    """Where an item's solid part can reach in the band, over every visible frame of its entry
+    (a slam starts at 2.2x, a slap at 1.35x, both rotated) and its settled pose."""
+    it = spec.scenes[si].items[ii]
+    r = it.raw
+    x, y = float(r.get("x", spec.size[0] / 2)), float(r["y"])
+    sp = sprite_at(spec, si, ii, it.until)
+    assert sp is not None
+    if it.kind == "meter":  # drawn from its top edge, never scaled or turned
+        return x - sp.width / 2, y, x + sp.width / 2, y + CH + 28
+    kind, base = r.get("motion", "pop"), float(r.get("scale", 1))
+    shake = 10 if kind == "slam" else 0
+    times = [it.at + k / spec.fps for k in range(int(0.4 * spec.fps) + 1)] + [it.until]
+    box = [math.inf, math.inf, -math.inf, -math.inf]
+    for t in times:
+        m = motion(kind, t, it.at, it.until, float(r.get("rot", 0)))
+        if m is None or m[2] <= 0.1:
+            continue
+        left, top, right, bottom = solid_box(sp, m[0] * base, m[1])
+        box = [min(box[0], left), min(box[1], top), max(box[2], right), max(box[3], bottom)]
+    if box[0] == math.inf:
+        return x, y, x, y
+    return x + box[0] - shake, y + box[1], x + box[2] + shake, y + box[3]
 
 
 def problems(spec: Spec) -> list[str]:
@@ -651,13 +687,13 @@ def problems(spec: Spec) -> list[str]:
             if "y" not in it.raw:
                 out.append(f"{it.where}: needs a 'y'")
                 continue
-            sp = sprite_at(spec, si, ii, it.until)
-            assert sp is not None
-            scale = float(it.raw.get("scale", 1)) * (
-                1.35 if it.raw.get("motion", "pop") == "slap" else 1
-            )
-            reach = CH + 28 if it.kind == "meter" else solid_below_centre(sp) * scale
-            bottom = spec.band_y + float(it.raw["y"]) + reach
+            left, _, right, low = item_box(spec, si, ii)
+            if left < 0 or right > spec.size[0]:
+                out.append(
+                    f"{it.where}: spans x {left:.0f} to {right:.0f}, past the band's "
+                    f"{spec.size[0]} px width, so its edge would be cut off"
+                )
+            bottom = spec.band_y + low
             if portrait and bottom > safe_line and not it.raw.get("allow_low"):
                 out.append(
                     f"{it.where}: reaches y {bottom:.0f} of {spec.frame[1]}, under the Shorts "
@@ -674,13 +710,19 @@ def problems(spec: Spec) -> list[str]:
                 )
             elif "y" not in scene.captions:
                 out.append(f"scene {scene.name} captions: needs a 'y'")
-            elif not scene.captions.get("allow_low"):
-                reach = max(
-                    solid_below_centre(caption_sprite(spec, si, k, -1))
+            else:
+                boxes = [
+                    solid_box(caption_sprite(spec, si, k, -1))
                     for k in range(len(windows(spec, si)))
-                )
-                bottom = spec.band_y + float(scene.captions["y"]) + reach
-                if portrait and bottom > safe_line:
+                ]
+                half = max(max(-b[0], b[2]) for b in boxes)
+                if 2 * half > spec.size[0]:
+                    out.append(
+                        f"scene {scene.name} captions: a phrase is {2 * half:.0f} px wide, past "
+                        f"the band's {spec.size[0]} px; lower max_words or size"
+                    )
+                bottom = spec.band_y + float(scene.captions["y"]) + max(b[3] for b in boxes)
+                if portrait and bottom > safe_line and not scene.captions.get("allow_low"):
                     out.append(
                         f"scene {scene.name} captions: reach y {bottom:.0f} of "
                         f"{spec.frame[1]}, under the Shorts overlay (keep above {safe_line}, "

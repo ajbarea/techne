@@ -35,7 +35,7 @@ Open Vids, start a Blank video and set the canvas with the Video size control (P
 3. Add ingredients for continuity: the previous clip's last frame, or a prop rendered locally (a sticky note that must read 'START HERE' comes out legible when given as an image).
 4. Set orientation, resolution and duration in Generation settings, not in the prompt.
 5. Generate one take and download it.
-6. Check it without playback: an ffmpeg contact sheet at 2 fps for the frames, and `transcript_gate.py script.md take.mp4 --segment S2` for the words. A take that fails is retaken, with the prompt refined against what went wrong (a repeated word, a prop that never arrives). The check is the guard; a second take that nobody checked guards nothing.
+6. Check it without playback: an ffmpeg contact sheet at 2 fps for the frames, and `transcript_gate.py script.md take.mp4 --segment S2` for the words. A take that fails is retaken, with the prompt refined against what went wrong (a repeated word, a prop that never arrives).
 7. Insert the take that passes. Press Escape or click the empty timeline first: with a scene selected, **Insert** becomes **Replace** and overwrites that scene.
 
 Trim a silly intro or ending freely. The outfit may change when the script wants it. Takes vanish on reload until inserted, and the tab grows to several GB: insert what you keep, and close and reopen the browser when it lags.
@@ -46,7 +46,7 @@ Generate the song in Vids' **Music** panel before any outside tool, and press **
 
 Wait for **Saved to Drive**, then File > Download > MP4. An export started before the save can be the previous version.
 
-Animated overlays and word captions are drawn locally, from a timeline spec timed to the takes' word stamps ([references/overlay-spec.md](references/overlay-spec.md)):
+Animated overlays and word captions are drawn locally, from a timeline spec timed to the cut's word stamps; each scene's captions take its start in the cut as `offset` ([references/overlay-spec.md](references/overlay-spec.md)):
 
 ```bash
 uv run --with faster-whisper python3 <skill-dir>/scripts/transcript_gate.py script.md cut.mp4 --words-out words.json
@@ -55,7 +55,7 @@ python3 <skill-dir>/scripts/assemble.py --video cut.mp4 --out final.mp4 \
     --band bands/s1@0 --band bands/s2@10.2 --music song.wav
 ```
 
-`overlay.py` refuses a character its font cannot draw (Inter has no '✦'; use a pill's drawn `icon` instead) and anything under the bottom 600 px of a Short, where the title and buttons sit. `assemble.py` bounds every input, sets the song 24 LU under the measured dialogue and brings the mix to -14 LUFS with one gain and a peak limiter.
+`overlay.py` refuses a character its font cannot draw (Inter has no '✦'; use a pill's drawn `icon` instead) and anything under the bottom 600 px of a Short, where the title and buttons sit. `assemble.py` bounds every input, keeps the video's frame rate (`--band-fps` is the bands' own), sets the song 24 LU under the measured dialogue and brings the mix to -14 LUFS with one gain and a peak limiter.
 
 Sung lyrics need local rendering, since Vids captions only speech. First mute every clip for one song-only export and take word times from it, then unmute (playwright.md step 27).
 

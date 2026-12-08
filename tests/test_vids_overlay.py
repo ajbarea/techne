@@ -140,6 +140,50 @@ def test_low_captions_are_refused_unless_allowed(tmp_path, font):
     assert problems_of(tmp_path, font, [low]) == []
 
 
+def test_a_slam_is_checked_at_its_largest_visible_frame(tmp_path, font):
+    """A slam starts at 2.2x: settled it clears the line, its first frames would not."""
+    stamp = {"kind": "stamp", "text": "FIRED", "at": 0.5, "until": 2.0, "motion": "slam"}
+    settled_clear = {**stamp, "y": 1200, "motion": "none"}
+    assert problems_of(tmp_path, font, [scene([settled_clear])], fps=24) == []
+    out = problems_of(tmp_path, font, [scene([{**stamp, "y": 1200}])], fps=24)
+    assert any("under the Shorts overlay" in p for p in out)
+
+
+def test_rotation_counts_toward_the_reach(tmp_path, font):
+    tall = {**PILL, "text": "a long label here", "y": 1250, "motion": "none"}
+    assert problems_of(tmp_path, font, [scene([tall])]) == []
+    out = problems_of(tmp_path, font, [scene([{**tall, "rot": 30}])])
+    assert any("under the Shorts overlay" in p for p in out)
+
+
+def test_an_item_past_the_band_edge_is_refused(tmp_path, font):
+    out = problems_of(tmp_path, font, [scene([{**PILL, "x": 950}])])
+    assert any("past the band's 1080 px width" in p for p in out)
+    assert problems_of(tmp_path, font, [scene([{**PILL, "x": 540}])]) == []
+
+
+def test_a_caption_phrase_wider_than_the_band_is_refused(tmp_path, font):
+    wide = scene(caption_words=words("Wwwwwwww Wwwwwwww Wwwwwwww Wwwwwwww Wwwwwwww"))
+    assert any("px wide, past" in p for p in problems_of(tmp_path, font, [wide]))
+
+
+def test_caption_offset_slices_a_whole_cut_transcript(tmp_path, font):
+    stamps = tmp_path / "w.json"
+    cut = [("Every", 0.1, 0.4), ("few", 0.5, 0.8), ("An", 10.4, 10.6), ("AI", 10.7, 11.0)]
+    stamps.write_text(json.dumps([{"word": w, "start": s, "end": e} for w, s, e in cut]))
+    s2 = {**scene(caption_words="w.json"), "name": "s2"}
+    s2["captions"]["offset"] = 10.2
+    spec = ov.load(write_spec(tmp_path, font, [s2]))
+    got = [(w, round(s, 2), round(e, 2)) for w, s, e in spec.scenes[0].words]
+    assert got == [("An", 0.2, 0.4), ("AI", 0.5, 0.8)]
+
+
+def test_a_whole_cut_transcript_without_an_offset_is_refused(tmp_path, font):
+    late = [["Every", 0.1, 0.4], ["AI", 10.7, 11.0]]
+    with pytest.raises(ov.SpecError, match="ends after the scene"):
+        ov.load(write_spec(tmp_path, font, [scene(caption_words=late)]))
+
+
 def test_a_landscape_frame_has_no_shorts_line(tmp_path, font):
     out = problems_of(
         tmp_path, font, [scene([{**PILL, "y": 1000}])], frame=[1920, 1080], size=[1920, 1080]

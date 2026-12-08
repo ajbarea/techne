@@ -29,14 +29,15 @@ Every item has `kind`, `at` and `until` (scene seconds; the exit fade starts at 
 
 ## Captions
 
-`captions` takes `words` (a list of `[word, start, end]`, or the path of a `transcript_gate.py --words-out` file, whose spellings you then fix to the script's) and `y`. Optional: `font`, `size`, `weight`, `max_words` (5), `hold` (0.25 s after the phrase), `gap` (0.07 s, above 0.05), `highlight`, `fg`, `bg`, `allow_low`. A phrase ends at punctuation or at `max_words`. One word is lit, the latest that has started, so overlapping word stamps never light two. A phrase leaves the screen before the next one arrives.
+`captions` takes `words` (a list of `[word, start, end]`, or the path of a `transcript_gate.py --words-out` file, whose spellings you then fix to the script's) and `y`. A words file from the whole cut runs on the video's clock: give each scene `offset`, its start in the cut, and it keeps the words that start inside the scene, moved to scene time. Optional: `font`, `size`, `weight`, `max_words` (5), `hold` (0.25 s after the phrase), `gap` (0.07 s, above 0.05), `highlight`, `fg`, `bg`, `allow_low`. A phrase ends at punctuation or at `max_words`. One word is lit, the latest that has started, so overlapping word stamps never light two. A phrase leaves the screen before the next one arrives.
 
 ## Checks before the first frame
 
 The script refuses the spec, naming the item, when:
 
 - the font has no glyph for a character (Inter has no '✦' U+2726, which rendered as a box in Video 09); a counter is checked for every digit;
-- an item or a caption reaches into the bottom `safe_bottom` pixels of a portrait frame, unless it sets `allow_low` (Video 09's captions, centred at y 1290, reached 1339: 19 px into the zone);
+- an item or a caption reaches into the bottom `safe_bottom` pixels of a portrait frame, unless it sets `allow_low` (Video 09's captions, centred at y 1290, reached 1339: 19 px into the zone); an item is measured at every visible frame of its entry, scaled and rotated (a slam starts at 2.2x);
+- an item or a caption phrase runs past the band's left or right edge;
 - the band does not fit the frame, a time falls outside its scene, a caption gap would let phrases overlap, a `reveal` list does not match the words, or a key is missing.
 
 `overlay.py --check spec.json` runs only the checks.
@@ -55,7 +56,7 @@ The script refuses the spec, naming the item, when:
       {"kind": "note", "font": "marker", "lines": ["START HERE"], "size": 92,
        "at": 5.02, "until": 8.7, "y": 222, "motion": "slap", "rot": -4}
     ],
-    "captions": {"words": "s3-words.json", "y": 1250, "weight": 800}
+    "captions": {"words": "cut-words.json", "offset": 24, "y": 1250, "weight": 800}
   }]
 }
 ```

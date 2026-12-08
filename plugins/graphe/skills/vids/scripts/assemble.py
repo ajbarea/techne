@@ -3,9 +3,10 @@
 Usage:
   python3 assemble.py --video cut.mp4 --out final.mp4 \\
       [--band DIR@START[,X,Y]] ... [--image PNG@START-END[,X,Y]] ... \\
-      [--music song.wav --music-under 24 --fade 2] [--lufs -14] [--dry-run]
+      [--band-fps 24] [--music song.wav --music-under 24 --fade 2] [--lufs -14] [--dry-run]
 
 --band         a folder of RGBA frames 0000.png, 0001.png ... (overlay.py output) shown from START s
+--band-fps     the rate the bands were drawn at (overlay.py's fps); the output keeps the video's
 --image        one still shown from START to END s
 X,Y            the top-left corner in the video frame (default 0,0)
 --music-under  how many LU the song sits under the dialogue, by measured loudness (default 24)
@@ -15,10 +16,11 @@ A looped still never ends on its own, so ffmpeg would encode forever: every stil
 duration, every overlay passes the video through when its input ends, and the output stops at the
 video's length. Levels come from measurement, not from a fixed dB: the dialogue and the song are
 measured first, the song is set --music-under LU below the dialogue, the mix is measured, and one
-linear gain plus a peak limiter brings it to --lufs. --dry-run prints the command without
-measuring. On Video 09, 18 LU under garbled one word for whisper and 24 LU kept every word (the
-shipped cut sat about 27 LU under). Run transcript_gate.py on the result: it is the check that
-the words survive the song.
+linear gain plus a peak limiter brings it to --lufs. --no-loudnorm skips that last gain and the
+limiter; the song still sits --music-under LU below the dialogue. --dry-run measures the levels
+and prints the command without rendering. On Video 09, 18 LU under garbled one word for whisper
+and 24 LU kept every word (the shipped cut sat about 27 LU under). Run transcript_gate.py on the
+result: it is the check that the words survive the song.
 """
 
 from __future__ import annotations
@@ -181,7 +183,9 @@ def build(
     limiter = ",alimiter=limit=0.794:level=false:latency=true" if limit else ""
     graph.append(f"[{'mix' if music else '0:a'}]volume={gain_db:.2f}dB{limiter}[aout]")
     cmd += ["-filter_complex", ";".join(graph), "-map", "[vout]", "-map", "[aout]"]
-    cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-r", f"{fps:g}"]
+    # no -r: the output keeps the source video's frame rate (a Vids download is 30 fps, a raw
+    # take 24); FPS is only the rate the band frames were drawn at
+    cmd += ["-c:v", "libx264", "-preset", "medium", "-crf", "18"]
     cmd += ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart"]
     cmd += ["-t", f"{duration:.3f}", str(out)]
     unbounded = unbounded_inputs(cmd)
@@ -214,7 +218,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--out", type=pathlib.Path, required=True)
     ap.add_argument("--band", action="append", default=[])
     ap.add_argument("--image", action="append", default=[])
-    ap.add_argument("--fps", type=float, default=24.0)
+    ap.add_argument("--band-fps", type=float, default=24.0)
     ap.add_argument("--music", type=pathlib.Path)
     ap.add_argument("--music-under", type=float, default=24.0)
     ap.add_argument("--fade", type=float, default=2.0)
@@ -229,7 +233,8 @@ def main(argv: list[str]) -> int:
         print(f"{args.music}: no such file", file=sys.stderr)
         return 2
     try:
-        layers = [parse_band(b, args.fps) for b in args.band] + [parse_image(i) for i in args.image]
+        layers = [parse_band(b, args.band_fps) for b in args.band]
+        layers += [parse_image(i) for i in args.image]
         inputs = [args.video, *([args.music] if args.music else []), *(lay.path for lay in layers)]
         out = args.out.resolve()
         if any(out == p.resolve() or out.is_relative_to(p.resolve()) for p in inputs):
@@ -238,25 +243,29 @@ def main(argv: list[str]) -> int:
             )
         duration = probe_duration(args.video)
         song_db = gain = 0.0
-        if not args.no_loudnorm and not args.dry_run:
+        if args.music or not args.no_loudnorm:
+            # the song's level is always measured, so --music-under holds with --no-loudnorm too
             voice = float(measure(measure_cmd(args.video, duration))["input_i"])
+            mixed = voice
             if args.music:
                 song = float(measure(measure_cmd(args.music, duration))["input_i"])
                 song_db = voice - args.music_under - song
-            mix = measure(measure_cmd(args.video, duration, args.music, song_db, args.fade))
-            gain = args.lufs - float(mix["input_i"])
-            print(
-                f"dialogue {voice:.1f} LUFS; song {song_db:+.1f} dB to sit {args.music_under:g} LU "
-                f"under it; mix {float(mix['input_i']):.1f} LUFS, gain {gain:+.1f} dB"
-                if args.music
-                else f"dialogue {voice:.1f} LUFS, gain {gain:+.1f} dB"
-            )
+                if not args.no_loudnorm:
+                    mix_pass = measure_cmd(args.video, duration, args.music, song_db, args.fade)
+                    mixed = float(measure(mix_pass)["input_i"])
+            gain = 0.0 if args.no_loudnorm else args.lufs - mixed
+            report = f"dialogue {voice:.1f} LUFS"
+            if args.music:
+                report += f"; song {song_db:+.1f} dB to sit {args.music_under:g} LU under it"
+            if not args.no_loudnorm:
+                report += f"; mix {mixed:.1f} LUFS, gain {gain:+.1f} dB"
+            print(report)
         cmd = build(
             args.video,
             args.out,
             duration,
             layers,
-            args.fps,
+            args.band_fps,
             args.music,
             song_db,
             args.fade,
