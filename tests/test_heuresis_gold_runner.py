@@ -30,12 +30,13 @@ def fake(tmp_path, monkeypatch):
     return tmp_path
 
 
+#: No background auto-maintenance: its objects/maintenance.lock raced the .git listings.
+GIT_CONFIG = ("user.email=t@example.com", "user.name=t", "maintenance.auto=false", "gc.auto=0")
+
+
 def git(repo: Path, *args: str) -> None:
-    subprocess.run(
-        ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
-        check=True,
-        capture_output=True,
-    )
+    config = [x for c in GIT_CONFIG for x in ("-c", c)]
+    subprocess.run(["git", "-C", str(repo), *config, *args], check=True, capture_output=True)
 
 
 def guard_repo(tmp: Path) -> Path:
