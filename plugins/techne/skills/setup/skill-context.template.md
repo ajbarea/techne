@@ -102,7 +102,7 @@ decision_docs:
 - skip: <path prefix the check leaves out, e.g. legacy/>
 
 ## sisters
-- regenerable: <ignored folder a command in this repo rebuilds, which clean-up may delete, e.g. fleet/tests/shards>
+- regenerable: <ignored folder that a command in this repo rebuilds, e.g. fleet/tests/shards>
 
 ## cleanup
 - transient: <glob of files that must carry owner + expires frontmatter, e.g. review/**>

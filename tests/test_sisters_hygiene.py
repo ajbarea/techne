@@ -2502,7 +2502,7 @@ def test_a_failed_removal_puts_head_back_on_the_branch(fleet, hy, monkeypatch):
     _, stale, head = moved_under(fleet, "feat/s", "s1")
     (stale / "landed.txt").write_text("landed after the last check")
     proof = sh(fleet.path, "rev-parse", f"{head}~1")
-    monkeypatch.setattr(hy, "worktree_blockers", lambda *a, **k: hy.Hold([], proof))
+    monkeypatch.setattr(hy, "worktree_blockers", lambda *a, **k: hy.Hold([], proof, head))
     repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
     item = hy.Item("worktree", "stale", "remove", "", sha=head, path=str(stale), branch="feat/s")
     with pytest.raises(RuntimeError):
@@ -2606,7 +2606,7 @@ def context(fleet, body: str) -> None:
 )
 def test_repo_regenerable_reads_only_plain_paths_under_sisters(fleet, hy, body, expected):
     context(fleet, body)
-    assert hy.repo_regenerable(str(fleet.path), "origin/main") == expected
+    assert hy.repo_regenerable(str(fleet.path), "origin/main")[0] == expected
 
 
 def test_a_repo_declared_generated_folder_does_not_hold_a_worktree(fleet):
@@ -2624,7 +2624,7 @@ def test_a_repo_declared_generated_folder_does_not_hold_a_worktree(fleet):
 def test_only_the_default_branchs_skill_context_counts(fleet, hy):
     (fleet.path / ".claude").mkdir(exist_ok=True)
     (fleet.path / ".claude" / "skill-context.md").write_text("## sisters\n- regenerable: x\n")
-    assert hy.repo_regenerable(str(fleet.path), "origin/main") == ()  # not committed to main
+    assert hy.repo_regenerable(str(fleet.path), "origin/main") == ((), [])  # not on main
 
 
 # ------------------------------------------------------ round-1 review regressions --
@@ -2687,7 +2687,7 @@ def test_an_unreadable_repository_holds_every_branch(fleet, hy, monkeypatch, tmp
     with pytest.raises(RuntimeError, match=re.escape(hy.UNREADABLE_REPO)):
         hy.execute(repo, hy.Item("local-branch", "feat/a", "remove", "", sha=tip))
     item = hy.Item("worktree", "a", "remove", "", sha=tip, path=str(wt), branch="feat/a")
-    assert hy.UNREADABLE_REPO in hy.execute(repo, item)
+    assert "kept branch `feat/a`: cannot read which worktrees use it" in hy.execute(repo, item)
     assert not wt.exists()
     assert "feat/a" in local_branches(fleet.path)
 
@@ -2706,7 +2706,7 @@ def test_the_auto_report_says_what_happened_to_a_shared_branch(fleet, auto):
 def test_an_interrupted_removal_puts_head_back_on_the_branch(fleet, hy, monkeypatch):
     _, stale, head = moved_under(fleet, "feat/s", "s1")
     proof = sh(fleet.path, "rev-parse", f"{head}~1")
-    monkeypatch.setattr(hy, "worktree_blockers", lambda *a, **k: hy.Hold([], proof))
+    monkeypatch.setattr(hy, "worktree_blockers", lambda *a, **k: hy.Hold([], proof, head))
     real = hy.git
 
     def interrupted(path, *args, **kw):
@@ -2729,7 +2729,7 @@ def proven_item(fleet, hy, monkeypatch):
     """A stale-index worktree, its proof forced, and the item execute() takes."""
     _, stale, head = moved_under(fleet, "feat/s", "s1")
     proof = sh(fleet.path, "rev-parse", f"{head}~1")
-    monkeypatch.setattr(hy, "worktree_blockers", lambda *a, **k: hy.Hold([], proof))
+    monkeypatch.setattr(hy, "worktree_blockers", lambda *a, **k: hy.Hold([], proof, head))
     repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
     item = hy.Item("worktree", "stale", "remove", "", sha=head, path=str(stale), branch="feat/s")
     return repo, item, stale
@@ -2761,7 +2761,7 @@ def test_a_failed_rescue_says_how_to_put_head_back(fleet, hy, monkeypatch):
     repo, item, stale = proven_item(fleet, hy, monkeypatch)
     (stale / "landed.txt").write_text("refuses the removal")
     monkeypatch.setattr(hy, "rescue", lambda cmd: False)
-    with pytest.raises(RuntimeError, match=r"HEAD is still detached at .*symbolic-ref HEAD"):
+    with pytest.raises(RuntimeError, match=r"HEAD may still be detached at .*symbolic-ref HEAD"):
         hy.execute(repo, item)
 
 
@@ -2776,7 +2776,7 @@ def test_the_detach_refuses_when_head_moved_since_the_check(fleet, hy, monkeypat
         return real(path, *args)
 
     monkeypatch.setattr(hy, "_git_ok", late)
-    with pytest.raises(RuntimeError, match="update-ref"):
+    with pytest.raises(RuntimeError, match="HEAD moved since the check"):
         hy.execute(repo, item)
     assert stale.exists()
     assert sh(stale, "symbolic-ref", "HEAD") == "refs/heads/feat/s"
@@ -2854,3 +2854,148 @@ def test_a_relative_gitdir_file_still_names_the_worktree(fleet, hy):
     use = hy.branches_in_use(str(fleet.path))
     assert use is not None
     assert use["refs/heads/feat/a"] == [str(wt)]
+
+
+# ------------------------------------------------------ round-3 review regressions --
+
+
+@pytest.mark.parametrize("call", ["update-ref", "worktree"])
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_a_failure_at_any_step_of_a_proven_removal_puts_head_back(
+    fleet, hy, monkeypatch, call, when
+):
+    repo, item, stale = proven_item(fleet, hy, monkeypatch)
+    real = hy.git
+
+    def failing(path, *args, **kw):
+        if args[0] == call:
+            if when == "after":  # git did its work, then the call was killed
+                real(path, *args, **kw)
+            raise RuntimeError(f"git {call}: timed out")
+        return real(path, *args, **kw)
+
+    monkeypatch.setattr(hy, "git", failing)
+    with pytest.raises(RuntimeError):
+        hy.execute(repo, item)
+    if stale.exists():
+        assert sh(stale, "symbolic-ref", "HEAD") == "refs/heads/feat/s"
+    else:
+        assert (call, when) == ("worktree", "after")  # removed: nothing to put back
+
+
+def test_an_orphan_whose_head_reflog_holds_a_later_commit_is_held(fleet, hy):
+    tip = fleet.branch("feat/o", "o1")
+    wt = add_worktree(fleet, "orphan", "feat/o")
+    write_and_commit(wt, "notes.txt", "written after the merge")  # C: only in the reflogs
+    sh(wt, "revert", "--no-edit", "HEAD")  # D: its tree is the PR head's again
+    sh(fleet.path, "update-ref", "-d", "refs/heads/feat/o")  # the branch reflog goes with it
+    fleet.prs["feat/o"] = pr(9, "MERGED", tip)
+    item = fleet.survey()[("worktree", ".claude/worktrees/orphan")]
+    assert item.group == "review"
+    assert "its last commit is not in it" in item.reason
+    assert wt.exists()
+
+
+def test_a_worktree_whose_git_file_names_another_worktree_is_held(fleet, hy):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    fleet.branch("feat/b", "b1")
+    a, b = add_worktree(fleet, "a", "feat/a"), add_worktree(fleet, "b", "feat/b")
+    (a / ".git").write_text((b / ".git").read_text())  # a folder that now borrows b's gitdir
+    item = fleet.survey()[("worktree", ".claude/worktrees/a")]
+    assert item.group == "review"
+    assert hy.NOT_OWN_GITDIR in item.reason
+    assert b.exists() and a.exists()
+
+
+def test_a_worktree_whose_git_file_is_gone_is_never_removed_through_the_main_checkout(fleet, hy):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    item = fleet.survey()[("worktree", ".claude/worktrees/a")]
+    assert item.group == "remove"
+    (wt / ".git").unlink()  # git now finds the main checkout from inside it
+    main_head = sh(fleet.path, "symbolic-ref", "HEAD")
+    repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
+    with pytest.raises(RuntimeError, match=re.escape(hy.NOT_OWN_GITDIR)):
+        hy.execute(repo, item)
+    assert wt.exists()
+    assert sh(fleet.path, "symbolic-ref", "HEAD") == main_head
+    assert "feat/a" in local_branches(fleet.path)
+
+
+@pytest.mark.parametrize("how", ["merge", "cherry-pick", "revert", "sequencer"])
+def test_a_detached_worktree_midway_through_a_merge_or_pick_is_held(fleet, hy, how):
+    a = fleet.branch("feat/x", "x1")
+    b = fleet.branch("feat/y", "x2")
+    wt = fleet.path / ".claude" / "worktrees" / "d"
+    sh(fleet.path, "worktree", "add", "-q", "--detach", str(wt), "main")
+    if how == "merge":
+        sh(wt, "merge", "-q", "-s", "ours", "--no-commit", a)
+    elif how == "cherry-pick":
+        write_and_commit(wt, "x1", "conflicts with the pick")
+        subprocess.run(["git", "-C", str(wt), "cherry-pick", a], capture_output=True)
+    elif how == "revert":
+        write_and_commit(wt, "x1", "conflicts with the revert")
+        subprocess.run(["git", "-C", str(wt), "revert", "--no-edit", a], capture_output=True)
+    else:  # a two-commit pick that stopped, finished with a plain commit: only sequencer/ is left
+        write_and_commit(wt, "x1", "conflicts with the first pick")
+        subprocess.run(["git", "-C", str(wt), "cherry-pick", a, b], capture_output=True)
+        (wt / "x1").write_text("resolved")
+        sh(wt, "add", "x1")
+        sh(wt, "commit", "-q", "--no-edit")
+    gitdir = Path(sh(wt, "rev-parse", "--absolute-git-dir"))
+    assert any((gitdir / f).exists() for f in hy.IN_PROGRESS)
+    item = fleet.survey()[("worktree", ".claude/worktrees/d")]
+    assert item.group == "review"
+    assert hy.IN_PROGRESS_HOLD in item.reason
+
+
+def test_auto_prunes_a_gone_worktree_before_deleting_its_branch(fleet, auto):
+    fleet.prs["gone"] = pr(1, "MERGED", fleet.branch("gone", "g1"))
+    shutil.rmtree(add_worktree(fleet, "gone", "gone"))
+    text = auto()
+    assert "gone" not in local_branches(fleet.path)
+    assert "still uses" not in text
+
+
+def test_a_deadline_after_the_removal_keeps_it_in_the_report(fleet, hy, monkeypatch):
+    tip = fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+
+    def late(path):
+        raise RuntimeError("deadline passed")
+
+    monkeypatch.setattr(hy, "branches_in_use", late)
+    repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
+    item = hy.Item("worktree", "a", "remove", "", sha=tip, path=str(wt), branch="feat/a")
+    assert hy.execute(repo, item).endswith("kept branch `feat/a`: deadline passed")
+    assert not wt.exists()
+    assert "feat/a" in local_branches(fleet.path)
+
+
+@pytest.mark.parametrize("merge", ["--no-ff", "--ff-only"])
+def test_a_pr_merged_into_main_proves_its_stale_index(fleet, merge):
+    _, _, head = moved_under(fleet, "feat/s", "s1")
+    sh(fleet.path, "merge", "-q", merge, "-m", "merge feat/s", "feat/s")
+    sh(fleet.path, "push", "-q", "origin", "main")
+    fleet.prs["feat/s"] = pr(5, "MERGED", head)
+    item = fleet.survey()[("worktree", ".claude/worktrees/stale")]
+    assert "stale index: files match commit" in item.reason, item.reason
+
+
+def test_unreadable_sisters_lines_are_reported_not_dropped(fleet, hy):
+    context(
+        fleet,
+        "## sisters\n- regenerable: fleet/tests/shards  # rebuilt\n- keep: x\nprose here\n",
+    )
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME)
+    said = [i.reason for i in repo.items if i.kind == "skill-context" and i.group == "info"]
+    assert any("is not a plain folder path" in r for r in said)
+    assert any("`keep` is not a `## sisters` key" in r for r in said)
+    assert any("is not a `- key: value` line" in r for r in said)
+
+
+def test_the_setup_template_still_passes_the_cleanup_check(hy):
+    import cleanup  # ty: ignore[import-not-found]  # on sys.path once hygiene.py is loaded
+
+    text = (ROOT / "plugins/techne/skills/setup/skill-context.template.md").read_text()
+    assert cleanup.cleanup_section(cleanup.context_text(text.encode()))[1] is None
