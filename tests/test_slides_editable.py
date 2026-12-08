@@ -243,21 +243,20 @@ def test_an_editable_export_keeps_the_notes_off_the_slide(sl, web, tmp_path):  #
         prs = Presentation(str(target))
         notes = [s.notes_slide.notes_text_frame.text for s in prs.slides]
         return [
-            [_rgba(p) for p in s.shapes if p.shape_type == MSO_SHAPE_TYPE.PICTURE]
+            [_picture(p, "RGBA") for p in s.shapes if p.shape_type == MSO_SHAPE_TYPE.PICTURE]
             for s in prs.slides
         ], notes
 
     clean, _ = pictures(tmp_path / "clean.pptx")
     web("Reveal.initialize({", "Reveal.initialize({ showNotes: true,", "deck.js")
     noted, notes = pictures(tmp_path / "noted.pptx")
-    # The backgrounds and figures are the pixels of a deck that never asked for notes. Two
-    # renders of one deck can differ by a shade on an anti-aliased edge (seen on a busy
-    # machine), so a pixel counts as the same within RASTER_NOISE; a notes box is no shade.
-    assert [len(s) for s in noted] == [len(s) for s in clean]
+    # The backgrounds and figures are the pixels of a deck that never asked for notes, within
+    # the raster noise of two renders of one deck (see RASTER_NOISE).
     for i, (after, before) in enumerate(zip(noted, clean, strict=True), 1):
         for a, b in zip(after, before, strict=True):
             assert a.size == b.size, f"slide {i}"
-            assert _largest_shade(a, b) <= RASTER_NOISE, f"slide {i}"
+            shade, share = _difference(a, b)
+            assert shade <= RASTER_NOISE and share <= RASTER_NOISE_SHARE, f"slide {i}"
     assert any("Walk the figure" in n for n in notes)
 
 
@@ -269,29 +268,33 @@ def test_a_page_that_is_not_a_deck_is_refused(sl, tmp_path):
         sl.pptx_html(page, tmp_path / "out.pptx", editable=True)
 
 
-def _picture(shape):
+def _picture(shape, mode: str = "RGB"):
+    """A picture shape's image; "RGBA" keeps an equation's transparent background."""
     from PIL import Image  # ty: ignore[import-not-found]
 
-    return Image.open(io.BytesIO(shape.image.blob)).convert("RGB")
+    return Image.open(io.BytesIO(shape.image.blob)).convert(mode)
 
 
-def _rgba(shape):
-    """A picture with its transparency kept: equations are taken without their background."""
-    from PIL import Image  # ty: ignore[import-not-found]
-
-    return Image.open(io.BytesIO(shape.image.blob)).convert("RGBA")
-
-
-# How far two renders of one picture may differ on any channel: on a busy machine Chromium
-# anti-aliased the rounded corner of an SVG rect 1 level differently on 7 pixels.
-RASTER_NOISE = 2
+# How far two renders of one picture may differ: on a busy machine Chromium anti-aliased the
+# rounded corner of an SVG rect 1 level differently on 7 of its 4.7 million pixels. A notes box,
+# or a shift of the whole picture, exceeds one bound or the other.
+RASTER_NOISE = 2  # levels, on any channel
+RASTER_NOISE_SHARE = 1e-4  # of the picture's pixels that differ at all
 
 
-def _largest_shade(a, b) -> int:
-    """The largest difference between A and B on any pixel and channel."""
+def _difference(a, b) -> tuple[int, float]:
+    """The largest difference between A and B on any channel, and the share of pixels that
+    differ on any channel."""
     from PIL import ImageChops  # ty: ignore[import-not-found]
 
-    return max(hi for _, hi in ImageChops.difference(a, b).getextrema())
+    diff = ImageChops.difference(a, b)
+    shade = max(hi for _, hi in diff.getextrema())
+    bands = diff.split()
+    anywhere = bands[0]
+    for band in bands[1:]:
+        anywhere = ImageChops.lighter(anywhere, band)
+    differing = diff.width * diff.height - anywhere.histogram()[0]
+    return shade, differing / (diff.width * diff.height)
 
 
 def _colours(image, box, scale):

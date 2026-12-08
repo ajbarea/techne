@@ -6,15 +6,15 @@ cleanup check holds this file to 50 lines.
 
 ## Branch perf/pytest-speed-382 (issue #382), 12-08
 
-**Slice:** validate's pytest outgrew the 30-min job cap. `make test-unit` runs the suite on
-pytest-xdist (`-n auto --dist worksteal`), then the 11 `serial` hook-latency cases alone;
-test-hooks-oldest uses the same workers. The editable-export notes test compares pixels
-within a shade of raster noise (byte equality failed 2/24 under load).
+**Slice:** validate's pytest outgrew the 30-min cap. Makefile `pytest_passes` runs the suite on
+pytest-xdist (`-n auto --dist worksteal`, `-m "not serial"`), then the 31 `serial` cases (wall-
+clock bounds with under 2 s headroom) alone, for test-unit and test-hooks-oldest. The notes test
+compares pixels within raster noise (byte equality failed 2/24 under load).
 
-**Done:** baseline 1574 s serial locally (slides_web 44%, mutation 16%); xdist 386 s with 6
-workers; serial + not-serial collect all 10,396; the notes test kills a showNotes mutant.
+**Done:** PR #540; CI validate 12.8 min (main 21.6-28.6), pytest step 9.9 (18.4-24.0); 8 workers
+measured, not kept; review r1-r3 fixed (recipe test runs the real targets against a stub uv, 9
+mutants killed); follow-up #541 (apt/Chromium installs); bench noise evidence on #446.
 
-**Next:** PR (bug, engine:opus, assignee ajbarea, Closes #382); CI before/after table; follow-up
-issue for the slow-apt cause; elenchus (code-review medium + Opus reader); merge.
+**Next:** r4 verify pass on the r3 fixes; PR body table; merge; close #382.
 
-**Verify:** `make lint`; `uv run pytest -m serial` (with TEST_WITH); CI validate wall time.
+**Verify:** `make lint`; `uv run pytest tests/test_make_test_passes.py`; CI validate wall time.

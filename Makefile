@@ -89,12 +89,13 @@ TEST_WITH := --with 'typst>=0.15,<0.16' --with playwright==1.63.0 --with axe-pla
 # subprocess cases. Cases marked serial hold a tight wall-clock bound, so they run alone after,
 # even when the parallel pass fails.
 # $(call pytest_passes,COMMAND,PATHS): the parallel pass, then the serial one (exit 5, nothing
-# marked serial in PATHS, passes); fails when either failed. Exit 2 (interrupted, or a collection
-# error the second pass would repeat) skips the serial pass.
+# marked serial in PATHS, passes); fails when either failed. Exit 2 (interrupted) skips the
+# serial pass.
 PYTEST_WORKERS ?= auto
-pytest_passes = rc=0; $(1) -n $(PYTEST_WORKERS) --dist worksteal -m "not serial" $(2) || rc=$$?; \
-	[ $$rc -eq 2 ] && exit 2; \
-	$(1) -m serial $(2); s=$$?; [ $$s -eq 0 ] || [ $$s -eq 5 ] || rc=$$s; exit $$rc
+pytest_passes = p=0; $(1) -n $(PYTEST_WORKERS) --dist worksteal -m "not serial" $(2) || p=$$?; \
+	[ $$p -eq 2 ] && exit 2; \
+	$(1) -m serial $(2); s=$$?; [ $$s -eq 5 ] && s=0; \
+	[ $$p -eq 0 ] && exit $$s; echo "parallel pass failed (exit $$p)" >&2; exit $$p
 test-unit:              ## pytest over skill-shipped Python
 	@$(call pytest_passes,uv run $(TEST_WITH) pytest)
 
