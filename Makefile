@@ -84,8 +84,14 @@ guards:                 ## Stale-path + legacy-name + shared-copy + plugin-path 
 # fails rather than skipping them unnoticed. The wheels are pulled per-run at the pins the skills use, rather than held as
 # dev dependencies.
 TEST_WITH := --with 'typst>=0.15,<0.16' --with playwright==1.63.0 --with axe-playwright-python==0.1.8 --with pillow --with python-pptx==1.0.2 --with colorspacious==1.1.2 --with numpy --with fonttools
+# The suite runs across pytest-xdist workers, one per CPU the process may use (PYTEST_WORKERS=4
+# to cap it, PYTEST_WORKERS=0 for one process); worksteal rebalances the uneven browser and
+# subprocess cases. Cases marked serial time hooks against the machine, so they run alone after.
+PYTEST_WORKERS ?= auto
+XDIST = -n $(PYTEST_WORKERS) --dist worksteal
 test-unit:              ## pytest over skill-shipped Python
-	@uv run $(TEST_WITH) pytest
+	@uv run $(TEST_WITH) pytest $(XDIST) -m "not serial"
+	@uv run $(TEST_WITH) pytest -m serial
 
 # test-unit inside Anthropic's sandbox-runtime (srt, pinned in scripts/srt), settings template in
 # scripts/sandbox-test.json, logic in scripts/sandbox-test.sh. Inside: no network; writes only to the
@@ -108,7 +114,7 @@ HOOK_TESTS := tests/test_git_guards.py tests/test_command_shapes.py tests/test_c
 test-hooks-oldest:      ## Hook and doctor tests with the code under test run on the oldest python3
 	@py="$$(uv python find --no-project $(HOOKS_OLDEST_PYTHON) 2>/dev/null || { uv python install -q $(HOOKS_OLDEST_PYTHON) && uv python find --no-project $(HOOKS_OLDEST_PYTHON); })"; \
 	[ -n "$$py" ] || { echo "FAIL: no Python $(HOOKS_OLDEST_PYTHON) from uv" >&2; exit 1; }; \
-	TECHNE_GUARD_PYTHON="$$py" uv run pytest $(HOOK_TESTS)
+	TECHNE_GUARD_PYTHON="$$py" uv run pytest $(XDIST) $(HOOK_TESTS)
 
 actionlint:             ## actionlint GHA workflow validator (.github/workflows/), pinned in uv.lock
 	@uv run actionlint

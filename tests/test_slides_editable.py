@@ -243,15 +243,21 @@ def test_an_editable_export_keeps_the_notes_off_the_slide(sl, web, tmp_path):  #
         prs = Presentation(str(target))
         notes = [s.notes_slide.notes_text_frame.text for s in prs.slides]
         return [
-            [p.image.blob for p in s.shapes if p.shape_type == MSO_SHAPE_TYPE.PICTURE]
+            [_picture(p) for p in s.shapes if p.shape_type == MSO_SHAPE_TYPE.PICTURE]
             for s in prs.slides
         ], notes
 
     clean, _ = pictures(tmp_path / "clean.pptx")
     web("Reveal.initialize({", "Reveal.initialize({ showNotes: true,", "deck.js")
     noted, notes = pictures(tmp_path / "noted.pptx")
-    # The backgrounds and figures are the pixels of a deck that never asked for notes.
-    assert noted == clean
+    # The backgrounds and figures are the pixels of a deck that never asked for notes. Two
+    # renders of one deck can differ by a shade on an anti-aliased edge (seen on a busy
+    # machine), so a pixel counts as the same within RASTER_NOISE; a notes box is no shade.
+    assert [len(s) for s in noted] == [len(s) for s in clean]
+    for i, (after, before) in enumerate(zip(noted, clean, strict=True), 1):
+        for a, b in zip(after, before, strict=True):
+            assert a.size == b.size, f"slide {i}"
+            assert _largest_shade(a, b) <= RASTER_NOISE, f"slide {i}"
     assert any("Walk the figure" in n for n in notes)
 
 
@@ -267,6 +273,18 @@ def _picture(shape):
     from PIL import Image  # ty: ignore[import-not-found]
 
     return Image.open(io.BytesIO(shape.image.blob)).convert("RGB")
+
+
+# The most two renders of one picture differ by on any channel: Chromium's anti-aliasing of a
+# curved edge moved by 1 on 7 pixels when the machine was busy.
+RASTER_NOISE = 2
+
+
+def _largest_shade(a, b) -> int:
+    """The largest difference between A and B on any pixel and channel."""
+    from PIL import ImageChops  # ty: ignore[import-not-found]
+
+    return max(hi for _, hi in ImageChops.difference(a, b).getextrema())
 
 
 def _colours(image, box, scale):
