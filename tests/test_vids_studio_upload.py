@@ -110,7 +110,17 @@ def test_a_bad_upload_config_is_refused(tmp_path, fields, message):
 
 def test_public_needs_the_users_approval_of_this_exact_file(tmp_path):
     path = spec(tmp_path, visibility="public", approved_sha256=VIDEO_SHA.upper())
-    assert su.config(path, "upload", None)["visibility"] == "PUBLIC"
+    cfg = su.config(path, "upload", None)
+    assert cfg["visibility"] == "PUBLIC"
+    # the step uploads a copy checked now, so a re-render before it runs cannot go up instead
+    frozen = pathlib.Path(cfg["file"])
+    assert frozen.name == f"final.approved-{VIDEO_SHA[:12]}.mp4"
+    (tmp_path / "final.mp4").write_bytes(b"video, re-rendered after the step was written")
+    assert frozen.read_bytes() == b"video"
+    assert not list(tmp_path.glob("*.part"))
+    with pytest.raises(ValueError, match="not the file the user approved"):
+        su.config(path, "upload", None)
+    assert not list(tmp_path.glob("*.part"))
     (tmp_path / "final.mp4").write_bytes(b"video, re-rendered")  # the same name, another file
     with pytest.raises(ValueError, match="not the file the user approved"):
         su.config(path, "upload", None)
@@ -458,3 +468,35 @@ def test_a_handle_with_a_hyphen_or_a_dot_is_matched_whole(tmp_path):
         tmp_path / "dot", "comment", shown="@aj-bar.ea", fault="sibling", channel=channel
     )
     assert [c.get("author") for c in out["state"]["comments"]] == ["@aj-barxea", None], out
+
+
+@needs_driver
+def test_a_shorts_list_past_one_page_is_refused_unless_allow_duplicate(tmp_path):
+    out = run_step(tmp_path, "upload", fault="paged")
+    assert "runs past one page" in out.get("error", ""), out
+    assert out["state"]["creates"] == 0
+    (tmp_path / "dup").mkdir()
+    out = run_step(tmp_path / "dup", "upload", fault="paged", allow_duplicate=True)
+    assert "error" not in out, out
+
+
+@needs_driver
+def test_our_reply_under_someone_elses_comment_is_not_our_comment(tmp_path):
+    out = run_step(tmp_path, "comment", fault="reply")
+    assert "error" not in out, out
+    assert [c["text"] for c in out["state"]["comments"]] == ["Hi?", "Hi."]
+    assert out["state"]["pins"] == 1
+
+
+@needs_driver
+def test_a_comment_that_says_pinned_by_is_still_pinned(tmp_path):
+    out = run_step(tmp_path, "comment", comment="Hi. Pinned by @ajbarea, they said.")
+    assert "error" not in out, out
+    assert out["state"]["pins"] == 1
+
+
+@needs_driver
+def test_public_uploads_the_frozen_copy(tmp_path):
+    out = run_step(tmp_path, "upload", visibility="PUBLIC", approved_sha256=VIDEO_SHA)
+    assert "error" not in out, out
+    assert out["state"]["files"] == [f"final.approved-{VIDEO_SHA[:12]}.mp4"]

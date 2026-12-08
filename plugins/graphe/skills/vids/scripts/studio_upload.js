@@ -71,6 +71,19 @@ async (page) => {
           'set "new_channel": true and run again'
       );
     }
+    // a title on a later page would read as no copy: past one page, the count cannot be trusted
+    const next = page.locator("ytcp-table-footer #navigate-after").first();
+    const more =
+      (await next.count()) &&
+      !(await next.evaluate(
+        (el) => el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true"
+      ));
+    if (more && !CFG.allow_duplicate) {
+      throw new Error(
+        "the Shorts list runs past one page, so a copy of the title could be on a later one; " +
+          'look through every page by hand, then set "allow_duplicate": true and run again'
+      );
+    }
     const titles = [];
     for (const row of await rows.all()) {
       const title = row.locator("#video-title").first();
@@ -82,7 +95,7 @@ async (page) => {
   // A rich-text box: select all, clear, then type line by line with Shift+Enter between lines.
   async function fillBox(box, text) {
     await box.click();
-    await page.keyboard.press("Control+A");
+    await page.keyboard.press("ControlOrMeta+A");
     await page.keyboard.press("Backspace");
     const lines = text.split("\n");
     for (let i = 0; i < lines.length; i++) {
@@ -181,14 +194,11 @@ async (page) => {
       waitUntil: "domcontentloaded",
     });
     await mustBeChannel();
-    // the video's own channel, from the page YouTube served: a comment goes only on our video
+    // the video's own channel, from the player data YouTube served with the page (12-08: the
+    // Short's videoDetails.channelId was its channel's id): a comment goes only on our video
     const owner = await page.evaluate(() => {
       const details = (window.ytInitialPlayerResponse || {}).videoDetails || {};
-      const meta = document.querySelector('meta[itemprop="channelId"]');
-      return {
-        video: details.videoId || "",
-        channel: details.channelId || (meta && meta.getAttribute("content")) || "",
-      };
+      return { video: details.videoId || "", channel: details.channelId || "" };
     });
     if (owner.channel !== CFG.channel.id || (owner.video && owner.video !== id)) {
       throw new Error(
@@ -214,9 +224,12 @@ async (page) => {
     const flat = (text) => norm(text).replace(/\n/g, " ");
     // our thread holding the comment: one of its lines is our handle whole (its author), and it
     // has the comment's opening words; a thread that only mentions the handle is someone else's
+    // the thread's own comment, without its replies (a reply of ours under someone else's comment
+    // is not our comment); a thread with no #comment is read whole
     const mine = async () => {
       for (const thread of await page.locator("ytd-comment-thread-renderer").all()) {
-        const text = await thread.innerText();
+        const top = thread.locator("#comment").first();
+        const text = await ((await top.count()) ? top : thread).innerText();
         if (lines(text).some((l) => l.toLowerCase() === ours) && flat(text).includes(flat(first))) {
           return { thread, text };
         }
@@ -239,7 +252,9 @@ async (page) => {
       if (!(await mine())) throw new Error("the comment did not appear under our handle in 30 s");
       log.push("comment posted");
     }
-    const pinned = async () => /pinned by/i.test(((await mine()) || {}).text || "");
+    // the pin badge is a line of its own: a comment that says "pinned by" is not pinned
+    const badge = (text) => lines(text).find((l) => /^pinned by @/i.test(l)) || "";
+    const pinned = async () => badge(((await mine()) || {}).text || "") !== "";
     if (!(await pinned())) {
       await (await mine()).thread.locator("#action-menu button").first().click();
       await page.locator("tp-yt-iron-dropdown:visible").getByText("Pin", { exact: true }).first().click();
@@ -248,10 +263,7 @@ async (page) => {
       for (let i = 0; i < 50 && !(await pinned()); i++) await page.waitForTimeout(200);
     }
     const text = ((await mine()) || {}).text || "";
-    const pinnedBy = ((text.match(/pinned by (@[\p{L}\p{N}_.-]+)/iu) || [])[1] || "").replace(
-      /\.+$/,
-      ""
-    );
+    const pinnedBy = badge(text).replace(/^pinned by /i, "").replace(/\.+$/, "");
     if (pinnedBy.toLowerCase() !== ours) {
       throw new Error(`the thread does not read "Pinned by ${CFG.channel.handle}": ${JSON.stringify(text.slice(0, 200))}`);
     }

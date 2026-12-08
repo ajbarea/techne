@@ -11,7 +11,8 @@
 // of its own), mention (the avatar menu's name line mentions @ajbarea while the handle line shows
 // HANDLE_SHOWN), stranger (another channel already left a comment reading "@ajbarea Hi."),
 // otherowner (the video belongs to another channel), noowner (the page names no channel),
-// othervideo (the page served is another video's).
+// othervideo (the page served is another video's), paged (the Shorts list has a next page),
+// reply (@someone's comment "Hi?" holds our reply "Hi.").
 const vm = require("vm");
 const fs = require("fs");
 const [pkg, stepFile, shown, existing, fault, ownerId] = process.argv.slice(2);
@@ -27,6 +28,7 @@ const preposted = fault === "lazy" ? [{ text: "Hi.", pinned: true }] : [];
 const sibling = shown.includes(".") ? shown.replace(".", "x") : shown + "-l6s";
 if (fault === "sibling") state.comments.push({ text: "Hi.", pinned: false, author: sibling });
 if (fault === "stranger") state.comments.push({ text: "@ajbarea Hi.", pinned: false, author: "@someone" });
+if (fault === "reply") state.comments.push({ text: "Hi?", pinned: false, author: "@someone", reply: "Hi." });
 
 const menu = `
 <button id="avatar-btn" onclick="document.getElementById('menu').style.display='block'">me</button>
@@ -50,6 +52,7 @@ const radios = (group, names) =>
 
 const studio = () => `<!doctype html><html><body>${menu}
 <div id="rows">${state.titles.map((t, i) => `<ytcp-video-row><div id="video-title">${t}</div><a href="https://youtube.com/shorts/OLDSHORT${i}xx">view</a></ytcp-video-row>`).join("")}</div>
+<ytcp-table-footer><ytcp-icon-button id="navigate-after" ${fault === "paged" ? "" : 'aria-disabled="true"'}>next</ytcp-icon-button></ytcp-table-footer>
 <button onclick="post('/__create', {}); document.getElementById('cm').style.display='block'">Create</button>
 <div id="cm" style="display:none"><div onclick="document.getElementById('picker').style.display='block'">Upload videos</div></div>
 <div id="picker" style="display:none">
@@ -102,7 +105,7 @@ function submit() {
 function pin() {
   if (${JSON.stringify(fault === "nopin")}) { document.getElementById('cf').style.display = 'none'; return; }
   post('/__pin', {}).then(() => {
-    window.tgt.insertAdjacentHTML('afterbegin', '<span>Pinned by ' + window.tgt.dataset.author + '</span>');
+    window.tgt.querySelector('#comment').insertAdjacentHTML('afterbegin', '<span>Pinned by ' + window.tgt.dataset.author + '</span>');
     document.getElementById('cf').style.display = 'none';
   });
 }
@@ -110,7 +113,8 @@ function pin() {
 
 function thread(c, i) {
   const author = c.author || shown;
-  return `<ytd-comment-thread-renderer data-author="${author}">${c.pinned ? `<span>Pinned by ${author}</span>` : ""}<div class="author">${author}</div><div>${c.text}</div><div id="action-menu"><button onclick="window.tgt = this.closest('ytd-comment-thread-renderer'); document.getElementById('am').style.display='block'">...</button></div></ytd-comment-thread-renderer>`;
+  const reply = c.reply ? `<div id="replies"><div class="author">${shown}</div><div>${c.reply}</div></div>` : "";
+  return `<ytd-comment-thread-renderer data-author="${author}"><div id="comment">${c.pinned ? `<span>Pinned by ${author}</span>` : ""}<div class="author">${author}</div><div>${c.text}</div></div>${reply}<div id="action-menu"><button onclick="window.tgt = this.closest('ytd-comment-thread-renderer'); document.getElementById('am').style.display='block'">...</button></div></ytd-comment-thread-renderer>`;
 }
 
 (async () => {

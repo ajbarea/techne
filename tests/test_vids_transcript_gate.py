@@ -746,3 +746,35 @@ CUT += [("five", 2.1, 2.6)]  # the span is 0.1 to 2.5 s: 'one' and 'five' are cu
 def test_a_word_cut_at_the_spans_edge_may_go_unheard_and_nothing_else(again, ok):
     fixed, _ = tg.recheck("one two three four five", CUT, lambda a, b: again, 3)
     assert (fixed[2] == "three") is ok, fixed
+
+
+def test_a_span_the_model_cannot_hear_keeps_the_verdict(tmp_path, monkeypatch, capsys):
+    def deaf(start, stop):
+        raise RuntimeError("ffmpeg died")
+
+    code, _ = run_media(tmp_path, monkeypatch, misheard_anthropic(), deaf)
+    assert code == 1
+    assert "small.en recheck could not run: ffmpeg died" in capsys.readouterr().err
+
+
+def test_an_error_in_the_recheck_itself_is_not_taken_for_a_missing_model(tmp_path, monkeypatch):
+    def broken(*args, **kwargs):
+        raise ValueError("zip() argument 2 is shorter than argument 1")
+
+    monkeypatch.setattr(tg, "recheck", broken)
+    with pytest.raises(ValueError, match="shorter"):
+        run_media(tmp_path, monkeypatch, misheard_anthropic(), heard_right)
+
+
+def test_the_gate_runs_on_a_script_with_a_name_on_no_list(tmp_path, monkeypatch):
+    """The Names rule is the upload's: a take is gated on what it must say."""
+    script = tmp_path / "script.md"
+    script.write_text(
+        V09_SCRIPT.read_text(encoding="utf-8").replace("Names: 'Heph', 'START HERE'\n", ""), "utf-8"
+    )
+    assert "'Heph' is spoken as a name" in str(tg.LINT.check(script.read_text()))
+    saved = tmp_path / "words.json"
+    saved.write_text(json.dumps(v09_words()), encoding="utf-8")
+    media = tmp_path / "final.mp4"
+    media.write_bytes(b"")
+    assert tg.main([str(script), str(media), "--words-in", str(saved), *HEPH]) == 0

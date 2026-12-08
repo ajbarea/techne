@@ -57,6 +57,9 @@ LIST_NEAR = re.compile(
     r"\s*(?:\*\*)?\s*(?:\([^)]*\))?\s*(?:\*\*)?\s*[-—–]?(?:\s*:|\s+['‘]|(?<=[-—–])['‘]))",  # noqa: RUF001
     re.I,
 )
+#: A line that starts like a Key terms line: below the header still flagged, since the transcript
+#: gate depends on the terms.
+KEY_TERMS_NEAR = re.compile(_MARKS + r"key[\s_-]*terms?\b", re.I)
 END = re.compile(r"^(#{1,6}\s|---\s*$)")
 BULLET = re.compile(r"^[*-]\s+(.*)$")
 LABEL = re.compile(
@@ -228,6 +231,9 @@ def list_lines(text: str) -> list[tuple[int, str, str, str | None]]:
             (x for x in LISTS if strict and strict.group(1).casefold() == x.casefold()), ""
         )
         shown = label or "Key terms, Names or Known names"
+        quoted = bool(strict) and strict.group(2).lstrip()[:1] in ("'", "‘")  # noqa: RUF001
+        if n > end and not (quoted or KEY_TERMS_NEAR.match(raw)):
+            continue  # below the header, '- **Name:** Me avatar' is a field, not a misplaced list
         if n > end:
             out.append(
                 (
@@ -264,8 +270,9 @@ def key_terms(text: str) -> list[str]:
     return list_entries(text, "Key terms")
 
 
-def check(text: str) -> list[tuple[int, str]]:
-    """Every problem as (line, message); an empty list means the script passes."""
+def check(text: str, names: bool = True) -> list[tuple[int, str]]:
+    """Every problem as (line, message); an empty list means the script passes. NAMES=False leaves
+    out the Names rule, which is about what viewers read, not what a take must say."""
     problems: list[tuple[int, str]] = []
     said = [tokens(line) for _, line in all_spoken(text)]
     lists: dict[str, list[tuple[int, str]]] = {label: [] for label in LISTS}
@@ -283,7 +290,8 @@ def check(text: str) -> list[tuple[int, str]]:
             if not any(contains(words, tokens(entry)) for words in said):
                 what = "key term" if label == "Key terms" else "name"
                 problems.append((n, f"{what} '{entry}' is in no spoken line"))
-    problems += name_problems(text, lists)
+    if names:
+        problems += name_problems(text, lists)
     problems += numbering(segments(text))
     for n, raw in enumerate(text.splitlines(), 1):
         if not SEGMENT.match(raw) and (
@@ -451,7 +459,12 @@ def name_problems(text: str, lists: dict[str, list[tuple[int, str]]]) -> list[tu
     seen = set()
     for n, word in spoken_names(text):
         key = word.casefold()
+        # an acronym beside a declared name needs no entry of its own ('Claude API'); a run
+        # that is all capitals ('START HERE') is a coinage and still needs every word declared
+        named_words = [w for w in word.split() if not ACRONYM.fullmatch(w)]
         if key in seen or set(tokens(word)) <= declared:
+            continue
+        if named_words and set(tokens(" ".join(named_words))) <= declared:
             continue
         seen.add(key)
         problems.append(
@@ -606,11 +619,12 @@ def prompt(seg: Segment) -> str:
     return "\n".join(lines)
 
 
-def checked(text: str) -> str:
+def checked(text: str, names: bool = True) -> str:
     """TEXT when it passes the lint; a ValueError listing its problems otherwise. Every tool that
-    reads a script (--prompt, the transcript gate) goes through here, so all of them hold it to
-    the same grammar."""
-    problems = check(text)
+    reads a script (--prompt, the transcript gate, the upload) goes through here, so all of them
+    hold it to the same grammar; only the upload, which publishes the description, also needs
+    the Names rule (NAMES), so a script written before it can still be gated and prompted."""
+    problems = check(text, names)
     if problems:
         listed = "; ".join(f"line {n}: {m}" for n, m in problems)
         raise ValueError(f"fix the script first (check_script.py): {listed}")
@@ -620,9 +634,9 @@ def checked(text: str) -> str:
 def print_prompt(path: pathlib.Path, wanted: str, version: str | None = None) -> int:
     text = path.read_text(encoding="utf-8")
     try:
-        checked(text)
+        checked(text, names=False)
     except ValueError:
-        for line, message in check(text):
+        for line, message in check(text, names=False):
             print(f"{path}:{line}: {message}", file=sys.stderr)
         print(f"{path}: fix the script before generating from it", file=sys.stderr)
         return 1

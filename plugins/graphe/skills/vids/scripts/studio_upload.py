@@ -22,7 +22,8 @@ channel          only from the `## vids` section of the repo's .claude/skill-con
                  must match it. A school account (an .edu address) is refused.
 visibility       UNLISTED, or PUBLIC once the user has watched this exact file and said so:
                  "approved_sha256" is then the sha256 of the file they watched (sha256sum FILE),
-                 so a re-render needs approving again
+                 so a re-render needs approving again; the step uploads a copy made and checked
+                 now (FILE.approved-<sha>.mp4), so a later re-render cannot go up in its place
 new_channel      true when the channel has no Shorts yet: an empty Shorts list then reads as none
                  rather than as a list still loading
 allow_duplicate  true to upload although the title is already on the channel
@@ -37,8 +38,10 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import pathlib
 import re
+import shutil
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -123,6 +126,23 @@ def sha256_of(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
+def frozen_copy(media: pathlib.Path, approved: str) -> pathlib.Path:
+    """A copy of MEDIA beside it, named by APPROVED and holding exactly those bytes, for the step
+    to upload: a re-render of MEDIA after the step is written cannot reach it. A ValueError when
+    the copy's sha256 is not APPROVED."""
+    frozen = media.with_name(f"{media.stem}.approved-{approved[:12]}{media.suffix}")
+    part = frozen.with_name(frozen.name + ".part")
+    shutil.copyfile(media, part)
+    if sha256_of(part) != approved:
+        part.unlink()
+        raise ValueError(
+            f"PUBLIC: {media.name} is not the file the user approved (approved_sha256 differs); "
+            "a re-render needs their approval again, or upload UNLISTED"
+        )
+    os.replace(part, frozen)
+    return frozen
+
+
 def config(
     spec_path: pathlib.Path, step: str, url: str | None, context: pathlib.Path | None = None
 ) -> dict:
@@ -177,11 +197,7 @@ def config(
                     'PUBLIC needs "approved_sha256": the sha256 of the file the user watched and '
                     "approved; otherwise upload UNLISTED for their phone check"
                 )
-            if approved != sha256_of(media):
-                raise ValueError(
-                    f"PUBLIC: {media.name} is not the file the user approved (approved_sha256 "
-                    "differs); a re-render needs their approval again, or upload UNLISTED"
-                )
+            media = frozen_copy(media, approved)
         out.update(
             description=description,
             file=str(media),

@@ -518,3 +518,36 @@ def test_a_name_after_a_clause_start_is_still_a_name():
     out = messages(named("I quit — and Heph rests (Then Claude Code wakes)."))
     assert any("'Heph' is spoken as a name" in m for m in out), out
     assert any("'Claude Code' is spoken as a name" in m for m in out), out
+
+
+@pytest.mark.parametrize(
+    "line", ["- **Name:** Me avatar", "Name: AJ", "| Names: foo |", "Key words: a", "Names: Heph"]
+)
+def test_a_name_field_below_the_header_is_not_a_misplaced_list(line):
+    text = segment(1, "0:00 – 0:12") + "\n## Assets\n\n" + line + "\n"
+    assert cs.check(text) == []
+
+
+@pytest.mark.parametrize("line", ["Names: 'Heph'", "**Key terms**: context rot", "Key term: 'x'"])
+def test_a_list_or_a_key_terms_line_below_the_header_is_still_flagged(line):
+    text = segment(1, "0:00 – 0:12", "context rot.") + "\n## Notes\n\n" + line + "\n"
+    assert any("belongs in the header" in m for m in messages(text)), messages(text)
+
+
+def test_the_gate_and_the_prompt_skip_the_names_rule_and_the_upload_does_not():
+    text = named("I fire my manager, Heph.")
+    assert cs.checked(text, names=False) == text
+    with pytest.raises(ValueError, match="'Heph' is spoken as a name"):
+        cs.checked(text)
+
+
+def test_a_declared_name_beside_an_acronym_passes_and_an_all_caps_coinage_does_not():
+    assert cs.check(named("So I read the Claude API docs.", "Known names: 'Claude'")) == []
+    out = messages(named("Write START HERE on the note."))
+    assert any("'START HERE' is spoken as a name" in m for m in out)
+
+
+def test_prompt_runs_on_a_script_with_a_name_on_no_list(tmp_path, capsys):
+    path = tmp_path / "script.md"
+    path.write_text(named("I fire my manager, Heph."), encoding="utf-8")
+    assert cs.main(["--prompt", "S1", str(path)]) == 0

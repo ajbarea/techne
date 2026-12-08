@@ -462,7 +462,7 @@ def what_to_hear(args) -> tuple[str, list[str]]:
     before any transcription, so a script or flag error costs no whisper run."""
     path = pathlib.Path(args.paths[0])
     try:
-        script = LINT.checked(path.read_text(encoding="utf-8"))
+        script = LINT.checked(path.read_text(encoding="utf-8"), names=False)
         terms = LINT.key_terms(script)
     except (OSError, ValueError) as err:
         raise SetupError(f"{path}: {err}") from None
@@ -485,15 +485,31 @@ def what_to_hear(args) -> tuple[str, list[str]]:
     return expected, keys
 
 
+class RecheckUnavailable(Exception):
+    """The larger model could not hear a span: its download, its load or ffmpeg failed."""
+
+
 def rechecked(args, media, words, expected, keys, aliases) -> list[str] | None:
     """The problems left once each failing span is heard again with --recheck-model (an empty
-    list passes), or None when the recheck cannot run, so the first verdict stands."""
+    list passes), or None when the model or the audio cannot be had, so the first verdict
+    stands. Only those failures are caught: an error in the recheck's own logic surfaces."""
     stamped = stamped_tokens(words, aliases)
     end = max((w["end"] for w in words), default=0.0) + 1.0
     try:
         hear = span_hearer(media, args.recheck_model)
-        fixed, notes = recheck(expected, stamped, hear, end, args.recheck_model, aliases)
-    except Exception as err:  # a model download or ffmpeg: say so, keep the first verdict
+    except Exception as err:  # a model download, a missing package or ffmpeg
+        print(f"{media}: {args.recheck_model} recheck could not run: {err}", file=sys.stderr)
+        return None
+
+    def guarded(start: float, stop: float) -> str:
+        try:
+            return hear(start, stop)
+        except Exception as err:
+            raise RecheckUnavailable(err) from err
+
+    try:
+        fixed, notes = recheck(expected, stamped, guarded, end, args.recheck_model, aliases)
+    except RecheckUnavailable as err:
         print(f"{media}: {args.recheck_model} recheck could not run: {err}", file=sys.stderr)
         return None
     for note in notes:
