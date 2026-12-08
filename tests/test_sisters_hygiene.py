@@ -3599,3 +3599,87 @@ def test_a_switch_to_another_branch_at_the_same_commit_stops_the_removal(fleet, 
         hy.execute(repo, item)
     assert sh(stale, "symbolic-ref", "HEAD") == "refs/heads/other"
     assert stale.exists()
+
+
+def test_an_attached_proof_ignores_reflog_only_commits_as_the_plain_path_does(fleet, hy):
+    # Every removal path drops the reflogs of an attached branch alike (one guard for all of
+    # them is a separate change); a check on the proven path alone would hold every amended
+    # or rebased PR branch.
+    _, stale, head = moved_under(fleet, "feat/s", "s1")
+    older = sh(fleet.path, "rev-parse", f"{head}~1")
+    write_and_commit(stale, "x.txt", "committed in the stale worktree, never pushed")
+    sh(stale, "reset", "-q", "--soft", head)
+    sh(stale, "read-tree", "-u", "--reset", older)
+    assert hy.staged_only(sh(stale, "status", "--porcelain").splitlines())
+    fleet.prs["feat/s"] = pr(5, "MERGED", head)
+    hold = hy.worktree_blockers(str(stale), [], [], "feat/s", 5, head, "origin/main")
+    assert hold.proof == older
+
+
+def test_an_orphan_held_for_a_submodule_says_so(fleet, hy):
+    _, tip = orphan(fleet)
+    (fleet.path / ".git" / "worktrees" / "orphan" / "modules").mkdir()
+    fleet.prs["feat/o"] = pr(9, "MERGED", tip)
+    item = fleet.survey()[("worktree", ".claude/worktrees/orphan")]
+    assert item.group == "review"
+    assert "it holds a submodule" in item.reason
+
+
+@pytest.mark.parametrize(
+    ("dot_git", "expected"),
+    [("dir", True), ("good-file", True), ("dangling-file", False), ("none", False)],
+)
+def test_a_gitlink_counts_as_populated_only_as_git_counts_it(hy, tmp_path, dot_git, expected):
+    folder = tmp_path / "sub"
+    folder.mkdir()
+    (tmp_path / "real-gitdir").mkdir()
+    if dot_git == "dir":
+        (folder / ".git").mkdir()
+    elif dot_git == "good-file":
+        (folder / ".git").write_text("gitdir: ../real-gitdir\n")
+    elif dot_git == "dangling-file":
+        (folder / ".git").write_text("gitdir: ../nowhere\n")
+    assert hy.populated(str(folder)) is expected
+
+
+def test_a_symlinked_roster_path_still_names_the_main_checkout(fleet, hy, tmp_path):
+    link = tmp_path / "linked"
+    link.symlink_to(fleet.path)
+    use = {"refs/heads/x": [str(fleet.path)]}
+    assert hy.users_of(use, "refs/heads/x", str(link)) == ["the main checkout"]
+
+
+def test_a_branch_delete_git_refuses_for_another_reason_says_it(fleet, hy, monkeypatch):
+    tip = fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    real = hy.sp
+
+    def locked(cmd, *a, **kw):
+        if "update-ref" in cmd and "-d" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "fatal: cannot lock ref: File exists")
+        return real(cmd, *a, **kw)
+
+    monkeypatch.setattr(hy, "sp", locked)
+    repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
+    item = hy.Item("worktree", "a", "remove", "", sha=tip, path=str(wt), branch="feat/a")
+    assert hy.execute(repo, item).endswith(
+        "kept branch `feat/a`, fatal: cannot lock ref: File exists"
+    )
+
+
+def test_apply_reports_an_os_error_and_carries_on(fleet, hy, tmp_path, monkeypatch, capsys):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    fleet.prs["feat/b"] = pr(2, "MERGED", fleet.branch("feat/b", "b1"))
+    plan = fleet.plan(tmp_path)
+    tried = []
+
+    def flaky(repo, item):
+        tried.append(item.name)
+        if len(tried) == 1:
+            raise OSError("No space left on device")
+        return f"removed {item.kind} `{item.name}`"
+
+    monkeypatch.setattr(hy, "execute", flaky)
+    assert hy.apply(plan) == 1
+    assert len(tried) == 2
+    assert "No space left on device" in capsys.readouterr().out

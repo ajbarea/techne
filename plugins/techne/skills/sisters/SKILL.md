@@ -200,7 +200,7 @@ Two kinds are reported and never acted on, in this list and in the normal report
 
 ### Session-start hook
 
-The techne plugin ships an off-by-default SessionStart hook, switched on with the `clean_finished_work` option in `/config`. On startup and resume it runs `hygiene.py --auto --hook` in the background (`async`) with the session's working directory added as a `--path`. Claude Code does not stop an async hook at its `timeout`, so the script enforces its own 240 second deadline. The report reaches Claude as context on its next turn; the user does not see it unless Claude relays it. When something is held, the context tells Claude to investigate each held item (what it holds that the default branch lacks: commits by patch-id, uncommitted changes, ignored files that are not build output), report that to the user, and remove an item only when nothing would be lost or the user says to.
+The techne plugin ships an off-by-default SessionStart hook, switched on with the `clean_finished_work` option in `/config`. On startup and resume it runs `hygiene.py --auto --hook` in the background (`async`) with the session's working directory added as a `--path`. Claude Code does not stop an async hook at its `timeout`, so the script enforces its own 240 second deadline (a worktree delete it already started may take up to 10 minutes more). The report reaches Claude as context on its next turn; the user does not see it unless Claude relays it. When something is held, the context tells Claude to investigate each held item (what it holds that the default branch lacks: commits by patch-id, uncommitted changes, ignored files that are not build output), report that to the user, and remove an item only when nothing would be lost or the user says to.
 
 ## Rules
 

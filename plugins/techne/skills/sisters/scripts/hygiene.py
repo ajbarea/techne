@@ -22,8 +22,9 @@ the --repo names, and sorts what it finds into three groups per repo:
            not resumable; a worktree whose branch ref another checkout moved while
            its index or files kept older versions is flagged as a stale index, unless
            everything is staged and the index is the tree of a commit inside the
-           merged PR, which nothing would lose (it is then named and removable); a
-           worktree whose branch ref is gone is named orphaned.
+           merged PR (and it holds no submodule), which nothing would lose (it is
+           then named and removable); a worktree whose branch ref is gone is named
+           orphaned.
   info     branches of open PRs, stashes, uncommitted changes in the main checkout
 
 Squash merges leave a branch's own commits outside main forever, so "ahead of
@@ -209,7 +210,7 @@ def over_deadline() -> bool:
     return _deadline is not None and time.time() >= _deadline
 
 
-def git_env() -> dict[str, str]:
+def git_base_env() -> dict[str, str]:
     """The environment every git call runs in: the --auto one when set, else the user's without
     the variables that point git at another repository."""
     return without_repo_overrides() if _env is None else _env
@@ -235,7 +236,7 @@ def sp(
         timeout = min(CALL_TIMEOUT, _deadline - time.time())
         if timeout <= 0:
             raise RuntimeError("deadline passed")
-    base = git_env()
+    base = git_base_env()
     try:
         return subprocess.run(
             cmd,
@@ -757,12 +758,17 @@ def alternate(path: str) -> str:
     return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+LAZY_FETCH_GIT = (2, 44)  # GIT_NO_LAZY_FETCH arrived in 2.44
+
+
 def index_tree(wpath: str) -> str:
     """The tree of WPATH's index, or "". Nothing in the repo is written: `write-tree` runs on a
     copy of the index (on the index itself it would take index.lock and reset the idle clock
     last_activity reads) and stores any tree object it makes in a throwaway object directory
     that borrows the repo's objects as an alternate."""
     gitdir = gitdir_of(wpath)
+    if git_version() < LAZY_FETCH_GIT and _git_ok(wpath, "config", "extensions.partialClone"):
+        return ""  # this git ignores GIT_NO_LAZY_FETCH, and write-tree might fetch a blob
     objects = (_git_ok(wpath, "rev-parse", "--path-format=absolute", "--git-path", "objects")
                or "").strip()  # fmt: skip
     if not gitdir or not objects:
@@ -790,11 +796,13 @@ REFLOG_CAP = 500  # distinct commits an orphan's HEAD reflog may name before it 
 
 
 # reflog_lost()'s answers other than a lost commit's name.
-REFLOG_UNREAD, REFLOG_EMPTY, REFLOG_MANY = "?unread", "?empty", "?many"
+REFLOG_UNREAD, REFLOG_EMPTY, REFLOG_MANY, REFLOG_GONE = "?unread", "?empty", "?many", "?gone"
 REFLOG_SAYS = {
     REFLOG_UNREAD: "its HEAD reflog, the last record of its deleted branch, cannot be read",
     REFLOG_EMPTY: "its HEAD reflog, the last record of its deleted branch, is empty",
     REFLOG_MANY: f"its HEAD reflog names over {REFLOG_CAP} commits, too many to check",
+    REFLOG_GONE: "its HEAD reflog names a commit git no longer has (pruned), so it cannot be "
+    "checked",
 }
 
 
@@ -819,7 +827,7 @@ def reflog_lost(wpath: str, pr_head: str, base: str) -> str:
         wpath, "rev-list", "-n1", *sorted(shas), "--not", pr_head, *([base] if base else []),
         "--branches", "--tags", "--remotes",
     )  # fmt: skip
-    return REFLOG_UNREAD if left is None else left.strip()
+    return REFLOG_GONE if left is None else left.strip()  # rev-list fails on a missing object
 
 
 def has_submodule(wpath: str) -> bool:
@@ -833,9 +841,23 @@ def has_submodule(wpath: str) -> bool:
         return True
     for entry in staged.split("\0"):
         meta, _, path = entry.partition("\t")
-        if meta.startswith("160000 ") and os.path.lexists(os.path.join(wpath, path, ".git")):
+        if meta.startswith("160000 ") and populated(os.path.join(wpath, path)):
             return True
     return False
+
+
+def populated(folder: str) -> bool:
+    """FOLDER holds a submodule as git counts one: its `.git` is a git directory, or a file
+    whose `gitdir:` line leads to one."""
+    dot_git = os.path.join(folder, ".git")
+    if os.path.isdir(dot_git):
+        return True
+    try:
+        line = Path(dot_git).read_text(errors="surrogateescape").strip()
+    except (OSError, ValueError):
+        return False
+    target = line.removeprefix("gitdir:").strip() if line.startswith("gitdir:") else ""
+    return bool(target) and os.path.isdir(os.path.join(folder, target))
 
 
 def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
@@ -1019,7 +1041,9 @@ def worktree_blockers(
             # Say why: the index shows as all new files, so "N uncommitted" would mislead.
             lost = reflog_lost(wpath, pr_head, base)
             names = _paths(_git_ok(wpath, "diff-index", "--cached", "--name-only", "-z", pr_head))
-            if lost in REFLOG_SAYS:
+            if has_submodule(wpath):
+                differs = "it holds a submodule, which git will not remove without --force"
+            elif lost in REFLOG_SAYS:
                 differs = REFLOG_SAYS[lost]
             elif lost:
                 differs = (
@@ -1611,8 +1635,11 @@ def remove_worktree(repo: Repo, item: Item) -> str:
         users = users_of(use, ref, repo.path)
         if users:
             return f"{done}; kept branch `{item.branch}`, which {', '.join(users)} still uses"
-        if sp(["git", "-C", repo.path, "update-ref", "-d", ref, item.sha]).returncode != 0:
-            return f"{done}; kept branch `{item.branch}`, which moved since the survey"
+        deleted = sp(["git", "-C", repo.path, "update-ref", "-d", ref, item.sha])
+        if deleted.returncode != 0:
+            said = deleted.stderr.strip()
+            why = "which moved since the survey" if "but expected" in said or not said else said
+            return f"{done}; kept branch `{item.branch}`, {why}"
     except (RuntimeError, OSError) as exc:  # the --auto deadline, or git gone
         return f"{done}; kept branch `{item.branch}`: {exc}"
     return done
@@ -1642,7 +1669,7 @@ def apply(plan_file: Path) -> int:
                 continue
             try:
                 print(f"{repo.name}: {execute(repo, item)}")
-            except RuntimeError as exc:
+            except (RuntimeError, OSError) as exc:
                 print(f"{repo.name}: failed {k[1]} `{k[2]}`: {exc}")
                 failures += 1
     return 1 if failures else 0
