@@ -271,8 +271,10 @@ def gitdir_target(gitdir: str) -> str:
     folder's `.git` path, maybe relative to the gitdir under worktree.useRelativePaths), as a
     real path, or "" when it names none."""
     try:
-        dot_git = Path(gitdir, "gitdir").read_text().strip() if gitdir else ""
-    except OSError:
+        dot_git = (
+            Path(gitdir, "gitdir").read_text(errors="surrogateescape").strip() if gitdir else ""
+        )
+    except (OSError, ValueError):
         return ""
     return os.path.dirname(os.path.realpath(os.path.join(gitdir, dot_git))) if dot_git else ""
 
@@ -768,6 +770,30 @@ def index_tree(wpath: str) -> str:
 
 
 HISTORY_CAP = 20000  # commits searched when the PR's own commits cannot be told apart
+REFLOG_CAP = 500  # distinct commits an orphan's HEAD reflog may name before it proves nothing
+
+
+def reflog_kept(wpath: str, pr_head: str, base: str) -> bool:
+    """Every commit WPATH's own HEAD reflog names is reachable from PR_HEAD or BASE. An orphan's
+    branch reflog went with its ref, so removing the worktree (which deletes this reflog)
+    would lose any commit only this reflog still names, such as one reset away. False when
+    the reflog cannot be read (reftable keeps it in its tables) or names too many."""
+    try:
+        text = Path(gitdir_of(wpath), "logs", "HEAD").read_text(errors="replace")
+    except (OSError, ValueError):
+        return False
+    shas = {
+        part
+        for line in text.splitlines()
+        for part in line.split()[:2]
+        if _SHA.fullmatch(part) and not NULL_SHA.fullmatch(part)
+    }
+    if not shas or len(shas) > REFLOG_CAP:
+        return False
+    left = _git_ok(
+        wpath, "rev-list", "-n1", *sorted(shas), "--not", pr_head, *([base] if base else [])
+    )
+    return left is not None and not left.strip()
 
 
 def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
@@ -784,12 +810,17 @@ def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
     anchor = head or _head_reflog_tip(wpath)
     if not anchor or not is_ancestor(wpath, anchor, pr_head):
         return ""
+    if not head and not reflog_kept(wpath, pr_head, base):
+        return ""
     tree = index_tree(wpath)
     if not tree:
         return ""
-    cached = _proofs.get((tree, pr_head, base))
-    if cached is not None:
-        return cached
+    base_sha = (
+        (_git_ok(wpath, "rev-parse", "--verify", "--quiet", base) or "").strip() if base else ""
+    )
+    key = (tree, pr_head, base_sha)
+    if key in _proofs:
+        return _proofs[key]
     span = [pr_head]  # a fast-forward merge: the PR's commits are BASE's own, all of them
     if base and not is_ancestor(wpath, pr_head, base):  # squash or rebase merge
         span = ["--boundary", pr_head, "--not", base]
@@ -804,16 +835,18 @@ def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
             span = ["--boundary", pr_head, "--not", f"{merge[0]}^1"]
     if span == [pr_head]:  # a whole history: bounded, and a tree past the cap proves nothing
         span = [f"--max-count={HISTORY_CAP}", pr_head]
-    log = _git_ok(wpath, "log", "--no-show-signature", "--format=%H %T", *span, "--") or ""
+    log = _git_ok(wpath, "log", "--no-show-signature", "--format=%H %T", *span, "--")
+    if log is None:
+        return ""  # git failed: decide again next time
     found = next(
         (sha for sha, _, t in (ln.partition(" ") for ln in log.splitlines()) if t == tree), ""
     )
-    _proofs[(tree, pr_head, base)] = found
+    _proofs[key] = found
     return found
 
 
 # One survey and its removals search a PR's history once per index tree: the answer depends
-# only on the tree, the PR head and the default branch, all content-addressed.
+# only on the tree, the PR head and the default branch's commit, all object names.
 _proofs: dict[tuple[str, str, str], str] = {}
 
 
@@ -861,7 +894,8 @@ def branches_in_use(
         except OSError:
             pass
         try:  # the branch name a bisect started from, or a commit when it was detached
-            refs.append("refs/heads/" + Path(gitdir, "BISECT_START").read_text().strip())
+            started = Path(gitdir, "BISECT_START").read_text(errors="surrogateescape")
+            refs.append("refs/heads/" + started.strip())
         except OSError:
             pass
         for ref in refs:
@@ -877,7 +911,8 @@ def users_of(
     GONE (worktrees whose directory is gone, pruned before any branch in the same run)."""
     if use is None:
         return [UNREADABLE_REPO]
-    return [os.path.relpath(u, path) for u in use.get(ref, []) if u not in gone]
+    rel = [os.path.relpath(u, path) for u in use.get(ref, []) if u not in gone]
+    return ["the main checkout" if r == "." else r for r in rel]
 
 
 @dataclass
@@ -1072,11 +1107,7 @@ def collect(
             gap = resume_gap(wpath, branch, base, blockers, merged)
             reason += f"; {gap}" if gap else ""
         ref = f"refs/heads/{branch}"
-        shared = (
-            [u if u != "." else "the main checkout" for u in users_of(in_use, ref, path, gone)]
-            if branch and in_use is not None
-            else []
-        )
+        shared = users_of(in_use, ref, path, gone) if branch and in_use is not None else []
         shared = [u for u in shared if u != label]
         if shared and group == "remove":
             reason += f"{SHARED}{', '.join(shared)} still has it"
@@ -1096,7 +1127,8 @@ def collect(
         ref = f"refs/heads/{branch}"
         users = users_of(in_use, ref, path, gone)
         if in_use is not None and main_tree in in_use.get(ref, []):
-            group, reason = "review", reason + "; checked out in the main checkout"
+            doing = "checked out" if trees[0].get("branch") == ref else "rebased or bisected"
+            group, reason = "review", reason + f"; {doing} in the main checkout"
         elif users:  # a gone worktree's record, a rebase or a bisect: execute() would refuse
             group, reason = "review", reason + f"; in use by {', '.join(users)}"
         left = leftover(group, prs.get(branch), []) if group == "review" else ""
@@ -1379,18 +1411,16 @@ def rescue_out(cmd: list[str]) -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
-def put_back(own: list[str], back: list[str], proof: str) -> bool | None:
-    """Undo our detach: run BACK only while HEAD is still detached at PROOF, so a checkout or
-    commit a session made since is never overwritten. True when put back, False when that
-    failed, None when HEAD is no longer ours to touch."""
+def put_back(own: list[str], was_ref: str, proof: str) -> bool | None:
+    """Undo our detach: point HEAD at WAS_REF again only while it is still detached at PROOF,
+    so a checkout or commit a session made since is never overwritten. True when put back,
+    False when that failed, None when HEAD is no longer ours to touch. (git before 2.46 has no
+    write-time check on a symbolic HEAD, so the write rests on the read just before it.)"""
     named = rescue_out([*own, "symbolic-ref", "--quiet", "HEAD"]) or ""
     at = rescue_out([*own, "rev-parse", "--verify", "--quiet", "HEAD"]) or ""
     if named or at != proof:
         return None
-    # Restoring a commit compares against the proof; a branch (symref) has no such check
-    # before git 2.46, so that write rests on the read just above.
-    cas = [proof] if back[0] == "update-ref" else []
-    return rescue([*own, *back, *cas])
+    return rescue([*own, "symbolic-ref", "HEAD", was_ref])
 
 
 class NeedsHand(RuntimeError):
@@ -1403,62 +1433,77 @@ PROVEN_STALE, PROVEN_ORPHAN = "stale index: files", "its files"
 HALF_REMOVED = "removal stopped with {path} half-removed"
 
 
+def remove_folder(repo_path: str, wpath: str, gitdir: str, undo=None) -> None:
+    """`git worktree remove WPATH` (never --force), for every removal path, and what a stop
+    part-way left: finished (both the folder and its git directory gone) counts as removed;
+    a folder left without its `.git` or its git directory is half-removed and needs a person
+    (NeedsHand); otherwise UNDO() runs, which returns what it could not put back ("" when it
+    did). An interrupt always stays an interrupt, after the message is printed."""
+    try:
+        git(repo_path, "worktree", "remove", wpath)
+        return
+    except BaseException as exc:
+        stopped = exc
+    finished = not os.path.exists(wpath) and not os.path.isdir(gitdir)
+    why = ""
+    if not finished and (
+        not os.path.isdir(gitdir) or not os.path.exists(os.path.join(wpath, ".git"))
+    ):
+        why = (
+            f"{HALF_REMOVED.format(path=wpath)}: git deleted part of it; check what is left, "
+            "delete the folder, then `git worktree prune`"
+        )
+    elif not finished and undo is not None:
+        why = undo()
+    if not isinstance(stopped, Exception):
+        if why:
+            print(why, file=sys.stderr)
+        raise stopped
+    if finished:
+        return  # git finished the removal before it was stopped
+    if why:
+        raise NeedsHand(why) from None
+    raise stopped
+
+
 def remove_proven(repo_path: str, wpath: str, proof: str, proved: str) -> None:
     """Remove a worktree whose index is commit PROOF's tree: detach HEAD there (index = HEAD =
     files, so git's own clean check passes and still refuses anything that landed since), then
-    `git worktree remove`. PROVED is the commit HEAD named when the proof was made ("" when it
-    named none).
+    remove_folder(). PROVED is the commit HEAD named when the proof was made ("" when it named
+    none). A proof needs the branch's merged PR, so HEAD names a branch here.
 
     Every step on the worktree's HEAD names its own git directory (`--git-dir`), never the
     folder: a removal cut short may already have deleted the folder's `.git` file, and git
     would then find the enclosing main checkout. When a step fails, put_back() undoes the
-    detach only while HEAD is still ours, on both paths."""
+    detach only while HEAD is still ours."""
     gitdir = gitdir_of(wpath)  # worktree_blockers checked just now that it is the worktree's own
     if not gitdir:
         raise RuntimeError(NOT_OWN_GITDIR)
     own = ["git", "--no-optional-locks", f"--git-dir={gitdir}"]
     was_ref = sp([*own, "symbolic-ref", "--quiet", "HEAD"]).stdout.strip()
     was_sha = sp([*own, "rev-parse", "--verify", "--quiet", "HEAD"]).stdout.strip()
-    if was_sha != proved or not (was_ref or was_sha):
+    if was_sha != proved or not was_ref:
         raise RuntimeError("HEAD moved since the check")
-    back = (
-        ["symbolic-ref", "HEAD", was_ref]
-        if was_ref
-        else ["update-ref", "--no-deref", "HEAD", was_sha]
-    )
-    put_back_by_hand = f"git --git-dir={shlex.quote(gitdir)} {shlex.join(back)}"
-    still_detached = f"HEAD may still be detached at {proof[:12]}: run `{put_back_by_hand}`"
+    by_hand = f"git --git-dir={shlex.quote(gitdir)} symbolic-ref HEAD {shlex.quote(was_ref)}"
+    still_detached = f"HEAD may still be detached at {proof[:12]}: run `{by_hand}`"
+
+    def undo() -> str:
+        return "" if put_back(own, was_ref, proof) is not False else still_detached
+
     # Compare-and-swap on the proved commit. A HEAD naming no commit (an orphan) has none to
     # compare, and git refuses an all-zero old value on a dangling symref. The detach is a
     # forward step, so the --auto deadline applies to it; only the undo ignores it.
     detach = [*own, "update-ref", "--no-deref", "HEAD", proof, *([was_sha] if was_sha else [])]
     try:
         detached = sp(detach).returncode == 0
-        if detached:
-            git(repo_path, "worktree", "remove", wpath)
-    except BaseException as exc:
-        if not os.path.isdir(gitdir):
-            if not os.path.exists(wpath):
-                return  # git finished the removal before it was stopped
-            why = HALF_REMOVED.format(path=wpath)
-        elif not os.path.exists(os.path.join(wpath, ".git")):
-            why = (
-                f"{HALF_REMOVED.format(path=wpath)} (its .git is gone); its HEAD is detached "
-                f"at {proof[:12]}: `{put_back_by_hand}`, or `git worktree prune` once the "
-                "folder is gone"
-            )
-        elif put_back(own, back, proof) is False:
-            why = f"removal stopped and {still_detached}"
-        else:
-            raise
-        if not isinstance(exc, Exception):  # an interrupt stays an interrupt: say, then stop
-            print(why, file=sys.stderr)
-            raise
-        raise NeedsHand(why) from None
+    except BaseException:
+        undo()  # killed after git wrote HEAD, perhaps
+        raise
     if not detached:  # refused (HEAD moved) or failed: undo only what is ours
-        if put_back(own, back, proof) is False:
+        if undo():
             raise NeedsHand(f"git could not detach HEAD cleanly; {still_detached}")
         raise RuntimeError("HEAD moved since the check, or git could not detach it")
+    remove_folder(repo_path, wpath, gitdir, undo)
 
 
 def remove_worktree(repo: Repo, item: Item) -> str:
@@ -1476,7 +1521,7 @@ def remove_worktree(repo: Repo, item: Item) -> str:
     if hold.proof:
         remove_proven(repo.path, item.path, hold.proof, hold.head)
     else:
-        git(repo.path, "worktree", "remove", item.path)
+        remove_folder(repo.path, item.path, gitdir_of(item.path))
     done = f"removed worktree `{item.name}`"
     if not item.branch or NULL_SHA.fullmatch(item.sha):
         return done  # detached, or the branch ref was already gone

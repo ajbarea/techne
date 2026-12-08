@@ -3187,3 +3187,80 @@ def test_a_refused_detach_that_cannot_be_undone_needs_a_hand(fleet, hy, monkeypa
     with pytest.raises(hy.NeedsHand, match="could not detach HEAD cleanly"):
         hy.execute(repo, item)
     assert stale.exists()
+
+
+# ------------------------------------------------------ round-7 review regressions --
+
+
+@pytest.mark.parametrize("proven", [True, False])
+def test_an_interrupt_after_git_finished_the_removal_still_stops_the_run(
+    fleet, hy, monkeypatch, proven
+):
+    if proven:
+        repo, item, wt = proven_item(fleet, hy, monkeypatch)
+    else:
+        tip = fleet.branch("feat/a", "a1")
+        wt = add_worktree(fleet, "a", "feat/a")
+        repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
+        item = hy.Item("worktree", "a", "remove", "", sha=tip, path=str(wt), branch="feat/a")
+    real = hy.git
+
+    def finished_then_stopped(where, *args, **kw):
+        if args[:2] == ("worktree", "remove"):
+            real(where, *args, **kw)
+            raise KeyboardInterrupt
+        return real(where, *args, **kw)
+
+    monkeypatch.setattr(hy, "git", finished_then_stopped)
+    with pytest.raises(KeyboardInterrupt):
+        hy.execute(repo, item)
+    assert not wt.exists()
+    assert item.branch in local_branches(fleet.path)  # the branch step never ran
+
+
+def test_a_plain_removal_left_half_done_needs_a_hand(fleet, hy, auto, monkeypatch):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    real = hy.git
+
+    def half(where, *args, **kw):
+        if args[:2] == ("worktree", "remove"):
+            shutil.rmtree(sh(wt, "rev-parse", "--absolute-git-dir"))  # git got this far
+            raise RuntimeError("git worktree remove: Permission denied")
+        return real(where, *args, **kw)
+
+    monkeypatch.setattr(hy, "git", half)
+    text = auto()
+    assert "half-removed" in text
+    assert "feat/a" in local_branches(fleet.path)
+
+
+def test_an_orphan_whose_reflog_names_a_commit_reset_away_is_held(fleet, hy):
+    tip = fleet.branch("feat/o", "o1")
+    wt = add_worktree(fleet, "orphan", "feat/o")
+    write_and_commit(wt, "lost.txt", "only the reflog will name this")
+    sh(wt, "reset", "-q", "--hard", "HEAD~1")  # back to the PR head: the tip is a PR commit
+    sh(fleet.path, "update-ref", "-d", "refs/heads/feat/o")
+    fleet.prs["feat/o"] = pr(9, "MERGED", tip)
+    item = fleet.survey()[("worktree", ".claude/worktrees/orphan")]
+    assert item.group == "review"
+    assert "match commit" not in item.reason
+
+
+def test_a_main_checkout_rebasing_a_branch_is_named_as_such(fleet):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    conflicting_main(fleet, "a1")
+    sh(fleet.path, "checkout", "-q", "feat/a")
+    subprocess.run(["git", "-C", str(fleet.path), "rebase", "main"], capture_output=True)
+    item = fleet.survey()[("local-branch", "feat/a")]
+    assert item.group == "review"
+    assert "rebased or bisected in the main checkout" in item.reason
+
+
+def test_unreadable_bytes_in_a_worktree_state_file_do_not_stop_the_survey(fleet, hy):
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    gitdir = Path(sh(wt, "rev-parse", "--absolute-git-dir"))
+    (gitdir / "BISECT_START").write_bytes(b"caf\xe9\n")  # not UTF-8
+    assert hy.branches_in_use(str(fleet.path)) is not None
+    fleet.survey()  # no traceback
