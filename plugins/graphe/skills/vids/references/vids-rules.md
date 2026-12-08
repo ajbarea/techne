@@ -57,4 +57,4 @@ python3 SKILL_DIR/scripts/check_script.py path/a.md path/b.md  # several
 
 It prints `path:line: problem` for a heading that looks like a segment but does not parse, and for each segment with a missing field, a double quote outside the spoken line, more than one quoted span, a [direction] inside the quotes, a pointer to another segment, a gesture time outside the segment, a gap or overlap with the segment before, or a clip or spoken line that does not fit in 15 seconds. It exits 1 when any script has a problem, so a script repo can run it in CI.
 
-`check_script.py --prompt S2 path/script.md` prints segment S2's five fields as one paste-ready prompt, with every 'At m:ss' made clip-relative. It refuses a script that fails the lint.
+`check_script.py --prompt S2 path/script.md` prints segment S2's five fields as one paste-ready prompt, with every 'At m:ss' in the avatar and overlay fields made clip-relative. It refuses a script that fails the lint. A script with a `## Long version` and a `## Short` restarts its segment numbers in each, so `--prompt` and `transcript_gate.py` then need `--version Short` (or `Long`).

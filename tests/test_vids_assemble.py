@@ -284,3 +284,12 @@ def test_end_to_end_no_loudnorm_still_sets_the_song_under_the_dialogue(media, tm
     command = out.splitlines()[-1]
     assert "volume=0.00dB,afade" not in command  # the song was measured and turned down
     assert "alimiter" not in command
+
+
+@pytest.mark.parametrize("fps", ["0", "-24"])
+def test_a_band_fps_of_zero_or_less_is_a_usage_error(tmp_path, capsys, fps):
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(b"")
+    argv = ["--video", str(video), "--out", str(tmp_path / "o.mp4"), "--band-fps", fps]
+    assert asm.main(argv) == 2
+    assert "--band-fps must be above 0" in capsys.readouterr().err

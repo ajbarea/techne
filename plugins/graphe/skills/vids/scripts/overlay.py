@@ -412,7 +412,8 @@ def load(path: pathlib.Path) -> Spec:
         scenes.append(Scene(name, dur, items, words, merged))
     if not scenes:
         raise SpecError("spec has no scenes")
-    if len({s.name for s in scenes}) != len(scenes):
+    # casefold: S1 and s1 are one folder on macOS and Windows
+    if len({s.name.casefold() for s in scenes}) != len(scenes):
         raise SpecError("scene names must be unique")
     return Spec(
         fps,
@@ -623,6 +624,18 @@ def draw_captions(spec: Spec, si: int, t: float, canvas: Image.Image) -> None:
 
 
 # ---------- checks ----------
+def outside_band(spec: Spec, box, what: str) -> str | None:
+    """Why a solid box (left, top, right, bottom in band pixels) is cut off by the band, or None."""
+    left, top, right, bottom = box
+    w, h = spec.size
+    if left >= 0 and top >= 0 and right <= w and bottom <= h:
+        return None
+    return (
+        f"{what}: spans x {left:.0f} to {right:.0f}, y {top:.0f} to {bottom:.0f}, past the "
+        f"{w}x{h} band, so an edge would be cut off"
+    )
+
+
 def solid_box(sprite: Image.Image, scale: float = 1.0, rot: float = 0.0):
     """The sprite's solid part (alpha over half, so not its soft shadow) once scaled and rotated,
     as (left, top, right, bottom) relative to its centre, in pixels."""
@@ -699,13 +712,11 @@ def problems(spec: Spec) -> list[str]:
             if "y" not in it.raw:
                 out.append(f"{it.where}: needs a 'y'")
                 continue
-            left, _, right, low = item_box(spec, si, ii)
-            if left < 0 or right > spec.size[0]:
-                out.append(
-                    f"{it.where}: spans x {left:.0f} to {right:.0f}, past the band's "
-                    f"{spec.size[0]} px width, so its edge would be cut off"
-                )
-            bottom = spec.band_y + low
+            box = item_box(spec, si, ii)
+            cut = outside_band(spec, box, it.where)
+            if cut:
+                out.append(cut)
+            bottom = spec.band_y + box[3]
             if portrait and bottom > safe_line and not it.raw.get("allow_low"):
                 out.append(
                     f"{it.where}: reaches y {bottom:.0f} of {spec.frame[1]}, under the Shorts "
@@ -727,13 +738,17 @@ def problems(spec: Spec) -> list[str]:
                     solid_box(caption_sprite(spec, si, k, -1))
                     for k in range(len(windows(spec, si)))
                 ]
-                half = max(max(-b[0], b[2]) for b in boxes)
-                if 2 * half > spec.size[0]:
-                    out.append(
-                        f"scene {scene.name} captions: a phrase is {2 * half:.0f} px wide, past "
-                        f"the band's {spec.size[0]} px; lower max_words or size"
-                    )
-                bottom = spec.band_y + float(scene.captions["y"]) + max(b[3] for b in boxes)
+                cx, cy = spec.size[0] / 2, float(scene.captions["y"])
+                widest = (
+                    cx + min(b[0] for b in boxes),
+                    cy + min(b[1] for b in boxes),
+                    cx + max(b[2] for b in boxes),
+                    cy + max(b[3] for b in boxes),
+                )
+                cut = outside_band(spec, widest, f"scene {scene.name} captions")
+                if cut:
+                    out.append(cut + "; lower max_words or size, or move y")
+                bottom = spec.band_y + widest[3]
                 if portrait and bottom > safe_line and not scene.captions.get("allow_low"):
                     out.append(
                         f"scene {scene.name} captions: reach y {bottom:.0f} of "
@@ -788,10 +803,10 @@ def main(argv: list[str]) -> int:
         return 2
     try:
         spec = load(pathlib.Path(args[0]))
-    except (SpecError, OSError, KeyError, TypeError, json.JSONDecodeError) as err:
+        found = problems(spec)
+    except (SpecError, OSError, KeyError, TypeError, ValueError) as err:
         print(f"{args[0]}: {err}", file=sys.stderr)
         return 1
-    found = problems(spec)
     for p in found:
         print(f"{args[0]}: {p}", file=sys.stderr)
     if found:

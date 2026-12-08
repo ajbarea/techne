@@ -4,6 +4,7 @@ The golden case is Video 09 (2026-12-07): its script and the faster-whisper tran
 published final mix (base.en, voice-activity filter on), which spells the name Heph as 'Heff'.
 """
 
+# ruff: noqa: RUF001  # segment spans use an en dash, as the lint expects
 from __future__ import annotations
 
 import functools
@@ -88,6 +89,68 @@ def test_video09_one_segment_checks_only_its_own_line(tmp_path):
     assert run(tmp_path, v09_words()[:21], *HEPH, "--segment", "S2") == 1
 
 
+# ---------- a script with a Long and a Short version ----------
+def two_versions(tmp_path) -> pathlib.Path:
+    def seg(n, span, line):
+        return (
+            f"### Segment {n} ({span}): T\n"
+            "- **Environment & Lighting:** a desk at night, close-up.\n"
+            "- **Avatar (Wardrobe & Physicality):** charcoal t-shirt.\n"
+            "- **Visual Overlay:** None.\n"
+            f'- **Spoken Script:** "{line}"\n'
+            "- **Vocal Direction:** calm.\n\n"
+        )
+
+    text = (
+        "Key terms: 'context rot'\n\n## Long version (16:9)\n\n"
+        + seg(1, "0:00 – 0:12", "The long cut opens slowly here.")
+        + seg(2, "0:12 – 0:24", "Then it explains context rot at length.")
+        + "## Short (9:16)\n\n"
+        + seg("S1", "0:00 – 0:12", "Short and sharp.")
+        + seg("S2", "0:12 – 0:24", "That is context rot.")
+    )
+    path = tmp_path / "two.md"
+    path.write_text(text, encoding="utf-8")
+    assert cs.check(text) == []
+    return path
+
+
+def stamps(text: str) -> list[dict]:
+    return [{"word": w, "start": i * 0.3, "end": i * 0.3 + 0.2} for i, w in enumerate(text.split())]
+
+
+def test_two_versions_need_a_version_named(tmp_path, capsys):
+    script = two_versions(tmp_path)
+    assert run(tmp_path, stamps("Short and sharp. That is context rot."), script=script) == 2
+    assert "2 versions" in capsys.readouterr().err
+
+
+def test_the_short_mix_passes_against_the_short_only(tmp_path):
+    script = two_versions(tmp_path)
+    heard = stamps("Short and sharp. That is context rot.")
+    assert run(tmp_path, heard, "--version", "Short", script=script) == 0
+    assert run(tmp_path, heard, "--version", "Long", script=script) == 1
+
+
+def test_a_short_take_matches_its_own_segment_not_the_long_ones(tmp_path):
+    script = two_versions(tmp_path)
+    heard = stamps("That is context rot.")
+    assert run(tmp_path, heard, "--version", "short", "--segment", "S2", script=script) == 0
+
+
+def test_an_unknown_version_is_a_usage_error(tmp_path, capsys):
+    script = two_versions(tmp_path)
+    assert run(tmp_path, stamps("x"), "--version", "Teaser", script=script) == 2
+    assert "no version named like 'Teaser'" in capsys.readouterr().err
+
+
+def test_prompt_needs_a_version_for_a_two_version_script(tmp_path, capsys):
+    script = two_versions(tmp_path)
+    assert cs.main(["--prompt", "S2", str(script)]) == 2
+    assert cs.main(["--prompt", "S2", str(script), "--version", "Short"]) == 0
+    assert '"That is context rot."' in capsys.readouterr().out
+
+
 # ---------- guards, one test each ----------
 def test_a_stock_phrase_over_music_fails(tmp_path, capsys):
     words = [
@@ -141,7 +204,7 @@ def test_a_key_term_said_twice_must_be_heard_twice():
         ("Key terms: 'Heph's notes', 'Claude'", ["Heph's notes", "Claude"]),
         ("Key terms: 'it's', 'don't stop'", ["it's", "don't stop"]),
         ("Key terms: 'context rot', 'START HERE'.", ["context rot", "START HERE"]),
-        ("Key terms: ‘context rot’, ‘START HERE’", ["context rot", "START HERE"]),  # noqa: RUF001
+        ("Key terms: ‘context rot’, ‘START HERE’", ["context rot", "START HERE"]),
         ("- **Key terms:** 'one'", ["one"]),
         ("**Key terms**: 'one', 'two'", ["one", "two"]),
     ],
@@ -199,6 +262,39 @@ def test_a_missing_script_is_a_setup_error(tmp_path):
 def test_an_unwritable_words_out_is_a_setup_error(tmp_path):
     out = tmp_path / "no-such-dir" / "w.json"
     assert run(tmp_path, v09_words(), *HEPH, "--words-out", str(out)) == 2
+
+
+@pytest.mark.parametrize("target", ["script", "media", "link"])
+def test_words_out_never_overwrites_an_input(tmp_path, capsys, target):
+    script = tmp_path / "s.md"
+    script.write_text(V09_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+    media = tmp_path / "take.mp4"
+    media.write_bytes(b"x")
+    link = tmp_path / "other.md"
+    link.hardlink_to(script)
+    out = {"script": script, "media": media, "link": link}[target]
+    before = script.read_bytes()
+    saved = tmp_path / "w.json"
+    saved.write_text(json.dumps(v09_words()), encoding="utf-8")
+    argv = [str(script), str(media), "--words-in", str(saved), "--words-out", str(out)]
+    assert tg.main(argv) == 2
+    assert script.read_bytes() == before and media.read_bytes() == b"x"
+
+
+def test_a_missing_faster_whisper_is_a_setup_error(tmp_path, monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "faster_whisper", None)  # import raises ImportError
+    monkeypatch.setattr(tg, "decode", lambda media: [0.0])
+    media = tmp_path / "take.mp4"
+    media.write_bytes(b"x")
+    assert tg.main([str(V09_SCRIPT), str(media)]) == 2
+    assert (
+        "ModuleNotFoundError" in capsys.readouterr().err or "ImportError" in capsys.readouterr().err
+    )
+
+
+def test_a_key_term_no_line_says_is_a_script_error_not_a_failed_take(tmp_path, capsys):
+    assert run(tmp_path, v09_words(), *HEPH, "--key", "contex rot") == 2
+    assert "key terms no spoken line says: contex rot" in capsys.readouterr().err
 
 
 def test_an_empty_key_is_a_usage_error(tmp_path):
@@ -269,7 +365,7 @@ def test_number_words(n, spoken):
         ("300,000 tokens", "three hundred thousand tokens"),
         ("300 ,000 tokens", "three hundred thousand tokens"),  # whisper's split word stamps
         ("three hundred thousand tokens", "three hundred thousand tokens"),
-        ("He’s  bad... at it!", "he's bad at it"),  # noqa: RUF001
+        ("He’s  bad... at it!", "he's bad at it"),
         ("crew-neck", "crew neck"),
         ("1.5 s", "one point five s"),
         ("50%", "fifty percent"),

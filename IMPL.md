@@ -26,7 +26,11 @@ the skill (table in #534); rules a script can check are enforced in code.
 - ✅ Opus reader r1: 4 Should-fix + minors fixed (canonical Key terms parser shared with the
   lint, song under a silent or audio-less video, all setup errors exit 2, unlink spares
   non-frames, 0-frame scenes refused, render-grid sampling, empty offset refused, samefile).
-- 📋 verify pass (fresh Opus reader) on r2 fixes, CI green, merge.
+- ✅ Opus reader r3: Blocking (Long+Short scripts mixed in the gate) fixed structurally:
+  segments keyed by their '## ' version, --version on the gate and --prompt; plus words-out
+  guard (shared outpath.py), any pre-judge error exits 2, vertical band fit, near-miss Key
+  terms lines flagged, unsaid key terms exit 2, casefold scene names, --band-fps > 0.
+- 📋 r4 fresh reader on r3 fixes, CI green, merge (ceiling 5 rounds).
 - 📋 talks vid-09: check_script.py -> wrapper over this one; vids-reference §7 -> pointer;
   delivered.md; merge if CI green.
 Verify: `uv run --with pytest --with pillow --with fonttools pytest tests/test_vids_*.py`

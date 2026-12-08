@@ -14,7 +14,7 @@ Make the video in this order, and stop at the user's approval before anything is
 
 ## 1. Write the script and get it approved
 
-Pick the format, length, tone, sets and outfit. Write one segment per clip, 15 seconds or less. Each segment has five fields: `Environment & Lighting`, `Avatar (Wardrobe & Physicality)`, `Visual Overlay`, `Spoken Script` (one line in double quotes) and `Vocal Direction`. Restate the set and the outfit in every segment; each clip is generated alone. Add a header line `Key terms: 'context rot', 'START HERE'` naming the words the video exists to teach; the lint refuses any other shape, and the transcript gate refuses a mix that loses a term.
+Write one segment per clip, 15 seconds or less. Each segment has five fields: `Environment & Lighting`, `Avatar (Wardrobe & Physicality)`, `Visual Overlay`, `Spoken Script` (one line in double quotes) and `Vocal Direction`. Restate the set and the outfit in every segment; each clip is generated alone. Add a header line `Key terms: 'context rot', 'START HERE'` naming the words the video exists to teach; the lint refuses any other shape, and the transcript gate refuses a mix that loses a term.
 
 Lint it and fix every problem:
 
@@ -28,9 +28,9 @@ Hand the script to the user. They read it aloud and approve it before any genera
 
 Before any upload or post, read the account name in the account menu to the user; a URL parameter does not prove which account opened.
 
-Open Vids, start a Blank video and set the canvas with the Video size control (Portrait 9:16 for a Short; playwright.md step 2). Then, for every segment:
+Open Vids, start a Blank video and set the canvas with the Video size control (Portrait 9:16 for a Short). Then, for every segment:
 
-1. Print its prompt: `check_script.py --prompt S2 script.md`. The script times gestures on the video's clock, but every clip starts at 0:00, so the printed prompt has them made clip-relative.
+1. Print its prompt: `check_script.py --prompt S2 script.md` (add `--version Short` when the script holds a Long and a Short, here and for the gate). The script times gestures on the video's clock, but every clip starts at 0:00, so the printed prompt has them made clip-relative.
 2. **AI Video** > **Create**, add the **Me** avatar, then type the prompt (never `fill()`, which deletes the avatar chip).
 3. Add ingredients for continuity: the previous clip's last frame, or a prop rendered locally (a sticky note that must read 'START HERE' comes out legible when given as an image).
 4. Set orientation, resolution and duration in Generation settings, not in the prompt.
@@ -38,7 +38,7 @@ Open Vids, start a Blank video and set the canvas with the Video size control (P
 6. Check it without playback: an ffmpeg contact sheet at 2 fps for the frames, and `transcript_gate.py script.md take.mp4 --segment S2` for the words. A take that fails is retaken, with the prompt refined against what went wrong.
 7. Insert the take that passes. Press Escape or click the empty timeline first: with a scene selected, **Insert** becomes **Replace** and overwrites that scene.
 
-Trim a silly intro or ending freely. The outfit may change when the script wants it. Takes vanish on reload until inserted, and the tab grows to several GB: insert what you keep, and close and reopen the browser when it lags.
+Trim a silly intro or ending freely; the outfit may change when the script wants it. Takes vanish on reload until inserted, and the tab grows to several GB: insert what you keep, and close and reopen the browser when it lags.
 
 ## 3. Music, overlays, mix and export
 

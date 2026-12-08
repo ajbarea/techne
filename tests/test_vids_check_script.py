@@ -246,3 +246,24 @@ def test_prompt_leaves_a_time_in_the_spoken_line_as_said():
     assert seg is not None
     assert '"Meet me at 3:15 sharp."' in cs.prompt(seg)
     assert "At 0:02, waves." in cs.prompt(seg)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Key term: 'a'",
+        "## Key terms: 'a'",
+        "Key terms : 'a'",
+        "> Key terms: 'a'",
+        "1. Key terms: 'a'",
+        "+ Key terms: 'a'",
+        "**Key-terms:** 'a'",
+    ],
+)
+def test_a_near_miss_key_terms_line_is_flagged_not_dropped(line):
+    out = messages(line + "\n\n" + segment(1, "0:00 – 0:12"))
+    assert any("Key terms" in m for m in out)
+
+
+def test_prose_that_mentions_key_terms_is_not_flagged():
+    assert cs.check("The key terms here come from the deck.\n\n" + segment(1, "0:00 – 0:12")) == []

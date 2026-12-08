@@ -5,6 +5,7 @@ Usage:
   uv run --with faster-whisper python3 transcript_gate.py --expect-silence MEDIA
 Options:
   --segment S2        compare one take with that segment's line only
+  --version Short     the script's version (cut) to check; needed when it holds several
   --key TERM          a term that must be heard (repeatable; adds to the script's 'Key terms:' line)
   --alias HEARD=WRITTEN  a name whisper always mishears, such as 'heff=Heph' (repeatable)
   --max-wer RATE      allowed word error rate (default 0: word for word)
@@ -289,6 +290,9 @@ class SetupError(Exception):
 def setup(args) -> tuple[list[dict], str | None]:
     """The words heard and the script text (None with --expect-silence), or SetupError."""
     script = None
+    inputs = [pathlib.Path(p) for p in args.paths] + ([args.words_in] if args.words_in else [])
+    if args.words_out and _sibling("outpath").overwrites(args.words_out, inputs):
+        raise SetupError(f"--words-out {args.words_out} would overwrite an input")
     try:
         if not args.expect_silence:
             script = pathlib.Path(args.paths[0]).read_text(encoding="utf-8")
@@ -301,8 +305,11 @@ def setup(args) -> tuple[list[dict], str | None]:
             words = transcribe(media)
         if args.words_out:
             args.words_out.write_text(json.dumps(words, indent=1) + "\n", encoding="utf-8")
-    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
-        raise SetupError(f"could not read the inputs: {err}") from None
+    except SetupError:
+        raise
+    except Exception as err:
+        # a missing faster-whisper, a model download, ffmpeg, a file: not the take's fault
+        raise SetupError(f"could not read the inputs: {type(err).__name__}: {err}") from None
     return words, script
 
 
@@ -311,6 +318,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("paths", nargs="+", metavar="SCRIPT MEDIA")
     ap.add_argument("--expect-silence", action="store_true")
     ap.add_argument("--segment")
+    ap.add_argument("--version")
     ap.add_argument("--key", action="append", default=[])
     ap.add_argument("--alias", action="append", default=[])
     ap.add_argument("--max-wer", type=float, default=0.0)
@@ -340,7 +348,11 @@ def main(argv: list[str]) -> int:
         print(f"{media}: ok, no speech")
         return 0
     script_path = pathlib.Path(args.paths[0])
-    lines = lint.spoken_lines(script)
+    try:
+        lines = lint.spoken_lines(script, args.version)
+    except ValueError as err:
+        print(f"{script_path}: {err} with --version", file=sys.stderr)
+        return 2
     if args.segment:
         key = lint.segment_number(args.segment)
         lines = [ln for ln in lines if key is not None and ln[0] == key]
@@ -354,6 +366,10 @@ def main(argv: list[str]) -> int:
     if args.segment:  # the script's key terms that this one segment does not say are not owed
         owed = [k for k in owed if contains(tokens(expected), tokens(k))]
     keys = list(dict.fromkeys(args.key + owed))
+    unsaid = [k for k in keys if not contains(tokens(expected), tokens(k))]
+    if unsaid:  # a script or flag error, found before any take is judged
+        print(f"{script_path}: key terms no spoken line says: {', '.join(unsaid)}", file=sys.stderr)
+        return 2
     problems = judge(expected, heard, keys, aliases, args.max_wer)
     for problem in problems:
         print(f"{media}: {problem}", file=sys.stderr)

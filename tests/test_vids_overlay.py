@@ -134,7 +134,7 @@ def test_band_offset_counts_toward_the_safe_line(tmp_path, font):
 
 def test_low_captions_are_refused_unless_allowed(tmp_path, font):
     low = scene(caption_words=words("one two three"))
-    low["captions"]["y"] = 1400
+    low["captions"]["y"] = 1340
     assert any("captions: reach" in p for p in problems_of(tmp_path, font, [low]))
     low["captions"]["allow_low"] = True
     assert problems_of(tmp_path, font, [low]) == []
@@ -158,13 +158,13 @@ def test_rotation_counts_toward_the_reach(tmp_path, font):
 
 def test_an_item_past_the_band_edge_is_refused(tmp_path, font):
     out = problems_of(tmp_path, font, [scene([{**PILL, "x": 950}])])
-    assert any("past the band's 1080 px width" in p for p in out)
+    assert any("past the 1080x1440 band" in p for p in out)
     assert problems_of(tmp_path, font, [scene([{**PILL, "x": 540}])]) == []
 
 
 def test_a_caption_phrase_wider_than_the_band_is_refused(tmp_path, font):
     wide = scene(caption_words=words("Wwwwwwww Wwwwwwww Wwwwwwww Wwwwwwww Wwwwwwww"))
-    assert any("px wide, past" in p for p in problems_of(tmp_path, font, [wide]))
+    assert any("captions: spans" in p for p in problems_of(tmp_path, font, [wide]))
 
 
 def test_caption_offset_slices_a_whole_cut_transcript(tmp_path, font):
@@ -181,6 +181,39 @@ def test_a_whole_cut_transcript_without_an_offset_is_refused(tmp_path, font):
     late = [["Every", 0.1, 0.4], ["AI", 10.7, 11.0]]
     with pytest.raises(ov.SpecError, match="ends after the scene"):
         ov.load(write_spec(tmp_path, font, [scene(caption_words=late)]))
+
+
+@pytest.mark.parametrize(
+    ("item", "top"),
+    [
+        ({"kind": "stamp", "text": "FIRED", "at": 0.5, "until": 2, "motion": "slam", "y": 30}, {}),
+        ({**PILL, "y": 380, "motion": "none"}, {"size": [1080, 400], "frame": [1920, 1080]}),
+    ],
+)
+def test_an_item_past_the_band_top_or_bottom_is_refused(tmp_path, font, item, top):
+    out = problems_of(tmp_path, font, [scene([item])], fps=24, **top)
+    assert any("past the" in p and "band" in p for p in out)
+
+
+def test_captions_past_the_band_bottom_are_refused(tmp_path, font):
+    low = scene(caption_words=words("one two"), allow_low=True)
+    low["captions"]["y"] = 1430
+    assert any("captions: spans" in p for p in problems_of(tmp_path, font, [low]))
+
+
+def test_scene_names_differing_only_in_case_are_refused(tmp_path, font):
+    with pytest.raises(ov.SpecError, match="unique"):
+        ov.load(write_spec(tmp_path, font, [scene([PILL]), {**scene([PILL]), "name": "S1"}]))
+
+
+@pytest.mark.parametrize(
+    ("patch", "message"),
+    [({"bg": "red"}, "colour"), ({"y": "high"}, "")],
+)
+def test_bad_values_report_instead_of_a_traceback(tmp_path, font, capsys, patch, message):
+    spec = write_spec(tmp_path, font, [scene([{**PILL, **patch}])])
+    assert ov.main(["--check", str(spec)]) == 1
+    assert message in capsys.readouterr().err
 
 
 def test_a_landscape_frame_has_no_shorts_line(tmp_path, font):

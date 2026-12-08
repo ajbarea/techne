@@ -26,6 +26,7 @@ result: it is the check that the words survive the song.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import math
 import pathlib
@@ -40,6 +41,15 @@ IMAGE = re.compile(
 )
 FRAME = re.compile(r"^\d{4}\.png$")
 TIMEOUT = 3600
+HERE = pathlib.Path(__file__).resolve().parent
+
+
+def _sibling(name: str):
+    spec = importlib.util.spec_from_file_location(f"vids_{name}", HERE / f"{name}.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 @dataclass
@@ -245,6 +255,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--no-loudnorm", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
+    if args.band_fps <= 0:
+        print("--band-fps must be above 0", file=sys.stderr)
+        return 2
     if not args.video.is_file():
         print(f"{args.video}: no such file", file=sys.stderr)
         return 2
@@ -255,13 +268,7 @@ def main(argv: list[str]) -> int:
         layers = [parse_band(b, args.band_fps) for b in args.band]
         layers += [parse_image(i) for i in args.image]
         inputs = [args.video, *([args.music] if args.music else []), *(lay.path for lay in layers)]
-        out = args.out.resolve()
-        if any(
-            out == p.resolve()
-            or out.is_relative_to(p.resolve())
-            or (out.exists() and out.samefile(p))  # a hard link or a case-folded name
-            for p in inputs
-        ):
+        if _sibling("outpath").overwrites(args.out, inputs):
             raise ValueError(
                 "--out must not overwrite or sit inside an input (video, song, band, still)"
             )

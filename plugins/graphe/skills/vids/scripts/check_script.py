@@ -3,7 +3,8 @@
 Every segment fits one clip and states what Vids would otherwise invent.
 
 Usage: python3 check_script.py script.md [script.md ...]
-       python3 check_script.py --prompt S2 script.md   (print segment S2's paste-ready prompt)
+       python3 check_script.py --prompt S2 script.md [--version Short]
+           (print segment S2's paste-ready prompt; name the version when a script has several)
 The rules it enforces are in ../references/vids-rules.md.
 """
 
@@ -33,6 +34,10 @@ SEGMENT = re.compile(r"^#{2,4}\s+(?:Segment|Scene)\b", re.I)
 NUMBER = re.compile(r"^#{2,4}\s+\w+\s+S?(\d+)\b", re.I)
 SPAN = re.compile(r"\((\d+):(\d{2})\s*[–—-]\s*(\d+):(\d{2})\)")  # noqa: RUF001
 AT = re.compile(r"\bAt (\d+):(\d{2})\b(?!\s*[AP]M)", re.I)
+#: A '## ' heading that is not a segment names the version (cut) the segments under it belong to.
+VERSION = re.compile(r"^##\s+(?!#)(.+)$")
+#: A line that tries to be the Key terms line but is not in its one form.
+KEY_NEAR = re.compile(r"\bkey[\s_-]*terms?\s*\**\s*:", re.I)
 END = re.compile(r"^(#{1,6}\s|---\s*$)")
 BULLET = re.compile(r"^[*-]\s+(.*)$")
 LABEL = re.compile(
@@ -55,17 +60,22 @@ class Segment:
     heading: str
     fields: list[tuple[str, int, str]] = field(default_factory=list)
     loose: list[tuple[int, str]] = field(default_factory=list)
+    version: str = ""  # the '## ' section holding it, such as 'Long version' or 'Short'
 
 
 def segments(text: str) -> list[Segment]:
     """Each segment heading with its fields: (label, line, text), continuation lines folded in."""
     out: list[Segment] = []
     seg: Segment | None = None
+    version = ""
     for n, raw in enumerate(text.splitlines(), 1):
         if SEGMENT.match(raw):
-            seg = Segment(n, raw)
+            seg = Segment(n, raw, version=version)
             out.append(seg)
             continue
+        h2 = VERSION.match(raw)
+        if h2:
+            version = h2.group(1).strip()
         if seg is None:
             continue
         if END.match(raw):
@@ -138,6 +148,8 @@ def check(text: str) -> list[tuple[int, str]]:
                 parse_key_terms(key.group(1))
             except ValueError as err:
                 problems.append((n, str(err)))
+        elif KEY_NEAR.search(raw):
+            problems.append((n, "write the key terms line as: Key terms: 'one', 'two'"))
     for n, raw in enumerate(text.splitlines(), 1):
         if not SEGMENT.match(raw) and (
             NUMBER.match(raw) or (SPAN.search(raw) and re.match(r"^(#|\*\*)", raw))
@@ -239,20 +251,41 @@ def heading_number(seg: Segment) -> int | None:
     return int(number.group(1)) if number else None
 
 
-def spoken_lines(text: str) -> list[tuple[int | None, str]]:
-    """Each segment's number and its spoken words, in script order."""
+def versions(text: str) -> list[str]:
+    """The script's versions (cuts), in order: the '## ' sections that hold segments."""
+    return list(dict.fromkeys(seg.version for seg in segments(text)))
+
+
+def in_version(text: str, wanted: str | None) -> list[Segment]:
+    """The segments of one version. With none named, a script must have only one version, since
+    a Long and a Short each start their numbers again and say different lines."""
+    segs, names = segments(text), versions(text)
+    if wanted is None:
+        if len(names) > 1:
+            raise ValueError(f"the script has {len(names)} versions ({', '.join(names)}); name one")
+        return segs
+    hits = [v for v in names if wanted.strip().lower() in v.lower()]
+    if len(hits) != 1:
+        found = "no version" if not hits else f"{len(hits)} versions"
+        raise ValueError(f"{found} named like '{wanted}' (the script has: {', '.join(names)})")
+    return [seg for seg in segs if seg.version == hits[0]]
+
+
+def spoken_lines(text: str, version: str | None = None) -> list[tuple[int | None, str]]:
+    """Each segment's number and its spoken words, in script order, for one version."""
     out = []
-    for seg in segments(text):
+    for seg in in_version(text, version):
         for label, _, body in seg.fields:
             if FIELDS["Spoken Script"].search(label):
                 out.append((heading_number(seg), " ".join(QUOTED.findall(body))))
     return out
 
 
-def find_segment(text: str, wanted: str) -> Segment | None:
-    """The segment whose heading number matches WANTED ('2', 'S2' and 's02' are the same)."""
+def find_segment(text: str, wanted: str, version: str | None = None) -> Segment | None:
+    """The segment of VERSION whose number matches WANTED ('2', 'S2' and 's02' are the same)."""
     key = segment_number(wanted)
-    return next((s for s in segments(text) if key is not None and heading_number(s) == key), None)
+    segs = in_version(text, version)
+    return next((s for s in segs if key is not None and heading_number(s) == key), None)
 
 
 def prompt(seg: Segment) -> str:
@@ -279,7 +312,7 @@ def prompt(seg: Segment) -> str:
     return "\n".join(lines)
 
 
-def print_prompt(path: pathlib.Path, wanted: str) -> int:
+def print_prompt(path: pathlib.Path, wanted: str, version: str | None = None) -> int:
     text = path.read_text(encoding="utf-8")
     problems = check(text)
     if problems:
@@ -287,7 +320,11 @@ def print_prompt(path: pathlib.Path, wanted: str) -> int:
             print(f"{path}:{line}: {message}", file=sys.stderr)
         print(f"{path}: fix the script before generating from it", file=sys.stderr)
         return 1
-    seg = find_segment(text, wanted)
+    try:
+        seg = find_segment(text, wanted, version)
+    except ValueError as err:
+        print(f"{path}: {err} with --version", file=sys.stderr)
+        return 2
     if seg is None:
         print(f"{path}: no segment {wanted}", file=sys.stderr)
         return 1
@@ -297,10 +334,16 @@ def print_prompt(path: pathlib.Path, wanted: str) -> int:
 
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--prompt"]:
+        version = None
+        if len(argv) == 5 and argv[3] == "--version":
+            version, argv = argv[4], argv[:3]
         if len(argv) != 3 or not pathlib.Path(argv[2]).is_file():
-            print("usage: check_script.py --prompt SEGMENT script.md", file=sys.stderr)
+            print(
+                "usage: check_script.py --prompt SEGMENT script.md [--version NAME]",
+                file=sys.stderr,
+            )
             return 2
-        return print_prompt(pathlib.Path(argv[2]), argv[1])
+        return print_prompt(pathlib.Path(argv[2]), argv[1], version)
     paths = [pathlib.Path(a) for a in argv]
     if not paths:
         print("usage: check_script.py script.md [script.md ...]", file=sys.stderr)
