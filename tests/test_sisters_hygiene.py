@@ -1572,12 +1572,12 @@ def test_git_runs_with_a_timeout_and_without_prompts_under_auto(fleet, auto, hy,
     auto()
     ours = [(c, kw) for c, kw in calls if kw.get("env") is not None]
     assert ours
-    # Every call is bounded but the delete, which must never stop part-way (it is started only
-    # before the deadline).
+    # Every call is bounded by the deadline but the delete, which must not stop part-way: it is
+    # started only before the deadline, with its own generous cap.
     deletes = [c for c, _ in ours if "worktree" in c and "remove" in c]
     assert deletes
     assert all(kw["timeout"] for c, kw in ours if c not in deletes)
-    assert all(kw["timeout"] is None for c, kw in ours if c in deletes)
+    assert all(kw["timeout"] == hy.DELETE_TIMEOUT for c, kw in ours if c in deletes)
     assert all(kw["env"]["GIT_TERMINAL_PROMPT"] == "0" for _, kw in ours)
     assert not any("GIT_NO_REPLACE_OBJECTS" in kw["env"] for _, kw in ours)
     # Every git call, not only fetch and push: a partial clone fetches objects on demand.
@@ -2996,7 +2996,7 @@ def test_a_commit_between_the_check_and_the_detach_stops_it(fleet, hy, monkeypat
         return run()
 
     at_detach(hy, monkeypatch, racing)
-    with pytest.raises(RuntimeError, match="HEAD moved"):
+    with pytest.raises(RuntimeError, match="would not detach HEAD"):
         hy.execute(repo, item)
     assert not [c for c in puts if "symbolic-ref" in c and "HEAD" in c and len(c) > 5]
     assert sh(stale, "symbolic-ref", "HEAD") == "refs/heads/feat/s"
@@ -3457,11 +3457,10 @@ def test_a_put_back_that_cannot_read_head_needs_a_hand(fleet, hy, monkeypatch):
     real_out, real_git = hy.rescue_out, hy.git
     reads = []
 
-    def blind(cmd):  # the first HEAD read (before the detach) works; later ones fail
+    def blind(cmd):  # put_back's HEAD read fails
         if "--symbolic-full-name" in cmd:
             reads.append(cmd)
-            if len(reads) > 1:
-                return None
+            return None
         return real_out(cmd)
 
     def refused(where, *args, **kw):
@@ -3503,3 +3502,88 @@ def test_a_stop_that_cannot_even_be_checked_needs_a_hand(fleet, hy, monkeypatch)
     monkeypatch.setattr(hy, "put_back", broken)
     with pytest.raises(hy.NeedsHand, match="cannot be checked"):
         hy.execute(repo, item)
+
+
+# ----------------------------------------------------- round-10 review regressions --
+
+
+def test_a_worktree_with_a_submodule_is_never_proven(fleet, hy):
+    base = sh(fleet.path, "rev-parse", "main")
+    sh(fleet.path, "checkout", "-q", "-b", "feat/s", "main")
+    sh(fleet.path, "update-index", "--add", "--cacheinfo", f"160000,{base},sub")
+    sh(fleet.path, "commit", "-q", "-m", "a submodule")  # the PR's first commit has a gitlink
+    sh(fleet.path, "checkout", "-q", "main")
+    stale = add_worktree(fleet, "stale", "feat/s")
+    mover = share_worktree(fleet, "mover", "feat/s")
+    write_and_commit(mover, "s2", "the PR's second commit")
+    head = sh(mover, "rev-parse", "HEAD")
+    fleet.prs["feat/s"] = pr(5, "MERGED", head)
+    assert hy.staged_only(sh(stale, "status", "--porcelain").splitlines())
+    hold = hy.worktree_blockers(str(stale), [], [], "feat/s", 5, head, "origin/main")
+    assert hold.proof == ""  # the index is a PR commit's tree, but git would refuse the removal
+
+
+def test_an_attached_proof_needs_its_reflog_kept_too(fleet, hy):
+    _, stale, head = moved_under(fleet, "feat/s", "s1")
+    older = sh(fleet.path, "rev-parse", f"{head}~1")
+    write_and_commit(stale, "x.txt", "committed in the stale worktree, never pushed")
+    sh(stale, "reset", "-q", "--soft", head)  # another checkout put the branch back
+    sh(stale, "read-tree", "-u", "--reset", older)  # files and index: an older PR commit's
+    assert hy.staged_only(sh(stale, "status", "--porcelain").splitlines())
+    fleet.prs["feat/s"] = pr(5, "MERGED", head)
+    hold = hy.worktree_blockers(str(stale), [], [], "feat/s", 5, head, "origin/main")
+    assert hold.proof == ""  # its HEAD reflog alone still names x.txt's commit
+
+
+def test_auto_prunes_a_gone_sibling_before_removing_a_worktree(fleet, auto):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    live = add_worktree(fleet, "a1", "feat/a")
+    shutil.rmtree(share_worktree(fleet, "z-gone", "feat/a"))
+    text = auto()
+    assert not live.exists()
+    assert "feat/a" not in local_branches(fleet.path)
+    assert "still uses" not in text
+
+
+def test_a_reflog_naming_too_many_commits_is_held_and_says_so(fleet, hy, monkeypatch):
+    _, tip = orphan(fleet)
+    monkeypatch.setattr(hy, "REFLOG_CAP", 0)
+    fleet.prs["feat/o"] = pr(9, "MERGED", tip)
+    item = fleet.survey()[("worktree", ".claude/worktrees/orphan")]
+    assert item.group == "review"
+    assert "too many to check" in item.reason
+
+
+def test_a_commit_only_a_tag_or_remote_branch_holds_is_kept(fleet, hy):
+    for keeper in ("tag", "remote"):
+        tip = fleet.branch(f"feat/{keeper}", "o1" + keeper)
+        wt = add_worktree(fleet, keeper, f"feat/{keeper}")
+        write_and_commit(wt, f"{keeper}.txt", "held elsewhere")
+        if keeper == "tag":
+            sh(wt, "tag", "keep-me")
+        else:
+            sh(wt, "push", "-q", "origin", f"HEAD:refs/heads/keep-{keeper}")
+            sh(fleet.path, "fetch", "-q", "origin")
+        sh(wt, "reset", "-q", "--hard", "HEAD~1")
+        sh(fleet.path, "update-ref", "-d", f"refs/heads/feat/{keeper}")
+        fleet.prs[f"feat/{keeper}"] = pr(9, "MERGED", tip)
+    items = fleet.survey()
+    assert items[("worktree", ".claude/worktrees/tag")].group == "remove"
+    assert items[("worktree", ".claude/worktrees/remote")].group == "remove"
+
+
+def test_the_proof_works_in_a_repo_whose_path_holds_a_colon(tmp_path, hy, fleet):
+    repo = tmp_path / "a:b" / "repo"
+    repo.parent.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    commit(repo, "base")
+    wt = repo.parent / "wt"
+    sh(repo, "worktree", "add", "-q", "-b", "feat", str(wt))
+    write_and_commit(wt, "f", "one")
+    (wt / "f").write_text("two")
+    sh(wt, "add", "f")
+    expected = sh(wt, "write-tree")
+    sh(wt, "read-tree", "HEAD")
+    (wt / "f").write_text("two")
+    sh(wt, "add", "f")
+    assert hy.index_tree(str(wt)) == expected

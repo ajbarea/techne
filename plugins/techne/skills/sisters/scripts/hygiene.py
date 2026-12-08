@@ -195,6 +195,7 @@ class Repo:
 
 
 RESCUE_TIMEOUT = 15  # seconds for a step that undoes a half-done removal
+DELETE_TIMEOUT = 600  # seconds a started worktree delete may take under --auto
 
 # --auto runs unattended inside an async hook, which Claude Code does not kill on its
 # timeout: it carries its own deadline, a cap on each call, and git that never prompts.
@@ -225,8 +226,11 @@ def sp(
     """subprocess.run with captured text (bytes when RAW) and ENV added to git's environment;
     under --auto it times out and obeys the deadline. A RESCUE step (one that puts a worktree
     back) ignores the deadline and has its own short timeout. A FINISH step (a delete that must
-    not stop part-way, started only before the deadline) runs to its end with no timeout."""
+    not stop part-way, started only before the deadline) ignores the deadline too, with a cap
+    of DELETE_TIMEOUT under --auto so a hung git cannot hold the run's lock for good."""
     timeout = RESCUE_TIMEOUT if rescue else None
+    if finish and _deadline is not None:
+        timeout = DELETE_TIMEOUT
     if _deadline is not None and not rescue and not finish:
         timeout = min(CALL_TIMEOUT, _deadline - time.time())
         if timeout <= 0:
@@ -834,8 +838,13 @@ def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
     anchor = head or _head_reflog_tip(wpath)
     if not anchor or not is_ancestor(wpath, anchor, pr_head):
         return ""
-    if not head and reflog_lost(wpath, pr_head, base):
+    # Removal deletes the worktree's HEAD reflog, and the branch delete after it the branch's:
+    # a commit only those name would be lost, attached or orphaned alike.
+    if reflog_lost(wpath, pr_head, base):
         return ""
+    gitlinks = _git_ok(wpath, "ls-files", "--stage", "-z") or ""
+    if any(entry.startswith("160000 ") for entry in gitlinks.split("\0")):
+        return ""  # a submodule: git refuses to remove the worktree without --force
     tree = index_tree(wpath)
     if not tree:
         return ""
@@ -1498,13 +1507,14 @@ def stopped_removal(stopped: BaseException, wpath: str, gitdir: str, undo) -> No
     raise stopped
 
 
-def remove_folder(repo_path: str, wpath: str, gitdir: str) -> None:
+def remove_folder(repo_path: str, wpath: str, gitdir: str, undo=None) -> None:
     """`git worktree remove WPATH`, never --force, run to its end once started (the caller
-    checks the --auto deadline before any write); a stop part-way goes to stopped_removal()."""
+    checks the --auto deadline before any write); a stop part-way goes to stopped_removal(),
+    with UNDO for what the caller changed first."""
     try:
         git(repo_path, "worktree", "remove", wpath, finish=True)
     except BaseException as exc:
-        stopped_removal(exc, wpath, gitdir, None)
+        stopped_removal(exc, wpath, gitdir, undo)
 
 
 def remove_proven(repo_path: str, wpath: str, gitdir: str, proof: str, proved: str) -> None:
@@ -1519,8 +1529,8 @@ def remove_proven(repo_path: str, wpath: str, gitdir: str, proof: str, proved: s
     whatever stops it, stopped_removal() decides, and put_back() undoes the detach only while
     HEAD is still ours."""
     own = ["git", "--no-optional-locks", f"--git-dir={gitdir}"]
-    seen = (rescue_out([*own, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]) or "").split()
-    named = rescue_out([*own, "symbolic-ref", "--quiet", "HEAD"]) or ""
+    seen = sp([*own, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD"]).stdout.split()
+    named = sp([*own, "symbolic-ref", "--quiet", "HEAD"]).stdout.strip()
     was_sha = seen[0] if len(seen) == 2 else ""
     if was_sha != proved or not named:
         raise RuntimeError("HEAD moved since the check")
@@ -1534,19 +1544,19 @@ def remove_proven(repo_path: str, wpath: str, gitdir: str, proof: str, proved: s
     # compare, and git refuses an all-zero old value on a dangling symref.
     detach = [*own, "update-ref", "--no-deref", "HEAD", proof, *([was_sha] if was_sha else [])]
     try:
-        detached = rescue(detach)  # rescue() turns git's failures into False; an interrupt stays
+        done = sp(detach, rescue=True)
+        detached, said = done.returncode == 0, done.stderr.strip()
+    except RuntimeError as exc:  # timed out: git may have written HEAD
+        detached, said = False, str(exc)
     except BaseException as exc:
         stopped_removal(exc, wpath, gitdir, undo)  # undoes a detach git wrote before the stop
         raise
-    if not detached:  # refused (HEAD moved) or failed: undo only what is ours
+    if not detached:  # refused (HEAD moved, a hook) or failed: undo only what is ours
         left = undo()
         if left:
-            raise NeedsHand(f"git could not detach HEAD cleanly; {left}")
-        raise RuntimeError("HEAD moved since the check, or git could not detach it")
-    try:
-        git(repo_path, "worktree", "remove", wpath, finish=True)
-    except BaseException as exc:
-        stopped_removal(exc, wpath, gitdir, undo)
+            raise NeedsHand(f"git could not detach HEAD cleanly ({said}); {left}")
+        raise RuntimeError(f"git would not detach HEAD: {said or 'HEAD moved since the check'}")
+    remove_folder(repo_path, wpath, gitdir, undo)
 
 
 def remove_worktree(repo: Repo, item: Item) -> str:
@@ -1754,9 +1764,8 @@ def clean_targets(paths: list[str], names: list[str], sweep: bool, log: Path) ->
             (repo,) = survey([target], me)
             if repo.error:
                 continue  # offline, logged out or broken: a later run tries again
-            # collect() lists worktrees and prunes before branches, so a branch a gone worktree
-            # held is free by the time its turn comes (--apply sorts prunes first for the same).
-            for item in repo.items:
+            # Prunes first, as --apply: a branch a gone worktree held is free once it is pruned.
+            for item in sorted(repo.items, key=lambda i: i.kind != "prune"):
                 if item.group != "remove" or not item.auto or over_deadline():
                     continue
                 try:
