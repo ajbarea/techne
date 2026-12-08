@@ -689,3 +689,13 @@ def test_a_clip_whose_name_is_not_text_is_numbered(tmp_path, capsys, monkeypatch
     spec = spec_file(tmp_path, [{"name": None, "src": "a.mp4", "in": 2, "out": 1}])
     assert cut.main([str(spec), "--report"]) == 2
     assert capsys.readouterr().err.startswith("clip 1: out")
+
+
+@pytest.mark.parametrize(
+    "take, zoom", [((1080, 1920), 7.77), ((1088, 1920), 2.18), ((720, 1280), 5.18)]
+)
+def test_rounding_a_crop_to_even_pixels_never_refuses_it(take, zoom):
+    """The crop's height follows its width through the output's shape: rounding each side to
+    even on its own put 138x248 1.1% off and refused zoom 7.77 while accepting 10."""
+    w, h, _, _ = cut.crop_box(take, zoom, None, "s1", (1080, 1920))
+    assert abs((w / h) / (1080 / 1920) - 1) <= cut.ASPECT_TOLERANCE

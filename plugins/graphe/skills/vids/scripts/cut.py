@@ -183,9 +183,12 @@ def crop_box(
     sw, sh = src_size
     if zoom == 1 and at is None:
         return None
-    w, h = min(even(sw / zoom), sw), min(even(sh / zoom), sh)
-    ow, oh = out_size or src_size  # the crop is scaled to the output: never stretch it past 1%
-    if abs((w / h) / (ow / oh) - 1) > ASPECT_TOLERANCE:
+    ow, oh = out_size or src_size
+    # h follows w through the output's shape, so rounding each side to even cannot stretch the
+    # crop; only a crop too small to hold that shape within 1% is refused
+    w = min(even(sw / zoom), sw)
+    h = min(even(w * oh / ow), sh)
+    if w < sw and abs((w / h) / (ow / oh) - 1) > ASPECT_TOLERANCE:
         raise ValueError(f"{name}: zoom {zoom:g} leaves a {w}x{h} crop, too few pixels to keep")
     xy = corner(at, name)
     x, y = ((sw - w) / 2, (sh - h) / 2) if xy is None else xy
@@ -266,7 +269,7 @@ def load(spec_path: pathlib.Path, prober=None) -> tuple[dict, list[Clip]]:
     for i, c in enumerate(spec["clips"]):
         if not isinstance(c, dict):
             raise ValueError(f"clip {i + 1} must be an object")
-        name = c["name"] if isinstance(c.get("name"), str) else f"clip {i + 1}"
+        name = c["name"][:40] if isinstance(c.get("name"), str) else f"clip {i + 1}"
         for key in ("src", "in", "out"):
             if key not in c:
                 raise ValueError(f"{name}: no '{key}'")
