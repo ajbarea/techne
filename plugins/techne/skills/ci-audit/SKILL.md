@@ -96,7 +96,8 @@ nothing on failure, a skip with no reason (pytest without `-ra`), a secret-looki
 printed even if masked. Each is `[FIX]` in the workflow or the script it runs. The rules and
 their sources are in `<plugin-root>/skills/logging/references/standard.md`;
 `python3 "<plugin-root>/skills/logging/scripts/logcheck.py"` checks the workflow files for the
-missing upload, the printed secret and error text echoed without `::error::`.
+missing upload, the printed secret, error text echoed without `::error::`, and a refusal
+that names no input.
 
 ## Classify every finding
 

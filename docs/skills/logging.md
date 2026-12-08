@@ -38,6 +38,7 @@ It reads tracked files only, skips vendored and build folders, and exits 0 when 
 | `stderr-for-errors` | error text goes to stdout: shell text like `error:`, or the echo or `print()` right before a non-zero exit; in a workflow, not as `::error::` |
 | `ci-logs-not-uploaded` | a job writes a log file and uploads nothing when it fails |
 | `log-file-tracked` | a `.log` file is committed |
+| `refusal-without-inputs` | a refusal (refused, denied, blocked, rejected, mismatch) is logged with no value in it, or below warning |
 
 Code-level rules (f-strings in log calls, root-logger calls, stray prints) are left to each stack's linter, which already runs in `make lint` and CI; the check makes sure those rules are on.
 

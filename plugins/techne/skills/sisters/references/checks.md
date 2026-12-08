@@ -417,8 +417,9 @@ error).
 
 Each sister meets techne's logging standard (`techne:logging`'s
 `references/standard.md`): its linters reject stray prints and badly formed log calls, no
-secret reaches a log call, every log file has a cap, shell errors go to stderr, a CI job that
-writes a log file uploads it on failure, and no log file is committed. The script is the one
+secret reaches a log call, every log file has a cap, shell errors go to stderr, a refusal
+logs what it compared and the test that failed, a CI job that writes a log file uploads it
+on failure, and no log file is committed. The script is the one
 `/techne:logging` runs, so the rules cannot drift between the two.
 
 ```

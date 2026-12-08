@@ -1,6 +1,6 @@
 ---
 name: logging
-description: Audit a repo's logging against techne's standard and fix what falls short, so a bug can be found from the logs alone, locally and in CI. Runs a check over Python, Rust, TypeScript, shell and GitHub Actions files (linter gates for logging, secrets reaching log calls, log files without a size cap, error text on stdout, CI logs not uploaded on failure, committed log files), then reviews what a script cannot judge (levels, message content, run ids across processes, where log files live). Use when the user asks to "check the logging", "are our logs any good", "set up logging", "make the logs useful for debugging", "add structured logs", "audit logs for secrets", or wants a repo brought up to the logging standard. Not for reading a finished CI run's log (techne:ci-audit) or for the cross-repo sweep (techne:sisters runs the same check as its check 16).
+description: Audit a repo's logging against techne's standard and fix what falls short, so a bug can be found from the logs alone, locally and in CI. Runs a check over Python, Rust, TypeScript, shell and GitHub Actions files (linter gates for logging, secrets reaching log calls, log files without a size cap, error text on stdout, refusals that name no input, CI logs not uploaded on failure, committed log files), then reviews what a script cannot judge (levels, message content, run ids across processes, where log files live). Use when the user asks to "check the logging", "are our logs any good", "set up logging", "make the logs useful for debugging", "add structured logs", "audit logs for secrets", or wants a repo brought up to the logging standard. Not for reading a finished CI run's log (techne:ci-audit) or for the cross-repo sweep (techne:sisters runs the same check as its check 16).
 disable-model-invocation: false
 allowed-tools: Bash Glob Grep Read Edit Write WebSearch WebFetch
 ---
@@ -46,6 +46,7 @@ workflow annotations, for a CI step. Exit 2 means the path is not a git reposito
 | `stderr-for-errors` | error text goes to stdout: shell text like `error:`, or the echo or `print()` right before a non-zero exit; in a workflow, not as `::error::` |
 | `ci-logs-not-uploaded` | a job writes a log file and uploads nothing when it fails |
 | `log-file-tracked` | a `.log` file is committed |
+| `refusal-without-inputs` | a refusal (refused, denied, blocked, rejected, mismatch) is logged with no value in it, or below warning |
 
 A line finding that is right for this repo anyway gets `logcheck: ignore[<rule>]` in a comment
 on that line, with the reason beside it. The repo-wide rules (`lint-*`, `log-file-tracked`)
@@ -66,6 +67,9 @@ For each item, report what is missing and where:
   plain lines on a terminal.
 - **One id across processes:** a hook, CLI and backend that serve one run log the same
   `run_id`, `session_id` or trace id.
+- **Refusals:** each guard that refuses logs both values it compared and the test that failed,
+  at warning, under the same field names in every process the request crosses; each event has
+  a stable name (`fleet.delegate.refused`).
 - **Location and cap:** log files under the OS's user log folder (or the repo's ignored `logs/`
   for development runs), rotated with a fixed number kept, `*.log` in `.gitignore`.
 - **CI:** failures surface as annotations, long output sits in groups, log files are uploaded
