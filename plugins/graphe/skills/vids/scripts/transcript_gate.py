@@ -291,10 +291,13 @@ def what_to_hear(args) -> tuple[str, list[str]]:
     path = pathlib.Path(args.paths[0])
     try:
         script = LINT.checked(path.read_text(encoding="utf-8"))
-        lines = LINT.spoken_lines(script, args.version)
         terms = LINT.key_terms(script)
     except (OSError, ValueError) as err:
         raise SetupError(f"{path}: {err}") from None
+    try:
+        lines = LINT.spoken_lines(script, args.version)
+    except ValueError as err:
+        raise SetupError(f"{path}: {err} with --version") from None
     if args.segment:
         key = LINT.segment_number(args.segment)
         lines = [ln for ln in lines if key is not None and ln[0] == key]
@@ -347,7 +350,7 @@ def main(argv: list[str]) -> int:
     for problem in problems:
         print(f"{media}: {problem}", file=sys.stderr)
     if not problems:
-        within = "word for word" if args.max_wer == 0 else f"within {args.max_wer:.0%} word error"
+        within = "word for word" if args.max_wer == 0 else f"within {args.max_wer:.1%} word error"
         print(f"{media}: ok, {len(tokens(expected))} words heard {within}")
     return 1 if problems else 0
 

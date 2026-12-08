@@ -1,4 +1,4 @@
-<!-- budget: 1150 words -->
+<!-- budget: 1200 words -->
 # Google Vids writing rules
 
 Every Vids script follows these rules. They come from live Vids sessions and the scripts made in them. The skill's `scripts/check_script.py` enforces the ones a script can check.

@@ -122,7 +122,13 @@ def stamps(text: str) -> list[dict]:
 def test_two_versions_need_a_version_named(tmp_path, capsys):
     script = two_versions(tmp_path)
     assert run(tmp_path, stamps("Short and sharp. That is context rot."), script=script) == 2
-    assert "2 versions" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "2 versions" in err and "--version" in err
+
+
+def test_the_ok_line_names_the_word_error_allowed(tmp_path, capsys):
+    assert run(tmp_path, v09_words(), *HEPH, "--max-wer", "0.025") == 0
+    assert "within 2.5% word error" in capsys.readouterr().out
 
 
 def test_the_short_mix_passes_against_the_short_only(tmp_path):

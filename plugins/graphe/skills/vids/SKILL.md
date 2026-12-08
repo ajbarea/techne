@@ -22,7 +22,7 @@ Lint it and fix every problem:
 python3 <skill-dir>/scripts/check_script.py path/to/script.md
 ```
 
-Hand the script to the user. They read it aloud and approve it before any generation. Vids shows no count of generations left, so check its usage page against the segments plus a retake or two each.
+The user reads it aloud and approves it before any generation. Vids shows no count of generations left, so check its usage page against the segments plus a retake or two each.
 
 ## 2. Make each segment
 
@@ -35,7 +35,7 @@ Open Vids, start a Blank video and set the canvas with the Video size control (P
 3. Add ingredients for continuity: the previous clip's last frame, or a prop rendered locally (a sticky note that must read 'START HERE' comes out legible when given as an image).
 4. Set orientation, resolution and duration in Generation settings, not in the prompt.
 5. Generate one take and download it.
-6. Check it without playback: an ffmpeg contact sheet at 2 fps for the frames, and `transcript_gate.py script.md take.mp4 --segment S2` for the words. A take that fails is retaken, with the prompt refined against what went wrong.
+6. Check it without playback: an ffmpeg contact sheet at 2 fps for the frames, and `transcript_gate.py script.md take.mp4 --segment S2 [--version Short]` for the words. A take that fails is retaken, with the prompt refined against what went wrong.
 7. Insert the take that passes. Press Escape or click the empty timeline first: with a scene selected, **Insert** becomes **Replace** and overwrites that scene.
 
 Trim a silly intro or ending freely; the outfit may change when the script wants it. Takes vanish on reload until inserted, and the tab grows to several GB: insert what you keep, and close and reopen the browser when it lags.

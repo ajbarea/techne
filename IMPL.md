@@ -38,7 +38,8 @@ the skill (table in #534); rules a script can check are enforced in code.
   check_script.checked() that --prompt and the gate both call, the gate exiting 2 before any
   transcription; minors: unheaded segments beside versions, casefold version names, header
   ends at a '## ', overlay spec shapes, 'ok' line names the WER allowed.
-- 📋 verify pass (fresh Opus reader) on r5 fixes, CI green, merge; then talks vid-09.
+- ✅ verify pass: mergeable; its two Minor message fixes folded in with tests. Deferred: #537.
+- 📋 CI green, merge; then talks vid-09.
 - 📋 talks vid-09: check_script.py -> wrapper over this one; vids-reference §7 -> pointer;
   delivered.md; merge if CI green.
 Verify: `uv run --with pytest --with pillow --with fonttools pytest tests/test_vids_*.py`
