@@ -32,11 +32,11 @@ a per-repo skill-context hint was built, then dropped after four review rounds o
 | 1 | detached | staged | none | held |
 
 **Done:** PR #543 reviewed r1-r13 + a final verify pass (clean of Blocking/Should-fix);
-squash auto-merge queued on CI green (closes #538 #503). Applied the fixed survey's plan: 5
-worktrees removed (techne headless-fix-394r5; klepsydra headless-ci787h2, headless-v787h,
-rot-770, trace-1202). Follow-ups: #545 (gaps on every removal path), #547 (lows).
+squash auto-merge queued on CI green (closes #538 #503). Applied the fixed survey's plans: 6
+worktrees removed (techne headless-fix-394r5, 394r6; klepsydra headless-ci787h2, headless-v787h,
+rot-770, trace-1202). 394r6's WIP commit c7abdb3 is kept as local tag
+archive/headless-fix-394r6-wip. Follow-ups: #545 (gaps on every removal path), #547 (lows).
 
-**Next:** none on this branch once it merges. techne headless-fix-394r6 stays held: its HEAD
-reflog names c7abdb34e66a, which neither PR #394 nor main holds (AJ decides).
+**Next:** none on this branch once it merges.
 
 **Verify:** `uv run pytest -n 4 tests/test_sisters_hygiene.py`; `make lint`.
