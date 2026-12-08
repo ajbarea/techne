@@ -274,13 +274,31 @@ def key_terms(text: str) -> list[str]:
     return list_entries(text, "Key terms", names=False)
 
 
+#: What a word may carry after a name: "Heph's", "Heph'll", "Heph'd".
+SUFFIX = re.compile(r"['’](?:s|ll|d)$", re.I)  # noqa: RUF001
+
+
+def unsuffixed(word: str) -> str:
+    return SUFFIX.sub("", word)
+
+
+def singular(word: str) -> str:
+    return word[:-1] if len(word) > 1 and word[-1:] in "sS" else word
+
+
+def forms(word: str) -> set[str]:
+    """A written word and what it may be a form of: itself, without 's/'ll/'d, and without a
+    plural s. The one rule for whether a word is a name's form, wherever names are matched."""
+    base = unsuffixed(word)
+    return {word, base, singular(base)}
+
+
 def says(words: list[str], name: str) -> bool:
-    """Whether WORDS (tokens) say NAME, also before 's, 'll or 'd, or as a plural: "Heph's note"
-    says Heph. Wide on purpose: a name taken as said only asks for its explanation."""
+    """Whether WORDS (tokens) say NAME in any of its forms ("Heph's note" says Heph). Wide on
+    purpose: a name taken as said only asks for its explanation."""
     want = tokens(name)
-    bare = [re.sub(r"['’](?:s|ll|d)$", "", w) for w in words]  # noqa: RUF001
-    single = [w[:-1] if w.endswith("s") and len(w) > 1 else w for w in bare]
-    return any(contains(form, want) for form in (words, bare, single))
+    bare = [unsuffixed(w) for w in words]
+    return any(contains(form, want) for form in (words, bare, [singular(w) for w in bare]))
 
 
 def check(text: str, names: bool = True) -> list[tuple[int, str]]:
@@ -410,16 +428,35 @@ def youtube_sections(text: str) -> list[dict[str, str]]:
 def youtube_problems(text: str) -> list[tuple[int, str]]:
     """What makes a '## YouTube' section ambiguous to upload: a heading that names no single cut,
     a field given twice, or a '###' block inside it (one value per field, by construction)."""
-    return _youtube_parse(text)[1]
+    sections, problems, lines = _youtube_parse(text)
+    cuts = [c for c in versions(text) if c]
+    owner: dict[str | None, list[int]] = {}
+    for section, n in zip(sections, lines, strict=True):
+        try:
+            owner.setdefault(section_cut(section["heading"], cuts), []).append(n)
+        except ValueError:
+            continue  # reported by the parse
+    for cut, at in owner.items():
+        if len(at) > 1:
+            whose = f"the cut '{cut}'" if cut else "every cut"
+            problems.append((at[1], f"{len(at)} '## YouTube' sections for {whose}: keep one"))
+    return sorted(problems)
 
 
-def _youtube_parse(text: str) -> tuple[list[dict[str, str]], list[tuple[int, str]]]:
+#: The uploaded fields: each may be given once per section.
+UPLOADED = ("title", "description", "pinned comment")
+
+
+def _youtube_parse(
+    text: str,
+) -> tuple[list[dict[str, str]], list[tuple[int, str]], list[int]]:
     out: list[dict[str, str]] = []
     problems: list[tuple[int, str]] = []
+    lines: list[int] = []  # each section's heading line
     current: dict[str, str] | None = None
     field_name = None
+    named = [c for c in versions(text) if c]  # in order, so messages read the same every run
     cuts = set(versions(text))  # a cut's own heading ('## YouTube Short') holds segments
-    named = [c for c in cuts if c]
     for n, raw in enumerate(text.splitlines(), 1):
         if re.match(r"^#{1,2}\s", raw):  # only a '## ' heading opens one; the title never does
             youtube = (
@@ -431,6 +468,7 @@ def _youtube_parse(text: str) -> tuple[list[dict[str, str]], list[tuple[int, str
             current = {"text": "", "heading": raw} if youtube else None
             if current is not None:
                 out.append(current)
+                lines.append(n)
                 try:
                     section_cut(raw, named)
                 except ValueError as err:
@@ -449,17 +487,26 @@ def _youtube_parse(text: str) -> tuple[list[dict[str, str]], list[tuple[int, str
             groups = label.groups()
             name, body = next((groups[i], groups[i + 1]) for i in (0, 2, 4) if groups[i])
             field_name = name.strip().casefold()
-            if field_name in current:
+            if field_name in ("text", "heading"):
+                problems.append((n, f"a field may not be called '{name.strip()}': rename it"))
+                field_name = None
+                continue
+            if field_name in UPLOADED and field_name in current:
                 problems.append((n, f"'{name.strip()}' is given twice in one YouTube section"))
             current[field_name] = body.strip()
         elif field_name and (not raw.strip() or raw[:1].isspace()):
             current[field_name] += "\n" + raw.strip()
         else:
+            if field_name in UPLOADED and raw.strip() and raw.strip() != "---":
+                problems.append(
+                    (n, f"a line under '{field_name}' is not indented, so it is not part of it: "
+                        "indent it to keep it, or start a new field")
+                )  # fmt: skip
             field_name = None
     for section in out:
         for key in section:
             section[key] = section[key].strip()
-    return out, problems
+    return out, problems, lines
 
 
 def spoken_names(text: str) -> list[tuple[int, str]]:
@@ -476,7 +523,7 @@ def spoken_names(text: str) -> list[tuple[int, str]]:
                     words = [w.strip(QUOTES) for w in WRITTEN.findall(clause)]
                     run: list[str] = []  # adjacent capitalised words are one name: 'Claude Code'
                     for word in [*[w for w in words if w][1:], ""]:
-                        bare = re.sub(r"['’]s$", "", word)  # noqa: RUF001
+                        bare = unsuffixed(word)
                         if (
                             bare[:1].isupper()
                             and bare.casefold() not in COMMON_CAPS
@@ -503,12 +550,10 @@ def name_problems(text: str, lists: dict[str, list[tuple[int, str]]]) -> list[tu
     seen = set()
     for n, word in spoken_names(text):
         key = word.casefold()
-        # an acronym beside a declared name needs no entry of its own ('Claude API'); a run
-        # that is all capitals ('START HERE') is a coinage and still needs every word declared
+        # an acronym (three capitals at most) needs no entry, alone or beside a declared name
+        # ('Claude API'); 'START HERE' is no acronym, so it still needs its entry
         named_words = [w for w in word.split() if not ACRONYM.fullmatch(w)]
-        if key in seen or set(tokens(word)) <= declared:
-            continue
-        if named_words and set(tokens(" ".join(named_words))) <= declared:
+        if key in seen or all(forms(t) & declared for t in tokens(" ".join(named_words))):
             continue
         seen.add(key)
         problems.append(
@@ -649,7 +694,7 @@ def section_cut(heading: str, cuts: list[str]) -> str | None:
     m = re.search(r"\(([^()]*)\)\s*$", heading)
     if cuts and m:
         return resolve_name(cuts, m.group(1))
-    if any(c.casefold() in heading.casefold() for c in cuts):
+    if any(contains(tokens(heading), tokens(c)) for c in cuts):  # whole words: 'Ad' in 'metadata'?
         raise ValueError("it names a cut outside parentheses: end it with the cut, as (Short)")
     return None
 

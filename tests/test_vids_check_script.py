@@ -608,3 +608,59 @@ def test_a_cut_whose_heading_says_youtube_is_not_a_youtube_section():
 def test_a_block_inside_a_youtube_section_is_refused():
     text = segment(1, "0:00 – 0:12") + YOUTUBE.format(desc="Plain.") + "### Extra\n\nNotes.\n"
     assert any("'###' block inside a YouTube section" in m for m in messages(text))
+
+
+@pytest.mark.parametrize("said", ["Heph's", "Heph’ll", "Heph'd", "Hephs"])
+def test_a_listed_name_said_with_a_suffix_mid_sentence_passes(said):
+    text = named(
+        f"I fire my manager, and {said} rest.", "Names: 'Heph'", "Heph is my orchestrator."
+    )
+    assert cs.check(text) == []
+
+
+def test_a_name_said_only_with_a_suffix_is_said():
+    text = named("I keep Heph's note.", "Names: 'Heph'", "Heph is my orchestrator.")
+    assert cs.check(text) == []
+
+
+@pytest.mark.parametrize("cut", ["Ad", "Me", "Tube"])  # a cut named 'YouTube' is named there
+def test_a_cut_name_inside_a_word_of_the_heading_is_not_named_there(cut):
+    seg = segment(1, "0:00 – 0:12")
+    text = f"## Long\n\n{seg}## {cut}\n\n{seg}" + YOUTUBE.format(desc="Plain.")
+    assert not any("outside parentheses" in m for m in messages(text)), messages(text)
+
+
+def test_a_line_not_indented_under_the_description_is_refused():
+    youtube = (
+        "\n## YouTube metadata\n\n- **Title:** A title\n- **Description:** Line one.\n\n"
+        "An AI avatar narrates.\n- **Pinned comment:** Hi.\n"
+    )
+    text = segment(1, "0:00 – 0:12") + youtube
+    assert any("is not indented, so it is not part of it" in m for m in messages(text))
+    assert cs.check(text.replace("\nAn AI", "\n  An AI")) == []
+
+
+def test_only_the_uploaded_fields_may_not_repeat():
+    youtube = YOUTUBE.format(desc="Plain.") + "- **Source:** a\n- **Source:** b\n"
+    assert cs.check(segment(1, "0:00 – 0:12") + youtube) == []
+    reserved = YOUTUBE.format(desc="Plain.") + "- **Heading:** x\n"
+    assert any(
+        "may not be called 'Heading'" in m for m in messages(segment(1, "0:00 – 0:12") + reserved)
+    )
+
+
+def test_two_sections_for_one_cut_are_refused():
+    text = segment(1, "0:00 – 0:12") + YOUTUBE.format(desc="One.") + YOUTUBE.format(desc="Two.")
+    assert any("2 '## YouTube' sections for every cut" in m for m in messages(text))
+
+
+def test_a_name_and_its_suffixed_form_are_one_name():
+    out = messages(named("I fire Heph, and Heph'll rest."))
+    assert [m for m in out if "is spoken as a name" in m] == [
+        "'Heph' is spoken as a name: list it on Names: (a coined or in-house name, explained in "
+        "the YouTube description or an overlay) or on Known names:"
+    ]
+
+
+def test_a_run_of_acronyms_needs_no_entry():
+    assert cs.check(named("So I read the AWS API docs.")) == []
