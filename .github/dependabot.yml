@@ -24,6 +24,8 @@ updates:
     groups:
       uv:
         patterns: ["*"]
+        # Its own pull request: scripts/mutation.py pins mutmut's version and uses its internals.
+        exclude-patterns: ["mutmut"]
         update-types: ["minor", "patch"]
       uv-security:
         applies-to: security-updates

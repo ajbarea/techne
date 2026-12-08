@@ -261,14 +261,17 @@ GIT_REPO_VARS = (
 
 
 @pytest.fixture(autouse=True, scope="session")
-def _no_inherited_git_repo():
-    """Unset the repo-locating git variables for the whole suite.
+def _no_inherited_env():
+    """Unset, for the whole suite, variables the launching shell exports that change what a
+    test sees.
 
-    From a worktree a hook exports them as absolute paths, so a test's `git init`
-    in tmp_path would act on the real repo instead.
+    - The repo-locating git variables: from a worktree a hook exports them as absolute paths,
+      so a test's `git init` in tmp_path would act on the real repo instead.
+    - TRACEPARENT: a launcher that exports one (the fleet does) adds trace_id and span_id to
+      every row phylax logs in-process, and exact-row tests then fail.
     """
     with pytest.MonkeyPatch.context() as mp:
-        for var in GIT_REPO_VARS:
+        for var in (*GIT_REPO_VARS, "TRACEPARENT"):
             mp.delenv(var, raising=False)
         yield
 

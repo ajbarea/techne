@@ -65,9 +65,7 @@ def bash(state, cwd, command, *, on, session=SESSION, agent_id=None, env_extra=N
         "tool_name": "Bash",
         "tool_input": {"command": command, **tool_input},
     }
-    env = hook_env(
-        on, drop=("PHYLAX_", "TRACEPARENT"), XDG_STATE_HOME=str(state), **(env_extra or {})
-    )
+    env = hook_env(on, drop=("PHYLAX_",), XDG_STATE_HOME=str(state), **(env_extra or {}))
     proc = run_hook_handler("phylax", handler, json.dumps(payload), env)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout) if proc.stdout.strip() else None
