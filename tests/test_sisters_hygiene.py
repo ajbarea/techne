@@ -1572,7 +1572,12 @@ def test_git_runs_with_a_timeout_and_without_prompts_under_auto(fleet, auto, hy,
     auto()
     ours = [(c, kw) for c, kw in calls if kw.get("env") is not None]
     assert ours
-    assert all(kw["timeout"] for _, kw in ours)
+    # Every call is bounded but the delete, which must never stop part-way (it is started only
+    # before the deadline).
+    deletes = [c for c, _ in ours if "worktree" in c and "remove" in c]
+    assert deletes
+    assert all(kw["timeout"] for c, kw in ours if c not in deletes)
+    assert all(kw["timeout"] is None for c, kw in ours if c in deletes)
     assert all(kw["env"]["GIT_TERMINAL_PROMPT"] == "0" for _, kw in ours)
     assert not any("GIT_NO_REPLACE_OBJECTS" in kw["env"] for _, kw in ours)
     # Every git call, not only fetch and push: a partial clone fetches objects on demand.
@@ -2684,11 +2689,11 @@ def test_an_interrupted_removal_puts_head_back_on_the_branch(fleet, hy, monkeypa
 
 
 def at_detach(hy, monkeypatch, act):
-    """Call ACT(run_the_detach) in place of remove_proven's detach (a forward sp() call)."""
+    """Call ACT(run_the_detach) in place of remove_proven's detach (an sp() call)."""
     real = hy.sp
 
     def hooked(cmd, *a, **kw):
-        if "update-ref" in cmd and "--no-deref" in cmd and not kw.get("rescue"):
+        if "update-ref" in cmd and "--no-deref" in cmd and "HEAD" in cmd:
             return act(lambda: real(cmd, *a, **kw))
         return real(cmd, *a, **kw)
 
@@ -3335,23 +3340,24 @@ def test_a_folder_git_deleted_before_it_was_stopped_counts_as_removed(fleet, hy,
     assert hy.execute(repo, item).startswith("removed worktree `a`")
 
 
-def test_tracked_files_deleted_before_a_stop_is_half_removed(fleet, hy, monkeypatch):
+def test_a_users_own_deletion_is_never_called_half_removed(fleet, hy, monkeypatch):
     tip = fleet.branch("feat/a", "a1")
     wt = add_worktree(fleet, "a", "feat/a")
-    real = hy.git
+    real_blockers = hy.worktree_blockers
 
-    def partway(where, *args, **kw):
-        if args[:2] == ("worktree", "remove"):
-            (wt / "a1").unlink()  # git got this far; .git is still there
-            raise RuntimeError("git worktree remove: timed out")
-        return real(where, *args, **kw)
+    def then_user_deletes(*a, **k):
+        hold = real_blockers(*a, **k)
+        (wt / "a1").unlink()  # a session deletes a file after the last check
+        return hold
 
-    monkeypatch.setattr(hy, "git", partway)
+    monkeypatch.setattr(hy, "worktree_blockers", then_user_deletes)
     repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path))
     item = hy.Item("worktree", "a", "remove", "", sha=tip, path=str(wt), branch="feat/a")
-    with pytest.raises(hy.NeedsHand, match="half-removed"):
+    with pytest.raises(RuntimeError) as stopped:
         hy.execute(repo, item)
-    assert "feat/a" in local_branches(fleet.path)
+    assert not isinstance(stopped.value, hy.NeedsHand)  # git refused; nothing was deleted
+    assert "half-removed" not in str(stopped.value)
+    assert wt.exists()
 
 
 def test_a_stopped_detach_that_cannot_be_undone_needs_a_hand(fleet, hy, monkeypatch):
@@ -3364,7 +3370,7 @@ def test_a_stopped_detach_that_cannot_be_undone_needs_a_hand(fleet, hy, monkeypa
 
     at_detach(hy, monkeypatch, written_then_timed_out)
     monkeypatch.setattr(hy, "rescue", lambda cmd: "symbolic-ref" not in cmd and real_rescue(cmd))
-    with pytest.raises(hy.NeedsHand, match="the detach was stopped; HEAD may still be detached"):
+    with pytest.raises(hy.NeedsHand, match="HEAD may still be detached"):
         hy.execute(repo, item)
 
 
@@ -3385,3 +3391,115 @@ def test_no_delete_starts_past_the_deadline(fleet, hy, monkeypatch):
         hy.execute(repo, item)
     monkeypatch.setattr(hy, "_deadline", None)
     assert wt.exists() and (wt / "a1").exists()
+
+
+# ------------------------------------------------------ round-9 review regressions --
+
+
+def test_a_deadline_after_the_last_check_leaves_head_on_its_branch(fleet, hy, monkeypatch):
+    repo, item, stale = proven_item(fleet, hy, monkeypatch)
+    real = hy.worktree_blockers
+
+    def then_late(*a, **k):
+        hold = real(*a, **k)
+        monkeypatch.setattr(hy, "_deadline", time.time() - 1)
+        return hold
+
+    monkeypatch.setattr(hy, "worktree_blockers", then_late)
+    with pytest.raises(RuntimeError, match="deadline passed"):
+        hy.execute(repo, item)
+    monkeypatch.setattr(hy, "_deadline", None)
+    assert sh(stale, "symbolic-ref", "HEAD") == "refs/heads/feat/s"
+
+
+def test_apply_lets_a_started_delete_run_to_its_end(fleet, hy, tmp_path, monkeypatch):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    add_worktree(fleet, "a", "feat/a")
+    calls = spy_runs(hy, monkeypatch)
+    assert hy.apply(fleet.plan(tmp_path)) == 0
+    deletes = [kw for c, kw in calls if "worktree" in c and "remove" in c]
+    assert deletes and all(kw["timeout"] is None for kw in deletes)
+
+
+@pytest.mark.parametrize(
+    ("damage", "said"),
+    [("unlink", "cannot be read"), ("empty", "is empty")],
+)
+def test_an_orphan_whose_reflog_cannot_be_checked_is_held_and_says_why(fleet, hy, damage, said):
+    tip = fleet.branch("feat/o", "o1")
+    wt = add_worktree(fleet, "orphan", "feat/o")
+    log = Path(sh(wt, "rev-parse", "--absolute-git-dir")) / "logs" / "HEAD"
+    sh(fleet.path, "update-ref", "-d", "refs/heads/feat/o")
+    if damage == "unlink":
+        log.unlink()
+    else:
+        log.write_text("")
+    fleet.prs["feat/o"] = pr(9, "MERGED", tip)
+    item = fleet.survey()[("worktree", ".claude/worktrees/orphan")]
+    assert item.group == "review"
+    assert f"its HEAD reflog, the last record of its deleted branch, {said}" in item.reason
+
+
+def test_a_commit_another_branch_holds_is_not_called_lost(fleet, hy):
+    tip = fleet.branch("feat/o", "o1")
+    wt = add_worktree(fleet, "orphan", "feat/o")
+    write_and_commit(wt, "kept.txt", "a branch keeps this")
+    sh(wt, "branch", "keeper")  # another local branch still names the commit
+    sh(wt, "reset", "-q", "--hard", "HEAD~1")
+    sh(fleet.path, "update-ref", "-d", "refs/heads/feat/o")
+    fleet.prs["feat/o"] = pr(9, "MERGED", tip)
+    item = fleet.survey()[("worktree", ".claude/worktrees/orphan")]
+    assert item.group == "remove", item.reason
+
+
+def test_a_put_back_that_cannot_read_head_needs_a_hand(fleet, hy, monkeypatch):
+    repo, item, _ = proven_item(fleet, hy, monkeypatch)
+    real_out, real_git = hy.rescue_out, hy.git
+    reads = []
+
+    def blind(cmd):  # the first HEAD read (before the detach) works; later ones fail
+        if "--symbolic-full-name" in cmd:
+            reads.append(cmd)
+            if len(reads) > 1:
+                return None
+        return real_out(cmd)
+
+    def refused(where, *args, **kw):
+        if args[:2] == ("worktree", "remove"):
+            raise RuntimeError("git worktree remove: refused")
+        return real_git(where, *args, **kw)
+
+    monkeypatch.setattr(hy, "rescue_out", blind)
+    monkeypatch.setattr(hy, "git", refused)
+    with pytest.raises(hy.NeedsHand, match="HEAD may still be detached"):
+        hy.execute(repo, item)
+
+
+@pytest.mark.parametrize(
+    ("path", "entry"),
+    [
+        ("/r/.git/objects", "/r/.git/objects"),
+        ("/a:b/.git/objects", '"/a:b/.git/objects"'),
+        ('/q"x:/objects', '"/q\\"x:/objects"'),
+    ],
+)
+def test_an_alternate_path_with_the_separator_is_quoted(hy, path, entry):
+    assert hy.alternate(path) == entry
+
+
+def test_a_stop_that_cannot_even_be_checked_needs_a_hand(fleet, hy, monkeypatch):
+    repo, item, _ = proven_item(fleet, hy, monkeypatch)
+    real = hy.git
+
+    def refused(where, *args, **kw):
+        if args[:2] == ("worktree", "remove"):
+            raise RuntimeError("git worktree remove: refused")
+        return real(where, *args, **kw)
+
+    def broken(*a):
+        raise ValueError("cannot read HEAD")
+
+    monkeypatch.setattr(hy, "git", refused)
+    monkeypatch.setattr(hy, "put_back", broken)
+    with pytest.raises(hy.NeedsHand, match="cannot be checked"):
+        hy.execute(repo, item)

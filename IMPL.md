@@ -31,12 +31,12 @@ a per-repo skill-context hint was built, then dropped after four review rounds o
 | 1 | detached | clean, in default | none | remove (no branch op) |
 | 1 | detached | staged | none | held |
 
-**Done:** PR #543. Review r1-r8 (code-review medium + fresh Opus reader each round) fixed;
-hand mutation checks after each round, all killed but true equivalents. git 2.54+ refuses a zero
-old value on a dangling symref: the orphan detach passes none (deferred: no CAS until git 2.46).
-Pre-existing gaps the reviews found filed as #545. klepsydra#806 closed (hint dropped).
+**Done:** PR #543. Review r1-r9 (code-review medium + fresh Opus reader each round) fixed;
+r9 found bugs in r8's own fixes, so the removal path was simplified (deadline once before any
+write; a started delete runs to its end; one outcome sorter that cannot raise). Hand mutants
+of every guard killed after each round. Pre-existing gaps filed as #545; klepsydra#806 closed.
 
-**Next:** round 9 as the verify pass; CI; merge; close #538 #503; run the fixed survey over the
-sisters and report the held list.
+**Next:** round 10 as the verify pass; CI; merge; close #538 #503; run the fixed survey over
+the sisters and report the held list.
 
 **Verify:** `uv run pytest -n 4 tests/test_sisters_hygiene.py`; `make lint`.
