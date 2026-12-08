@@ -258,16 +258,14 @@ class SetupError(Exception):
     """An input or the tooling failed, not the take: exit 2, so nobody retakes a good clip."""
 
 
-def setup(args) -> tuple[list[dict], str | None]:
-    """The words heard and the script text (None with --expect-silence), or SetupError."""
-    script = None
+def read_words(args) -> list[dict]:
+    """The words heard in MEDIA (whisper, or --words-in), saved to --words-out; or SetupError."""
     inputs = [pathlib.Path(p) for p in args.paths] + ([args.words_in] if args.words_in else [])
     if args.words_out and _sibling("outpath").overwrites(args.words_out, inputs):
         raise SetupError(f"--words-out {args.words_out} would overwrite an input")
+    media = pathlib.Path(args.paths[-1])
+    source = args.words_in or media
     try:
-        if not args.expect_silence:
-            script = pathlib.Path(args.paths[0]).read_text(encoding="utf-8")
-        media = pathlib.Path(args.paths[-1])
         if args.words_in:
             words = word_list(json.loads(args.words_in.read_text(encoding="utf-8")))
         elif not media.is_file():
@@ -280,8 +278,36 @@ def setup(args) -> tuple[list[dict], str | None]:
         raise
     except Exception as err:
         # a missing faster-whisper, a model download, ffmpeg, a file: not the take's fault
-        raise SetupError(f"could not read the inputs: {type(err).__name__}: {err}") from None
-    return words, script
+        raise SetupError(
+            f"{source}: could not read the inputs: {type(err).__name__}: {err}"
+        ) from None
+    return words
+
+
+def what_to_hear(args) -> tuple[str, list[str]]:
+    """The spoken words the take must hold and the key terms it owes, from a script that passes
+    the lint (the gate holds the script to the same grammar as --prompt); or SetupError. Runs
+    before any transcription, so a script or flag error costs no whisper run."""
+    path = pathlib.Path(args.paths[0])
+    try:
+        script = LINT.checked(path.read_text(encoding="utf-8"))
+        lines = LINT.spoken_lines(script, args.version)
+        terms = LINT.key_terms(script)
+    except (OSError, ValueError) as err:
+        raise SetupError(f"{path}: {err}") from None
+    if args.segment:
+        key = LINT.segment_number(args.segment)
+        lines = [ln for ln in lines if key is not None and ln[0] == key]
+        if not lines:
+            raise SetupError(f"{path}: no segment {args.segment}")
+    if not lines:
+        raise SetupError(f"{path}: no spoken lines found")
+    expected = " ".join(text for _, text in lines)
+    keys = list(dict.fromkeys(args.key + owed_terms(terms, expected)))
+    unsaid = [k for k in keys if not contains(tokens(expected), tokens(k))]
+    if unsaid:
+        raise SetupError(f"{path}: key terms no spoken line says: {', '.join(unsaid)}")
+    return expected, keys
 
 
 def main(argv: list[str]) -> int:
@@ -301,53 +327,28 @@ def main(argv: list[str]) -> int:
         ap.print_usage(sys.stderr)
         return 2
     media = pathlib.Path(args.paths[-1])
-    lint = LINT
     try:
         aliases = parse_aliases(args.alias)
         if any(not tokens(k) for k in args.key):
             raise SetupError("--key needs a term with words in it")
-        words, script = setup(args)
-    except (SetupError, ValueError) as err:
-        print(f"{media}: {err}", file=sys.stderr)
+        expected, keys = ("", []) if args.expect_silence else what_to_hear(args)
+        words = read_words(args)
+    except (SetupError, ValueError) as err:  # each message names the file it is about
+        print(err, file=sys.stderr)
         return 2
     heard = " ".join(w["word"] for w in words)
-    if script is None:
+    if args.expect_silence:
         if words:
             print(f"{media}: speech heard where none belongs: '{heard}'", file=sys.stderr)
             return 1
         print(f"{media}: ok, no speech")
         return 0
-    script_path = pathlib.Path(args.paths[0])
-    try:
-        terms = lint.key_terms(script)
-    except ValueError as err:
-        print(f"{script_path}: {err}", file=sys.stderr)
-        return 2
-    try:
-        lines = lint.spoken_lines(script, args.version)
-    except ValueError as err:
-        print(f"{script_path}: {err} with --version", file=sys.stderr)
-        return 2
-    if args.segment:
-        key = lint.segment_number(args.segment)
-        lines = [ln for ln in lines if key is not None and ln[0] == key]
-        if not lines:
-            print(f"{script_path}: no segment {args.segment}", file=sys.stderr)
-            return 2
-    if not lines:
-        print(f"{script_path}: no spoken lines found", file=sys.stderr)
-        return 2
-    expected = " ".join(text for _, text in lines)
-    keys = list(dict.fromkeys(args.key + owed_terms(terms, expected)))
-    unsaid = [k for k in keys if not contains(tokens(expected), tokens(k))]
-    if unsaid:  # a script or flag error, found before any take is judged
-        print(f"{script_path}: key terms no spoken line says: {', '.join(unsaid)}", file=sys.stderr)
-        return 2
     problems = judge(expected, heard, keys, aliases, args.max_wer)
     for problem in problems:
         print(f"{media}: {problem}", file=sys.stderr)
     if not problems:
-        print(f"{media}: ok, {len(tokens(expected))} words heard as written")
+        within = "word for word" if args.max_wer == 0 else f"within {args.max_wer:.0%} word error"
+        print(f"{media}: ok, {len(tokens(expected))} words heard {within}")
     return 1 if problems else 0
 
 

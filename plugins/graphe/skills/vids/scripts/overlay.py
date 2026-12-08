@@ -344,6 +344,16 @@ def load_words(value, base: pathlib.Path, where: str) -> list[tuple[str, float, 
 def load(path: pathlib.Path) -> Spec:
     raw = json.loads(path.read_text(encoding="utf-8"))
     base = path.parent
+    if not isinstance(raw, dict) or not isinstance(raw.get("scenes", []), list):
+        raise SpecError("spec must be an object whose 'scenes' is a list")
+    if not isinstance(raw.get("fonts", {}), dict):
+        raise SpecError("'fonts' must be an object of name to font file")
+    for key in ("size", "frame"):
+        v = raw.get(key, [1, 1])
+        if not (
+            isinstance(v, list) and len(v) == 2 and all(isinstance(n, int) and n > 0 for n in v)
+        ):
+            raise SpecError(f"'{key}' must be [width, height] in whole pixels")
     fonts = {k: str((base / v).resolve()) for k, v in raw.get("fonts", {}).items()}
     for name, p in fonts.items():
         if not pathlib.Path(p).is_file():
@@ -354,8 +364,6 @@ def load(path: pathlib.Path) -> Spec:
     size = tuple(raw.get("size", (1080, 1440)))
     frame = tuple(raw.get("frame", (1080, 1920)))
     scenes = []
-    if not isinstance(raw, dict) or not isinstance(raw.get("scenes", []), list):
-        raise SpecError("spec must be an object whose 'scenes' is a list")
     for si, sc in enumerate(raw.get("scenes", [])):
         if not isinstance(sc, dict):
             raise SpecError(f"scene {si} must be an object")

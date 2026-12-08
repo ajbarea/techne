@@ -221,6 +221,21 @@ def test_wrong_shapes_report_instead_of_a_traceback(tmp_path, font, capsys, scen
     assert "must be" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "[]",
+        '{"fonts": ["a.ttf"], "scenes": []}',
+        '{"fonts": {"sans": "box.ttf"}, "size": "1080x1440", "scenes": []}',
+    ],
+)
+def test_a_malformed_spec_reports_instead_of_a_traceback(tmp_path, font, capsys, bad):
+    spec = tmp_path / "bad.json"
+    spec.write_text(bad, encoding="utf-8")
+    assert ov.main(["--check", str(spec)]) == 1
+    assert "must be" in capsys.readouterr().err
+
+
 def test_scene_names_differing_only_in_case_are_refused(tmp_path, font):
     with pytest.raises(ov.SpecError, match="unique"):
         ov.load(write_spec(tmp_path, font, [scene([PILL]), {**scene([PILL]), "name": "S1"}]))

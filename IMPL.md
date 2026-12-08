@@ -34,7 +34,11 @@ the skill (table in #534); rules a script can check are enforced in code.
   in the header (near-miss or stray lines refused, each term said by some line), owed per
   version/segment by one helper; numbers 1, 2, 3 per '## ' version, version named once, exact
   name wins; tokenizer shared by lint and gate; overlay shape errors and caption top checked.
-- 📋 r5 fresh reader (last round under the ceiling), CI green, merge.
+- ✅ Opus reader r5: 1 Should-fix (the gate never ran the lint) fixed structurally: one
+  check_script.checked() that --prompt and the gate both call, the gate exiting 2 before any
+  transcription; minors: unheaded segments beside versions, casefold version names, header
+  ends at a '## ', overlay spec shapes, 'ok' line names the WER allowed.
+- 📋 verify pass (fresh Opus reader) on r5 fixes, CI green, merge; then talks vid-09.
 - 📋 talks vid-09: check_script.py -> wrapper over this one; vids-reference §7 -> pointer;
   delivered.md; merge if CI green.
 Verify: `uv run --with pytest --with pillow --with fonttools pytest tests/test_vids_*.py`

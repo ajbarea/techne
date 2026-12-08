@@ -349,8 +349,13 @@ def numbering(segs: list[Segment]) -> list[tuple[int, str]]:
     problems: list[tuple[int, str]] = []
     first_block: dict[str, int] = {}
     expected: dict[int, int] = {}
+    named = any(seg.version for seg in segs)
     for seg in segs:
-        block = first_block.setdefault(seg.version, seg.block)
+        if named and not seg.version:
+            problems.append(
+                (seg.line, "a segment sits under no '## ' version heading; give it one")
+            )
+        block = first_block.setdefault(seg.version.casefold(), seg.block)
         if block != seg.block and seg.block not in expected:
             problems.append(
                 (seg.line, f"version '{seg.version}' appears twice; name each version once")
@@ -433,11 +438,23 @@ def prompt(seg: Segment) -> str:
     return "\n".join(lines)
 
 
-def print_prompt(path: pathlib.Path, wanted: str, version: str | None = None) -> int:
-    text = path.read_text(encoding="utf-8")
+def checked(text: str) -> str:
+    """TEXT when it passes the lint; a ValueError listing its problems otherwise. Every tool that
+    reads a script (--prompt, the transcript gate) goes through here, so all of them hold it to
+    the same grammar."""
     problems = check(text)
     if problems:
-        for line, message in problems:
+        listed = "; ".join(f"line {n}: {m}" for n, m in problems)
+        raise ValueError(f"fix the script first (check_script.py): {listed}")
+    return text
+
+
+def print_prompt(path: pathlib.Path, wanted: str, version: str | None = None) -> int:
+    text = path.read_text(encoding="utf-8")
+    try:
+        checked(text)
+    except ValueError:
+        for line, message in check(text):
             print(f"{path}:{line}: {message}", file=sys.stderr)
         print(f"{path}: fix the script before generating from it", file=sys.stderr)
         return 1

@@ -59,7 +59,7 @@ def without(words: list[dict], *drop: str) -> list[dict]:
 # ---------- golden: Video 09 ----------
 def test_video09_final_mix_passes_once_the_name_is_aliased(tmp_path, capsys):
     assert run(tmp_path, v09_words(), *HEPH) == 0
-    assert "98 words heard as written" in capsys.readouterr().out
+    assert "98 words heard word for word" in capsys.readouterr().out
 
 
 def test_video09_without_the_alias_fails_on_the_name_only(tmp_path, capsys):
@@ -162,6 +162,35 @@ def test_a_bad_key_terms_line_is_reported_against_the_script(tmp_path, capsys):
     script.write_text("Key term: 'x'\n" + V09_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
     assert run(tmp_path, v09_words(), *HEPH, script=script) == 2
     assert capsys.readouterr().err.startswith(str(script))
+
+
+@pytest.mark.parametrize(
+    "breakage",
+    [
+        ("## Short (9:16)", "### Short (9:16)"),  # a version heading at the wrong level
+        ("Key terms: 'context rot'", "Key terms: 'contxt rot'"),  # a typo the lint flags
+        ("Key terms: 'context rot'\n", "\n"),  # moved out of the header, below
+    ],
+)
+def test_the_gate_refuses_a_script_the_lint_refuses_before_transcribing(
+    tmp_path, monkeypatch, capsys, breakage
+):
+    script = two_versions(tmp_path)
+    text = script.read_text(encoding="utf-8").replace(*breakage)
+    if breakage[1] == "\n":
+        text += "\n## Notes\n\nKey terms: 'context rot'\n"
+    script.write_text(text, encoding="utf-8")
+    assert cs.check(text)
+
+    def never(media):
+        raise AssertionError("transcribed a take for a script the lint refuses")
+
+    monkeypatch.setattr(tg, "transcribe", never)
+    media = tmp_path / "take.mp4"
+    media.write_bytes(b"x")
+    argv = [str(script), str(media), "--version", "Short", "--segment", "S1"]
+    assert tg.main(argv) == 2
+    assert "fix the script first" in capsys.readouterr().err
 
 
 def test_prompt_needs_a_version_for_a_two_version_script(tmp_path, capsys):

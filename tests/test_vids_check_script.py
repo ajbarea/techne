@@ -316,3 +316,25 @@ def test_prose_or_a_spoken_line_that_mentions_key_terms_is_not_flagged(where):
     seg = segment(1, "0:00 – 0:12")
     seg_kt = segment(1, "0:00 – 0:12", "Two key terms: context rot and length.")
     assert cs.check(where.format(seg=seg, seg_kt=seg_kt)) == []
+
+
+def test_a_key_terms_line_under_a_version_heading_is_outside_the_header():
+    text = "## Short\n\nKey terms: 'short line'\n\n" + segment(1, "0:00 – 0:12")
+    assert any("belongs in the header" in m for m in messages(text))
+
+
+def test_segments_under_no_version_heading_are_refused_once_versions_exist():
+    text = segment(1, "0:00 – 0:12") + "## Short\n\n" + segment(1, "0:00 – 0:12")
+    assert any("under no '## ' version heading" in m for m in messages(text))
+
+
+def test_version_names_differing_only_in_case_are_one_name():
+    text = "## Short\n\n" + segment(1, "0:00 – 0:12") + "## short\n\n" + segment(1, "0:00 – 0:12")
+    assert any("appears twice" in m for m in messages(text))
+
+
+def test_checked_raises_with_every_problem_listed():
+    with pytest.raises(ValueError, match="line 1:"):
+        cs.checked(segment(1, "0:00 – 0:20"))
+    clean = segment(1, "0:00 – 0:12")
+    assert cs.checked(clean) == clean
