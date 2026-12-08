@@ -28,7 +28,7 @@ Bad spec values and shapes, a folder OUT, zoom over 10, a crop over 1% off the o
 an unknown duration get exit-2 messages; the uv commands pin `--python '>=3.10'`. Three
 code-review medium rounds on it, each fixed with tests and mutants.
 
-**Next:** verify passes found even-rounding refusing valid crops; `crop_size` now keeps the even crop nearest 1/zoom that holds the output's shape within 1% (480,016 zooms swept, none refused). Heph reviews and merges. Residual nits left:
+**Next:** verify passes found even-rounding refusing valid crops; `crop_size` now keeps the even crop nearest 1/zoom that holds the output's shape within 1% (480,016 zooms swept, none refused). Independent final review (12-08) CLEAN, four message nits left; merge on green. Residual nits left:
 SAR ignored in the shape check; an .mkv take with no stream durations falls back to the format
 duration.
 

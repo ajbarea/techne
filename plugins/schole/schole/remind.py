@@ -65,7 +65,7 @@ def short(course: d2l.Course) -> str:
 def stage(item: ledger.Item, new: bool, now: datetime) -> str | None:
     """The reminder stage the item is in now, or None when it needs no line. Stages count hours
     left, not calendar days, so a deadline at 12:00 AM is "0" (and pushed) the morning before."""
-    if item.optional or item.todo is False:
+    if item.skipped or item.todo is False:
         return None
     if item.kind not in REMINDED or item.due is None:
         return "new" if new else None
@@ -218,9 +218,10 @@ def plan(
             known.add(item.key)
             st = stage(item, ledger.mark(item, seen) != "", now)
             prev = sent.get(item.key, {})
-            if item.optional:
-                if prev:
+            if item.skipped:  # on the skip list, or optional by its title
+                if prev and prev.get("stage") != DONE:  # a done item's line is already gone
                     out.lines[item.key] = None
+                if prev.get("stage") != DONE:  # known done stays known, should it be unskipped
                     out.state.pop(item.key, None)
                 continue
             if item.todo is False:
@@ -289,6 +290,7 @@ def alert(
 
 
 def login_line(why: str, fix: str = "run `!schole-login`") -> str:
+    why = re.sub(r"[<>]", "", why)  # error text carrying a marker would break the line's own
     return (
         f"- 🔴 **Course site (schole) {why}:** reminders are paused until it reads again; "
         f"{fix}. {MARK.format(LOGIN_KEY)}"
