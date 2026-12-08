@@ -170,7 +170,7 @@ def test_a_moving_clip_renders_through_zoompan_on_an_upscale(tmp_path):
     assert "scale=3240:5760:flags=lanczos,zoompan=" in graph
     assert ":d=1:s=1080x1920:fps=24" in graph
     assert (
-        "[1:v]fps=24,trim=start_frame=25:end_frame=269,setpts=PTS-STARTPTS,scale=1080:1920" in graph
+        "[1:v]fps=24,trim=start=1.041667:end=11.208333,setpts=PTS-STARTPTS,scale=1080:1920" in graph
     )
 
 
@@ -448,3 +448,27 @@ def test_a_failed_render_leaves_no_partial_output(tmp_path, monkeypatch):
     out.write_bytes(b"old")
     assert cut.main([str(spec), str(out)]) == 1
     assert not out.exists()
+
+
+@needs_ffmpeg
+def test_a_take_whose_video_starts_late_stays_in_sync(tmp_path):
+    """The video is cut by time, as the audio is: a frame count would start from the late
+    first frame and land 0.5 s after the audio."""
+    ffmpeg(
+        *("-f", "lavfi", "-i", "testsrc2=s=72x128:r=24:d=3"),
+        *("-f", "lavfi", "-i", "sine=frequency=300:sample_rate=48000:duration=3.5"),
+        *("-filter_complex", "[0:v]setpts=PTS+0.5/TB[v]", "-map", "[v]", "-map", "1:a"),
+        *("-fps_mode", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p"),
+        str(tmp_path / "late.mp4"),
+    )
+    ffmpeg(
+        *("-ss", "1", "-i", str(tmp_path / "late.mp4"), "-frames:v", "1"),
+        str(tmp_path / "want.png"),
+    )
+    out = render(tmp_path, [{"src": "late.mp4", "in": 1, "out": 2}])
+    ffmpeg("-i", str(out), "-frames:v", "1", str(tmp_path / "got.png"))
+    from PIL import Image, ImageChops, ImageStat  # ty: ignore[import-not-found]
+
+    want = Image.open(tmp_path / "want.png").convert("L")
+    got = Image.open(tmp_path / "got.png").convert("L")
+    assert ImageStat.Stat(ImageChops.difference(want, got)).mean[0] < 4

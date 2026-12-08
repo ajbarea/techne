@@ -94,7 +94,7 @@ def probe(video: pathlib.Path) -> tuple[int, int, bool, float]:
                 "-v",
                 "error",
                 "-show_entries",
-                "stream=codec_type,width,height:format=duration",
+                "stream=codec_type,width,height,duration:format=duration",
             ),
             *("-of", "json", str(video)),
         ],
@@ -111,6 +111,8 @@ def probe(video: pathlib.Path) -> tuple[int, int, bool, float]:
     if not video_streams:
         raise ValueError(f"{video}: no video stream")
     v = video_streams[0]
+    if v.get("duration") not in (None, "N/A"):
+        length = float(v["duration"])  # the video's own end, not the longer stream's
     audio = any(st.get("codec_type") == "audio" for st in streams)
     return int(v["width"]), int(v["height"]), audio, length
 
@@ -359,15 +361,16 @@ def build(clips: list[Clip], meta: dict, out: pathlib.Path) -> list[str]:
     for i, c in enumerate(clips):
         # resample to the cut's rate first, so the trim and the move keys count the same frames
         trim = (
-            f"[{i}:v]fps={fps:g},trim=start_frame={c.first}:end_frame={c.end},setpts=PTS-STARTPTS,"
+            # by time, as atrim cuts the audio: a frame count would start from a late first frame
+            f"[{i}:v]fps={fps:g},trim=start={c.t_in:.6f}:end={c.t_out:.6f},setpts=PTS-STARTPTS,"
         )
         if c.moves:
             # zoompan crops at whole pixels of its input; on a copy MOVE_SCALE times the output's
             # size a step is a third of an output pixel, so a slow ease does not shimmer
-            up = MOVE_SCALE * w / c.take_size[0]
+            up_x, up_y = MOVE_SCALE * w / c.take_size[0], MOVE_SCALE * h / c.take_size[1]
             z = eased([(n, zm) for n, zm, _, _ in c.moves])
-            x = eased([(n, up * xv) for n, _, xv, _ in c.moves])
-            y = eased([(n, up * yv) for n, _, _, yv in c.moves])
+            x = eased([(n, up_x * xv) for n, _, xv, _ in c.moves])
+            y = eased([(n, up_y * yv) for n, _, _, yv in c.moves])
             graph.append(
                 f"{trim}scale={MOVE_SCALE * w}:{MOVE_SCALE * h}:flags=lanczos,"
                 f"zoompan=z='{z}':x='{x}':y='{y}':d=1:s={w}x{h}:fps={fps:g},setsar=1[v{i}]"
