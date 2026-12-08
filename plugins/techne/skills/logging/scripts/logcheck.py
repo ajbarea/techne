@@ -1129,20 +1129,28 @@ ERROR_START = re.compile(
 GROUP_TO_STDERR = re.compile(r"\}\s*(?:1?>&2|>\s*/dev/stderr)")
 EXIT_FAILING = re.compile(r"^\s*exit\s+[1-9]\d*\s*$")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
-# One redirection at the end of a shell command (`1>&2`, `2>/dev/null`, `>> log`). Possessive
-# throughout, so a line of digits and arrows cannot backtrack; stripped one at a time.
-SH_REDIRECT_LAST = re.compile(r"\s*+\d*+(?:&>>?|>>?|<)&?\s*+[^\s'\"<>]++\s*+$")
+# A redirection word (`1>&2`, `2>/dev/null`, `&>>log`), and an operator whose target is the
+# next word (`>> log`).
+SH_REDIRECT_WORD = re.compile(r"\d*(?:&>>?|>>?|<)&?[^\s'\"<>]*")
+SH_REDIRECT_OP = re.compile(r"\d*(?:&>>?|>>?|<)&?")
 
 
 def shell_message(rest: str) -> str:
     """An echo's arguments without their trailing redirections: a stream number (`1>&2`) is
-    no count."""
-    for _ in range(8):  # a real command ends in a few redirections at most
-        m = SH_REDIRECT_LAST.search(rest)
-        if not m:
+    no count. Walks the words from the right, once, so any line is read in linear time."""
+    words = rest.split()
+    while words:
+        if SH_REDIRECT_WORD.fullmatch(words[-1]):
+            words.pop()
+        elif (
+            len(words) > 1
+            and SH_REDIRECT_OP.fullmatch(words[-2])
+            and not re.search(r"['\"]", words[-1])
+        ):
+            del words[-2:]
+        else:
             break
-        rest = rest[: m.start()]
-    return unquote(rest.strip())
+    return unquote(" ".join(words))
 
 
 TO_STDERR = re.compile(r"(?:^|\s)(?:1?>&2|>\s*/dev/stderr)")
@@ -1274,7 +1282,7 @@ def scan_shell_line(
         text = unquote(rest.strip())
         said = shell_message(rest)
         # One word on stdout (`echo denied; return`) is a function's result, not a message.
-        returned = not to_stderr and not workflow and len(text.split()) == 1
+        returned = not to_stderr and not workflow and len(said.split()) == 1
         if (
             refusal_in(said)
             and not OK_LINE.match(said)

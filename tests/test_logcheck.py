@@ -1155,6 +1155,9 @@ def test_refusal_without_inputs_js(tmp_path: Path, line: str, hit: bool) -> None
         ('echo "ok: the crons joined (a refusal is sent to you)"', False),
         ('echo "done, nothing refused"', False),
         ('echo "access denied" 1>&2  # see the docs', True),
+        ('echo "denied" 2>/dev/null', False),
+        ('echo "access denied" 2>&1 >&2' + " 2>/dev/null" * 9, True),
+        ('echo "access denied" 2>> err.log >&2', True),
         (
             'echo "ladder 1080>720>480>360>240>144>120>100>90>80>70>60>50>40>30>20>10>12>14"',
             False,
@@ -1177,7 +1180,12 @@ def test_a_success_word_does_not_hide_a_python_refusal(tmp_path: Path) -> None:
 def test_a_long_line_of_arrows_is_read_in_linear_time(tmp_path: Path) -> None:
     import time
 
-    files: dict[str, str] = {"run.sh": '#!/bin/sh\necho "denied' + " >a" * 16000 + '"\n'}
+    lines = [
+        'echo "denied' + " >a" * 16000 + '"',
+        'echo "denied" ' + "1" * 100000 + ">",
+        'echo "access denied"' + " " * 100000 + "x",
+    ]
+    files: dict[str, str] = {"run.sh": "#!/bin/sh\n" + "\n".join(lines) + "\n"}
     start = time.perf_counter()
     refusal_hits(tmp_path, files, "run.sh")
     assert time.perf_counter() - start < 2.0
