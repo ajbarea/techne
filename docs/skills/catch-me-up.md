@@ -26,7 +26,7 @@ The skill is read-only. It never sends, drafts, archives, labels or marks anythi
 
 ## Course sites
 
-When `schole-sweep` is on PATH (the schole plugin), the skill also runs it with the same window and reports past-due unsubmitted work, what is due, announcements and new content. Its `needs login` (exit 3) is reported like an unsigned account.
+When `schole-sweep` is on PATH (the schole plugin), the skill also runs it with the same window and reports past-due unsubmitted work, what is due, announcements and new content. Work the sweep prints as `SKIP` (the schole skip list) is never reported as due. Its `needs login` (exit 3) is reported like an unsigned account.
 
 ## See also
 

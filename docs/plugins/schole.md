@@ -53,14 +53,14 @@ epistole's [`catch-me-up`](../skills/catch-me-up.md) also runs the course sweep 
 | `schole-login --site URL --term TEXT [--timezone ZONE]` | Opens a browser window on the site and waits up to 10 minutes for you to sign in. The options are saved in `schole.toml`; later runs may omit them. |
 | `schole-login --status` | Checks the sign-in headless and prints the site, the term filter and `signed in` or `needs login`. Exits 0 only when signed in. |
 | `schole-sweep [--since EPOCH]` | Prints what changed since `EPOCH` (epoch seconds; default 24 hours ago) and what is due. |
-| `schole-ledger [--open] [--record] [--state FILE]` | Prints every dropbox, quiz, discussion topic and calendar event in every current course, soonest first, with its due date (or `due date missing`) and your own state. An item new or changed since the last `--record` ends in `NEW` or `NEW (changed)`; the first recorded run marks nothing. `--open` leaves out items known to be done. State lives in `~/.local/state/schole/ledger-state.json`. Output lines: `OK`, `APIFAIL`, `ITEM`. |
+| `schole-ledger [--open] [--record] [--state FILE]` | Prints every dropbox, quiz, discussion topic and calendar event in every current course, soonest first, with its due date (or `due date missing`) and your own state. An item new or changed since the last `--record` ends in `NEW` or `NEW (changed)`; the first recorded run marks nothing. `--open` leaves out items known to be done. State lives in `~/.local/state/schole/ledger-state.json`. Output lines: `OK`, `APIFAIL`, `ITEM`, `SKIP`. |
 | `schole-remind [--needs-you FILE] [--alerts FILE] [--dry-run]` | The daily reminder run: reads and records the ledger, then keeps one line per open item in a to-do file (see [Daily reminders](#daily-reminders)). `SCHOLE_NEEDS_YOU` and `SCHOLE_ALERTS` set the two files. Output lines: `LINE`, `DROP`, `PUSH`, `APIFAIL`. |
 | `schole-fetch --list [--classes DIR] [--state FILE] [--record]` | Prints the modules whose files are new or changed since the last `--record`, from the content tree alone: nothing is opened or downloaded. With `--classes`, each course also names its class repo (the one git repo for the course that holds `AGENTS.md`) and how many new files it already holds by title. State lives in `~/.local/state/schole/fetch-state.json`; `SCHOLE_STATE_HOME` (or `XDG_STATE_HOME`) moves it. Output lines: `COURSE`, `MODULE`, `APIFAIL`. |
 | `schole-fetch --download --classes DIR [--state FILE] [--dry-run] [--all]` | Downloads each course's new and updated content files, and every announcement in full, into its class repo under `mycourses/` (see [Course files](#course-files)). State lives in `~/.local/state/schole/sync-state.json`. Output lines: `COURSE`, `FILE`, `BASELINE`, `APIFAIL`, `SKIP`, `REFUSED`. |
 
 Exit codes: `0` success, `1` a missing or bad setting (`schole.toml`, `--site`, `--timezone`, `--classes`, a damaged state file, or one that cannot be saved) or a sign-in that did not finish (a closed window, or a login that ran out of time), `2` an unknown option, a `--since` that is not a number, or `schole-fetch` without `--list` or `--download`, `3` `needs login`, `4` the course site failed or the browser could not run (Chromium missing, profile in use), `5` `schole-remind` found no course for the term, `127` uv is not on PATH. `--help` on each command lists them with examples.
 
-`schole-sweep` prints a header line (`<site> since <time>: N courses`), then for each course an `OK` or `APIFAIL` line followed by that course's lines:
+`schole-sweep` prints a header line (`<site> since <time>: N courses`, with `, N skipped` when the skip list hid any), then for each course an `OK` or `APIFAIL` line followed by that course's lines:
 
 | Line | Meaning |
 |---|---|
@@ -70,6 +70,7 @@ Exit codes: `0` success, `1` a missing or bad setting (`schole.toml`, `--site`, 
 | `CONTENT <course> :: <title> :: <time> :: UNREAD\|seen` | Content changed after the window start. |
 | `DUE <course> :: <assignment> :: <due time> :: <state>` | Due within two weeks. The state is `NOT SUBMITTED`, `<n> submitted`, or `NOROW` or `LISTFAIL <status>` when it could not be checked. |
 | `PASTDUE <course> :: <assignment> :: <due time> :: <state>` | Came due inside the window. The state is `NOT SUBMITTED`, `<n> submitted`, or `NOROW` or `LISTFAIL <status>` when it could not be checked. |
+| `SKIP <course> :: <assignment> :: <reason>` | Would be `DUE` or `PASTDUE`, but you skip it: it is on the [skip list](#skip-list), or its title is tagged optional. It is not work to do. |
 
 `schole-ledger` prints a header line (`<site>: N courses, N items, N NEW`), then for each course an `OK` or `APIFAIL` line followed by one line per item:
 
@@ -77,7 +78,8 @@ Exit codes: `0` success, `1` a missing or bad setting (`schole.toml`, `--site`, 
 |---|---|
 | `OK <course> :: dropbox N quizzes N discussions N events N` | Every list in the course was read. |
 | `APIFAIL <course> :: quizzes:500` | That list could not be read; its items are missing from this run and are not new again once it reads. |
-| `ITEM <course> :: <kind> :: <name> :: <when> :: <state>` | One item. `<kind>` is `dropbox`, `quiz`, `discussion` or `event`. `<when>` is `due <time>`, `due date missing` (with `(closes <time>)` when only the availability end is set), or `on <time>` for an event. A trailing `:: NEW`, `:: NEW (changed)` or `:: optional` (the name says bonus, extra credit or optional) may follow. |
+| `ITEM <course> :: <kind> :: <name> :: <when> :: <state>` | One item. `<kind>` is `dropbox`, `quiz`, `discussion` or `event`. `<when>` is `due <time>`, `due date missing` (with `(closes <time>)` when only the availability end is set), or `on <time>` for an event. A trailing `:: NEW` or `:: NEW (changed)` may follow. |
+| `SKIP <course> :: <kind> :: <name> :: <reason>` | An item you skip, in place of its `ITEM` line: it is on the [skip list](#skip-list), or its title is tagged optional. |
 
 The state of a dropbox is `submitted <date>` (`by the group` for a group folder), `NOT SUBMITTED`, or `graded with no submission`, from Brightspace's own record of your submissions; a closed folder refuses that record, so its state comes from the Assignments page (`<n> submitted (list page)`). A quiz is `attempted <used>/<allowed>` or `NOT ATTEMPTED 0/<allowed>`, from the Quizzes page, since the attempts API needs a grader's permission. A discussion topic is `posts not checked`: reading its posts could mark them read. An event is `calendar event`; events that only mirror a listed dropbox, quiz or topic are left out.
 
@@ -90,7 +92,7 @@ The state of a dropbox is `submitted <date>` (`by the group` for a group folder)
 - once if it came due in the last week without a submission (`came due, not submitted`);
 - again whenever its name or due date changes (`its date changed` when it moves out of range).
 
-Each line ends in `<!-- schole:<item> -->`, so the next run replaces it in place, wherever you moved it, and removes it once the item is submitted. A line you delete stays deleted until the item reaches its next stage. Items whose name says bonus, extra credit or optional get no line. In an item's last 24 hours it also appends one JSON line with `"wake": true` to the `--alerts` file, for a watcher that sends a push. A `needs login`, a site, network or browser failure, or a term filter that finds no course gets its own line, and one alert a day, until a run reads the site again, so a lapsed sign-in cannot hide a deadline. Without a to-do file it only prints and records nothing, so a run by hand cannot use up the daily run's lines or pushes. It never submits anything.
+Each line ends in `<!-- schole:<item> -->`, so the next run replaces it in place, wherever you moved it, and removes it once the item is submitted. A line you delete stays deleted until the item reaches its next stage. An item you skip gets no line, and its old line is removed. A `schole.toml` that does not load (a malformed skip entry, say) gets its own line until a run reads again. In an item's last 24 hours it also appends one JSON line with `"wake": true` to the `--alerts` file, for a watcher that sends a push. A `needs login`, a site, network or browser failure, or a term filter that finds no course gets its own line, and one alert a day, until a run reads the site again, so a lapsed sign-in cannot hide a deadline. Without a to-do file it only prints and records nothing, so a run by hand cannot use up the daily run's lines or pushes. It never submits anything.
 
 Two systemd user units in [`plugins/schole/systemd/`](https://github.com/ajbarea/techne/tree/main/plugins/schole/systemd) run it at 07:00 every day: copy them to `~/.config/systemd/user/`, set the two `Environment` lines, and run `systemctl --user enable --now schole-remind.timer`.
 
@@ -113,13 +115,46 @@ The first run records the files already on the site as delivered without downloa
 
 ## Configuration
 
-`~/.config/schole/schole.toml` holds three keys, written by `schole-login`. An unknown key is an error.
+`~/.config/schole/schole.toml` holds three keys written by `schole-login`, and the skip and keep lists you write yourself. An unknown key is an error. `schole-login` rewrites only its three keys' lines and keeps every other line; it refuses, changing nothing, a file that is not valid TOML.
 
 ```toml
 site = "https://mycourses.example.edu"
 term = "2261"
 timezone = "America/New_York"   # optional, an IANA name
 ```
+
+### Skip list
+
+Course work you have decided not to do goes in `[[skip]]` entries, each with a `reason`. The sweep then prints it as `SKIP` instead of `DUE` or `PASTDUE`, the ledger prints `SKIP` instead of `ITEM`, and `schole-remind` writes no line for it.
+
+```toml
+[[skip]]
+course = "CSCI.739*"       # the course name or code
+title = "Homework 5"       # the item's title
+reason = "optional bonus"
+
+[[skip]]
+course = "CISC.896*"
+title = "Weekly Report*"   # every weekly report, the ones not posted yet too
+reason = "colloquium reports are not done"
+
+[[skip]]
+id = "1234567:dropbox:2298674"   # one item, by the key in its reminder line's marker
+reason = "dropped"
+```
+
+`course` and `title` take `*` (any text) and `?` (one character) and must match the whole text, ignoring case and runs of spaces; every other character, `[` included, matches itself. `course` matches the course's full name or its code. Output cuts text over 90 characters short with `…`, so end a glob with `*` rather than copying a cut name or title. Give both, or give `id` alone.
+
+An item whose title carries an optional tag (bonus, extra credit or optional) as a label at either end is skipped without an entry: "Bonus: reading" or "Optional - essay" at the start (a colon, or a dash with a space after it), "Assignment 4 (bonus)" in brackets at the end, or "Quiz 5 - Extra Credit" after a colon or a spaced dash at the end. A title that only mentions one ("Homework 3 + bonus problem", "Bonus reading", "Lab 6 (optional) and Lab 7 report", "Final (non-optional)") is not. To do a tagged item anyway, list it under `[[keep]]`, which takes the same keys; an explicit `[[skip]]` entry still wins.
+
+```toml
+[[keep]]
+course = "CSCI.739*"
+title = "Optional: paper review"
+reason = "doing this one"
+```
+
+A malformed entry (no reason, a title without a course, an unknown key) stops the sweep, the ledger and the reminders with a message naming the entry and the shape it needs (signing in and fetching files still work), and the daily `schole-remind` puts that message in the to-do file and pushes it once a day.
 
 `SCHOLE_HOME` moves the whole folder, the profile included; it must be absolute or start with `~`.
 
