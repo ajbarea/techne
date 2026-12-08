@@ -93,8 +93,10 @@ def test_both_passes_run_and_either_failing_fails_the_target(
 
 @pytest.mark.parametrize("setting", ["", "PYTEST_WORKERS=", "PYTEST_WORKERS=3"])
 def test_the_worker_count_is_never_empty(setting):
-    """An unset or empty PYTEST_WORKERS falls back to the CPU count; a number is used as given."""
+    """An unset or empty PYTEST_WORKERS falls back to the CPU count; a number is used as given.
+    nproc would count OMP_NUM_THREADS instead, so the recipe clears it."""
     env = {k: v for k, v in os.environ.items() if k not in ("PYTEST_WORKERS", "MAKEFLAGS")}
+    env["OMP_NUM_THREADS"] = "1"
     recipe = subprocess.run(
         ["make", "-n", "test-unit", *filter(None, [setting])],
         cwd=ROOT,
@@ -105,5 +107,10 @@ def test_the_worker_count_is_never_empty(setting):
     ).stdout
     workers = re.search(r" -n (\S+) --dist worksteal", recipe)
     assert workers, recipe
-    expected = setting.partition("=")[2] or str(len(os.sched_getaffinity(0)))
-    assert workers.group(1) == expected
+    given = setting.partition("=")[2]
+    if given:
+        assert workers.group(1) == given
+    elif hasattr(os, "sched_getaffinity"):
+        assert workers.group(1) == str(len(os.sched_getaffinity(0)))
+    else:  # macOS: nproc only where coreutils put it, else xdist's auto
+        assert workers.group(1) in (str(os.cpu_count()), "auto")

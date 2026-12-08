@@ -84,14 +84,15 @@ guards:                 ## Stale-path + legacy-name + shared-copy + plugin-path 
 # fails rather than skipping them unnoticed. The wheels are pulled per-run at the pins the skills use, rather than held as
 # dev dependencies.
 TEST_WITH := --with 'typst>=0.15,<0.16' --with playwright==1.63.0 --with axe-playwright-python==0.1.8 --with pillow --with python-pptx==1.0.2 --with colorspacious==1.1.2 --with numpy --with fonttools
-# The suite runs across pytest-xdist workers, one per CPU the process may use (nproc; xdist's
-# auto where nproc is missing). PYTEST_WORKERS=N sets the count, PYTEST_WORKERS=0 runs one
-# process. worksteal rebalances the uneven browser and subprocess cases. Cases marked serial
-# hold a tight wall-clock bound, so they run alone after, even when the parallel pass fails.
+# The suite runs across pytest-xdist workers, one per CPU the process may use: nproc, with the
+# OpenMP limits it honours cleared, or xdist's auto where nproc is missing. PYTEST_WORKERS=N sets
+# the count, PYTEST_WORKERS=0 runs one process. worksteal rebalances the uneven browser and
+# subprocess cases. Cases marked serial hold a tight wall-clock bound, so they run alone after,
+# even when the parallel pass fails.
 # $(call pytest_passes,COMMAND,PATHS): the parallel pass, then the serial one (exit 5, nothing
 # marked serial in PATHS, passes); fails when either failed. Exit 2 (interrupted, or a usage or
 # install error the serial pass would repeat) skips the serial pass.
-XDIST_WORKERS = $(or $(PYTEST_WORKERS),$(shell nproc 2>/dev/null),auto)
+XDIST_WORKERS = $(or $(PYTEST_WORKERS),$(shell env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc 2>/dev/null),auto)
 pytest_passes = p=0; $(1) -n $(XDIST_WORKERS) --dist worksteal -m "not serial" $(2) || p=$$?; \
 	[ $$p -eq 2 ] && { echo "parallel pass stopped (exit 2): serial pass skipped" >&2; exit 2; }; \
 	$(1) -m serial $(2); s=$$?; [ $$s -eq 5 ] && s=0; \
