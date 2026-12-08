@@ -170,7 +170,8 @@ def test_a_moving_clip_renders_through_zoompan_on_an_upscale(tmp_path):
     assert "scale=3240:5760:flags=lanczos,zoompan=" in graph
     assert ":d=1:s=1080x1920:fps=24" in graph
     assert (
-        "[1:v]fps=24,trim=start=1.041667:end=11.208333,setpts=PTS-STARTPTS,scale=1080:1920" in graph
+        "[1:v]fps=24:start_time=0,trim=start=1.041667:end=11.208333,setpts=PTS-STARTPTS,scale=1080:1920"
+        in graph
     )
 
 
@@ -497,3 +498,25 @@ def test_the_end_check_counts_from_the_files_own_start(tmp_path):
         str(tmp_path / "off.mp4"),
     )
     assert cut.probe(tmp_path / "off.mp4")[3] == pytest.approx(3.0, abs=0.06)
+
+
+@needs_ffmpeg
+def test_a_late_video_cut_from_zero_keeps_its_offset(tmp_path):
+    """Video 0.5 s late, cut from 0: the first picture is held to 0.5 s, not pulled onto 0."""
+    ffmpeg(
+        *("-f", "lavfi", "-i", "testsrc2=s=72x128:r=24:d=3"),
+        *("-f", "lavfi", "-i", "sine=frequency=300:sample_rate=48000:duration=3.5"),
+        *("-filter_complex", "[0:v]setpts=PTS+0.5/TB[v]", "-map", "[v]", "-map", "1:a"),
+        *("-fps_mode", "passthrough", "-c:v", "libx264", "-pix_fmt", "yuv420p"),
+        str(tmp_path / "late.mp4"),
+    )
+    ffmpeg(
+        "-ss", "1.5", "-i", str(tmp_path / "late.mp4"), "-frames:v", "1", str(tmp_path / "want.png")
+    )
+    out = render(tmp_path, [{"src": "late.mp4", "in": 0, "out": 3.5}])
+    ffmpeg("-ss", "1.5", "-i", str(out), "-frames:v", "1", str(tmp_path / "got.png"))
+    from PIL import Image, ImageChops, ImageStat  # ty: ignore[import-not-found]
+
+    want = Image.open(tmp_path / "want.png").convert("L")
+    got = Image.open(tmp_path / "got.png").convert("L")
+    assert ImageStat.Stat(ImageChops.difference(want, got)).mean[0] < 4

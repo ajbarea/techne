@@ -13,11 +13,12 @@ audio; `transcript_gate.py --words-out` moves word starts out of silence. Built 
 
 **Done:** code-review medium + an Opus reader (r1), fixes; verify r2 found a late-video desync,
 fixed (cut by time after the fps resample); verify r3 found the end check ignored start_time,
-fixed; verify r4 found the end check counted from 0, not the file's start, fixed; verify r5
-running (the ceiling for substantive code). Mutants kill every new guard. Rejected: zoompan `in` is 0-based
+fixed; verify r4 found the end check counted from 0, not the file's start, fixed; verify r5 (the ceiling)
+confirmed the end check and found a late video cut from 0 pulled onto the audio's start: fixed
+(`fps=F:start_time=0`) with a test and a mutant, no sixth reader; real takes cut identical frames. Mutants kill every new guard. Rejected: zoompan `in` is 0-based
 (test_a_move_key_lands_on_its_own_frame).
 
-**Next:** r4 clean -> Heph reviews and merges. Residual nits left: SAR ignored in the shape check;
+**Next:** Heph reviews and merges (CI on the pushed branch). Residual nits left: SAR ignored in the shape check;
 an .mkv take with no stream durations falls back to the format duration.
 
 **Verify:** `uv run --with pillow --with numpy --with fonttools pytest -q tests/test_vids_cut.py

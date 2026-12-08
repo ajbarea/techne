@@ -367,8 +367,9 @@ def build(clips: list[Clip], meta: dict, out: pathlib.Path) -> list[str]:
     for i, c in enumerate(clips):
         # resample to the cut's rate first, so the trim and the move keys count the same frames
         trim = (
-            # by time, as atrim cuts the audio: a frame count would start from a late first frame
-            f"[{i}:v]fps={fps:g},trim=start={c.t_in:.6f}:end={c.t_out:.6f},setpts=PTS-STARTPTS,"
+            # by time, as atrim cuts the audio, on a grid from 0: a late first frame is repeated
+            # back to 0 rather than pulled forward onto the audio's start
+            f"[{i}:v]fps={fps:g}:start_time=0,trim=start={c.t_in:.6f}:end={c.t_out:.6f},setpts=PTS-STARTPTS,"
         )
         if c.moves:
             # zoompan crops at whole pixels of its input; on a copy MOVE_SCALE times the output's
