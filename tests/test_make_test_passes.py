@@ -85,5 +85,25 @@ def test_both_passes_run_and_either_failing_fails_the_target(
             assert guard_python == "" and "tests/" not in argv
     if parallel not in (0, 2):
         assert f"parallel pass failed (exit {parallel})" in done.stderr
+    if parallel == 2:
+        assert "serial pass skipped" in done.stderr
     if serial not in (0, 5) and parallel != 2:
         assert f"serial pass failed (exit {serial})" in done.stderr
+
+
+@pytest.mark.parametrize("setting", ["", "PYTEST_WORKERS=", "PYTEST_WORKERS=3"])
+def test_the_worker_count_is_never_empty(setting):
+    """An unset or empty PYTEST_WORKERS falls back to the CPU count; a number is used as given."""
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTEST_WORKERS", "MAKEFLAGS")}
+    recipe = subprocess.run(
+        ["make", "-n", "test-unit", *filter(None, [setting])],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    workers = re.search(r" -n (\S+) --dist worksteal", recipe)
+    assert workers, recipe
+    expected = setting.partition("=")[2] or str(len(os.sched_getaffinity(0)))
+    assert workers.group(1) == expected
