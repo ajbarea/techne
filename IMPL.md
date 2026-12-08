@@ -14,12 +14,12 @@ optional are skipped with no entry. A malformed entry is a `ConfigError` everywh
 daily remind run writes it into needs-you. `config.save` now edits only site/term/timezone
 lines and refuses when other values would change.
 
-**Done:** PR #554 open; schole tests 329 passed; hand mutants of every guard killed; live
-sweep and ledger (temp SCHOLE_HOME with the seed, real profile) print Homework 5 and Weekly
-Reports #2-#14 as `SKIP`.
+**Done:** PR #554, reviewed r1-r3 (/code-review medium + a fresh Opus reader each round) and a
+verify pass, whose two Should-fix items are fixed with tests; schole tests 374 passed; every
+guard's hand mutant killed. Live sweep and ledger (temp SCHOLE_HOME with the seed, real profile)
+print Homework 5 and Weekly Reports #2-#14 as `SKIP`.
 
-**Next:** review to the first clean round (cap 3: /code-review medium + a fresh Opus reader);
-merge on green; `claude plugin update schole@techne` (Personal, then RIT); append the seed
+**Next:** merge on green; `claude plugin update schole@techne` (Personal, then RIT); append the seed
 (scratchpad copy of the two `[[skip]]` entries) to `~/.config/schole/schole.toml` only after
 the installed plugin knows `skip` (the old code refuses the key, which would stop the 07:00
 timer); run the installed `schole-sweep` once; update memory feedback_skip_optional_coursework.

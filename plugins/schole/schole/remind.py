@@ -219,7 +219,7 @@ def plan(
             st = stage(item, ledger.mark(item, seen) != "", now)
             prev = sent.get(item.key, {})
             if item.skipped:  # on the skip list, or optional by its title
-                if prev:
+                if prev and prev.get("stage") != DONE:  # a done item's line is already gone
                     out.lines[item.key] = None
                 if prev.get("stage") != DONE:  # known done stays known, should it be unskipped
                     out.state.pop(item.key, None)

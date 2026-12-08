@@ -431,6 +431,15 @@ def push(alerts: Path, site: str, item: Any, line: str, why: str = "needs login"
     return True
 
 
+def _saved_site(base: Path) -> str:
+    """The site schole.toml names, for a push link when the file does not load as settings."""
+    try:
+        site = (config.raw(base) or {}).get("site")
+        return config.check_site(site) if isinstance(site, str) else ""
+    except config.ConfigError:
+        return ""
+
+
 def remind_cmd(args: argparse.Namespace) -> int:
     base = config.home()
     todo_path = args.needs_you or os.environ.get("SCHOLE_NEEDS_YOU") or None
@@ -449,7 +458,7 @@ def remind_cmd(args: argparse.Namespace) -> int:
         cfg: config.Config | None = config.load(base)
     except config.ConfigError as exc:
         cfg = None
-        failure, code = f"has a bad setting ({d2l.clean(exc, 200)})", 1
+        failure, code = f"has a bad setting ({d2l.clean(exc, 300)})", 1
         fix = "fix it, then run `schole-remind --dry-run` to check"
         print(f"schole: {exc}", file=sys.stderr)
     tz = config.zone(cfg)
@@ -494,7 +503,7 @@ def remind_cmd(args: argparse.Namespace) -> int:
                 print(f"schole: the to-do file was not changed: {done}", file=sys.stderr)
                 return code  # nothing recorded, so the next run writes and pushes again
         sent[remind.LOGIN_KEY] = {**sent.get(remind.LOGIN_KEY, {}), "stage": "failing"}
-        site = cfg.site if cfg else ""
+        site = cfg.site if cfg else _saved_site(base)
         if alerts is not None and first and push(alerts, site, None, line, failure):
             sent[remind.LOGIN_KEY]["pushed"] = today.isoformat()
         try:  # recorded before anything more is printed: a closed pipe cannot undo it

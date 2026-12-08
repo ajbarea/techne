@@ -404,3 +404,34 @@ def test_a_done_item_stays_known_done_while_skipped():
     sent = {item.key: {"stage": remind.DONE}}
     p = remind.plan(test_schole_remind.led(skipped), {}, sent, test_schole_remind.NOW, NY)
     assert p.state[item.key] == {"stage": remind.DONE}
+
+
+@pytest.mark.parametrize(
+    ("body", "want"),
+    [
+        ("# what I skip\n[[skip]]\n", 'timezone = "America/New_York"\n# what I skip\n[[skip]]'),
+        ("# header\n\n# what I skip\n[[skip]]\n", "# header\nsite"),
+        ("# header\n\n[[skip]]\n", '# header\nsite = "https://courses.example.test"'),
+    ],
+)
+def test_a_file_with_no_keys_keeps_its_comments_in_place(tmp_path, body, want):
+    (tmp_path / "schole.toml").write_text(body + 'course = "X*"\ntitle = "Y"\nreason = "r"\n')
+    config.save(tmp_path, config.Config("https://courses.example.test", "2261", "America/New_York"))
+    text = (tmp_path / "schole.toml").read_text()
+    assert want in text and config.load(tmp_path).term == "2261"
+    assert "# what I skip\n[[skip]]" in text or "# what I skip" not in body
+
+
+def test_a_done_skipped_item_is_not_removed_again_each_run():
+    rs = rules('[[skip]]\ncourse = "*"\ntitle = "Assignment 4"\nreason = "r"\n')
+    skipped = test_schole_remind.mk(days=1, skip=rs)
+    sent = {skipped.key: {"stage": remind.DONE}}
+    p = remind.plan(test_schole_remind.led(skipped), {}, sent, test_schole_remind.NOW, NY)
+    assert p.lines == {}
+
+
+def test_the_bad_setting_push_links_the_saved_site(run_cli, tmp_path):
+    toml = tmp_path / "home" / "schole.toml"
+    toml.write_text(toml.read_text() + '[[skip]]\ntitle = "Y"\nreason = "r"\n')
+    assert run_cli.run() == 1
+    assert '"url": "https://courses.example.test/d2l/home"' in run_cli.alerts.read_text()

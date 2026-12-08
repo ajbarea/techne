@@ -174,8 +174,8 @@ def _with_keys(old: str, values: dict[str, str | None]) -> str:
     cut = len(head)  # blank and comment lines after the last key belong to what follows
     while cut and (not head[cut - 1].strip() or head[cut - 1].lstrip().startswith("#")):
         cut -= 1
-    if not cut:  # no key line at all: a leading comment block stays on top
-        cut = next((i for i, ln in enumerate(head) if not ln.strip()), len(head))
+    if not cut:  # no key line: a leading comment block ended by a blank line stays on top
+        cut = next((i for i, ln in enumerate(head) if not ln.strip()), 0)
     if not lines:
         head.append("# Written by schole-login; edit freely.")
         cut = 1
