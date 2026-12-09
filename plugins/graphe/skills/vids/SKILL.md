@@ -3,18 +3,18 @@ name: vids
 description: "Make a short video in Google Vids with the user's own AI avatar (Vids' Me avatar): write and lint the script, generate one take per clip and check it without playback (contact sheet and a transcript diffed against the script), retake until it passes, add a song from Vids' music generator, draw animated overlays and word captions, mix to a measured level, gate the final mix on its transcript, and upload to YouTube with the AI disclosure. Use when the user asks for a Google Vids video, a Short or skit starring their avatar or digital twin, a still image animated into a seamless idle loop, or a check of a Vids clip or export for slop. Not for a talk deck or its recording (graphe:slides), and not for editing footage outside Google Vids."
 ---
 
-<!-- budget: 1100 words -->
+<!-- budget: 1200 words -->
 # Google Vids video maker
 
 `<skill-dir>` is the directory holding this SKILL.md.
 
 Make the video in this order, and stop at the user's approval before anything is generated. Click-level steps: [references/playwright.md](references/playwright.md); script rules: [references/vids-rules.md](references/vids-rules.md); what each Vids menu offers: [references/features.md](references/features.md). To animate a still image into a seamless idle loop instead, follow [references/idle-loop.md](references/idle-loop.md); the same stop applies, with the user approving the still and the prompt.
 
-**Needs:** a browser signed in to the user's Google account with Vids access (Playwright MCP), `ffmpeg`, and `uv`. The scripts run as `uv run --no-project --python '>=3.10' --with faster-whisper python3 <skill-dir>/scripts/transcript_gate.py`, `uv run --no-project --python '>=3.10' --with pillow --with fonttools python3 <skill-dir>/scripts/overlay.py`, plain `python3` (3.9 or newer) for `check_script.py`, `cut.py` and `assemble.py`.
+**Needs:** a browser signed in to the user's Google account with Vids access (Playwright MCP), `ffmpeg`, and `uv`. The scripts run as `uv run --no-project --python '>=3.10' --with faster-whisper python3 <skill-dir>/scripts/transcript_gate.py`, `uv run --no-project --python '>=3.10' --with pillow --with fonttools python3 <skill-dir>/scripts/overlay.py`, plain `python3` (3.9 or newer) for `check_script.py`, `cut.py`, `assemble.py` and `studio_upload.py`.
 
 ## 1. Write the script and get it approved
 
-Write one segment per clip, 15 seconds or less. Each segment has five fields: `Environment & Lighting`, `Avatar (Wardrobe & Physicality)`, `Visual Overlay`, `Spoken Script` (one line in double quotes) and `Vocal Direction`. Restate the set and the outfit in every segment; each clip is generated alone. Add a header line `Key terms: 'context rot', 'START HERE'` naming the words the video exists to teach; the lint refuses any other shape, and the transcript gate refuses a mix that loses a term.
+Write one segment per clip, 15 seconds or less. Each segment has five fields: `Environment & Lighting`, `Avatar (Wardrobe & Physicality)`, `Visual Overlay`, `Spoken Script` (one line in double quotes) and `Vocal Direction`. Restate the set and the outfit in every segment; each clip is generated alone. Add a header line `Key terms: 'context rot', 'START HERE'` naming the words the video exists to teach, and `Names: 'Heph'` for each coined or in-house name it says, explained in the YouTube description or on screen (`Known names:` for public ones). The lint refuses any other shape and a capitalised spoken name on no list; the transcript gate refuses a mix that loses a term.
 
 Lint it and fix every problem:
 
@@ -25,8 +25,6 @@ python3 <skill-dir>/scripts/check_script.py path/to/script.md
 The user reads it aloud and approves it before any generation. Vids shows no count of generations left, so check its usage page against the segments plus a retake or two each.
 
 ## 2. Make each segment
-
-Before any upload or post, read the account name in the account menu to the user; a URL parameter does not prove which account opened.
 
 Open Vids, start a Blank video and set the canvas with the Video size control (Portrait 9:16 for a Short). Then, for every segment:
 
@@ -63,11 +61,19 @@ Take `--words-out` from the cut before the song; it moves starts whisper stretch
 
 Sung lyrics need local rendering, since Vids captions only speech. First mute every clip for one song-only export and take word times from it, then unmute (playwright.md step 27).
 
-**Gate the final file:** `transcript_gate.py script.md final.mp4 [--version Short]`. It fails a word the song buried, a lost key term, or a stock line whisper invents over music. Pass `--alias heff=Heph` for a name whisper always misspells. Hand the MP4 to the user.
+**Gate the final file:** `transcript_gate.py script.md final.mp4 [--version Short]`. It fails a word the song buried, a lost key term, or a stock line whisper invents over music. A word base.en fails counts as heard only when small.en hears its span exactly as written. Pass `--alias heff=Heph` for a name whisper always misspells. Hand the MP4 to the user.
 
 ## 4. YouTube
 
-Upload in YouTube Studio as Unlisted, after reading the channel name to the user (playwright.md steps 46 to 53). Fill in title, description (say an AI avatar of the user narrates, and that the song is AI-generated), thumbnail, not made for kids, and **AI use: Yes**. Post and pin the comment from the same channel. The user checks it on their phone, then makes it Public.
+`scripts/studio_upload.py` writes each YouTube Studio step for the Playwright MCP's `browser_run_code_unsafe` (pass the printed path as `filename`; it must sit inside the MCP's working folder). The steps by hand are playwright.md 46 to 55. The channel's id, handle and Google account go in the `## vids` section of the repo's `.claude/skill-context.md`. An .edu account is refused. Each step reads the handle in the avatar menu and changes nothing on a mismatch, since YouTube opens whichever account Google lists first and a reload drops `authuser`; comments go only on its videos.
+
+```bash
+python3 <skill-dir>/scripts/studio_upload.py upload.json check     # the Shorts already up
+python3 <skill-dir>/scripts/studio_upload.py upload.json upload    # prints the Short's URL
+python3 <skill-dir>/scripts/studio_upload.py upload.json comment --url URL
+```
+
+`upload.json` names the file, the visibility and the script, whose YouTube section fills the title, description and pinned comment once the script passes the lint. Settings are fixed: not made for kids, **AI use: Yes**, no paid promotion. A file the user has watched and approved goes straight to Public (`"approved_sha256"`: its `sha256sum`); any other goes up Unlisted for their phone check. `"new_channel": true` marks a channel with no Shorts. Only a Short (square or vertical, 3 minutes at most) goes up this way. The description says an AI avatar of the user narrates and the song is AI-generated.
 
 ## Rules that prevent slop
 

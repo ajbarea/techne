@@ -49,6 +49,10 @@ LEAD = 0.05
 CAPTION = {"size": 62, "weight": 800, "max_words": 5, "gap": 0.07, "hold": 0.25}
 #: Shorts cover about the bottom 600 px of a 1920 px frame (channel row, title, buttons).
 SAFE_BOTTOM = 600
+BAND_META = "band.json"  # beside each scene's frames: its fps and where it sits in the frame
+#: A crumbled meter cell falls CRUMBLE_G / 2 * dt^2 px and fades out over CRUMBLE_FADE s, inside
+#: CRUMBLE_ROOM px of sprite under the track.
+CRUMBLE_G, CRUMBLE_FADE, CRUMBLE_ROOM = 2600, 0.7, 400
 
 
 class SpecError(ValueError):
@@ -211,7 +215,7 @@ CW, CG, CH = 30, 7, 30
 def meter(cells: int, fill: float, colors, dropped: dict[int, float], blink: float) -> Image.Image:
     """Segmented bar, FILL 0..1; DROPPED maps a cell to the seconds since it fell off."""
     track_w = cells * (CW + CG) - CG + 36
-    img = Image.new("RGBA", (track_w, CH + 28 + 400), (0, 0, 0, 0))
+    img = Image.new("RGBA", (track_w, CH + 28 + CRUMBLE_ROOM), (0, 0, 0, 0))
     dr = ImageDraw.Draw(img)
     dr.rounded_rectangle(
         [0, 0, track_w - 1, CH + 27], radius=(CH + 28) // 2, fill=(16, 16, 20, 170)
@@ -225,9 +229,9 @@ def meter(cells: int, fill: float, colors, dropped: dict[int, float], blink: flo
         x, y, rot = 18 + i * (CW + CG), 14, 0.0
         if i in dropped:
             dt = dropped[i]
-            y += int(0.5 * 2600 * dt * dt)
+            y += int(0.5 * CRUMBLE_G * dt * dt)
             rot = (17 * (i % 5) - 34) * dt * 2
-            a *= clamp(1 - dt / 0.7)
+            a *= clamp(1 - dt / CRUMBLE_FADE)
             if a <= 0:
                 continue
         cell = Image.new("RGBA", (CW, CH), (*tuple(col[:3]), int(255 * a)))
@@ -678,7 +682,13 @@ def item_box(spec: Spec, si: int, ii: int) -> tuple[float, float, float, float]:
     sp = sprite_at(spec, si, ii, it.until)
     assert sp is not None
     if it.kind == "meter":  # drawn from its top edge, never scaled or turned
-        return x - sp.width / 2, y, x + sp.width / 2, y + CH + 28
+        bottom = CH + 28
+        if "crumble_at" in r:  # the first cell falls until it fades out or the meter goes
+            dt = min(CRUMBLE_FADE, it.until + 0.2 - float(r["crumble_at"]))
+            if dt > 0:
+                fall = 14 + int(0.5 * CRUMBLE_G * dt * dt) + CH * 3 // 2  # a turned cell
+                bottom = max(bottom, min(fall, CH + 28 + CRUMBLE_ROOM))
+        return x - sp.width / 2, y, x + sp.width / 2, y + bottom
     kind, base = r.get("motion", "pop"), float(r.get("scale", 1))
     shake = 10 if kind == "slam" else 0
     # the frames that are drawn (i / fps), over the entry and the settled pose
@@ -806,6 +816,9 @@ def render(spec: Spec, out: pathlib.Path, only: list[str] | None = None) -> dict
                 frame.save(target, compress_level=1)
         for stale in sorted(d.glob("[0-9][0-9][0-9][0-9].png"))[n:]:
             stale.unlink()
+        # what assemble.py needs to place the band, so it is never typed twice
+        meta = {"fps": spec.fps, "x": 0, "y": spec.band_y, "frames": n}
+        (d / BAND_META).write_text(json.dumps(meta) + "\n", encoding="utf-8")
         counts[scene.name] = n
     return counts
 

@@ -150,6 +150,16 @@ feature_works_means:
 
 A repo of review/hygiene skills has few destructive ops of its own; the irreversibles to watch are the mutating make targets (`make fix` rewrites `scripts/`, `plugins/` and `tests/`) and any skill that edits in place — trace what reaches them before approving a change to one.
 
+## vids
+
+The channel graphe:vids uploads to and comments on: AJ's personal channel, never the school (RIT) one.
+
+```yaml
+youtube_channel_id: UCn2xGKkcyvjeoh4k_lW3QOw
+youtube_handle: "@AJBarea"
+google_account: ajbareaa@gmail.com
+```
+
 ## meta_repo_caveat
 
 This repo is the **source** of the techne skills that ship to the other sisters. When `/techne:sisters` runs, it reads the consumer-side `.claude/skill-context.md` from each linked repo — including this one. The recursion is intentional: techne is a self-hosted sister so structural drift in its own skill collection (renamed SKILL.md frontmatter, deleted skill directories, stale marketplace.json) gets caught the same way it catches drift elsewhere.

@@ -18,10 +18,15 @@ def overwrites(out: pathlib.Path, inputs: list[pathlib.Path]) -> bool:
     return False
 
 
+#: The skill's own scripts: no writer may put a file among them.
+SCRIPTS = pathlib.Path(__file__).resolve().parent
+
+
 def refusal(out: pathlib.Path, inputs: list[pathlib.Path]) -> str | None:
-    """Why OUT cannot be written, checked before any work starts, or None when it can."""
+    """Why OUT cannot be written, checked before any work starts, or None when it can. The
+    skill's own scripts folder counts as an input of every writer."""
     if out.is_dir():
         return "is a folder; give a file name"
-    if overwrites(out, inputs):
+    if overwrites(out, [*inputs, SCRIPTS]):
         return "must not overwrite or sit inside an input"
     return None

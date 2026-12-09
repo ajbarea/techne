@@ -29,6 +29,7 @@ python3 scripts/check_script.py --prompt S2 script.md --version Short   # paste-
 uv run --no-project --python '>=3.10' --with faster-whisper python3 scripts/transcript_gate.py script.md final.mp4 --version Short
 uv run --no-project --python '>=3.10' --with pillow --with fonttools python3 scripts/overlay.py spec.json bands/
 python3 scripts/assemble.py --video cut.mkv --out final.mp4 --band bands/s1@0 --music song.wav
+python3 scripts/studio_upload.py upload.json upload      # a YouTube Studio step for the Playwright MCP
 ```
 
 The paths are relative to `plugins/graphe/skills/vids/`. The overlay spec format is in [`references/overlay-spec.md`](https://github.com/ajbarea/techne/blob/main/plugins/graphe/skills/vids/references/overlay-spec.md), and what each Vids menu offers is in [`references/features.md`](https://github.com/ajbarea/techne/blob/main/plugins/graphe/skills/vids/references/features.md).
@@ -36,7 +37,8 @@ The paths are relative to `plugins/graphe/skills/vids/`. The overlay spec format
 ## What it checks
 
 - Every take's spoken line word for word against the script, from a local whisper transcript with its voice filter on, and each take's frames on a contact sheet: props that appear from nowhere, a line said twice, framing wider than asked, lettering that drifts.
-- The final mix: every word and every key term still heard under the song, and no stock line whisper invents over music.
+- Every coined or in-house name the script says, such as an agent's nickname, explained in the YouTube description or on screen.
+- The final mix: every word and every key term still heard under the song, and no stock line whisper invents over music. A word the small whisper model fails is heard again by a larger one before it counts as lost.
 - The overlays, before a frame is drawn: no character the font cannot draw, nothing under a Short's title and buttons, captions that light one word and never overlap.
 - The render itself: every looped image and the output are bounded in time.
 
@@ -45,7 +47,7 @@ The paths are relative to `plugins/graphe/skills/vids/`. The overlay spec format
 - Describe the clothes in every prompt; an avatar left undressed in the prompt renders shirtless.
 - Generated takes and songs are temporary until inserted into the timeline: insert a song the moment it passes. With a scene selected, Insert becomes Replace and overwrites it.
 - A long session can grow the editor tab to several GB; close and reopen the browser when it lags.
-- Upload in YouTube Studio as Unlisted with **AI use: Yes**; make it public after checking it on a phone.
+- The upload steps check the channel in YouTube's avatar menu before they change anything, since YouTube opens whichever signed-in account Google lists first. Name the channel in the `## vids` section of your repo's `.claude/skill-context.md`; a school (.edu) account is refused, and a comment goes only on a video of that channel. A file you have already watched and approved goes straight to Public with **AI use: Yes**, tied to that file's sha256; any other goes up Unlisted for a phone check. The steps upload only a Short (square or vertical, 3 minutes at most).
 
 The click-level steps are in [`references/playwright.md`](https://github.com/ajbarea/techne/blob/main/plugins/graphe/skills/vids/references/playwright.md).
 

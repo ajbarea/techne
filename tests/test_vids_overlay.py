@@ -156,6 +156,16 @@ def test_rotation_counts_toward_the_reach(tmp_path, font):
     assert any("under the Shorts overlay" in p for p in out)
 
 
+def test_a_crumbling_meter_counts_its_falling_cells(tmp_path, font):
+    """Its track clears the line; the cells it drops fall about 400 px below it (#537)."""
+    meter = {"kind": "meter", "fill": [[0.5, 0], [1.0, 1]], "at": 0.3, "until": 2.8, "y": 1150}
+    assert problems_of(tmp_path, font, [scene([meter])]) == []
+    out = problems_of(tmp_path, font, [scene([{**meter, "crumble_at": 2.0}])])
+    assert any("under the Shorts overlay" in p for p in out)
+    late = {**meter, "crumble_at": 2.95}  # the meter is gone before a cell can fall far
+    assert problems_of(tmp_path, font, [scene([late])]) == []
+
+
 def test_an_item_past_the_band_edge_is_refused(tmp_path, font):
     out = problems_of(tmp_path, font, [scene([{**PILL, "x": 950}])])
     assert any("past the 1080x1440 band" in p for p in out)
@@ -524,3 +534,21 @@ def test_only_named_scenes_render(tmp_path, font):
     out = tmp_path / "out"
     assert ov.main([str(write_spec(tmp_path, font, scenes)), str(out), "s2"]) == 0
     assert not (out / "s1").exists() and (out / "s2").is_dir()
+
+
+def test_each_band_carries_its_fps_and_corner_for_assemble(tmp_path, font):
+    """assemble.py reads band.json, so fps and band_y are never typed again (#537)."""
+    spec = write_spec(tmp_path, font, [scene([PILL], duration=2.0)], band_y=240)
+    out = tmp_path / "out"
+    assert ov.main([str(spec), str(out)]) == 0
+    meta = json.loads((out / "s1" / "band.json").read_text())
+    assert meta == {"fps": 12.0, "x": 0, "y": 240, "frames": 24}
+    asm_spec = importlib.util.spec_from_file_location(
+        "vids_assemble_for_overlay", SCRIPT.parent / "assemble.py"
+    )
+    assert asm_spec and asm_spec.loader
+    asm = importlib.util.module_from_spec(asm_spec)
+    sys.modules[asm_spec.name] = asm
+    asm_spec.loader.exec_module(asm)
+    layer = asm.parse_band(f"{out / 's1'}@1.5", None)
+    assert (layer.fps, layer.x, layer.y, layer.end) == (12.0, 0, 240, 3.5)

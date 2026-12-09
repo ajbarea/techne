@@ -6,9 +6,10 @@ Usage:
       [--band-fps 24] [--music song.wav --music-under 24 --fade 2] [--lufs -14] [--dry-run]
 
 --band         a folder of RGBA frames 0000.png, 0001.png ... (overlay.py output) shown from START s
---band-fps     the rate the bands were drawn at (overlay.py's fps); the output keeps the video's
+--band-fps     the rate the bands were drawn at; read from overlay.py's band.json beside the frames
+               when there is one (with the band's X,Y), 24 otherwise. The output keeps its own rate
 --image        one still shown from START to END s
-X,Y            the top-left corner in the video frame (default 0,0)
+X,Y            the top-left corner in the video frame (default band.json's, else 0,0)
 --music-under  how many LU the song sits under the dialogue, by measured loudness (default 24)
 --lufs         the finished loudness (YouTube plays at about -14); peaks are held near -1 dBTP
 
@@ -61,6 +62,7 @@ class Layer:
     x: int
     y: int
     still: bool
+    fps: float = 0.0  # a band's frame rate
 
 
 def ffprobe(video: pathlib.Path, *args: str) -> dict:
@@ -99,17 +101,40 @@ def band_frames(folder: pathlib.Path) -> int:
     return len(names)
 
 
-def parse_band(arg: str, fps: float) -> Layer:
+def band_meta(folder: pathlib.Path) -> dict:
+    """The fps and corner overlay.py wrote beside the band's frames, or {} for a band without."""
+    path = folder / "band.json"
+    if not path.is_file():
+        return {}
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        fps, x, y = float(meta["fps"]), int(meta["x"]), int(meta["y"])
+    except (ValueError, KeyError, TypeError) as err:
+        raise ValueError(f"--band {folder}: band.json is unreadable ({err})") from None
+    if not 0 < fps <= 240:
+        raise ValueError(f"--band {folder}: band.json gives fps {fps:g}")
+    return {"fps": fps, "x": x, "y": y}
+
+
+def parse_band(arg: str, fps: float | None) -> Layer:
+    """A band from DIR@START[,X,Y]. Its fps and corner come from overlay.py's band.json; an
+    explicit X,Y wins, and a --band-fps that disagrees with band.json is refused."""
     m = BAND.match(arg)
     if not m:
         raise ValueError(f"--band wants DIR@START[,X,Y], got '{arg}'")
     folder = pathlib.Path(m["path"])
     if not folder.is_dir():
         raise ValueError(f"--band {folder}: not a folder")
+    meta = band_meta(folder)
+    if fps is not None and meta and abs(meta["fps"] - fps) > 1e-9:
+        raise ValueError(
+            f"--band {folder}: band.json says {meta['fps']:g} fps, --band-fps says {fps:g}"
+        )
+    rate = meta.get("fps") or fps or 24.0
+    x = int(m["x"]) if m["x"] is not None else meta.get("x", 0)
+    y = int(m["y"]) if m["y"] is not None else meta.get("y", 0)
     start = float(m["start"])
-    return Layer(
-        folder, start, start + band_frames(folder) / fps, int(m["x"] or 0), int(m["y"] or 0), False
-    )
+    return Layer(folder, start, start + band_frames(folder) / rate, x, y, False, rate)
 
 
 def parse_image(arg: str) -> Layer:
@@ -185,6 +210,18 @@ def parse_loudnorm(stderr: str) -> float | None:
     return value if math.isfinite(value) and value >= -70 else None
 
 
+def limiter_compensates() -> bool:
+    """Whether this ffmpeg's alimiter has `latency` (FFmpeg 5.1, 2022; Ubuntu 22.04 ships 4.4),
+    which takes back the lookahead's delay (5 ms by default, well inside lip-sync tolerance)."""
+    done = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-h", "filter=alimiter"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return re.search(r"^\s*latency\b", done.stdout, re.M) is not None
+
+
 def build(
     video: pathlib.Path,
     out: pathlib.Path,
@@ -197,6 +234,7 @@ def build(
     gain_db: float = 0.0,
     limit: bool = True,
     dialogue: bool = True,
+    latency: bool = True,
 ) -> list[str]:
     """The ffmpeg command; every input and the output are bounded in time."""
     cmd = ["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", str(video)]
@@ -205,7 +243,7 @@ def build(
             cmd += ["-loop", "1", "-t", f"{layer.end - layer.start:.3f}", "-i", str(layer.path)]
         else:
             frames = str(layer.path / "%04d.png")
-            cmd += ["-framerate", f"{fps:g}", "-start_number", "0", "-i", frames]
+            cmd += ["-framerate", f"{layer.fps or fps:g}", "-start_number", "0", "-i", frames]
     if music:
         cmd += ["-t", f"{duration:.3f}", "-i", str(music)]
     graph, last = [], "0:v"
@@ -222,7 +260,8 @@ def build(
     maps = ["-map", "[vout]"]
     if music or dialogue:
         # a lookahead limiter holds sample peaks at -2 dBFS (0.794; about -1 dBTP after AAC)
-        limiter = ",alimiter=limit=0.794:level=false:latency=true" if limit else ""
+        lag = ":latency=true" if latency else ""
+        limiter = f",alimiter=limit=0.794:level=false{lag}" if limit else ""
         if not music:
             graph.append(DIALOGUE)
         graph.append(f"[{'mix' if music else 'dlg'}]volume={gain_db:.2f}dB{limiter}[aout]")
@@ -263,7 +302,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--out", type=pathlib.Path, required=True)
     ap.add_argument("--band", action="append", default=[])
     ap.add_argument("--image", action="append", default=[])
-    ap.add_argument("--band-fps", type=float, default=24.0)
+    ap.add_argument("--band-fps", type=float)
     ap.add_argument("--music", type=pathlib.Path)
     ap.add_argument("--music-under", type=float, default=24.0)
     ap.add_argument("--fade", type=float, default=2.0)
@@ -271,7 +310,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--no-loudnorm", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
-    if args.band_fps <= 0:
+    if args.band_fps is not None and args.band_fps <= 0:
         print("--band-fps must be above 0", file=sys.stderr)
         return 2
     if not args.video.is_file():
@@ -313,19 +352,23 @@ def main(argv: list[str]) -> int:
                 gain = args.lufs - mixed
                 report += f"; mix {mixed:.1f} LUFS, gain {gain:+.1f} dB"
             print(report)
+        limiting = not args.no_loudnorm and bool(args.music or dialogue)
         cmd = build(
             args.video,
             args.out,
             duration,
             layers,
-            args.band_fps,
+            args.band_fps or 24.0,
             args.music,
             song_db,
             args.fade,
             gain,
             limit=not args.no_loudnorm,
             dialogue=dialogue,
+            latency=not limiting or limiter_compensates(),
         )
+        if limiting and "latency=true" not in " ".join(cmd):
+            print("ffmpeg before 5.1: the limiter delays the audio 5 ms (no alimiter latency)")
     except (
         OSError,
         ValueError,

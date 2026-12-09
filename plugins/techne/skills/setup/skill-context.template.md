@@ -79,6 +79,13 @@ overfull_pt: 5.0             # report overfull boxes at or above this
 engine: pdf                  # latexmk engine flag: pdf, xelatex, lualatex
 ```
 
+## vids
+```yaml
+youtube_channel_id: UC<22 more>      # Studio's /channel/<id>
+youtube_handle: "@<handle>"          # what the avatar menu must show before any upload or comment
+google_account: <you@example.com>    # the authuser for Studio and watch pages
+```
+
 ## elenchus
 ```yaml
 test_command: <how to run the suite, e.g. make test>

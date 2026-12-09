@@ -1,6 +1,6 @@
 # Driving Google Vids from Playwright
 
-Verified in live sessions. Where a step records one session's observation, it says so. Steps 39 to 45 and the YouTube Studio steps come from Video 09 (2026-12-07).
+Verified in live sessions. Where a step records one session's observation, it says so. Steps 39 to 45 come from making Video 09 (2026-12-07) and the YouTube Studio steps from uploading it (2026-12-08).
 
 1. **Open** `docs.google.com/videos/?authuser=<personal email>`; with several Google accounts signed in, `authuser` picks the right one (one session got a 403 page without it), but it does not prove which account opened: confirm the name in the account menu. The user signs in first.
 2. **New video:** Blank video. Set the canvas with the toolbar's Video size combobox: Landscape 16:9, Portrait 9:16 (a Short) or Square 1:1.
@@ -26,7 +26,7 @@ Verified in live sessions. Where a step records one session's observation, it sa
 22. **Replacing a scene:** right-click the scene > Delete, then Insert > Upload (or File menu, or right-click > upload from computer) a downloaded take; uploading can add the clip twice, so check the timeline and delete the duplicate. Scenes reorder by drag, after **Zoom to fit timeline** (the magnifier with a square).
 23. **Transitions:** the double-circle icon between scenes adds a transition with a length; it eats into each clip's generated time, so a fade can cut audio. Do not drag a clip past its generated length (it fills with blank frames).
 24. **More tools:** text, images, shapes and animations insert from the right rail; names can be spoken without anyone shown (first-person POV puts the viewer in a person's place).
-25. **Uploading from a script:** after `fileChooser.setFiles()` inside `browser_run_code`, cancel the MCP's own pending file chooser (`browser_file_upload` with no paths). Answering it again uploads the file a second time.
+25. **Uploading from a script:** after `fileChooser.setFiles()` inside `browser_run_code_unsafe`, cancel the MCP's own pending file chooser (`browser_file_upload` with no paths). Answering it again uploads the file a second time.
 26. **Volume is not linear:** on one clip, 60% measured 16 dB quieter than 100%, and 85% about 6 dB quieter. Set a level, export, measure `mean_volume` with ffmpeg, and adjust.
 27. **Song lyrics as karaoke:** Vids captions transcribe speech, not singing. For on-screen lyrics, mute every clip for one export so only the song plays, take word times from a faster-whisper `word_timestamps` pass over it (the lyrics as `initial_prompt`), unmute, and draw the lyrics over the final export locally (Pillow frames piped to ffmpeg, words filling in as sung). A lyric scene of its own can also be rendered and uploaded into Vids.
 28. **Trimming an audio track:** drag its right edge (the cursor turns to `ew-resize`) so it stops where the next track starts.
@@ -42,13 +42,13 @@ Verified in one session on 2026-11-18. The method for an idle loop is in [idle-l
 33. **Upload through the Drive picker:** **Add image** opens a picker in an iframe whose URL contains `/picker/`. Its **Upload** tab has no `input[type=file]` until **Browse** is clicked. Register `page.waitForEvent('filechooser')`, click Browse, `setFiles()`, then cancel the MCP's own pending chooser (step 25).
 34. **Takes:** one Generate makes one take, in one to two minutes for 6 s at 1080p. A take is 1920x1080 (or 1080x1920) H.264 at 24 fps with an exact frame count (6 s = 144 frames) and an AAC track even when the prompt says no music. A take can fail with "Something went wrong"; its **Try again** button re-queues it.
 35. **Recreate** restores that take's image, prompt and settings, aspect included. With several takes in the panel, the first match is the oldest, so read the settings label before pressing Generate.
-36. **Download a raw take:** read the panel video's `currentSrc` (`contribution-rt.usercontent.google.com`), open it in a new page, wait for the `download` event and `download.saveAs()` into a folder the MCP allows (it refuses others, such as a scratchpad). `require()` is not available inside `browser_run_code`. Download each take as soon as it lands: the panel is temporary, and the MCP browser lost its tab twice in that session.
+36. **Download a raw take:** read the panel video's `currentSrc` (`contribution-rt.usercontent.google.com`), open it in a new page, wait for the `download` event and `download.saveAs()` into a folder the MCP allows (it refuses others, such as a scratchpad). `require()` is not available inside `browser_run_code_unsafe`. Download each take as soon as it lands: the panel is temporary, and the MCP browser lost its tab twice in that session.
 37. **Timeline export of a take:** File > Download re-encodes. On a Square canvas, a 16:9 take comes out 1080x1080 at 30 fps, letterboxed on white bars (picture rows 236 to 844). Use the raw take (step 36) for scoring and loop cuts.
 38. **After a reload,** a start dialog (Landscape, Portrait, Square and entry tiles) can cover the editor; close it or pick **Blank vid** first.
 
 ## Session habits (Video 09, 2026-12-07)
 
-39. **A full-size window:** `browser_resize` sets only the page viewport; the window stays 1280x720 and the page overflows it. Maximize the window over CDP inside `browser_run_code` (`const cdp = await page.context().newCDPSession(page); const { windowId } = await cdp.send('Browser.getWindowForTarget'); await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'maximized' } });`), then `browser_resize` to the content size (1908x928 on a 1920x1080 screen). That viewport is short: the AI panel's prompt drawer collapses, so clip screenshots to the panel.
+39. **A full-size window:** `browser_resize` sets only the page viewport; the window stays 1280x720 and the page overflows it. Maximize the window over CDP inside `browser_run_code_unsafe` (`const cdp = await page.context().newCDPSession(page); const { windowId } = await cdp.send('Browser.getWindowForTarget'); await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'maximized' } });`), then `browser_resize` to the content size (1908x928 on a 1920x1080 screen). That viewport is short: the AI panel's prompt drawer collapses, so clip screenshots to the panel.
 40. **Pull the song as a WAV:** the Music panel has no download button; it streams `contribution-rt.usercontent.google.com/download?...filename=music.wav` (find the URL in `browser_network_requests`). Fetch it inside the page, where the cookies are, and return it as base64 to `browser_evaluate` with its `filename` parameter, which writes the result to a file:
 
     ```js
@@ -61,20 +61,24 @@ Verified in one session on 2026-11-18. The method for an idle loop is in [idle-l
     }
     ```
 
-    The file lands under the MCP's own root folder, not the shell's working directory, as a JSON string: decode it with `python3 -c "import base64, json, sys; sys.stdout.buffer.write(base64.b64decode(json.load(open(sys.argv[1]))))" saved.json > song.wav`. `browser_run_code` cannot write it, since it has no `fs` or `require()`.
-41. **No `require()` in `browser_run_code`:** to hand it a file's text, inline the text as a JSON-encoded string literal.
-42. **Menus live in a frame:** File, Insert, Format and their submenus render in a frame, so `[role=menu]` locators in `browser_run_code` time out. Click menu items by their refs from `browser_snapshot`.
+    The file lands under the MCP's own root folder, not the shell's working directory, as a JSON string: decode it with `python3 -c "import base64, json, sys; sys.stdout.buffer.write(base64.b64decode(json.load(open(sys.argv[1]))))" saved.json > song.wav`. `browser_run_code_unsafe` cannot write it, since it has no `fs` or `require()`.
+41. **No `require()` in `browser_run_code_unsafe`:** to hand it a file's text, inline the text as a JSON-encoded string literal.
+42. **Menus live in a frame:** File, Insert, Format and their submenus render in a frame, so `[role=menu]` locators in `browser_run_code_unsafe` time out. Click menu items by their refs from `browser_snapshot`.
 43. **Which take is new:** the panel lists takes oldest first, and the canvas `<video>` and copies of inserted clips sit in the same DOM (six `<video>` nodes once), so neither `srcs[0]` nor the last node is reliable. Record every `<video>` `src` before **Generate** and take the one that appears after; confirm a download by its md5 against the takes you already have.
 44. **"Could not play media":** a fresh browser once showed this with blank scene thumbnails. A page reload fixed it, with nothing lost.
 45. **Screenshots:** the Playwright MCP saves screenshots only under its allowed roots (it refused a scratchpad folder); save under the project and move them after.
 
-## YouTube Studio upload (one upload, 2026-12-07)
+## YouTube Studio (verified in one upload, 2026-12-08)
 
-46. **Channel first:** open studio.youtube.com, open the avatar menu and read the channel handle aloud before anything else. A handle shown on the dashboard can belong to a commenter.
-47. **Upload:** Create > Upload videos; answer the file chooser with `setFiles()` and cancel the MCP's own pending chooser (step 25).
-48. **Title and description:** both are rich-text boxes. Click one, select all, then `page.keyboard.insertText(text)`; it enters the whole text at once, where per-key typing is slow.
-49. **Audience:** "No, it's not made for kids".
-50. **Show more:** under it sit Paid promotion (leave it unticked: No) and the **AI use** (altered or synthetic content) radio: choose **Yes**.
-51. **Visibility:** Unlisted, for the user's phone check.
-52. **Checks:** while YouTube is "still checking" for copyright, a popup covers the **Save** button and swallows the click. Wait until the page says **Checks complete** (Video 09: no issues found), then Save.
-53. **After:** copy the short link from the visibility page, and post and pin the comment from the same channel once the user makes it Public.
+`scripts/studio_upload.py` runs these steps as three `browser_run_code_unsafe` calls (check, upload, comment); here they are by hand.
+
+46. **Channel:** www.youtube.com and Studio open the account Google lists first, which can be another channel (on 12-08, the user's school account). Open Studio as `https://studio.youtube.com/channel/<channel id>?authuser=<email>` and a watch page with `&authuser=<email>`, then read the handle in the avatar menu (`#avatar-btn`; on youtube.com, `ytd-active-account-header-renderer`). A handle on the dashboard can be a commenter's. The channel id and email come from the `## vids` section of the repo's `.claude/skill-context.md`.
+47. **Again after every navigation or reload:** `authuser` drops on a reload. One reload fell back to the other account, whose comment menu offered only "Report". Read the handle again before any action.
+48. **One upload:** the Shorts list, `/videos/short` (rows `ytcp-video-row`), shows what is already up. Read it before uploading and after, to prove there is one copy; the step reads one page, so it refuses while the footer's next-page button (`ytcp-table-footer #navigate-after`, checked only on stand-in pages) is enabled.
+49. **Upload:** Create > Upload videos > `#select-files-button`; answer the file chooser with `setFiles()`, then cancel the MCP's own pending chooser (step 25).
+50. **Title and description:** `ytcp-uploads-dialog #title-textarea #textbox` and `#description-textarea #textbox` are rich-text boxes. Click one, press Control+A, then `keyboard.type` each line with Shift+Enter between lines, and read the text back.
+51. **Settings:** force-click each `tp-yt-paper-radio-button[name=...]`: `VIDEO_MADE_FOR_KIDS_NOT_MFK`, `VIDEO_HAS_ALTERED_CONTENT_YES` (AI use: Yes) and `VIDEO_PAID_PRODUCT_PLACEMENT_NO`. Read each one's `aria-checked` back.
+52. **Publish:** `#next-button` three times, the `PUBLIC` or `UNLISTED` radio, then `#done-button`. Wait for "Video published"; the dialog shows the Short's link.
+53. **Which visibility:** a file the user has already watched and approved goes straight to Public. Unlisted, then the user's phone check, is for a file they have not seen. The script ties the approval to the file's sha256.
+54. **Pinned comment:** on the watch page, first check the video is on the channel: `ytInitialPlayerResponse.videoDetails.channelId` must be its id (the page no longer carries `meta[itemprop=channelId]`, 12-08). Click `#simplebox-placeholder`, type into `#contenteditable-root` and press `#submit-button`. Pin it from the thread's `#action-menu button` > the menu item "Pin" > `yt-confirm-dialog-renderer:visible` `getByRole('button', { name: 'Pin' })`. A JS `element.click()` on `#confirm-button` silently did nothing. The thread then reads "Pinned by @<handle>" and its menu offers "Unpin".
+55. **Copyright checks:** while YouTube is still checking, a popup can cover a button and swallow the click (12-07, over the edit page's **Save**). Wait for **Checks complete**.

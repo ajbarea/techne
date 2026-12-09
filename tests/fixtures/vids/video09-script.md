@@ -5,6 +5,7 @@ Production Mode: Mode A (Google Vids, AJ's personal avatar, the Me avatar)
 Target Format: Vertical 9:16 (YouTube Shorts)
 Target Duration: 48 seconds, a Short only
 Tone: dry and warm. AJ admits something that sounds harsh ("I fire my manager"), then shows it is the kind thing to do. A small smile, never hype. For people who code a little.
+Names: 'Heph', 'START HERE'
 Idea: Claude's (AJ: "make whatever new video you want with my avatar", 12-07). The orchestrator of AJ's agent fleet retires at a token budget and hands over through one note; Claude wrote this the evening it happened to it.
 Look:
 - **AJ:** relaxed-fit heavyweight charcoal crew-neck t-shirt, no logos, no jewelry. Seated at the desk in every segment.
@@ -74,7 +75,7 @@ Sources (cited here, never voiced):
 
 - **Title:** I Fire My AI Manager Every Few Hours (On Purpose)
 - **Description:**
-  My AI manager runs a team of AI coding agents. When its memory gets too full, it writes one note and a fresh copy takes over.
+  My AI manager, Heph (short for Hephaestus, my orchestrator), runs a team of AI coding agents. When its memory gets too full, it writes one note and a fresh copy takes over.
 
   An AI avatar of AJ narrates this video, and the music is AI-generated (Google Vids).
 
