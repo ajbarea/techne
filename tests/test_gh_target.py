@@ -1734,6 +1734,16 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("git --git-dir=.git remote add up x; gh pr create -t T -b B", "one", True),
         ("git -c a.b=c remote add up x; gh pr create -t T -b B", "one", True),
         ("git -C . config remote.origin.url x; gh pr create -t T -b B", "one", True),
+        # parallel's working folder in each spelling
+        ("parallel --wd={fork} gh pr comment {} -b hi ::: 1", "one", True),
+        ("parallel --workdir {fork} gh pr comment {} -b hi ::: 1", "one", True),
+        ("parallel --workdir={fork} gh pr comment {} -b hi ::: 1", "one", True),
+        # the same substitution text twice, a cd between: each read where it runs
+        (
+            'echo "x$(gh pr create -t T -b B)"; cd {fork}; echo "$(gh pr create -t T -b B)"',
+            "one",
+            True,
+        ),
         # more commands that give the clone remotes or change them
         ("gh repo create new --source=. --remote=upstream; gh pr create -t T -b B", "one", True),
         ("gh repo create new -s . -r upstream --push && gh issue create -t T -b B", "one", True),
@@ -1816,3 +1826,13 @@ def test_the_table_builder_hides_the_users_extensions(monkeypatch):
         k.startswith("GH_") and k not in ("GH_CONFIG_DIR", "GH_PAGER", "GH_NO_UPDATE_NOTIFIER")
         for k in seen
     )
+
+
+def test_a_partial_clone_fetch_url_is_read_as_gh_reads_it(tmp_path):
+    # git prints `URL (fetch) [blob:none]` for a partial clone; gh's remoteRE still reads URL.
+    fork = clone(tmp_path, {"origin": PARENT, "fork": FORK}, push={"origin": FORK})
+    _git(fork, "config", "remote.origin.partialclonefilter", "blob:none")
+    _git(fork, "config", "remote.origin.promisor", "true")
+    listing = subprocess.run(["git", "remote", "-v"], cwd=fork, capture_output=True, text=True)
+    assert "(fetch) [blob:none]" in listing.stdout
+    assert refusal("gh pr create -t T -b B", fork)

@@ -211,6 +211,7 @@ GH_GRAPHQL_READ_RE = re.compile(r"^\s*(?:query\b|\{)(?!.*\bmutation\b)(?!.*(?:\$
 SCHEME_URL_RE = re.compile(r"^[A-Za-z][\w+.-]*://(?:[^@/]*@)?([^/:]+)(?::\d*)?/(.*)$")
 SCP_URL_RE = re.compile(r"^(?:[^@/:]*@)?([^/:]+):(?!//)(.*)$")
 # A remote URL that is a local path or file://, which gh skips.
+REMOTE_LINE_RE = re.compile(r"(.*) \((fetch|push)\)(?: \[[^\]]*\])?$", re.DOTALL)
 LOCAL_URL_RE = re.compile(r"^(?:[/.~]|file:|[A-Za-z]:[\\/])", re.IGNORECASE)
 ADD_INTERACTIVE = {"-p", "--patch", "-i", "--interactive", "-e", "--edit"}
 # gh pr subcommands that write a PR title/body, or (merge) the squash commit message.
@@ -770,6 +771,8 @@ def splice_substitutions(text: str, groups: list[list[str]]) -> list[list[str]]:
             lost.extend(block)
         else:
             after.setdefault(k, []).extend(block)
+            # The same text again belongs to a later word: this one is used up.
+            squeezed[k] = squeezed[k].replace(key, "\0", 1)
             start = k
     spliced: list[list[str]] = list(lost)
     for k, g in enumerate(out):
@@ -972,7 +975,7 @@ def ran_command(
         sub = command[j:]
         end = next((k for k, w in enumerate(sub) if w in (":::", "::::", ":::+")), len(sub))
         words = [*sub[:end], "$INPUT"]
-        wd = "--wd" in command[:j]
+        wd = any(w.partition("=")[0] in ("--wd", "--workdir") for w in command[1:j])
         runs = [(words, wd)]
         if any(c in w for w in words for c in " \t\n;&|()<>"):
             runs.append((["sh", "-c", " ".join(words)], wd))
@@ -1767,7 +1770,9 @@ def implicit_repo(
     urls: dict[str, dict[str, str]] = {}
     for line in listing.splitlines():
         name, _, rest = line.partition("\t")
-        url, _, kind = rest.rpartition(" ")
+        # A partial clone's fetch line ends `(fetch) [blob:none]`; gh's remoteRE reads past it.
+        m = REMOTE_LINE_RE.match(rest)
+        url, kind = (m.group(1), f"({m.group(2)})") if m else rest.rpartition(" ")[::2]
         urls.setdefault(name, {})[kind] = url
     remotes: dict[str, str] = {}
     for name, u in urls.items():
