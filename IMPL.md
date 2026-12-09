@@ -21,7 +21,7 @@ fork` a write, any trap text, every find -exec, parallel options/--wd, busybox/a
 `declare -n`, `wait -p`, for/select set NAME) got tests; tokenize keeps a quoted or escaped
 operator character a Word (`find -exec a \; -exec gh ...` was one command split in two, for
 every phylax guard), with a bash differential test of the splitter.
-Round 16 (12-09, fourth Opus author): the round-15 author's uncommitted fixes committed
+Rounds 16-17 (12-09, fourth Opus author): the round-15 author's uncommitted fixes committed
 (772f38f: a remote or set-default change on the line refuses its implicit-repo writes; gh
 project link/unlink, gh issue develop). Bench gate (+23% git-status/gh-view, run
 47428121112) was real: `typing` + NamedTuple (annotationlib) cost 4.6 ms per import on 3.14;
@@ -38,7 +38,8 @@ is lost in tokenize), a loop or function line with any change and no literal -R,
 `declare -x GH_REPO=...`, `-R "$(...)"`, `-R git@...` URL, a first-ranked remote gh drops, an unquoted unknown word before -R (it may
 vanish, so reading stops there), a top-level `{ }` with a cd, gh's own `co` alias. Not modelled (false pass): a gh behind a runner
 (`uv run gh`, `npx`), a gh spelled with quotes or a backslash (`g\h`: the fast path skips it), a git
-alias or `$G` git for `remote add`, a `.git/config` written by hand, a
+alias or `$G` git for `remote add`, a `.git/config` written by hand, a `case` pattern's `)`
+inside a quoted `$(...)`, an escaped `\$(` or backquote in a double-quoted `bash -c` text, a
 substitution in an unquoted heredoc body; a gh
 whose command word is a variable the line never sets (the hook's fast path skips a line
 naming neither git nor gh).

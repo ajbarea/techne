@@ -45,7 +45,7 @@ from git_options import (
 # milliseconds; type checkers read a module-level TYPE_CHECKING = False the same way.
 TYPE_CHECKING = False
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
 ATTRIBUTION_RE = re.compile(
     r"Claude-Session|claude\.ai/code/session|Co-Authored-By\s*[:=]\s*Claude"
@@ -705,13 +705,14 @@ def dquote_end(text: str, i: int) -> int | None:
     return None
 
 
-def hidden_substitutions(text: str) -> list[str]:
-    """The text of each command substitution tokenize keeps inside one word: a `$(...)` in
-    double quotes and any backquoted one, not in single quotes; `$((...))` is arithmetic.
-    An unquoted `$(...)` tokenize already splits into a subshell."""
+def hidden_substitutions(text: str) -> list[tuple[int, str, bool]]:
+    """Each command substitution tokenize keeps inside one word, as (where it starts, its text,
+    whether it sits in double quotes): a `$(...)` in double quotes and any backquoted one,
+    not in single quotes; `$((...))` is arithmetic. An unquoted `$(...)` tokenize already
+    splits into a subshell."""
     if "`" not in text and ('"' not in text or "$(" not in text):
         return []
-    found: list[str] = []
+    found: list[tuple[int, str, bool]] = []
     dq, i, n = False, 0, len(text)
     while i < n:
         c = text[i]
@@ -729,55 +730,49 @@ def hidden_substitutions(text: str) -> list[str]:
             end = backquote_end(text, i + 1)
             if end is None:
                 break
-            found.append(re.sub(r"\\([$`\\])", r"\1", text[i + 1 : end]))
+            found.append((i, re.sub(r"\\([$`\\])", r"\1", text[i + 1 : end]), dq))
             i = end + 1
         elif dq and text.startswith("$(", i) and not text.startswith("$((", i):
             end = closing_paren(text, i + 2)
             if end is None:
                 break
-            found.append(text[i + 2 : end])
+            found.append((i, text[i + 2 : end], dq))
             i = end + 1
         else:
             i += 1
     return found
 
 
-def squeeze(text: str) -> str:
-    """TEXT without whitespace, quotes and backslashes, which tokenizing moves or drops."""
-    return re.sub(r"[\s'\"\\]", "", text)
-
-
-def splice_substitutions(text: str, groups: list[list[str]]) -> list[list[str]]:
-    """GROUPS, the commands of TEXT, with each command substitution tokenize left inside a
-    word (hidden_substitutions) spliced in as a subshell after the command whose word holds
-    it, as tokenize places an unquoted one. One no command's words can be matched to is
-    spliced at both ends of the line, so it is read in the first and in the last folder."""
+def splice_substitutions(
+    text: str, groups: list[list[str]], lex: Callable[[str], list[str] | None] | None = None
+) -> list[list[str]]:
+    """GROUPS, the commands of TEXT as LEX (tokenize) splits them, with each command
+    substitution tokenize left inside a word (hidden_substitutions) spliced in as a subshell
+    just before the command whose word holds it, since bash expands a command's words before
+    it runs it. That command is the last of the text before the substitution, split the same
+    way; one that cannot be placed so is spliced at both ends of the line, so it is read in
+    the first and in the last folder."""
     subs = hidden_substitutions(text)
     if not subs:
         return groups
-    out = [list(g) for g in groups]
-    squeezed = [squeeze("".join(g)) for g in groups]
-    after: dict[int, list[list[str]]] = {}
+    lex = lex or tokenize
+    before: dict[int, list[list[str]]] = {}
     lost: list[list[str]] = []
-    start = 0
-    for sub in subs:
+    for start, sub, dq in subs:
         inner = command_groups(sub)
         if inner is None:
             inner = split_subcommands(rough_tokenize(sub))
         block = [[PUSH], *inner, [POP]]
-        key = squeeze(sub)
-        k = next((k for k in range(start, len(groups)) if key in squeezed[k]), None)
-        if k is None:
-            lost.extend(block)
+        head = lex(text[:start] + ('X"' if dq else "X"))
+        k = len(split_subcommands(head)) - 1 if head else -1
+        if 0 <= k < len(groups) and groups[k][:1] not in ([PUSH], [POP]):
+            before.setdefault(k, []).extend(block)
         else:
-            after.setdefault(k, []).extend(block)
-            # The same text again belongs to a later word: this one is used up.
-            squeezed[k] = squeezed[k].replace(key, "\0", 1)
-            start = k
+            lost.extend(block)
     spliced: list[list[str]] = list(lost)
-    for k, g in enumerate(out):
+    for k, g in enumerate(groups):
+        spliced.extend(before.get(k, []))
         spliced.append(g)
-        spliced.extend(after.get(k, []))
     return spliced + lost
 
 
@@ -962,25 +957,29 @@ def ran_command(
                 j += 1
         return (command[:first], subs) if first is not None and subs else None
     if name == "parallel":
-        # Its options are many; the command starts at the first word naming gh or a shell,
-        # alone or in a quoted command (`parallel 'cd X && gh ...'`). parallel joins the
-        # command's words with spaces and runs them in a shell (unless -q), so a word with a
-        # space or an operator in it is read both ways.
-        j = next(
-            (k for k, w in enumerate(command) if k and RUNS_GH & {Path(t).name for t in w.split()}),
-            None,
-        )
-        if j is None:
+        # Its options are many, so each word whose shell reading names gh or a shell may start
+        # the command (`parallel 'cd X && gh ...'`, an option value such as `--tagstring 'sh
+        # {}'` too). parallel joins the command's words with spaces and runs them in a shell
+        # (unless -q), so each start is read both as words and as that shell text.
+        starts = [k for k, w in enumerate(command) if k and RUNS_GH & shell_names(w)]
+        if not starts:
             return None
-        sub = command[j:]
-        end = next((k for k, w in enumerate(sub) if w in (":::", "::::", ":::+")), len(sub))
-        words = [*sub[:end], "$INPUT"]
-        wd = any(w.partition("=")[0] in ("--wd", "--workdir") for w in command[1:j])
-        runs = [(words, wd)]
-        if any(c in w for w in words for c in " \t\n;&|()<>"):
-            runs.append((["sh", "-c", " ".join(words)], wd))
-        return command[:j], runs
+        wd = any(w.partition("=")[0] in ("--wd", "--workdir") for w in command[1 : starts[0]])
+        runs: list[tuple[list[str], bool]] = []
+        for j in starts:
+            sub = command[j:]
+            end = next((k for k, w in enumerate(sub) if w in (":::", "::::", ":::+")), len(sub))
+            words = [*sub[:end], "$INPUT"]
+            runs.append((words, wd))
+            if any(c in w for w in words for c in " \t\n;&|()<>`$"):
+                runs.append((["sh", "-c", " ".join(words)], wd))
+        return command[: starts[0]], runs
     return None
+
+
+def shell_names(word: str) -> set[str]:
+    """The names of the words WORD splits into as shell text, its plain words if it does not."""
+    return {Path(t).name for t in tokenize(word) or word.split()}
 
 
 FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}
@@ -1995,9 +1994,9 @@ class Guards:
         # implicit_repo's answer per folder and git environment, for a command of several gh.
         self._implicit: dict[tuple, tuple[str | None, str, str]] = {}
         # Each command on the line that changes the remotes or the set-default mark, by its
-        # index (remote_change), and the index of the command being checked.
-        self.remote_changes: dict[int, str] = {}
-        self.at = 0
+        # index (remote_change), with its words, and the words of the command being checked.
+        self.remote_changes: dict[int, tuple[str, tuple[str, ...]]] = {}
+        self.at: tuple[str, ...] = ()
 
     def enabled(self, key: str, cmd: Command, local: bool = True) -> bool:
         """Whether guard `key` checks this command. A folder that is not there (a removed
@@ -2352,7 +2351,9 @@ class Guards:
         unwrapped = [unwrap_wrappers(drop_redirections(g)) for g in groups]
         if option_on(IMPLICIT_REPO):
             self.remote_changes = {
-                k: c for k, (argv, _, _) in enumerate(unwrapped) if (c := remote_change(argv))
+                k: (c, tuple(argv))
+                for k, (argv, _, _) in enumerate(unwrapped)
+                if (c := remote_change(argv))
             }
         # gh by name, or a command word reads_as_gh may read as gh (`$G pr create`).
         runs_gh = any(Path(t).name == "gh" for g in groups for t in g) or any(
@@ -2397,7 +2398,7 @@ class Guards:
         self.visited = {cwd}
         for k, (argv, chdirs, wrappers) in enumerate(unwrapped):
             group = groups[k]
-            self.at = k
+            self.at = tuple(argv)
             if group == [PUSH]:
                 stack.append(
                     Frame(
@@ -3122,8 +3123,8 @@ class Guards:
         folder = ""
         cmd = " ".join(words)
         # Before or after gh in the text (a loop or function may run gh after it), and not
-        # this command's own change (`gh repo fork` alone).
-        changed = next((c for k, c in self.remote_changes.items() if k != self.at), "")
+        # this command's own change (`gh repo fork` alone, also when it is read twice).
+        changed = next((c for c, argv in self.remote_changes.values() if argv != self.at), "")
         if changed:
             self.verdict.deny(
                 IMPLICIT_REPO,
@@ -3537,6 +3538,7 @@ def check(data: dict, raw: str) -> int:
     cwd = Path(data["cwd"])
     stripped, bodies = strip_heredocs(raw)
     tokens = tokenize(stripped)
+    rough = None
     guards = Guards(bodies, str(data.get("agent_type") or data.get("agent_id") or ""))
     guards.verdict.agy = hook_output.from_agy(data)
     errored = False
@@ -3546,8 +3548,9 @@ def check(data: dict, raw: str) -> int:
             # the other checks on a rough split.
             if guards.enabled(ATTRIBUTION, Command(cwd)):
                 guards.check_attribution("this command", [raw], [], cwd, "", [], {})
-            tokens = rough_tokenize(stripped)
-        guards.run(splice_substitutions(stripped, split_subcommands(tokens)), cwd)
+            tokens = rough = rough_tokenize(stripped)
+        lex = tokenize if rough is None else rough_tokenize
+        guards.run(splice_substitutions(stripped, split_subcommands(tokens), lex), cwd)
     except Exception as exc:
         guards.errors.append(str(exc))
     for error in guards.errors:

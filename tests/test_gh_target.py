@@ -1538,7 +1538,8 @@ def test_round_14_reader_shapes(tmp_path, command, where, refused):
     fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
     one = clone(tmp_path / "b", {"origin": FORK})
     cwd = fork if where == "fork" else one
-    assert bool(refusal(command.replace("{fork}", str(fork)), cwd)) is refused
+    line = command.replace("{fork}", str(fork)).replace("{one}", str(one))
+    assert bool(refusal(line, cwd)) is refused
 
 
 def test_a_long_line_of_loops_that_cd_stays_fast(tmp_path):
@@ -1744,6 +1745,24 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
             "one",
             True,
         ),
+        # a substitution is read where bash runs it: before its command, at its own place
+        ('echo "gh pr create -t T"; cd {fork} && url="$(gh pr create -t T)"', "one", True),
+        ('(cd {one}; echo "gh pr create -t T"); url="$(gh pr create -t T)"', "fork", True),
+        ('X="$(gh pr create -t T -b B)" cd {one}', "fork", True),
+        ('cd {one} 2>"$(gh pr create -t T -b B)"', "fork", True),
+        ('url="$(gh pr create -t T -b B)" ; cd {fork}', "one", False),
+        # the scanner's quote and escape handling
+        ('''echo "$(echo ')'; gh pr create -t T -b B)"''', "fork", True),
+        ('echo "$(echo ")"; gh pr create -t T -b B)"', "fork", True),
+        ("""echo '"$(gh pr create -t T -b B)"'""", "fork", False),
+        ("""trap 'u="$(gh pr create -t T -b B)"' EXIT""", "fork", True),
+        ("git status; $GH pr create -t T -b B", "fork", True),
+        # parallel: an option value naming a shell, gh joined to shell syntax
+        ("parallel --tagstring 'sh {}' gh pr comment {} -b hi ::: 1", "fork", True),
+        ("parallel 'cd {}&&gh pr close 1' ::: a", "fork", True),
+        ("parallel 'x=$(gh pr comment {} -b hi)' ::: 1", "fork", True),
+        # a fork read twice is still its own change
+        ('bash -c "echo $(gh repo fork --remote)"', "one", False),
         # more commands that give the clone remotes or change them
         ("gh repo create new --source=. --remote=upstream; gh pr create -t T -b B", "one", True),
         ("gh repo create new -s . -r upstream --push && gh issue create -t T -b B", "one", True),
@@ -1759,9 +1778,9 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("ls | parallel 'cd {fork} && gh pr close {}'", "one", True),
         ("parallel 'gh pr comment {} -b hi -R me/tool' ::: 1", "fork", False),
         # -execdir, -okdir and parallel --wd run gh in a folder unknown here
-        ("find . -name x -execdir gh pr create -t T -b B \;", "one", True),
-        ("find . -name x -okdir gh pr create -t T -b B \;", "one", True),
-        ("find . -name x -exec gh pr create -t T -b B \;", "one", False),
+        ("find . -name x -execdir gh pr create -t T -b B \\;", "one", True),
+        ("find . -name x -okdir gh pr create -t T -b B \\;", "one", True),
+        ("find . -name x -exec gh pr create -t T -b B \\;", "one", False),
         ("parallel --wd /tmp gh pr close ::: 1 2", "one", True),
         ("parallel gh pr close ::: 1 2", "one", False),
         # a gh command word held in a variable, in a loop that changes folder
@@ -1794,7 +1813,8 @@ def test_round_16_shapes(tmp_path, command, where, refused):
     fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
     one = clone(tmp_path / "b", {"origin": FORK})
     cwd = fork if where == "fork" else one
-    assert bool(refusal(command.replace("{fork}", str(fork)), cwd)) is refused
+    line = command.replace("{fork}", str(fork)).replace("{one}", str(one))
+    assert bool(refusal(line, cwd)) is refused
 
 
 def test_a_refusal_after_a_remote_change_names_it(tmp_path):
