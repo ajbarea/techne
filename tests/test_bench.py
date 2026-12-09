@@ -416,7 +416,21 @@ def test_compare_names_each_failing_case_for_github_actions():
     assert code == 1
     errors = [line for line in lines if line.startswith("::error")]
     assert errors == [
-        "::error title=Bench regression::a grew +30.0% wall, past the 1.15x limit",
+        "::error title=Bench regression::a grew +30.0%25 wall, past the 1.15x limit",
         "::error title=Bench regression::c was not measured",
     ]
     assert not [line for line in compare.compare(base, new)[1] if line.startswith("::")]
+
+
+def test_an_annotation_is_escaped_and_a_python_mismatch_is_annotated(capsys, tmp_path, monkeypatch):
+    assert compare.annotation("50%\nx\ry") == "::error title=Bench regression::50%25%0Ax%0Dy"
+    base, new = summary(a=1.0), summary(a=1.0)
+    new["python"] = "2.7.0"
+    paths = [tmp_path / "base.json", tmp_path / "new.json"]
+    for path, data in zip(paths, (base, new), strict=True):
+        path.write_text(json.dumps(data))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert compare.main([str(p) for p in paths]) == 2
+    out, err = capsys.readouterr()
+    assert out.startswith("::error title=Bench regression::cannot compare")
+    assert err.startswith("cannot compare") and "::" not in err

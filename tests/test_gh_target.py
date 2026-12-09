@@ -8,9 +8,11 @@ import os
 import pathlib
 import random
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -136,12 +138,23 @@ def fix_for(command: str) -> str:
     """The fix a refusal of COMMAND offers, by what gh_commands.json says of the command."""
     words = command.split()
     if words[1] == "api":
-        return "prefix it with `GH_REPO=github.com/me/tool`"
+        return "prefix it with the repo it is for (origin's: `GH_REPO=github.com/me/tool`)"
     if "$" in words[2] or words[1] in ("prc", "some-extension"):
-        return "write the gh command out in full, with `-R github.com/me/tool`"
+        return (
+            "write the gh command out in full, with `-R` and the repo it is for "
+            "(origin's: `-R github.com/me/tool`)"
+        )
     if words[1:3] in (["repo", "edit"], ["repo", "delete"], ["repo", "archive"]):
         return "as its argument"
-    return "add `-R github.com/me/tool`"
+    return "Name the repo it is for with -R (origin's: add `-R github.com/me/tool`)"
+
+
+def test_help_before_a_subcommand_is_read_as_cobra_reads_it(tmp_path):
+    # gh's --help is a switch (`gh pr --help merge 3` is merge's help); its -h is no flag
+    # there, so cobra takes the next word as its value (`gh pr -h merge 3` is pr's help).
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    assert refusal("gh pr --help merge 3", repo) is None
+    assert "`gh pr 3` names no repo" in (refusal("gh pr -h merge 3", repo) or "")
 
 
 def test_a_subcommand_this_check_cannot_know_is_refused(tmp_path):
@@ -186,6 +199,9 @@ def test_a_subcommand_this_check_cannot_know_is_refused(tmp_path):
         "gh ruleset list",
         "gh auth status",
         "gh search repos tool",
+        "gh at verify x.tgz -o me",  # attestation's alias
+        "gh reference",  # a help topic
+        "gh environment",
         "gh pr comment https://github.com/org/tool/pull/3 -b B",
         "gh issue comment https://github.com/org/tool/issues/3 -b B",
         "gh pr view 3",
@@ -554,8 +570,11 @@ def test_the_refusal_says_what_gh_would_weigh_and_never_suggests_an_unreadable_o
 @pytest.mark.parametrize(
     ("command", "says"),
     [
-        ("gh repo archive --yes", "gh repo archive github.com/me/tool"),
-        ("gh repo edit --description x", "gh repo edit github.com/me/tool"),
+        (
+            "gh repo archive --yes",
+            "the repo it is for as its argument (origin's: `gh repo archive github.com/me/tool`)",
+        ),
+        ("gh repo edit --description x", "(origin's: `gh repo edit github.com/me/tool`)"),
         (
             "gh skill publish",
             "to. It reads its repo from that folder's remotes: publish from a clone of one repo",
@@ -1042,6 +1061,18 @@ class _Proc:
         self.stdout, self.returncode = stdout, returncode
 
 
+def logging_ssh(tmp_path: pathlib.Path, monkeypatch, body: str) -> pathlib.Path:
+    """An `ssh` first on PATH running BODY; each run appends its argv to the returned log."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "ssh.log"
+    script = bin_dir / "ssh"
+    script.write_text(f'#!/bin/sh\necho "$*" >> "{log}"\n{body}\n')
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return log
+
+
 @pytest.mark.parametrize(
     ("stdout", "code", "host"),
     [
@@ -1052,22 +1083,43 @@ class _Proc:
         ("hostname \n", 0, None),
     ],
 )
-def test_ssh_host_reads_ssh_g_without_connecting(monkeypatch, stdout, code, host):
+def test_ssh_host_reads_ssh_g_once_without_connecting(monkeypatch, tmp_path, stdout, code, host):
     git_checks = hooks(monkeypatch)
-    calls = []
-
-    def run(argv, **kwargs):
-        calls.append((argv, kwargs))
-        return _Proc(stdout, code)
-
-    monkeypatch.setattr(subprocess, "run", run)
+    log = logging_ssh(tmp_path, monkeypatch, f"printf {shlex.quote(stdout)}\nexit {code}")
     assert git_checks.ssh_host("alias") == host
-    assert calls == [
-        (
-            ["ssh", "-G", "--", "alias"],
-            {"capture_output": True, "text": True, "timeout": 5, "check": False},
-        )
-    ]
+    assert git_checks.ssh_host("alias") == host
+    assert log.read_text() == "-G -- alias\n"  # one run per alias, ssh -G only
+
+
+def test_ssh_host_stops_at_the_hooks_time_left_and_kills_its_group(monkeypatch, tmp_path):
+    git_checks = hooks(monkeypatch)
+    pid_file = tmp_path / "child.pid"
+    logging_ssh(tmp_path, monkeypatch, f'sleep 30 & echo $! > "{pid_file}"\nwait')
+    monkeypatch.setattr(git_checks, "time_left", lambda cap: min(cap, 0.5))
+    start = time.monotonic()
+    assert git_checks.ssh_host("slow") is None
+    assert time.monotonic() - start < 5
+    child = int(pid_file.read_text())
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("ssh's child outlived the timeout")
+
+
+def test_ssh_host_reads_none_once_the_budget_is_spent(monkeypatch, tmp_path):
+    git_checks = hooks(monkeypatch)
+    log = logging_ssh(tmp_path, monkeypatch, "echo hostname h.example")
+
+    def spent(cap):
+        raise TimeoutError("spent")
+
+    monkeypatch.setattr(git_checks, "time_left", spent)
+    assert git_checks.ssh_host("alias") is None
+    assert not log.exists()
 
 
 def test_run_git_takes_no_optional_locks(monkeypatch, tmp_path):

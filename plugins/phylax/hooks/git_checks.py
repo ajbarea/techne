@@ -176,11 +176,16 @@ WRITERS = {"echo", "printf"}
 GH_GLOBAL_VALUE_FLAGS = {"-R", "--repo"}
 # gh command groups that never act on the repo gh resolves, or only read it (none of their
 # subcommands calls BaseRepo to write); every other group is checked, so a group this list does
-# not know (a newer gh, an extension) is checked too.
+# not know (a newer gh, an extension) is checked too. `scripts/gh_commands.py --check` fails
+# when gh has an alias of a group listed here, or a help topic, that this list lacks.
 GH_NO_REPO = {
     "auth", "browse", "codespace", "cs", "gist", "org", "alias", "attestation",
     "completion", "config", "copilot", "extension", "ext", "extensions", "gpg-key", "help",
     "licenses", "preview", "search", "ssh-key", "status", "version", "ruleset", "rs", "event",
+    "at",
+    # help topics (`gh reference`): help text only
+    "accessibility", "actions", "environment", "exit-codes", "formatting", "mintty",
+    "reference", "telemetry",
 }  # fmt: skip
 # In a checked group, the subcommands that never change the resolved repo.
 GH_REPO_READS = {
@@ -1705,24 +1710,51 @@ def remote_repo(url: str) -> str | None:
     return f"{host}/{'/'.join(parts).lower()}"
 
 
+SSH_TIMEOUT = 5
+_ssh_hosts: dict[str, str | None] = {}
+
+
 def ssh_host(alias: str) -> str | None:
     """The host ssh connects to for ALIAS (`ssh -G`, which reads ssh config and never
     connects), as gh resolves an ssh remote's host; a github.com subdomain reads as
-    github.com. None when ssh cannot say."""
+    github.com. None when ssh cannot say within the hook's time left. Read once per alias;
+    ssh runs in its own process group, killed whole on timeout (a `Match exec` helper too)."""
+    if alias in _ssh_hosts:
+        return _ssh_hosts[alias]
+    import signal
     import subprocess
 
+    host = None
     try:
-        proc = subprocess.run(
-            ["ssh", "-G", "--", alias], capture_output=True, text=True, timeout=5, check=False
+        limit = time_left(SSH_TIMEOUT)
+        proc = subprocess.Popen(
+            ["ssh", "-G", "--", alias],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            start_new_session=True,
         )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    for line in proc.stdout.splitlines() if proc.returncode == 0 else []:
-        key, _, value = line.partition(" ")
-        if key == "hostname" and value.strip():
-            host = value.strip().lower()
-            return "github.com" if host.endswith(".github.com") else host
-    return None
+    except (OSError, TimeoutError):
+        proc = None
+    if proc is not None:
+        try:
+            out, _ = proc.communicate(timeout=limit)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.communicate()
+            out = ""
+        for line in out.splitlines() if proc.returncode == 0 else []:
+            key, _, value = line.partition(" ")
+            if key == "hostname" and value.strip():
+                host = value.strip().lower()
+                host = "github.com" if host.endswith(".github.com") else host
+                break
+    _ssh_hosts[alias] = host
+    return host
 
 
 def repo_flag(repo: str) -> str:
@@ -1835,9 +1867,12 @@ def implicit_repo(
 def cobra_width(tok: str) -> int:
     """How many words a word before a gh subcommand takes, as cobra finds the subcommand:
     0 for a plain word (the subcommand), 2 for an option cobra reads with a value there (-R,
-    --repo, a bare --name, a two-letter -x), else 1 (an empty word too, which cobra skips)."""
+    --repo, a bare --name but --help, a two-letter -x, -h too), else 1 (an empty word too,
+    which cobra skips)."""
     if tok in GH_GLOBAL_VALUE_FLAGS:
         return 2
+    if tok == "--help":
+        return 1  # gh's --help is a switch; its -h has no such flag, so cobra reads a value
     if tok.startswith("--") and "=" not in tok and tok != "--":
         return 2
     if len(tok) == 2 and tok[0] == "-" and tok != "--":
@@ -3228,18 +3263,25 @@ class Guards:
             fix = (
                 "phylax cannot tell which command this runs (a variable, an alias, an extension "
                 "or a gh newer than its table), so it cannot tell whether -R or GH_REPO counts: "
-                f"write the gh command out in full, with `-R {meant}`."
+                "write the gh command out in full, with `-R` and the repo it is for "
+                f"(origin's: `-R {meant}`)."
             )
         elif key == "skill publish":
             fix = "It reads its repo from that folder's remotes: publish from a clone of one repo."
         elif key == "api":
-            fix = f"gh api takes no -R: prefix it with `GH_REPO={meant}`."
+            fix = (
+                "gh api takes no -R: prefix it with the repo it is for "
+                f"(origin's: `GH_REPO={meant}`)."
+            )
         elif key.split()[0] == "repo" and not spec["R"]:
-            fix = f"It takes no -R: name the repo as its argument, `gh {cmd} {meant}`."
+            fix = (
+                "It takes no -R: name the repo it is for as its argument "
+                f"(origin's: `gh {cmd} {meant}`)."
+            )
         elif not spec["R"]:
             fix = "It takes no -R: run it in a clone whose remotes name that one repo."
         else:
-            fix = f"Name it: add `-R {meant}`."
+            fix = f"Name the repo it is for with -R (origin's: add `-R {meant}`)."
         self.verdict.deny(
             IMPLICIT_REPO,
             f"phylax: `gh {cmd}` names no repo, and {why}, so which one gh acts on depends on "

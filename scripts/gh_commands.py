@@ -125,6 +125,19 @@ def build() -> dict[str, object]:
     }
 
 
+def no_repo_gaps() -> list[str]:
+    """Names gh takes as a top-level word that GH_NO_REPO lacks though they act on no repo:
+    an alias of a group it lists (`at` for attestation) and every help topic (`reference`)."""
+    with tempfile.TemporaryDirectory() as config:
+        top = sections(run_help((), config))
+        names = [m.group(1) for line in top.get("HELP TOPICS", []) if (m := ENTRY_RE.match(line))]
+        listed = [g for g in subcommands(top) if g in GH_NO_REPO]
+        with ThreadPoolExecutor(8) as pool:
+            for text in pool.map(lambda g: run_help((g,), config), listed):
+                names += aliases(sections(text))
+    return sorted(set(names) - GH_NO_REPO)
+
+
 def dump(table: dict[str, object]) -> str:
     return json.dumps(table, indent=1) + "\n"
 
@@ -139,7 +152,10 @@ def main() -> int:
         held = json.loads(TABLE.read_text())
         same = {**held, "gh": ""} == {**table, "gh": ""}
         print("gh_commands.json matches" if same else "gh_commands.json differs; rebuild it")
-        return 0 if same else 1
+        gaps = no_repo_gaps()
+        if gaps:
+            print(f"GH_NO_REPO in git_checks.py lacks {', '.join(gaps)}")
+        return 0 if same and not gaps else 1
     text = dump(table)
     TABLE.write_text(text)
     print(f"wrote {TABLE.relative_to(ROOT)}")
