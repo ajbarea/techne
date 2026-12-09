@@ -208,12 +208,12 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Guard:** capture `$!` and kill that PID; bind port 0, not a fixed port; never `pkill` or `killall` by pattern; a shared helper worktree gets a named branch; never remove the worktree your own session stands in (a hook then starts in a deleted folder).
 - **Incidents:** techne (2026-10-17): a subagent's `pkill` of its http servers SIGTERMed another worktree's visual-QA subprocess; techne (2026-10-17): a detached helper worktree was cleaned up while a sync agent used it.
 
-### rebase-arms-live-test: A test reaches a live target
+### rebase-arms-live-test: A test or probe reaches a live target
 
-- **Symptom:** after a rebase changes its precondition, a test asserting "X is refused" makes a real call, or a child process falls back to the live default because the test restored its environment after import; the suite passes, or hangs idle on an ESTABLISHED socket.
-- **Question:** which hosts, paths and credentials does each call or subprocess see in tests, and what does it use when a variable is unset?
-- **Guard:** a suite-level socket guard with an allow-list of hosts; pass targets to children explicitly (`env=os.environ | {...}`); set sandbox values suite-wide at import (a failing recording `gh` stub, a fake slug); rerun offline after every rebase (`unshare -rn`).
-- **Incidents:** sphragis#39 (2026-09-23): a `fetch --org chromium` test, rebased onto a branch that added a REST host, queried chromium-review during a declared collection stop; klepsydra#514 (2026-11-20): report tests ran the real `prune_shots.py --apply` on the live briefing with real `gh`.
+- **Symptom:** a test asserting "X is refused" makes a real call after a rebase changes its precondition, a child falls back to the live default, or a reviewer's probe writes to the owner's real home; the run passes, or hangs on an ESTABLISHED socket.
+- **Question:** which hosts, paths and credentials does each call, subprocess or probe see, and what does it use when a variable is unset?
+- **Guard:** a suite-level socket guard with a host allow-list; pass targets to children explicitly (`env=os.environ | {...}`); set sandbox values suite-wide at import (a failing recording `gh` stub, a fake slug); rerun offline after every rebase (`unshare -rn`); run review probes in an OS sandbox (only a temp dir writable).
+- **Incidents:** sphragis#39 (2026-09-23): a rebased `fetch --org chromium` test queried chromium-review during a declared collection stop; klepsydra#514 (2026-11-20): report tests ran the real `prune_shots.py --apply` on the live briefing with real `gh`; klepsydra#808 r27 (2026-12-09): a reviewer's guard probes ran with the real `HOME` and emptied `~/.gitconfig`.
 
 ### async-flake-excluded-not-awaited: Racing async fields hidden by exclusion
 
