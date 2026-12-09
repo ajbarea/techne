@@ -1791,6 +1791,37 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("parallel --wd={fork} gh pr comment {} -b hi ::: 1", "one", True),
         ("parallel --workdir {fork} gh pr comment {} -b hi ::: 1", "one", True),
         ("parallel --workdir={fork} gh pr comment {} -b hi ::: 1", "one", True),
+        ("parallel --work-dir {fork} gh pr comment {} -b hi ::: 1", "one", True),
+        ("parallel --work-dir={fork} gh pr comment {} -b hi ::: 1", "one", True),
+        ("parallel --workd {fork} gh pr comment {} -b hi ::: 1", "one", True),
+        ("parallel --wor={fork} gh pr comment {} -b hi ::: 1", "one", True),
+        # a remote change parallel runs
+        (
+            "parallel git remote add {} https://github.com/org/tool.git ::: upstream; "
+            "gh pr comment 5 -b hi",
+            "one",
+            True,
+        ),
+        (
+            "parallel -j1 git config remote.{}.url x ::: origin && gh pr create -t T -b B",
+            "one",
+            True,
+        ),
+        # a substitution in a subshell is placed in it, after its cd
+        ('(cd {fork}; echo "$(gh pr comment 5 -b hi)")', "one", True),
+        # a `&` in a compound backgrounds only the compound's own list, not a cd before it
+        ("cd {fork} && { npm start & }; gh pr create -t T -b B", "one", True),
+        ("cd {fork} && { true && false & }; gh pr create -t T -b B", "one", True),
+        ("cd {fork} && { { true & } }; gh pr create -t T -b B", "one", True),
+        ("cd {fork} && { true & wait; }; gh pr create -t T -b B", "one", True),
+        ("cd {fork} && f() { true & }; gh pr create -t T -b B", "one", True),
+        ("cd {fork} && function f { true & }; gh pr create -t T -b B", "one", True),
+        ("cd {fork} && case x in x) true & ;; esac; gh pr create -t T -b B", "one", True),
+        ("cd {fork} && if true & then :; fi; gh pr create -t T -b B", "one", True),
+        ("x | { cd {fork}; gh pr create -t T -b B & }", "one", True),
+        # a `&` after a compound backgrounds the whole and-or list it ends
+        ("cd {fork} && { true; } & gh pr create -t T -b B", "one", False),
+        ("cd {fork} && if true; then :; fi & gh pr create -t T -b B", "one", False),
         # the same substitution text twice, a cd between: each read where it runs
         (
             'echo "x$(gh pr create -t T -b B)"; cd {fork}; echo "$(gh pr create -t T -b B)"',

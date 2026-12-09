@@ -822,6 +822,14 @@ def rough_tokenize(text: str) -> list[str]:
     return [w.replace("'", "").replace('"', "") for w in words]
 
 
+# Words that open a compound command's list, that end one list and open the next in the same
+# compound, and that close it; each only as a command's first word.
+BLOCK_OPEN = {"{", "if", "while", "until", "for", "select", "case"}
+BLOCK_NEXT = {"then", "do", "else", "elif"}
+BLOCK_CLOSE = {"}", "fi", "done", "esac"}
+BLOCK_WORDS = BLOCK_OPEN | BLOCK_NEXT | BLOCK_CLOSE
+
+
 def is_case_head(words: list[str]) -> bool:
     """Whether WORDS are `case WORD`, after reserved words only: the `in` that follows, on the
     same line or the next, opens its patterns."""
@@ -833,7 +841,9 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
     does each stage of a pipeline and each list a lone `&` sends to the background, since bash
     runs those in subshells too. `&&` and `||` become AND and OR marker groups, and the end of
     a list (`;`, a newline, `&`) a SEP group. A `case` pattern (`a|b)`) is dropped: its `)`
-    and `|` are no operators."""
+    and `|` are no operators. A compound command (`{ }`, if, a loop, a case arm) holds lists
+    of its own: a `&` or a pipe inside one reaches back only to where its list starts, and
+    after it closes, a `&` or pipe takes the whole compound with what came before it."""
     out: list[list[str]] = []
     cur: list[str] = []
     stage = start = 0  # where the current pipeline stage and and-or list begin in out
@@ -841,32 +851,74 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
     stack: list[tuple[int, int, bool]] = []
     # One entry per open `case`: whether a pattern comes next (after `in`, `;;`, `;&`, `;;&`).
     cases: list[bool] = []
+    # One entry per open compound: [group, words, stage, start, piped]: its inner list starts
+    # in out[group] after that group's first WORDS words (0: at out[group]); the rest is the
+    # outer stage, start and piped, back in force once it closes.
+    blocks: list[list] = []
 
     def flush() -> None:
         if cur:
             out.append(cur.copy())
             cur.clear()
 
+    def begin(at: int) -> int:
+        """AT, or past the open compound's words when its inner list starts in AT's group:
+        that group is split there, so the words that open the compound stay outside."""
+        nonlocal stage, start
+        if not blocks or blocks[-1][0] != at or not blocks[-1][1]:
+            return at
+        words = blocks[-1][1]
+        if words < len(out[at]):
+            out[at : at + 1] = [out[at][:words], out[at][words:]]
+        blocks[-1][0:2] = [at + 1, 0]
+        stage, start = (at + 1 if stage == at else stage), (at + 1 if start == at else start)
+        return at + 1
+
     def subshell(at: int) -> None:
+        at = begin(at) if len(out) > at else at
         if len(out) > at:
             out.insert(at, [PUSH])
             out.append([POP])
 
+    def opens(tok: str) -> None:
+        """Mark where the list a compound word at a command's start begins."""
+        nonlocal stage, start, piped
+        if tok in BLOCK_CLOSE or tok in BLOCK_NEXT:
+            if blocks:
+                stage, start, piped = blocks.pop()[2:]
+            if tok in BLOCK_CLOSE:
+                return
+        blocks.append([len(out), len(cur), stage, start, piped])
+        stage = start = len(out)
+        piped = False
+
     for tok in tokens:
         if isinstance(tok, Word) or not SEPARATOR_RE.match(tok):
+            at_start = all(t in RESERVED for t in cur) or (
+                cur[:1] == ["function"] and len(cur) == 2
+            )
             if tok == "esac" and cases and (cases[-1] or not cur):
                 cases.pop()  # where a pattern or a command may start
+                cur.append(tok)
+                opens(tok)
+                continue
             elif cases and cases[-1]:
                 continue  # a pattern word
             elif tok == "in" and is_case_head(cur or (out[-2] if out[-1:] == [[SEP]] else [])):
                 cases.append(True)
             cur.append(tok)
+            if at_start and not isinstance(tok, Word) and tok in BLOCK_WORDS:
+                opens(tok)
             continue
         for op in OPERATOR_RE.findall(tok):
             if cases and cases[-1] and op in ("(", "|", "\n", ")"):
                 if op == ")":  # the pattern ends; its commands follow
                     cases[-1] = False
                     flush()
+                    if blocks:  # an arm's list starts here
+                        blocks[-1][0:2] = [len(out), 0]
+                    stage = start = len(out)
+                    piped = False
                 continue
             if cases and op in (";;", ";&", ";;&"):
                 cases[-1] = True
@@ -990,16 +1042,17 @@ def ran_command(
                 j += 1
         return (command[:first], subs) if first is not None and subs else None
     if name == "parallel":
-        # Its options are many, so each word whose shell reading names gh or a shell may start
-        # the command (`parallel 'cd X && gh ...'`, an option value such as `--tagstring 'sh
-        # {}'` too). parallel joins the command's words with spaces and runs them in a shell
-        # (unless -q), so each start is read both as words and as that shell text.
-        starts = [k for k, w in enumerate(command) if k and RUNS_GH & shell_names(w)]
+        # Its options are many, so each word whose shell reading names gh, git or a shell may
+        # start the command (`parallel 'cd X && gh ...'`, an option value such as `--tagstring
+        # 'sh {}'` too). parallel joins the command's words with spaces and runs them in a
+        # shell (unless -q), so each start is read both as words and as that shell text.
+        starts = [k for k, w in enumerate(command) if k and PARALLEL_STARTS & shell_names(w)]
         if not starts:
             return None
         inputs = next((k for k, w in enumerate(command) if w in PARALLEL_INPUTS), len(command))
-        # A working folder named anywhere among its options: they may follow a start's word.
-        wd = any(w.partition("=")[0] in ("--wd", "--workdir") for w in command[1:inputs])
+        # A working folder named anywhere among its options (they may follow a start's word):
+        # --wd, --workdir, --work-dir, or an abbreviation of one, which parallel's parser takes.
+        wd = any(is_parallel_wd(w.partition("=")[0]) for w in command[1:inputs])
         runs: list[tuple[list[str], bool]] = []
         for j in starts:
             sub = command[j:]
@@ -1013,6 +1066,13 @@ def ran_command(
 def shell_names(word: str) -> set[str]:
     """The names of the words WORD splits into as shell text, its plain words if it does not."""
     return {Path(t).name for t in tokenize(word) or word.split()}
+
+
+def is_parallel_wd(name: str) -> bool:
+    """Whether NAME is parallel's working-folder option or a prefix of it (`--workd`)."""
+    return name == "--wd" or (
+        len(name) > 3 and ("--workdir".startswith(name) or "--work-dir".startswith(name))
+    )
 
 
 PARALLEL_INPUTS = {":::", "::::", ":::+", "::::+"}
@@ -1031,7 +1091,9 @@ def trap_text(command: list[str]) -> str:
 
 
 SHELLS = {"sh", "bash", "dash", "zsh", "ksh", "ash", "mksh", "posh", "yash"}
-RUNS_GH = SHELLS | {"gh", "env", "eval"}
+# A command parallel runs is read from any word naming one of these: git too, since a
+# `git remote add` or `git config remote.*` it runs changes the remotes gh reads.
+PARALLEL_STARTS = SHELLS | {"gh", "git", "env", "eval"}
 
 
 def shell_c_text(command: list[str]) -> str | None:
