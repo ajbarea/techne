@@ -3,8 +3,8 @@
 For every command in a gh group that phylax's repo guard checks (a group outside
 git_checks.GH_NO_REPO), the table records whether the command takes `-R/--repo`, whether its
 `-h` is help (in `gh repo edit` it is `--homepage`), and which of its options take a value,
-so the guard reads a command's options as gh does. gh runs with an empty config folder, so a
-user's aliases and extensions never enter the table.
+so the guard reads a command's options as gh does. gh runs with empty config and data folders,
+so a user's aliases and extensions (found under XDG_DATA_HOME) never enter the table or run.
 
     uv run python scripts/gh_commands.py           # rewrite the table
     uv run python scripts/gh_commands.py --check   # exit 1 when gh's help says otherwise
@@ -38,7 +38,8 @@ HIDDEN_VALUES = {"issue develop": ["--issue-repo"]}
 
 def run_help(path: tuple[str, ...], config: str) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GH_")}
-    env.update(GH_CONFIG_DIR=config, GH_PAGER="cat", NO_COLOR="1", GH_NO_UPDATE_NOTIFIER="1")
+    env.update(GH_CONFIG_DIR=config, XDG_DATA_HOME=config, GH_PAGER="cat", NO_COLOR="1")
+    env.update(GH_NO_UPDATE_NOTIFIER="1")
     out = subprocess.run(
         ["gh", *path, "--help"], capture_output=True, text=True, env=env, check=True
     )

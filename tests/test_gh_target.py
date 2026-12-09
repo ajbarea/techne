@@ -1674,3 +1674,88 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
     ]
     wrong = [(line, r, b) for line, r, b in zip(lines, read, ran, strict=True) if r != b]
     assert not wrong, wrong[:3]
+
+
+@pytest.mark.parametrize(
+    ("command", "where", "refused"),
+    [
+        # a change to the remotes or the set-default mark on the same line, before or after gh
+        ("gh repo fork --remote && gh pr create -t T -b B", "one", True),
+        (
+            "git remote add upstream https://github.com/org/tool; gh pr create -t T -b B",
+            "one",
+            True,
+        ),
+        ("git remote set-url origin https://github.com/org/tool && gh pr merge 3", "one", True),
+        ("git -C . remote rename origin up; gh pr create -t T -b B", "one", True),
+        ("gh repo set-default org/tool && gh pr create -t T -b B", "one", True),
+        ("git config remote.origin.gh-resolved org/tool; gh pr create -t T -b B", "one", True),
+        ("git config --edit; gh pr create -t T -b B", "one", True),
+        ("f() { gh pr create -t T -b B; }; git remote add up {fork}; f", "one", True),
+        ("gh pr create -t T -b B -R me/tool; git remote add up x", "one", False),
+        ("git remote remove origin; gh pr create -t T -b B", "one", True),
+        ("git remote rm origin; gh pr create -t T -b B", "one", True),
+        ("git config Remote.origin.url x; gh pr create -t T -b B", "one", True),
+        ("git config -e; gh pr create -t T -b B", "one", True),
+        ("git config edit; gh pr create -t T -b B", "one", True),
+        ("git config --unset remote.origin.gh-resolved; gh pr create -t T -b B", "one", True),
+        ("git config --get-all remote.origin.url; gh pr create -t T -b B", "one", False),
+        ("git config --get-regexp remote.origin; gh pr create -t T -b B", "one", False),
+        ("gh repo set-default -v; gh pr create -t T -b B", "one", False),
+        ("gh repo set-default --unset; gh pr create -t T -b B", "one", True),
+        ("gh project link 1 --owner me --repo me/tool", "fork", False),
+        ("gh project link 1 --owner me --team $T", "fork", True),
+        ("git remote -v; gh pr create -t T -b B", "one", False),
+        ("git remote get-url origin; gh pr create -t T -b B", "one", False),
+        ("git config --get remote.origin.url; gh pr create -t T -b B", "one", False),
+        ("git config get remote.origin.url; gh pr create -t T -b B", "one", False),
+        ("gh repo set-default --view; gh pr create -t T -b B", "one", False),
+        ("gh repo fork", "one", False),
+        # commands that name their target their own way
+        ("gh project link 1 --owner me --repo tool", "fork", False),
+        ("gh project link 1 --owner me --team devs", "fork", False),
+        ("gh project unlink 1 --owner me -T devs", "fork", False),
+        ("gh project link 1 --owner me", "fork", True),
+        ("gh issue develop 3 --issue-repo me/tool -n b", "fork", False),
+        ("gh issue develop 3 --issue-repo me/tool -R ''", "fork", True),
+        ("gh issue develop 3 -n b", "fork", True),
+    ],
+)
+def test_round_16_shapes(tmp_path, command, where, refused):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    fork = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    one = clone(tmp_path / "b", {"origin": FORK})
+    cwd = fork if where == "fork" else one
+    assert bool(refusal(command.replace("{fork}", str(fork)), cwd)) is refused
+
+
+def test_a_refusal_after_a_remote_change_names_it(tmp_path):
+    one = clone(tmp_path, {"origin": FORK})
+    why = refusal("gh repo fork --remote && gh pr create -t T -b B", one) or ""
+    assert "`gh repo fork` in the same command changes the remotes" in why
+
+
+def test_the_table_builder_hides_the_users_extensions(monkeypatch):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "gh_commands", ROOT / "scripts" / "gh_commands.py"
+    )
+    assert spec and spec.loader
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+    seen = {}
+
+    def fake_run(args, **kw):
+        seen.update(kw["env"])
+        return subprocess.CompletedProcess(args, 0, stdout="")
+
+    monkeypatch.setenv("GH_DATA_DIR", "/elsewhere")
+    monkeypatch.setattr(builder.subprocess, "run", fake_run)
+    builder.run_help(("pr",), "/empty")
+    assert seen["XDG_DATA_HOME"] == seen["GH_CONFIG_DIR"] == "/empty"
+    assert not any(
+        k.startswith("GH_") and k not in ("GH_CONFIG_DIR", "GH_PAGER", "GH_NO_UPDATE_NOTIFIER")
+        for k in seen
+    )

@@ -1511,6 +1511,41 @@ def repo_flag(repo: str) -> str:
     return f"{real}/{rest}" if real else f"HOST/{rest} (HOST: where ssh host {host[4:]} goes)"
 
 
+# What a gh write that names no repo reads; a command on the same line that changes them
+# leaves implicit_repo's reading out of date.
+REMOTE_SUBS = {"add", "rename", "remove", "rm", "set-url"}
+CONFIG_READS = {"--get", "--get-all", "--get-regexp"}
+
+
+def remote_change(argv: list[str]) -> str:
+    """The words of ARGV when it changes the clone's remotes or the repo `gh repo set-default`
+    marks (`git remote add|rename|remove|set-url`, `git config` writing a remote.* key or
+    `--edit`, `gh repo set-default NAME|--unset`, `gh repo fork`); else ""."""
+    name = Path(argv[0]).name if argv else ""
+    words = argv[1:]
+    if name == "git":
+        i = 0
+        while i < len(words) and words[i].startswith("-"):
+            i += 2 if words[i] in GIT_GLOBAL_VALUE else 1
+        sub, args = (words[i], words[i + 1 :]) if i < len(words) else ("", [])
+        bare = [a for a in args if not a.startswith("-")]
+        if sub == "remote" and bare[:1] and bare[0] in REMOTE_SUBS:
+            return f"git remote {bare[0]}"
+        if sub == "config":
+            if {"-e", "--edit"} & set(args) or bare[:1] == ["edit"]:
+                return "git config --edit"
+            reads = CONFIG_READS & set(args) or bare[:1] == ["get"]
+            if not reads and any(a.lower().startswith("remote.") for a in bare):
+                return "git config remote.*"
+    elif name == "gh" and words[:1] == ["repo"]:
+        bare = [a for a in words[1:] if not a.startswith("-")]
+        if bare[:1] == ["fork"]:
+            return "gh repo fork"
+        if bare[:1] == ["set-default"] and not {"-v", "--view"} & set(words):
+            return "gh repo set-default"
+    return ""
+
+
 def implicit_repo(
     cwd: Path, env: Mapping[str, str | None] | None = None
 ) -> tuple[str | None, str, str]:
@@ -1748,6 +1783,8 @@ class Guards:
         self._repo_off: dict[tuple[str, tuple[str, ...]], set[str]] = {}
         # implicit_repo's answer per folder and git environment, for a command of several gh.
         self._implicit: dict[tuple, tuple[str | None, str, str]] = {}
+        # A command on the line that changes the remotes or the set-default mark (remote_change).
+        self.remotes_changed = ""
 
     def enabled(self, key: str, cmd: Command, local: bool = True) -> bool:
         """Whether guard `key` checks this command. A folder that is not there (a removed
@@ -2100,6 +2137,10 @@ class Guards:
         """Check each subcommand; `groups` keep their redirections for the side text."""
         groups = splice_evals(groups)
         unwrapped = [unwrap_wrappers(drop_redirections(g)) for g in groups]
+        if option_on(IMPLICIT_REPO):
+            self.remotes_changed = next(
+                (c for c in (remote_change(argv) for argv, _, _ in unwrapped) if c), ""
+            )
         self.shape = (
             self.read_shape(groups, unwrapped, cwd)
             if option_on(IMPLICIT_REPO) and any(Path(t).name == "gh" for g in groups for t in g)
@@ -2820,6 +2861,15 @@ class Guards:
         env: dict[str, str],
     ) -> bool:
         """names_repo for one reading of the command's OPTIONS."""
+        if key in ("project link", "project unlink"):
+            # Its -R also takes a bare NAME under --owner, and -T links a team instead.
+            team = next((v for f, v in reversed(options) if f in ("-T", "--team")), None)
+            repo = next((v for f, v in reversed(options) if f in GH_GLOBAL_VALUE_FLAGS), None)
+            if (team and team != "\0") or (repo and REPO_NAME_RE.match(repo)):
+                return True
+        if key == "issue develop":
+            # --issue-repo is its -R under another name; the last of either counts.
+            options = [("-R" if f == "--issue-repo" else f, v) for f, v in options]
         if spec["R"]:
             repo = None
             for flag, value in options:
@@ -2853,6 +2903,16 @@ class Guards:
             return
         folder = ""
         cmd = " ".join(words)
+        if self.remotes_changed and key != "repo fork":
+            # Before or after gh in the text: a loop or function may run gh after it.
+            self.verdict.deny(
+                IMPLICIT_REPO,
+                f"phylax: `gh {cmd}` names no repo, and `{self.remotes_changed}` in the same "
+                "command changes the remotes or default repo gh reads, so this check cannot "
+                "tell which repo gh acts on. Name the repo with `-R HOST/OWNER/NAME`, or run "
+                f"`{self.remotes_changed}` in its own command first.",
+            )
+            return
         if key == "skill publish":
             # It reads the remotes of the folder it is given, not the current one.
             args = self.gh_args(argv, at, env)
