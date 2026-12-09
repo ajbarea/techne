@@ -79,7 +79,7 @@ from typing import NamedTuple
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 TRACE = pathlib.Path(__file__).resolve().parent / "mutation_trace"
 EQUIVALENT = pathlib.Path("mutation") / "equivalent.toml"  # under the repo root
-MUTMUT_VERSION = "3.8.1"  # generate() uses mutmut internals that this version has
+MUTMUT_VERSION = "3.10.0"  # generate() uses mutmut internals that this version has
 MIN_TIMEOUT = 30.0
 # RLIMIT_DATA, not RLIMIT_AS: gitleaks (the secret guard tests' scanner) reserves 4 GiB of
 # address space at start and refuses to run under an address-space cap.

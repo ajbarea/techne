@@ -26,7 +26,7 @@ make --no-print-directory sandbox-warm
 sed "s|@SANDBOX_TMP@|$tmp|g" scripts/sandbox-test.json >"$tmp/settings.json"
 
 # A cleaned environment: tokens (OPENALEX_API_KEY, S2_API_KEY, CLAUDE_CODE_*) never reach the tests.
-allow=(PATH HOME USER LANG TERM SHELL)
+allow=(PATH HOME USER LANG TERM SHELL PYTEST_WORKERS)
 while IFS= read -r name; do
     case $name in LC_* | TECHNE_NO_*) allow+=("$name") ;; esac
 done < <(compgen -e)

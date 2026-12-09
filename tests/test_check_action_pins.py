@@ -118,6 +118,9 @@ jobs:
     res = run_check(repo)
     assert res.returncode == 1
     assert "pins differ from" in res.stderr
+    annotated = run_check(repo, extra_env={"GITHUB_ACTIONS": "true"}).stderr
+    assert "::error file=.github-template/workflows/ci.yml::pins differ from" in annotated
+    assert "::error" not in run_check(repo, extra_env={"GITHUB_ACTIONS": ""}).stderr
 
 
 def test_check_action_pins_github_actions_annotation(tmp_path: Path) -> None:
@@ -210,3 +213,12 @@ def test_a_skill_template_is_checked_with_no_live_workflow(tmp_path: Path) -> No
     )
     res = run_check(repo)
     assert res.returncode == 1 and "no live workflow uses" in res.stderr
+
+
+def test_a_local_node_modules_install_is_not_scanned(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    pkg = repo / "plugins/x/skills/y/templates/shared/docs_hooks/node_modules/pkg/.github/workflows"
+    pkg.mkdir(parents=True)
+    (pkg / "ci.yml").write_text("jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v4\n")
+    res = run_check(repo)
+    assert res.returncode == 0, res.stderr

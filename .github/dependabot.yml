@@ -24,9 +24,29 @@ updates:
     groups:
       uv:
         patterns: ["*"]
+        # Its own pull request: scripts/mutation.py pins mutmut's version and uses its internals.
+        exclude-patterns: ["mutmut"]
         update-types: ["minor", "patch"]
       uv-security:
         applies-to: security-updates
+        patterns: ["*"]
+
+  - package-ecosystem: "npm"
+    # The Mermaid CLI the docs-site template ships (docs_hooks/); sites take updates
+    # through the docs-site sync, so only techne's canonical copy is watched.
+    directory: "/plugins/techne/skills/docs-site/templates/shared/docs_hooks"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    labels: ["dependencies"]
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore(deps)"
+      include: "scope"
+    groups:
+      mermaid:
         patterns: ["*"]
 
   - package-ecosystem: "github-actions"

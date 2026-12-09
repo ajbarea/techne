@@ -86,7 +86,10 @@ These files are the same on every sister docs site, and techne holds the canonic
 - `docs/javascripts/reveal.js`: the `hero-page` class and reveal-on-scroll for
   `.landing-section`. A site's own effects (particles, hero art) go in their own file.
 - `tests/test_docs_nav.py`: fails when a `docs/` page is missing from the nav (skipped where
-  the build prunes unlisted pages, or there is no pytest suite).
+  the build prunes unlisted pages, or there is no pytest suite), and when a ```mermaid
+  block is not drawn at build time.
+- `docs_hooks/` (only on a site with a ```mermaid block): the build-time Mermaid renderer,
+  below.
 
 Change them here, never in a site, then sync each site and open its PR:
 
@@ -101,6 +104,112 @@ research(2026-09): Zensical cannot install a shared theme or module yet (both ar
 roadmap, undated), and `custom_dir` takes a local path, so the copies are vendored and kept
 identical by the sync rather than referenced.
 
+## Mermaid diagrams
+
+Zensical draws a ```mermaid block in the browser: the reader sees its source until Mermaid
+(about 3 MB, from unpkg) loads, then the page jumps. `docs_hooks/mermaid_svg.py` draws it
+while the site builds instead, as inline SVG with a title and a text description, with the
+Mermaid release and diagram styles Zensical uses in the browser, so it looks the same and
+follows the reader's light or dark scheme. Authors keep writing ```mermaid blocks; an
+`accTitle:` and `accDescr:` line name a diagram better than the generated text.
+
+A site with a diagram needs, beyond the sync:
+
+- `zensical.toml`: the full default `[project.markdown_extensions]` list, since naming one
+  extension replaces them all, with the mermaid fence pointed at the renderer. Copy
+  [templates/markdown_extensions.toml](templates/markdown_extensions.toml) whole.
+- The build runs as `python -m zensical build` (and `python -m zensical serve`), which puts
+  the repo root on the import path; plain `zensical build` cannot import `docs_hooks`.
+- `docs.yml`: `actions/setup-node` (Node 22.13+), two `actions/cache` steps, and
+  `MERMAID_SVG_REQUIRED: "1"` on the build step, so a diagram the runner cannot draw fails the
+  build rather than shipping the browser fallback. The runner's own Chrome draws it. Keep the
+  caches apart: the drawings are small and keyed on the docs, while `node_modules` (about
+  460 MB) is keyed on the lockfile alone with no `restore-keys`, so a docs edit never saves
+  another copy of it. keryx's workflow is the reference:
+
+  ```yaml
+  - name: Cache Mermaid drawings
+    uses: actions/cache@<pinned sha> # v6
+    with:
+      path: .cache/mermaid-svg
+      key: mermaid-svg-${{ hashFiles('docs/**/*.md', 'docs_hooks/*.py', 'docs_hooks/*.mjs', 'docs_hooks/*.css', 'docs_hooks/package-lock.json') }}
+      restore-keys: mermaid-svg-
+  - name: Cache the Mermaid CLI
+    uses: actions/cache@<pinned sha> # v6
+    with:
+      path: docs_hooks/node_modules
+      key: mermaid-cli-${{ runner.os }}-${{ hashFiles('docs_hooks/package-lock.json') }}
+  ```
+- `.gitignore`: `docs_hooks/node_modules/` and `.cache/mermaid-svg/`.
+- Ruff config: `extend-exclude = ["docs_hooks"]`. techne lints the canonical copy, and a site's
+  own rules (such as `S`, `N`, `PTH`) would otherwise fail on a file it must not edit.
+  `sync_shared.py --check` reports a site that still lints it.
+
+Without Node or Chrome, a local build warns and leaves the diagram to the browser
+(`pre.mermaid-pending`, whose source `shared.css` keeps hidden while scripts run). A diagram
+Mermaid cannot parse fails the build. Dependabot watches techne's `docs_hooks/package.json`;
+sites take the update through the sync.
+
+research(2026-12): build-time SVG removes the runtime library, the flash and the layout
+shift, and makes diagram text searchable ([rehype-mermaid](https://github.com/remcohaszing/rehype-mermaid),
+[Mermaid accessibility](https://mermaid.js.org/config/accessibility.html)). Of the
+browserless renderers tried on the fleet's seven diagrams, beautiful-mermaid misdrew the
+state flow and mmdflux failed it; the Mermaid CLI drew all seven as Zensical does.
+
+
+### Figures
+
+The renderer draws each flowchart as a figure that explains itself (the docs page shows a
+live one). Author with these, and keep the rest to Mermaid:
+
+- **Roles.** `A:::device`, `process`, `model`, `data`, `output` (or `class A,B model`) give a
+  node its shape (card, rectangle, framed box, cylinder, parallelogram) and, for device, model
+  and data, a colour; `good`, `warning`, `critical` mark outcomes in the status colours,
+  with a label that names the outcome. A shape the author writes is kept. Only shapes Mermaid
+  draws as one small primitive are used (stadium, doc and delay come out as 20 to 40 KB
+  paths), and model is a framed box rather than a hexagon, which is 40 px wider and puts two
+  models side by side past a phone's column.
+- **Legend.** Two or more roles add a key under the figure; the SVG description names a
+  device, model, data or output node's role too ("BioRadio (device)"). A flowchart drawn with
+  `look: handDrawn` keeps its own drawing, with a build warning.
+- **Phones.** A flowchart with a left-to-right part (header or `direction LR`) that would
+  shrink its labels below 12 px in a 340 px column is drawn again all top to bottom, and a
+  container query shows whichever fits. A figure that is still too wide warns at build;
+  draw it top to bottom, shorten its labels, or drop edge labels the next node repeats.
+  Join subgraphs with subgraph-to-subgraph links (`capture --> bridge`), so a link ends at
+  the box instead of crossing its title, and so each subgraph keeps its own `direction`.
+- **Motion.** One pulse runs along the links in flow order, once each time the figure comes
+  into view, inside 4.5 s (WCAG 2.2.2), and resets when it leaves; `%% motion: A B C`
+  routes it (a subgraph id stands for its subgraph-to-subgraph links), `%% motion: none`
+  drops it. With no route, a link into a subgraph runs before the links inside it and a
+  link out after them. `figures.js` starts and resets it (IntersectionObserver, each drawing
+  watched on its own, so a twin a resize reveals or a figure a tab reveals plays too);
+  without scripts, Chrome 145+ starts it with CSS `timeline-trigger` (`@media (scripting:
+  none)`). Reduced motion shows the finished figure. It animates `stroke-dashoffset` only,
+  so nothing reflows.
+- **Size.** The build drops the style rules, markers and `data-points` a drawing does not
+  use, which roughly halves each SVG.
+- **Files.** `docs/stylesheets/figures.css` (role tokens `--md-figure-*`, legend, pulse) and
+  `docs/javascripts/figures.js` sync with `docs_hooks/`; list them in `extra_css` and
+  `extra_javascript` (`sync_shared.py --check` reports a site that does not). A site that
+  restyles the role colours re-runs the dataviz palette validator in both schemes.
+
+`visual_qa.py` checks every figure: no sideways scroll, labels at least 12 px, the finished
+figure under reduced motion, the pulse starting in view, and pulse frames (p95 at most 20 ms
+at 1920 and on a 4x CPU-slowed phone).
+
+research(2026-12): role colours are the dataviz categorical slots 1-3, validated all-pairs
+per scheme (light aqua darkened to #13906a for 3:1 against white); shapes carry the role as
+well (WCAG 1.4.1). Scroll-triggered animations shipped in Chrome 145
+([Chrome blog](https://developer.chrome.com/blog/scroll-triggered-animations),
+[MDN](https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Animation_triggers)); a
+scroll-scrubbed `view()` timeline was rejected, as it leaves a figure half-drawn above the
+fold. The trigger serves only readers without scripts: it re-checks on scroll alone, so a
+figure revealed without scrolling (a tab, a details) waited, measured in Chromium 153; its
+range is `entry 50% exit 50%`, since `cover 20% cover 80%` never fired for a figure at a
+page's ends and `contain` never fired for a tall one under mobile emulation. An auto-playing
+motion over five seconds needs a pause control (WCAG 2.2.2), so the pulse ends inside that.
+
 ## Visual QA
 
 A site is done when it looks right, not when it builds. Hold it to
@@ -114,7 +223,9 @@ uv run --quiet --no-project --with playwright==1.63.0 --with axe-playwright-pyth
 Serve the build under its repo path (`/<repo>/`, as on GitHub Pages; see the checklist). It
 captures every sitemap page in light and dark at 1920, 1280 and 390 wide (system Chrome), writes
 one contact sheet per page, and reports wrong-scheme surfaces, sideways scroll, AA contrast
-failures (axe-core), broken images, page errors, unrendered markup and hidden sections. Then
+failures (axe-core), broken images, page errors, unrendered markup, hidden sections, Mermaid
+source visible at first paint, and layout shift (CLS over 0.1; listed for every page with a
+diagram). Then
 open the home sheet and at least two inner sheets and look: the script cannot see a cramped
 hero or a page that does not say what the project is.
 

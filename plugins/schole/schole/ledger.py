@@ -12,12 +12,12 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
-from schole import d2l, fetch
+from schole import d2l, fetch, skiplist
 from schole import state as store
 
 STATE_NAME = "ledger-state.json"
@@ -31,9 +31,6 @@ COVERED = {
     "D2L.LE.Quizzing.Quiz": "quiz",
     "D2L.LE.Discussions.DiscussionTopic": "discussion",
 }
-# Only the item's own name decides this: a passing "optional" in its instructions must never
-# hide a graded item from the reminders.
-OPTIONAL = re.compile(r"\b(bonus|extra[- ]credit|optional)\b", re.I)
 
 
 StateError = store.StateError
@@ -49,14 +46,11 @@ class Item:
     closes: datetime | None
     state: str
     todo: bool | None  # True: the student still has to act; False: done; None: not known
+    skipped: str | None = None  # why the user skips it (skiplist.reason), or None
 
     @property
     def key(self) -> str:
         return f"{self.course.ou}:{self.kind}:{self.id}"
-
-    @property
-    def optional(self) -> bool:
-        return bool(OPTIONAL.search(self.name))
 
     def fingerprint(self) -> str:
         stamp = [self.name, *(t.isoformat() if t else "" for t in (self.due, self.closes))]
@@ -325,9 +319,11 @@ def events(get: d2l.Get, c: d2l.Course, now: datetime, covered: set[str]) -> lis
     return items
 
 
-def course_ledger(get: d2l.Get, c: d2l.Course, now: datetime) -> CourseLedger:
-    """One course's items; a list that cannot be read, or pages without end, is named in
-    `failed` and the other lists are still read."""
+def course_ledger(
+    get: d2l.Get, c: d2l.Course, now: datetime, skip: skiplist.Lists = skiplist.EMPTY
+) -> CourseLedger:
+    """One course's items, each marked with why the user skips it; a list that cannot be read,
+    or pages without end, is named in `failed` and the other lists are still read."""
     led = CourseLedger(c, [], {})
     readers = (
         ("dropbox", lambda: dropboxes(get, c)),
@@ -345,12 +341,15 @@ def course_ledger(get: d2l.Get, c: d2l.Course, now: datetime) -> CourseLedger:
             led.failed[kind] = got
         else:
             led.items.extend(got)
+    led.items = [replace(i, skipped=skiplist.reason(skip, c, i.key, i.name)) for i in led.items]
     return led
 
 
-def ledger(get: d2l.Get, term: str, now: datetime) -> list[CourseLedger]:
+def ledger(
+    get: d2l.Get, term: str, now: datetime, skip: skiplist.Lists = skiplist.EMPTY
+) -> list[CourseLedger]:
     get = d2l.guarded(get)
-    return [course_ledger(get, c, now) for c in d2l.courses(get, term)]
+    return [course_ledger(get, c, now, skip) for c in d2l.courses(get, term)]
 
 
 def _order(item: Item) -> tuple:
@@ -377,7 +376,8 @@ def when_text(item: Item, tz: tzinfo) -> str:
 def lines(
     ledgers: list[CourseLedger], seen: dict[str, str] | None, tz: tzinfo, only_open: bool = False
 ) -> Iterator[str]:
-    """One OK or APIFAIL line per course, then one ITEM line per item, soonest first."""
+    """One OK or APIFAIL line per course, then one ITEM line per item, soonest first; an item
+    the user skips gets a SKIP line with its reason instead."""
     for led in ledgers:
         name = d2l.clean(led.course.name)
         counts = {k: sum(1 for i in led.items if i.kind == k) for k in KINDS}
@@ -391,10 +391,14 @@ def lines(
         for item in sorted(led.items, key=_order):
             if only_open and item.todo is False:
                 continue
-            tail = [m for m in (mark(item, seen), "optional" if item.optional else "") if m]
+            title = d2l.clean(item.name) or "(untitled)"
+            if item.skipped:
+                yield f"SKIP {name} :: {item.kind} :: {title} :: {d2l.clean(item.skipped)}"
+                continue
+            tail = mark(item, seen)
             yield (
-                f"ITEM {name} :: {item.kind} :: {d2l.clean(item.name) or '(untitled)'} :: "
-                f"{when_text(item, tz)} :: {item.state}" + "".join(f" :: {t}" for t in tail)
+                f"ITEM {name} :: {item.kind} :: {title} :: {when_text(item, tz)} :: {item.state}"
+                + (f" :: {tail}" if tail else "")
             )
 
 
@@ -405,6 +409,7 @@ def run_lines(
     tz: tzinfo,
     seen: dict[str, str] | None,
     only_open: bool = False,
+    skip: skiplist.Lists = skiplist.EMPTY,
 ) -> tuple[list[str], dict[str, str], list[CourseLedger]]:
-    ledgers = ledger(get, term, now)
+    ledgers = ledger(get, term, now, skip)
     return list(lines(ledgers, seen, tz, only_open)), next_state(seen, ledgers), ledgers

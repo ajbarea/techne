@@ -51,6 +51,45 @@ python3 plugins/techne/skills/docs-site/scripts/sync_shared.py --check <repo>
 
 `--check` writes nothing and exits 1 on drift; [`techne:sisters`](sisters.md) runs it across the fleet. A site's own hand-written copy of a shared file is refused unless you pass `--force`. A site sets `extra.og_image` in `zensical.toml` for its card artwork; the footer's brand mark comes from the shared stylesheet, and its GitHub icon from `extra.social`. The shared stylesheet and script give every site the same table rules (code in a table never splits; a wide table scrolls inside its box), a 1440px layout on wide screens, and a header button that hides the side panels.
 
+A site with a ```mermaid diagram also gets `docs_hooks/`, which draws each diagram to inline SVG while the site builds, so the page never shows the diagram's source and nothing moves when it appears. The SVG follows the site's light and dark colours and reads as a named image to a screen reader. Building it needs Node and Chrome; without them a local build leaves the diagram to the browser, and CI refuses to (`MERMAID_SVG_REQUIRED=1`). The skill's page lists the `zensical.toml` and workflow lines a site needs.
+
+## Figures
+
+A diagram is drawn as a figure that explains itself. Give a node a role and it takes that role's shape, and for device, model and data a colour checked for colour-blind readers in both schemes. A legend under the figure names the roles it draws. One motion shows which way the work flows: a pulse runs along the links in order, once each time the figure scrolls into view, and finishes inside five seconds. With reduced motion the finished figure shows and nothing moves.
+
+```mermaid
+flowchart LR
+    accTitle: From a voice to captions
+    accDescr: The microphone feeds a voice detector, which passes speech to the speech-to-text model; the model writes each line to the transcript log and shows it as captions.
+    MIC["Microphone"]:::device --> VAD["Voice detector"]:::process
+    VAD -->|speech| STT["Speech-to-text"]:::model
+    STT --> LOG[("Transcript log")]:::data
+    STT --> CAP["Captions"]:::output
+```
+
+The source of that figure:
+
+```text
+flowchart LR
+    accTitle: From a voice to captions
+    accDescr: The microphone feeds a voice detector, which passes speech to the speech-to-text model; the model writes each line to the transcript log and shows it as captions.
+    MIC["Microphone"]:::device --> VAD["Voice detector"]:::process
+    VAD -->|speech| STT["Speech-to-text"]:::model
+    STT --> LOG[("Transcript log")]:::data
+    STT --> CAP["Captions"]:::output
+```
+
+| Role | Write | Shape | Colour |
+|------|-------|-------|--------|
+| device | `A:::device` | card, corner cut | blue |
+| process | `A:::process` | rectangle | the site's node colours |
+| model | `A:::model` | framed box (bars at each side) | orange |
+| data | `A:::data` | cylinder | green |
+| output | `A:::output` | parallelogram | the site's, heavier outline |
+| good, warning, critical | `A:::good` | rounded rectangle | status colours; the label names the outcome |
+
+A shape you write yourself (`A[(...)]`, `A@{ shape: ... }`) is kept. A `%% motion: A B C` line sends the pulse along those nodes only, and `%% motion: none` turns it off. A flowchart with a left-to-right part too wide for a phone is drawn a second time top to bottom, and a narrow screen shows that one, so labels stay at least 12 px and nothing scrolls sideways. The colours live in `figures.css` as `--md-figure-*` tokens, so a site can restyle them in its own stylesheet.
+
 ## Prerequisites
 
 This skill reads the `## docs_site` section of `.claude/skill-context.md` for repo-specific CSS file list, JS file list, build command, site URL, and expected action pins. Without that section the skill falls back to generic defaults.

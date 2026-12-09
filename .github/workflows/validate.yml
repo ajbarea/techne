@@ -53,16 +53,36 @@ jobs:
         run: uv run --no-project --with playwright==1.63.0 playwright install --with-deps chromium
 
       # graphe:slides and graphe:pdf read their PDFs back with poppler (pdftotext, pdfinfo), and
-      # graphe:slides compares its editable .pptx export with the browser through LibreOffice.
+      # graphe:slides compares its editable .pptx export with the browser through LibreOffice;
+      # graphe:vids composites and mixes its test videos with ffmpeg.
       # GitHub's runner docs: run apt-get update before every install.
-      - name: Install poppler and LibreOffice Impress for the document tests
+      - name: Install poppler, LibreOffice Impress and ffmpeg for the document and video tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends poppler-utils libreoffice-impress
+          sudo apt-get install -y --no-install-recommends poppler-utils libreoffice-impress ffmpeg
 
       # phylax's block_secrets guard runs gitleaks; its tests fail rather than skip on CI.
       - name: Install gitleaks for the secret guard tests
         run: bash scripts/install_gitleaks.sh
+
+      # docs-site's Mermaid renderer: its tests drive the real render.mjs with the pinned
+      # Mermaid CLI and the runner's Chrome, and fail rather than skip on CI. The CLI is
+      # installed outside the repo, so no repo-walking check meets its packages.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: plugins/techne/skills/docs-site/templates/shared/docs_hooks/package-lock.json
+      - name: Install the Mermaid CLI for the docs-site renderer tests
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "1"
+          HOOKS: plugins/techne/skills/docs-site/templates/shared/docs_hooks
+        run: |
+          cli="$RUNNER_TEMP/mermaid-cli"
+          mkdir -p "$cli"
+          cp "$HOOKS/package.json" "$HOOKS/package-lock.json" "$cli/"
+          npm ci --prefix "$cli" --ignore-scripts --no-audit --no-fund --loglevel=error
+          echo "MERMAID_SVG_CLI_DIR=$cli" >> "$GITHUB_ENV"
 
       - name: Structural checks + pytest
         run: make test
@@ -85,6 +105,8 @@ jobs:
         run: make test-hooks-oldest
 
       - name: Build docs site (same command docs.yml deploys with)
+        env:
+          MERMAID_SVG_REQUIRED: "1"
         run: make build
 
       - name: GHA security (zizmor)

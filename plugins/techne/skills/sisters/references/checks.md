@@ -103,8 +103,8 @@ python3 <hygiene script>   # the hygiene.py path SKILL.md names
 
 One run covers every active sister: local branches, remote branches, worktrees, stashes and uncommitted changes in the main checkout. Each item lands in one of three groups:
 
-- **Safe to remove**: its PR merged into the default branch at this tip, or (a local branch with no PR) it is already in the default branch; a worktree on it is clean, unlocked, idle, not in use, and holds nothing ignored but build output.
-- **Needs a look**: unmerged commits, commits added after the merge, a PR merged into another branch, a closed-unmerged PR, a worktree that is dirty, busy, recently active, holding ignored work, or holding a stale index (its branch ref moved elsewhere while the index or files kept the older versions, so a commit would undo the move), a remote branch with no PR or someone else's.
+- **Safe to remove**: its PR merged into the default branch at this tip, or (a local branch with no PR) it is already in the default branch; a worktree on it is clean (or holds only a stale index whose tree is a commit inside the merged PR), unlocked, idle, not in use, and holds nothing ignored but build output. A branch other worktrees still use is kept when one of them is removed.
+- **Needs a look**: unmerged commits, commits added after the merge, a PR merged into another branch, a closed-unmerged PR, a worktree that is dirty, busy, recently active, holding ignored work, or holding a stale index (its branch ref moved elsewhere while the index or files kept the older versions, so a commit would undo the move) that no merged PR's history contains, an orphaned worktree (its branch ref does not exist), a local branch another worktree is rebasing or bisecting, a remote branch with no PR or someone else's.
 - **Info**: branches of open PRs, stashes, uncommitted changes in the main checkout.
 
 "Ahead of `origin/main`" is not used: a squash merge leaves every merged branch ahead forever. Report the groups per repo, and if anything is safe to remove, offer clean mode (SKILL.md).
@@ -417,8 +417,9 @@ error).
 
 Each sister meets techne's logging standard (`techne:logging`'s
 `references/standard.md`): its linters reject stray prints and badly formed log calls, no
-secret reaches a log call, every log file has a cap, shell errors go to stderr, a CI job that
-writes a log file uploads it on failure, and no log file is committed. The script is the one
+secret reaches a log call, every log file has a cap, shell errors go to stderr, a refusal
+logs what it compared and the test that failed, a CI job that writes a log file uploads it
+on failure, and no log file is committed. The script is the one
 `/techne:logging` runs, so the rules cannot drift between the two.
 
 ```

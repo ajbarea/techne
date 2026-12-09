@@ -24,7 +24,10 @@ TEMPLATES="$ROOT/.github-template/workflows"
 SKILL_TEMPLATES=()
 if [[ -d "$ROOT/plugins" ]]; then
     while IFS= read -r -d '' f; do SKILL_TEMPLATES+=("$f"); done < <(
-        find "$ROOT/plugins" -path '*/skills/*/templates/*' \( -name '*.yml' -o -name '*.yaml' \) -print0
+        # node_modules/ is a local, gitignored install (docs_hooks' Mermaid CLI) whose
+        # packages carry their own workflows; it never ships.
+        find "$ROOT/plugins" -name node_modules -prune -o \
+            -path '*/skills/*/templates/*' \( -name '*.yml' -o -name '*.yaml' \) -print0
     )
 fi
 
@@ -79,6 +82,10 @@ for t in "${template_files[@]}"; do
     if ! drift="$(diff <(uses_refs "$live") <(uses_refs "$t"))"; then
         printf 'FAIL: %s pins differ from %s (< live, > template):\n%s\n' \
             "${t#"$ROOT"/}" "${live#"$ROOT"/}" "$drift" >&2
+        # On GitHub Actions, also annotate the starter file so the failure shows on it.
+        [[ -z "${GITHUB_ACTIONS:-}" ]] ||
+            printf '::error file=%s::pins differ from %s; copy the live pins into it\n' \
+                "${t#"$ROOT"/}" "${live#"$ROOT"/}" >&2
         violations=$((violations + 1))
     fi
 done

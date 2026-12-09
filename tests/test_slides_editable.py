@@ -243,15 +243,20 @@ def test_an_editable_export_keeps_the_notes_off_the_slide(sl, web, tmp_path):  #
         prs = Presentation(str(target))
         notes = [s.notes_slide.notes_text_frame.text for s in prs.slides]
         return [
-            [p.image.blob for p in s.shapes if p.shape_type == MSO_SHAPE_TYPE.PICTURE]
+            [_picture(p, "RGBA") for p in s.shapes if p.shape_type == MSO_SHAPE_TYPE.PICTURE]
             for s in prs.slides
         ], notes
 
     clean, _ = pictures(tmp_path / "clean.pptx")
     web("Reveal.initialize({", "Reveal.initialize({ showNotes: true,", "deck.js")
     noted, notes = pictures(tmp_path / "noted.pptx")
-    # The backgrounds and figures are the pixels of a deck that never asked for notes.
-    assert noted == clean
+    # The backgrounds and figures are the pixels of a deck that never asked for notes, within
+    # the raster noise of two renders of one deck (see RASTER_NOISE).
+    for i, (after, before) in enumerate(zip(noted, clean, strict=True), 1):
+        for a, b in zip(after, before, strict=True):
+            assert a.size == b.size, f"slide {i}"
+            shade, count = _difference(a, b)
+            assert shade <= RASTER_NOISE and count <= RASTER_NOISE_PIXELS, f"slide {i}"
     assert any("Walk the figure" in n for n in notes)
 
 
@@ -263,10 +268,32 @@ def test_a_page_that_is_not_a_deck_is_refused(sl, tmp_path):
         sl.pptx_html(page, tmp_path / "out.pptx", editable=True)
 
 
-def _picture(shape):
+def _picture(shape, mode: str = "RGB"):
+    """A picture shape's image; "RGBA" keeps an equation's transparent background."""
     from PIL import Image  # ty: ignore[import-not-found]
 
-    return Image.open(io.BytesIO(shape.image.blob)).convert("RGB")
+    return Image.open(io.BytesIO(shape.image.blob)).convert(mode)
+
+
+# How far two renders of one picture may differ: on a busy machine Chromium anti-aliased the
+# rounded corner of an SVG rect 1 level differently on 7 pixels. A notes box, or a shift of a
+# whole picture of any size past 100 pixels, exceeds one bound or the other.
+RASTER_NOISE = 2  # levels, on any channel
+RASTER_NOISE_PIXELS = 100  # pixels that differ at all
+
+
+def _difference(a, b) -> tuple[int, int]:
+    """The largest difference between A and B on any channel, and how many pixels differ on
+    any channel."""
+    from PIL import ImageChops  # ty: ignore[import-not-found]
+
+    diff = ImageChops.difference(a, b)
+    shade = max(hi for _, hi in diff.getextrema())
+    bands = diff.split()
+    anywhere = bands[0]
+    for band in bands[1:]:
+        anywhere = ImageChops.lighter(anywhere, band)
+    return shade, diff.width * diff.height - anywhere.histogram()[0]
 
 
 def _colours(image, box, scale):

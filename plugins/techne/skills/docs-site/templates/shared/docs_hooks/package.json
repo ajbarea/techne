@@ -1,0 +1,8 @@
+{
+  "name": "docs-hooks",
+  "private": true,
+  "description": "Mermaid CLI for docs_hooks/mermaid_svg.py. The canonical copy is in techne (plugins/techne/skills/docs-site/templates/shared/); edit it there and run the docs-site sync.",
+  "dependencies": {
+    "@mermaid-js/mermaid-cli": "12.2.0"
+  }
+}

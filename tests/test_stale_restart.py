@@ -1171,6 +1171,7 @@ def test_handoff_resets_signals_python_ignores_before_exec(env, old_claude):
         assert not ignored & (1 << (sig - 1)), sig
 
 
+@pytest.mark.serial
 @pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
 def test_handoff_window_killed_during_countdown_records_the_cancel(env, old_claude):
     put_real_session(env, old_claude)
