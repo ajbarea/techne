@@ -1955,3 +1955,92 @@ def test_every_listed_read_is_a_read_at_every_depth(monkeypatch):
     children = [k for k in table["commands"] for p in nested if k.startswith(p + " ")]
     assert children
     assert not [k for k in children if k.split()[2] not in git_checks.GH_NESTED_READS]
+
+
+def compound_line(rng: random.Random, depth: int = 0) -> str:
+    """A random line of cds and no-ops joined by every list operator, in subshells, brace
+    groups, functions, case arms, ifs and loops, with `&` inside and after them."""
+    atoms = ["cd fork", "cd {one}", "true", "false", ":"]
+    kind = rng.random()
+    if depth > 2 or kind < 0.35:
+        return rng.choice(atoms)
+    a, b = compound_line(rng, depth + 1), compound_line(rng, depth + 1)
+    op = rng.choice([";", " && ", " || ", " | ", "\n", " & "])
+    forms = [
+        f"{a}{op}{b}",
+        f"( {a}{op}{b} )",
+        f"{{ {a}{op}{b}; }}",
+        f"{{ {a}{op}{b} & }}",
+        f"g{depth}() {{ {a}{op}{b} & }}; g{depth}",
+        f"case x in x) {a}{op}{b} & ;; esac",
+        f"if {a}; then {b} & fi",
+        f"{{ {a}; }} & {b}",
+        f"{{ {a}{op}{b}; }} | cat",
+        f"for i in 1; do {a}{op}{b} & done",
+        f"{a} && {{ {b} & }}",
+        f"{a} && g{depth}() {{ {b} & }}",
+        f"{a} && case x in x) {b} & ;; esac",
+    ]
+    return forms[min(int((kind - 0.35) / 0.65 * len(forms)), len(forms) - 1)]
+
+
+def test_gh_is_read_in_the_folder_bash_runs_it_in(monkeypatch, tmp_path):
+    # A differential against bash: a gh stub logs the folder each gh runs in; the guard must
+    # refuse every line where one ran in the fork clone, and pass those where all ran in ONE.
+    one = clone(tmp_path, {"origin": FORK})
+    fork = one / "fork"
+    fork.mkdir()
+    _git(fork, "init", "-q")
+    _git(fork, "remote", "add", "origin", FORK)
+    _git(fork, "remote", "add", "upstream", PARENT)
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    (stub / "gh").write_text('#!/bin/sh\npwd >> "$GHLOG"\n')
+    (stub / "gh").chmod(0o755)
+    rng = random.Random(19)
+    lines = [f"cd fork{op}gh pr comment 5 -b hi" for op in (";", " && ", " & ", " | ", "\n")]
+    # Each compound after a cd, with a `&` or a pipe inside it or after it.
+    compounds = [
+        "{ true & }", "{ true && false & }", "{ { true & } }", "{ true & wait; }",
+        "g() { true & }; g", "function g { true & }", "case x in x) true & ;; esac",
+        "if true & then :; fi", "for i in 1; do true & done", "until true & do :; done",
+        "{ true | true; }", "{ true; } &", "if true; then :; fi &", "{ true; } | cat",
+    ]  # fmt: skip
+    lines += [f"cd fork && {c}{op}gh pr comment 5 -b hi" for c in compounds for op in (";", " ")]
+    for _ in range(150):
+        parts = [compound_line(rng) for _ in range(rng.randint(1, 3))]
+        parts.insert(rng.randint(0, len(parts)), "gh pr comment 5 -b hi")
+        line = parts[0]
+        for part in parts[1:]:
+            line += rng.choice([";", " && ", " || ", " | ", "\n"]) + part
+        lines.append(line.replace("{one}", str(one)))
+    git_checks = hooks(monkeypatch)
+    for name in [n for n in os.environ if n.startswith("GH_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_" + KEY.upper(), "true")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    wrong, checked = [], []
+    for k, line in enumerate(dict.fromkeys(lines)):
+        log = tmp_path / f"gh{k}.log"
+        env = {**os.environ, "PATH": f"{stub}{os.pathsep}{os.environ['PATH']}", "GHLOG": str(log)}
+        subprocess.run(["bash", "-c", line], cwd=one, env=env, capture_output=True, timeout=10)
+        ran = set(log.read_text().split()) if log.exists() else set()
+        if not ran:
+            continue
+        guards = git_checks.Guards([])
+        guards.run(git_checks.command_groups(line) or [], one)
+        refused = KEY in guards.verdict.guards
+        checked.append((line, ran, refused))
+        if refused != (str(fork) in ran):
+            wrong.append((line, sorted(ran), refused))
+    # The guard may refuse where gh ran only in ONE when a loop, case, function, if or `{ }` on the
+    # line changes the folder (it reads those bodies as run any number of times or maybe not
+    # at all); nowhere else, and it never passes a gh that ran in the fork.
+    shaped = ("for i in", "case x in", "() {", "{ ", "; then ")
+    odd = [w for w in wrong if not w[2] or not any(s in w[0] for s in shaped)]
+    assert not odd, odd[:5]
+    # The check sees both outcomes: lines with gh in the fork, and plain lines that pass.
+    # Lines read exactly, without the leeway, show both outcomes: a refusal and a pass.
+    plain = [c for c in checked if not any(s in c[0] for s in shaped)]
+    assert any(str(fork) in r for _, r, _ in plain) and any(not d for _, _, d in plain)
