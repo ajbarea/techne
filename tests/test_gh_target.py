@@ -1734,6 +1734,20 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("git --git-dir=.git remote add up x; gh pr create -t T -b B", "one", True),
         ("git -c a.b=c remote add up x; gh pr create -t T -b B", "one", True),
         ("git -C . config remote.origin.url x; gh pr create -t T -b B", "one", True),
+        # more commands that give the clone remotes or change them
+        ("gh repo create new --source=. --remote=upstream; gh pr create -t T -b B", "one", True),
+        ("gh repo create new -s . -r upstream --push && gh issue create -t T -b B", "one", True),
+        ("gh repo create new --public; gh pr create -t T -b B", "one", False),
+        ("gh repo clone me/tool . && gh pr create -t T -b B", "one", True),
+        ("gh repo clone me/tool other && gh pr create -t T -b B", "one", False),
+        ("git clone https://github.com/me/tool . && gh pr create -t T -b B", "one", True),
+        ("gh repo rename new; gh pr create -t T -b B", "one", True),
+        ("git remote add upstream https://github.com/org/tool; gh repo fork", "one", True),
+        ("gh repo set-default org/tool; gh repo fork --remote", "one", True),
+        # parallel runs its command words through a shell, quoted or not
+        ("parallel 'gh pr comment {} -b hi' ::: 1 2", "fork", True),
+        ("ls | parallel 'cd {fork} && gh pr close {}'", "one", True),
+        ("parallel 'gh pr comment {} -b hi -R me/tool' ::: 1", "fork", False),
         # -execdir, -okdir and parallel --wd run gh in a folder unknown here
         ("find . -name x -execdir gh pr create -t T -b B \;", "one", True),
         ("find . -name x -okdir gh pr create -t T -b B \;", "one", True),
