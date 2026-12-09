@@ -21,10 +21,6 @@ import re
 import shlex
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
-
-if TYPE_CHECKING:
-    from collections.abc import Mapping
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hook_output
@@ -42,6 +38,12 @@ from git_options import (
     time_left,
     unchecked,
 )
+
+# Not typing's: importing typing (and NamedTuple's annotationlib on 3.14) costs every hook run
+# milliseconds; type checkers read a module-level TYPE_CHECKING = False the same way.
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 ATTRIBUTION_RE = re.compile(
     r"Claude-Session|claude\.ai/code/session|Co-Authored-By\s*[:=]\s*Claude"
@@ -1107,32 +1109,71 @@ def cd_target_known(target: str, env: dict[str, str]) -> bool:
     return "$" not in expanded and "`" not in expanded
 
 
-class Frame(NamedTuple):
+class Frame:
     """The shell state Guards.run saves at a `(` and restores at its `)`."""
 
-    cwd: Path
-    env: dict[str, str]
-    raw: dict[str, str]
-    child_env: dict[str, str | None]
-    doubtful: set[str]
-    cond: str
-    chain: set[str]
-    depth: int
-    alts: set[Path]
-    chain_dirs: set[Path]
-    dirstack: list[Path]
-    moved_maybe: bool
+    __slots__ = (
+        "alts",
+        "chain",
+        "chain_dirs",
+        "child_env",
+        "cond",
+        "cwd",
+        "depth",
+        "dirstack",
+        "doubtful",
+        "env",
+        "moved_maybe",
+        "raw",
+    )
+
+    def __init__(
+        self,
+        cwd: Path,
+        env: dict[str, str],
+        raw: dict[str, str],
+        child_env: dict[str, str | None],
+        doubtful: set[str],
+        cond: str,
+        chain: set[str],
+        depth: int,
+        alts: set[Path],
+        chain_dirs: set[Path],
+        dirstack: list[Path],
+        moved_maybe: bool,
+    ) -> None:
+        self.cwd = cwd
+        self.env = env
+        self.raw = raw
+        self.child_env = child_env
+        self.doubtful = doubtful
+        self.cond = cond
+        self.chain = chain
+        self.depth = depth
+        self.alts = alts
+        self.chain_dirs = chain_dirs
+        self.dirstack = dirstack
+        self.moved_maybe = moved_maybe
 
 
-class Shape(NamedTuple):
+class Shape:
     """read_shape's reading of a line: whether each command sits in a body, each change a
     command makes, as (index, in a body, names, cd targets, unknown folder), and the `for`
     variables that only ever hold one plain word (`for n in 1 2`)."""
 
-    inside: list[bool]
-    changes: list[tuple[int, bool, set[str], list[str], bool]]
-    plain: set[str]
-    made: set[str]
+    __slots__ = ("changes", "inside", "made", "plain")
+
+    def __init__(
+        self,
+        inside: list[bool],
+        changes: list[tuple[int, bool, set[str], list[str], bool]],
+        plain: set[str],
+        made: set[str],
+    ) -> None:
+        self.inside = inside
+        self.changes = changes
+        self.plain = plain
+        self.made = made
 
 
 def shape_cd_target(name: str, argv: list[str], env: dict[str, str]) -> tuple[str, bool]:

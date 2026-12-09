@@ -425,3 +425,22 @@ def test_every_case_runs_a_registered_handler():
         assert len(scripts) == 1, f"{case.id}: {scripts}"
         script = ROOT / "plugins" / case.plugin / scripts[0]
         assert script.is_file(), f"{case.id}: {script} is missing"
+
+
+# Each costs a git or gh hook run milliseconds at import (typing and NamedTuple's annotationlib
+# took 4.6 ms on python3 3.14), and none is needed to check a command.
+SLOW_IMPORTS = ("typing", "annotationlib", "ast", "dataclasses", "inspect")
+
+
+def test_the_git_guard_modules_import_no_slow_stdlib_module():
+    hooks = ROOT / "plugins" / "phylax" / "hooks"
+    probe = (
+        "import sys; sys.argv = ['git_guards.py', '--shapes']; "
+        f"sys.path.insert(0, {str(hooks)!r}); "
+        "import git_guards, git_checks, command_shapes; "
+        f"print(sorted(set({SLOW_IMPORTS!r}) & set(sys.modules)))"
+    )
+    out = subprocess.run(
+        [HOOK_PYTHON, "-I", "-c", probe], capture_output=True, text=True, check=True
+    )
+    assert out.stdout.strip() == "[]", out.stdout

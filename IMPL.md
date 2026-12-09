@@ -21,10 +21,16 @@ fork` a write, any trap text, every find -exec, parallel options/--wd, busybox/a
 `declare -n`, `wait -p`, for/select set NAME) got tests; tokenize keeps a quoted or escaped
 operator character a Word (`find -exec a \; -exec gh ...` was one command split in two, for
 every phylax guard), with a bash differential test of the splitter.
+Round 16 (12-09, fourth Opus author): the round-15 author's uncommitted fixes committed
+(772f38f: a remote or set-default change on the line refuses its implicit-repo writes; gh
+project link/unlink, gh issue develop). Bench gate (+23% git-status/gh-view, run
+47428121112) was real: `typing` + NamedTuple (annotationlib) cost 4.6 ms per import on 3.14;
+now TYPE_CHECKING = False and slotted classes, a test bars those imports. Local 3x30 runs,
+git-status instructions vs main: base 1.39x, fix 1.11x (regex compiles, bigger module).
 
 **Next:** push `HEAD:fix/phylax-fork-guard`, round 16 review (code-review medium + Opus
-reader, judged against the scope in the module docstring), CI green, verify pass, merge.
-Before merge: `git checkout origin/main -- IMPL.md` so the squash keeps main's.
+reader, judged against the scope in the module docstring), CI green (bench, changed
+mutation shards), verify pass, merge. Before merge: `git checkout origin/main -- IMPL.md`.
 
 **Deferred (#306, safe side: refuses a valid command):** any `source` but a plain venv
 activate before an implicit-repo write, `if cd X; then gh ...; fi`, `gh api "$EP"` (quoting
