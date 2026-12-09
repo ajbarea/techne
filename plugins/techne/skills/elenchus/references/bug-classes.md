@@ -210,10 +210,10 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 
 ### rebase-arms-live-test: A test or probe reaches a live target
 
-- **Symptom:** a test asserting "X is refused" makes a real call after a rebase changes its precondition, a child falls back to the live default, or a reviewer's probe writes to the owner's real home; the run passes, or hangs on an ESTABLISHED socket.
+- **Symptom:** a test asserting "X is refused" makes a real call after a rebase changes its precondition, a child falls back to the live default, or a reviewer's probe writes to the owner's home; the run passes or hangs on an ESTABLISHED socket.
 - **Question:** which hosts, paths and credentials does each call, subprocess or probe see, and what does it use when a variable is unset?
-- **Guard:** a suite-level socket guard with a host allow-list; pass targets to children explicitly (`env=os.environ | {...}`); set sandbox values suite-wide at import (a failing recording `gh` stub, a fake slug); rerun offline after every rebase (`unshare -rn`); run review probes in an OS sandbox (only a temp dir writable).
-- **Incidents:** sphragis#39 (2026-09-23): a rebased `fetch --org chromium` test queried chromium-review during a declared collection stop; klepsydra#514 (2026-11-20): report tests ran the real `prune_shots.py --apply` on the live briefing with real `gh`; klepsydra#808 r27 (2026-12-09): a reviewer's guard probes ran with the real `HOME` and emptied `~/.gitconfig`.
+- **Guard:** a suite-level socket guard with a host allow-list; pass targets to children explicitly (`env=os.environ | {...}`); set sandbox values suite-wide at import (a failing recording `gh` stub, a fake slug); rerun offline after every rebase (`unshare -rn`); sandbox review probes (a temp dir writable, no network).
+- **Incidents:** sphragis#39 (2026-09-23): a rebased `fetch --org chromium` test queried chromium-review during a collection stop; klepsydra#514 (2026-11-20): report tests ran the real `prune_shots.py --apply` on the live briefing with real `gh`; klepsydra#808 r27 (2026-12-09): a reviewer's probes ran with the real `HOME`, emptying `~/.gitconfig`.
 
 ### async-flake-excluded-not-awaited: Racing async fields hidden by exclusion
 
