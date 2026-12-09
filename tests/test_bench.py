@@ -407,3 +407,16 @@ def test_an_unusable_instruction_ratio_falls_back_to_wall(value):
     assert compare.judge(base, row, compare.THRESHOLD, compare.WALL_THRESHOLD) == [
         ("wall", pytest.approx(1.2), True)
     ]
+
+
+def test_compare_names_each_failing_case_for_github_actions():
+    base = summary(a=2.0, b=1.0, c=1.0)
+    new = summary(a=2.6, b=1.0)
+    code, lines = compare.compare(base, new, annotate=True)
+    assert code == 1
+    errors = [line for line in lines if line.startswith("::error")]
+    assert errors == [
+        "::error title=Bench regression::a grew +30.0% wall, past the 1.15x limit",
+        "::error title=Bench regression::c was not measured",
+    ]
+    assert not [line for line in compare.compare(base, new)[1] if line.startswith("::")]

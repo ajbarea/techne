@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import sys
 
@@ -60,8 +61,10 @@ def compare(
     new: dict,
     threshold: float = THRESHOLD,
     wall_threshold: float = WALL_THRESHOLD,
+    annotate: bool = False,
 ) -> tuple[int, list[str]]:
-    """The exit code and the report lines for NEW against BASELINE."""
+    """The exit code and the report lines for NEW against BASELINE; with ANNOTATE, also a
+    GitHub Actions `::error` line naming each case that failed, so the run's summary says it."""
     if minor(baseline["python"]) != minor(new["python"]):
         return 2, [
             f"cannot compare: the baseline ran on python3 {baseline['python']} and this run on "
@@ -79,10 +82,12 @@ def compare(
         )
     lines.append(f"{'case':30} {'baseline':>9} {'now':>7}  change")
     code = 0
+    errors = []
     for case_id, base in baseline["cases"].items():
         row = new["cases"].get(case_id)
         if row is None:
             lines.append(f"{case_id:30} {base['ratio']:8.2f}x {'-':>7} not measured")
+            errors.append(f"{case_id} was not measured")
             code = 1
             continue
         checked = judge(base, row, threshold, wall_threshold)
@@ -92,8 +97,16 @@ def compare(
         )
         lines.append(f"{case_id:30} {base['ratio']:8.2f}x {row['ratio']:6.2f}x  {change}")
         code = code or int(any(past for _, _, past in checked))
+        errors += [
+            f"{case_id} grew {growth - 1:+.1%} {metric}, past the "
+            f"{threshold if metric == 'instructions' else wall_threshold:g}x limit"
+            for metric, growth, past in checked
+            if past
+        ]
     for case_id in sorted(new["cases"].keys() - baseline["cases"].keys()):
         lines.append(f"{case_id:30} {'-':>9} {new['cases'][case_id]['ratio']:6.2f}x no baseline")
+    if annotate:
+        lines += [f"::error title=Bench regression::{e}" for e in errors]
     if code:
         lines.append(
             "FAIL: a case was not measured, or grew past its limit (instructions "
@@ -116,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
         json.loads(args.new.read_text()),
         args.threshold,
         args.wall_threshold,
+        annotate=os.environ.get("GITHUB_ACTIONS") == "true",
     )
     print("\n".join(lines), file=sys.stderr if code == 2 else sys.stdout)
     return code
