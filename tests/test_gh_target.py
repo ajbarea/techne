@@ -1734,6 +1734,12 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("git --git-dir=.git remote add up x; gh pr create -t T -b B", "one", True),
         ("git -c a.b=c remote add up x; gh pr create -t T -b B", "one", True),
         ("git -C . config remote.origin.url x; gh pr create -t T -b B", "one", True),
+        # -execdir, -okdir and parallel --wd run gh in a folder unknown here
+        ("find . -name x -execdir gh pr create -t T -b B \;", "one", True),
+        ("find . -name x -okdir gh pr create -t T -b B \;", "one", True),
+        ("find . -name x -exec gh pr create -t T -b B \;", "one", False),
+        ("parallel --wd /tmp gh pr close ::: 1 2", "one", True),
+        ("parallel gh pr close ::: 1 2", "one", False),
         # a gh command word held in a variable, in a loop that changes folder
         ("G=gh; for d in /tmp/x /tmp/y; do $G pr create -t T -b B; cd $d; done", "one", True),
         ("G=gh; for d in 1 2; do $G pr create -t T -b B; done", "one", False),
