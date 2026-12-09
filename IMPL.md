@@ -36,7 +36,9 @@ mutation shards), verify pass, merge. Before merge: `git checkout origin/main --
 activate before an implicit-repo write, `if cd X; then gh ...; fi`, `gh api "$EP"` (quoting
 is lost in tokenize), a loop or function line with any change and no literal -R,
 `declare -x GH_REPO=...`, `-R "$(...)"`, `-R git@...` URL, a first-ranked remote gh drops, an unquoted unknown word before -R (it may
-vanish, so reading stops there), a top-level `{ }` with a cd. Not modelled (false pass): a gh
+vanish, so reading stops there), a top-level `{ }` with a cd, gh's own `co` alias. Not modelled (false pass): a gh behind a runner
+(`uv run gh`, `npx`), a gh spelled with quotes or a backslash (`g\h`: the fast path skips it), a
+substitution in an unquoted heredoc body; a gh
 whose command word is a variable the line never sets (the hook's fast path skips a line
 naming neither git nor gh).
 

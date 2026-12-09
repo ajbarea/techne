@@ -6,9 +6,11 @@ body_gate, secret_scan, shutil, subprocess and tempfile load in the checks that 
 a command that runs no git and commits, pushes or posts nothing does not pay for them.
 
 Parsing is best effort: a command run from text other than the line's own words is not seen
-(`$(...)` as a command word, `su -c`, `script -c`, `watch`, `env -S`, a shell fed on stdin:
-`bash <<EOF`, `... | bash`, `source <(...)`); `eval`, `bash -c`, trap texts and the commands
-find -exec, xargs and parallel run are read as commands.
+(`$(...)` as a command word, `su -c`, `script -c`, `watch`, `env -S`, `uv run`, a command word
+spelled with quotes or a backslash, a shell fed on stdin:
+`bash <<EOF`, `... | bash`, `source <(...)`); `eval`, `bash -c`, trap texts, command
+substitutions in a word (`$(...)` quoted or not, backquotes) and the commands find -exec,
+xargs and parallel run are read as commands.
 Runs on the system python3, so it stays compatible with 3.9 (macOS's).
 """
 
@@ -643,6 +645,146 @@ def tokenize(text: str) -> list[str] | None:
     return out
 
 
+def closing_paren(text: str, i: int) -> int | None:
+    """The index of the `)` that closes a `$(` whose text starts at I, skipping quotes,
+    escapes, backquotes and nested parens; None when it is not closed."""
+    depth, n = 1, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c in "'`":
+            end = text.find(c, i + 1) if c == "'" else backquote_end(text, i + 1)
+            if end is None or end < 0:
+                return None
+            i = end + 1
+            continue
+        if c == '"':
+            end = dquote_end(text, i + 1)
+            if end is None:
+                return None
+            i = end + 1
+            continue
+        depth += c == "("
+        depth -= c == ")"
+        if not depth:
+            return i
+        i += 1
+    return None
+
+
+def backquote_end(text: str, i: int) -> int | None:
+    """The index of the backquote that closes one opened just before I."""
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == "`":
+            return i
+        else:
+            i += 1
+    return None
+
+
+def dquote_end(text: str, i: int) -> int | None:
+    """The index of the `"` that closes one opened just before I, past any `$(...)` in it."""
+    while i < len(text):
+        c = text[i]
+        if c == "\\":
+            i += 2
+        elif c == '"':
+            return i
+        elif text.startswith("$(", i):
+            end = closing_paren(text, i + 2)
+            if end is None:
+                return None
+            i = end + 1
+        else:
+            i += 1
+    return None
+
+
+def hidden_substitutions(text: str) -> list[str]:
+    """The text of each command substitution tokenize keeps inside one word: a `$(...)` in
+    double quotes and any backquoted one, not in single quotes; `$((...))` is arithmetic.
+    An unquoted `$(...)` tokenize already splits into a subshell."""
+    if "`" not in text and ('"' not in text or "$(" not in text):
+        return []
+    found: list[str] = []
+    dq, i, n = False, 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+        elif c == "'" and not dq:
+            end = text.find("'", i + 1)
+            if end < 0:
+                break
+            i = end + 1
+        elif c == '"':
+            dq = not dq
+            i += 1
+        elif c == "`":
+            end = backquote_end(text, i + 1)
+            if end is None:
+                break
+            found.append(re.sub(r"\\([$`\\])", r"\1", text[i + 1 : end]))
+            i = end + 1
+        elif dq and text.startswith("$(", i) and not text.startswith("$((", i):
+            end = closing_paren(text, i + 2)
+            if end is None:
+                break
+            found.append(text[i + 2 : end])
+            i = end + 1
+        else:
+            i += 1
+    return found
+
+
+def squeeze(text: str) -> str:
+    """TEXT without whitespace, quotes and backslashes, which tokenizing moves or drops."""
+    return re.sub(r"[\s'\"\\]", "", text)
+
+
+def splice_substitutions(text: str, groups: list[list[str]]) -> list[list[str]]:
+    """GROUPS, the commands of TEXT, with each command substitution tokenize left inside a
+    word (hidden_substitutions) spliced in as a subshell after the command whose word holds
+    it, as tokenize places an unquoted one. One no command's words can be matched to is
+    spliced at both ends of the line, so it is read in the first and in the last folder."""
+    subs = hidden_substitutions(text)
+    if not subs:
+        return groups
+    out = [list(g) for g in groups]
+    squeezed = [squeeze("".join(g)) for g in groups]
+    after: dict[int, list[list[str]]] = {}
+    lost: list[list[str]] = []
+    start = 0
+    for sub in subs:
+        inner = command_groups(sub)
+        if inner is None:
+            inner = split_subcommands(rough_tokenize(sub))
+        block = [[PUSH], *inner, [POP]]
+        key = squeeze(sub)
+        k = next((k for k in range(start, len(groups)) if key in squeezed[k]), None)
+        if k is None:
+            lost.extend(block)
+        else:
+            after.setdefault(k, []).extend(block)
+            start = k
+    spliced: list[list[str]] = list(lost)
+    for k, g in enumerate(out):
+        spliced.append(g)
+        spliced.extend(after.get(k, []))
+    return spliced + lost
+
+
+def command_groups(text: str) -> list[list[str]] | None:
+    """The commands of TEXT (split_subcommands), with its hidden command substitutions spliced
+    in; None when it does not tokenize."""
+    tokens = tokenize(text)
+    return None if tokens is None else splice_substitutions(text, split_subcommands(tokens))
+
+
 def rough_tokenize(text: str) -> list[str]:
     """Whitespace split for a command shlex rejects; quotes are dropped, not honored."""
     words = re.findall(r"&&|\|\||[;|&\n()]|[^\s;|&()]+", text)
@@ -764,20 +906,20 @@ def splice_evals(groups: list[list[str]]) -> list[list[str]]:
             continue
         if name == "trap":
             trap = trap_text(command)
-            tokens = tokenize(trap) if trap else None
-            if tokens is not None:
-                body = splice_evals(split_subcommands(tokens))
+            groups_of = command_groups(trap) if trap else None
+            if groups_of is not None:
+                body = splice_evals(groups_of)
                 out.extend([["phylax-trap"], [PUSH], [POP], ["{"], *body, [SEP], ["}"]])
                 continue
         shell = shell_c_text(command)
         text = " ".join(command[1:]) if command[:1] == ["eval"] else shell
-        tokens = tokenize(text) if text else None
-        if text is None or tokens is None:
+        parsed = command_groups(text) if text else None
+        if text is None or parsed is None:
             out.append(g)
             continue
         if lead:
             out.append(argv[:lead])
-        inner = splice_evals(split_subcommands(tokens))
+        inner = splice_evals(parsed)
         if shell is not None:
             # `bash -c TEXT` runs TEXT in a child shell, with the words before it as its env.
             given = [t for w, took in wrappers if w == "=" for t in took]
@@ -1556,19 +1698,21 @@ def repo_flag(repo: str) -> str:
 # leaves implicit_repo's reading out of date.
 REMOTE_SUBS = {"add", "rename", "remove", "rm", "set-url"}
 CONFIG_READS = {"--get", "--get-all", "--get-regexp"}
+# Config keys that change the URLs gh reads: the remotes, `url.<base>.insteadOf` rewrites and
+# included files that may hold either.
+REMOTE_KEYS = ("remote.", "url.", "include.", "includeif.")
 
 
 def remote_change(argv: list[str]) -> str:
     """The words of ARGV when it changes the clone's remotes or the repo `gh repo set-default`
-    marks (`git remote add|rename|remove|set-url`, `git config` writing a remote.* key or
-    `--edit`, `gh repo set-default NAME|--unset`, `gh repo fork`); else ""."""
+    marks (`git remote add|rename|remove|set-url`, `git config` writing a remote.*, url.*,
+    include.* or includeIf.* key or `--edit`, `gh repo set-default NAME|--unset`, `gh repo
+    fork`); else ""."""
     name = Path(argv[0]).name if argv else ""
     words = argv[1:]
     if name == "git":
-        i = 0
-        while i < len(words) and words[i].startswith("-"):
-            i += 2 if words[i] in GIT_GLOBAL_VALUE else 1
-        sub, args = (words[i], words[i + 1 :]) if i < len(words) else ("", [])
+        cmd = parse_git(argv, Path(), {})
+        sub, args = (cmd.sub, cmd.args) if cmd else ("", [])
         bare = [a for a in args if not a.startswith("-")]
         if sub == "remote" and bare[:1] and bare[0] in REMOTE_SUBS:
             return f"git remote {bare[0]}"
@@ -1576,7 +1720,7 @@ def remote_change(argv: list[str]) -> str:
             if {"-e", "--edit"} & set(args) or bare[:1] == ["edit"]:
                 return "git config --edit"
             reads = CONFIG_READS & set(args) or bare[:1] == ["get"]
-            if not reads and any(a.lower().startswith("remote.") for a in bare):
+            if not reads and any(a.lower().startswith(REMOTE_KEYS) for a in bare):
                 return "git config remote.*"
     elif name == "gh" and words[:1] == ["repo"]:
         bare = [a for a in words[1:] if not a.startswith("-")]
@@ -2182,9 +2326,13 @@ class Guards:
             self.remotes_changed = next(
                 (c for c in (remote_change(argv) for argv, _, _ in unwrapped) if c), ""
             )
+        # gh by name, or a command word reads_as_gh may read as gh (`$G pr create`).
+        runs_gh = any(Path(t).name == "gh" for g in groups for t in g) or any(
+            argv[:1] and ("$" in argv[0] or "`" in argv[0]) for argv, _, _ in unwrapped
+        )
         self.shape = (
             self.read_shape(groups, unwrapped, cwd)
-            if option_on(IMPLICIT_REPO) and any(Path(t).name == "gh" for g in groups for t in g)
+            if option_on(IMPLICIT_REPO) and runs_gh
             else None
         )
         for k, (argv, _, _) in enumerate(unwrapped):
@@ -2434,12 +2582,10 @@ class Guards:
             try:
                 if name == "git":
                     self.check_git(argv, run_cwd, env)
-                elif name == "gh":
+                elif name == "gh" or (option_on(IMPLICIT_REPO) and self.reads_as_gh(argv, env)):
                     if self.shape is not None:
                         self.reach_shape(self.shape, k, run_cwd, env)
-                    self.check_gh(argv, run_cwd, env)
-                elif option_on(IMPLICIT_REPO):
-                    self.check_indirect_gh(name, argv, run_cwd, env)
+                    self.check_gh(["gh", *argv[1:]], run_cwd, env)
             except Exception as exc:  # one broken check must not skip the next subcommand
                 self.errors.append(f"{' '.join(argv)[:80]}: {exc}")
             self.note_written(group, argv, run_cwd, env)
@@ -2611,7 +2757,10 @@ class Guards:
             return False  # a group alone prints its help
         path = key.split()
         if path[0] == "api":
-            if not self.api_writes_resolved(argv[at[0] + 1 :], env):
+            # gh reads its options before the subcommand too (`gh -X DELETE api ...`).
+            if not self.api_writes_resolved(
+                [w for j, w in enumerate(argv) if j and j not in at], env
+            ):
                 return False
         elif len(path) < 2:
             return True  # an alias or an extension: any subcommand
@@ -2739,16 +2888,15 @@ class Guards:
         else:
             self.doubtful.discard(name)
 
-    def check_indirect_gh(self, name: str, argv: list[str], cwd: Path, env: dict[str, str]) -> None:
-        """A command word that expands to gh, or that this check cannot know and is followed by
-        a gh command's words (`$GH pr create`): checked as gh."""
-        if "$" not in argv[0] and "`" not in argv[0]:
-            return
+    def reads_as_gh(self, argv: list[str], env: dict[str, str]) -> bool:
+        """Whether ARGV's command word expands to gh, or is one this check cannot know followed
+        by a gh command's words (`$GH pr create`): it is checked as gh."""
+        if not argv or ("$" not in argv[0] and "`" not in argv[0]):
+            return False
         word = Path(expand(argv[0], self.known_vars(env), unknown=None)).name
-        if word == "gh" or (
+        return word == "gh" or bool(
             ("$" in word or "`" in word) and argv[1:2] and argv[1] in gh_table()["groups"]
-        ):
-            self.check_gh(["gh", *argv[1:]], cwd, env)
+        )
 
     def read_shape(self, groups: list[list[str]], unwrapped: list, cwd: Path) -> Shape | None:
         """The line's bodies bash may run any number of times, later or never (a loop, a
@@ -3368,7 +3516,7 @@ def check(data: dict, raw: str) -> int:
             if guards.enabled(ATTRIBUTION, Command(cwd)):
                 guards.check_attribution("this command", [raw], [], cwd, "", [], {})
             tokens = rough_tokenize(stripped)
-        guards.run(split_subcommands(tokens), cwd)
+        guards.run(splice_substitutions(stripped, split_subcommands(tokens)), cwd)
     except Exception as exc:
         guards.errors.append(str(exc))
     for error in guards.errors:
