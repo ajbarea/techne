@@ -31,9 +31,10 @@ r9 says() reads "Heph's" as Heph, one section parser refuses repeated fields and
 r10 one forms() rule for names, unindented lines under a field refused; r11 a heading names a cut
 in any form (says()), bare links under a field refused, plain zip for python 3.9.
 
-**Next:** final verify reader (loop past its ceiling; security guards stable since r6) → merge
-if it finds nothing reachable, else report what is open; delete branch backup/vids-upload-pre-rebase; then
-talks #195 (CI pin bump waits on 07's description glossing Streams and Athena).
+**Next:** merged by squash auto-merge once CI passed; a live run of the three Studio steps on
+the next upload (the selectors and the `ytInitialPlayerResponse` owner check are verified only on
+stand-in pages, the owner field once on the public Video 09 page). Deferred: a name said only at a
+clause start gets no Names check.
 
 **Verify:** `uv run --with pillow --with fonttools --with numpy --with playwright==1.63.0 pytest
 -q tests/test_vids_*.py tests/test_skill_context_sections.py`; `make test-hooks-oldest`; `make lint`.
