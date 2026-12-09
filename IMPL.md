@@ -16,20 +16,20 @@ function or case line with a change needs a literal -R (`shape_names`), eval/bas
 find/xargs/parallel/coproc read as commands, scope written down in the module docstring
 and docs (gh run from other text is not seen). Local mutation times out at 60 min: CI's
 `changed` shards are the full check. parse_gh_pr's own parser: #512.
-Round 15 (12-04 eve, third Opus author): the predecessor's uncommitted fixes (`gh repo
-fork` a write, any trap text, every find -exec, parallel options/--wd, busybox/ash, `-oc`,
-`declare -n`, `wait -p`, for/select set NAME) got tests; tokenize keeps a quoted or escaped
-operator character a Word (`find -exec a \; -exec gh ...` was one command split in two, for
-every phylax guard), with a bash differential test of the splitter.
+Round 15 (12-04 eve): quoted or escaped operators stay words in tokenize (bash differential).
 Rounds 16-18 (12-09, fourth Opus author; git log 772f38f..28646e0): remote or set-default
 changes on the line refuse implicit-repo writes; substitutions placed where bash runs them;
 parallel's command at any gh/shell word; a second fork refuses. Bench gate was real (+23%):
 `typing`/NamedTuple cost 4.6 ms per import on 3.14, now TYPE_CHECKING = False, slotted
 classes, gh's table and line shape loaded only when a write needs them, lazy regexes.
 
-**Next (fifth Opus author, 12-09 eve):** 28646e0 pushed; round 19 = code-review medium +
-Opus reader; fix, verify pass, CI green (bench, changed shards), merge. Before merge:
-`git checkout origin/main -- IMPL.md`.
+Round 19 (12-09 eve, fifth Opus author): ssh -G inside the hook's time left, once per alias;
+gh --help width, `at` and help topics (gh_commands.py --check fails on a gap); compound lists
+(`{ }`, function, case arm, if/loop) scope a `&` or pipe (split_subcommands `blocks`), with a
+differential against bash for the folder each gh runs in; parallel runs git, --work-dir.
+
+**Next:** push; round 20 = code-review medium + fresh Opus reader on b8f304a..; CI green
+(bench, changed shards); merge. Before merge: `git checkout origin/main -- IMPL.md`.
 
 **Deferred (#306, safe side: refuses a valid command):** any `source` but a plain venv
 activate before an implicit-repo write, `if cd X; then gh ...; fi`, `gh api "$EP"` (quoting
