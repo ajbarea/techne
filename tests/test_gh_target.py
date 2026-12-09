@@ -1761,8 +1761,12 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("parallel --tagstring 'sh {}' gh pr comment {} -b hi ::: 1", "fork", True),
         ("parallel 'cd {}&&gh pr close 1' ::: a", "fork", True),
         ("parallel 'x=$(gh pr comment {} -b hi)' ::: 1", "fork", True),
-        # a fork read twice is still its own change
-        ('bash -c "echo $(gh repo fork --remote)"', "one", False),
+        # a fork after another change refuses, a second fork too; one read twice refuses
+        ("gh repo fork --remote && gh repo fork --remote", "one", True),
+        ('bash -c "echo $(gh repo fork --remote)"', "one", True),
+        # parallel's working folder after a start word; a substitution in a pipeline stage
+        ('parallel --tagstring "sh x" --wd {fork} gh pr comment 5 -b hi ::: a', "one", True),
+        ('cd {fork} && echo "$(gh pr comment 5 -b hi)" | cat; cd {one}', "one", True),
         # more commands that give the clone remotes or change them
         ("gh repo create new --source=. --remote=upstream; gh pr create -t T -b B", "one", True),
         ("gh repo create new -s . -r upstream --push && gh issue create -t T -b B", "one", True),
@@ -1856,3 +1860,15 @@ def test_a_partial_clone_fetch_url_is_read_as_gh_reads_it(tmp_path):
     listing = subprocess.run(["git", "remote", "-v"], cwd=fork, capture_output=True, text=True)
     assert "(fetch) [blob:none]" in listing.stdout
     assert refusal("gh pr create -t T -b B", fork)
+
+
+def test_every_listed_read_is_a_read_at_every_depth(monkeypatch):
+    # acts_on_resolved_repo answers a listed read before it loads gh's table, so a listed
+    # read that is a nested group (`gh repo license`) must hold only reads.
+    (git_checks,) = load_phylax_hooks(monkeypatch, "git_checks")
+    table = git_checks.gh_table()
+    pairs = [f"{g} {s}" for g, subs in git_checks.GH_REPO_READS.items() for s in subs]
+    nested = [p for p in pairs if p in table["groups"]]
+    children = [k for k in table["commands"] for p in nested if k.startswith(p + " ")]
+    assert children
+    assert not [k for k in children if k.split()[2] not in git_checks.GH_NESTED_READS]

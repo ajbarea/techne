@@ -46,8 +46,27 @@ from git_options import (
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
+    from typing import Any
 
-ATTRIBUTION_RE = re.compile(
+
+class LazyPattern:
+    """A pattern compiled on its first use: compiling every pattern on import cost each git or
+    gh hook run about 1.7 ms on python3 3.14, though most runs use a few. After that use, its
+    methods are this object's own attributes, so later calls go straight to them."""
+
+    METHODS = ("match", "search", "fullmatch", "sub", "subn", "split", "finditer", "findall")
+
+    def __init__(self, pattern: str, flags: int = 0) -> None:
+        self.pattern, self.flags = pattern, flags
+
+    def __getattr__(self, name: str) -> Any:
+        compiled = re.compile(self.pattern, self.flags)
+        for method in self.METHODS:
+            setattr(self, method, getattr(compiled, method))
+        return getattr(compiled, name)
+
+
+ATTRIBUTION_RE = LazyPattern(
     r"Claude-Session|claude\.ai/code/session|Co-Authored-By\s*[:=]\s*Claude"
     r"|Generated with \[?Claude Code",
     re.IGNORECASE,
@@ -62,11 +81,11 @@ FALSE_VALUES = {"false", "no", "off", "0"}
 GIT_BASE = ("git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false")
 
 # shlex joins adjacent punctuation, so a separator is any run of these, such as "&&\n".
-SEPARATOR_RE = re.compile(r"^[;&|()\n]+$")
-REDIRECT_RE = re.compile(r"^[<>&]*[<>][<>&]*$")
-ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
-HEREDOC_RE = re.compile(r"<<(-?)\s*\\?(['\"]?)([A-Za-z_][\w.-]*)\2")
-VAR_RE = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
+SEPARATOR_RE = LazyPattern(r"^[;&|()\n]+$")
+REDIRECT_RE = LazyPattern(r"^[<>&]*[<>][<>&]*$")
+ASSIGNMENT_RE = LazyPattern(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
+HEREDOC_RE = LazyPattern(r"<<(-?)\s*\\?(['\"]?)([A-Za-z_][\w.-]*)\2")
+VAR_RE = LazyPattern(r"\$(?:\{(\w+)\}|(\w+))")
 # Marker groups split_subcommands emits around a `( ... )` subshell or `$(...)`.
 PUSH, POP = "\0(", "\0)"
 # Marker groups split_subcommands emits for `&&`, `||` and the end of a list.
@@ -80,13 +99,13 @@ DANGLING = "-\x01"
 HOLE = "\0h"
 MAX_HOLES = 4
 # One control operator; shlex joins a run of them into one token (`);`, `&&\n`).
-OPERATOR_RE = re.compile(r"\|\||&&|\|&|;;&?|;&|[;&|()\n]")
+OPERATOR_RE = LazyPattern(r"\|\||&&|\|&|;;&?|;&|[;&|()\n]")
 # A quoted or backslash-escaped piece of a command, and the stand-ins tokenize gives the
 # operator characters in it so shlex keeps them in a word (`find -exec cmd \;`, `-b ';'`).
-QUOTED_RE = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.", re.DOTALL)
+QUOTED_RE = LazyPattern(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.", re.DOTALL)
 OP_MARKS = str.maketrans({c: chr(0xE000 + i) for i, c in enumerate(";&|()<>\n")})
 OP_UNMARKS = str.maketrans({chr(0xE000 + i): c for i, c in enumerate(";&|()<>\n")})
-OP_MARK_RE = re.compile("[\ue000-\ue007]")
+OP_MARK_RE = LazyPattern("[\ue000-\ue007]")
 
 
 class Word(str):
@@ -148,7 +167,7 @@ WRAPPERS: dict[str, tuple[set[str], set[str]]] = {
 RESERVED = {"{", "}", "!", "if", "then", "else", "elif", "fi", "do", "done", "while", "until"}
 CD_FLAGS = {"-L", "-P", "-e", "-@"}
 # `$(cat FILE)` or `$(< FILE)` inside a message value.
-CAT_SUBST_RE = re.compile(r"\$\(\s*(?:cat\s+|<\s*)([^\s()<]+)\s*\)")
+CAT_SUBST_RE = LazyPattern(r"\$\(\s*(?:cat\s+|<\s*)([^\s()<]+)\s*\)")
 # Redirections and commands that create the file they name.
 CREATE_REDIRECTS = {">", ">>", ">|", "&>", "&>>"}
 CREATORS = {"touch", "tee", "cp", "mv", "install"}
@@ -196,23 +215,23 @@ GH_NESTED_READS = {"list", "ls", "view", "download"}
 GH_ORG_FLAGS = {"-o", "--org"}
 GH_USER_FLAGS = {"-u", "--user"}
 # A repo as -R or GH_REPO names it: [HOST/]OWNER/NAME, or its URL.
-GH_REPO_RE = re.compile(r"^(?:https?://)?(?:[\w.-]+/)?[\w.-]+/[\w.-]+?(?:\.git)?/?$")
-OWNER_NAME_RE = re.compile(r"^[\w.-]+/[\w.-]+$")
-REPO_NAME_RE = re.compile(r"^[\w.-]+$")
+GH_REPO_RE = LazyPattern(r"^(?:https?://)?(?:[\w.-]+/)?[\w.-]+/[\w.-]+?(?:\.git)?/?$")
+OWNER_NAME_RE = LazyPattern(r"^[\w.-]+/[\w.-]+$")
+REPO_NAME_RE = LazyPattern(r"^[\w.-]+$")
 # An issue or PR URL as the first argument names its repo itself.
-GH_ITEM_URL_RE = re.compile(r"^https?://[^/\s]+/[^/\s]+/[^/\s]+/(?:pull|issues)/\d+(?:[/#?]\S*)?$")
+GH_ITEM_URL_RE = LazyPattern(r"^https?://[^/\s]+/[^/\s]+/[^/\s]+/(?:pull|issues)/\d+(?:[/#?]\S*)?$")
 # gh api fills these from the resolved repo; a request with fields or --input is a POST.
-GH_API_PLACEHOLDER_RE = re.compile(r"\{owner\}|\{repo\}|:owner\b|:repo\b")
+GH_API_PLACEHOLDER_RE = LazyPattern(r"\{owner\}|\{repo\}|:owner\b|:repo\b")
 GH_API_FIELDS = {"-f", "--raw-field", "-F", "--field", "--input"}
 GH_API_READS = {"GET", "HEAD", "OPTIONS"}
 # A GraphQL document that only reads: it opens with `query` or `{` and holds no mutation and
 # no command substitution (`$name` is a GraphQL variable).
-GH_GRAPHQL_READ_RE = re.compile(r"^\s*(?:query\b|\{)(?!.*\bmutation\b)(?!.*(?:\$\(|`))", re.S)
-SCHEME_URL_RE = re.compile(r"^[A-Za-z][\w+.-]*://(?:[^@/]*@)?([^/:]+)(?::\d*)?/(.*)$")
-SCP_URL_RE = re.compile(r"^(?:[^@/:]*@)?([^/:]+):(?!//)(.*)$")
+GH_GRAPHQL_READ_RE = LazyPattern(r"^\s*(?:query\b|\{)(?!.*\bmutation\b)(?!.*(?:\$\(|`))", re.S)
+SCHEME_URL_RE = LazyPattern(r"^[A-Za-z][\w+.-]*://(?:[^@/]*@)?([^/:]+)(?::\d*)?/(.*)$")
+SCP_URL_RE = LazyPattern(r"^(?:[^@/:]*@)?([^/:]+):(?!//)(.*)$")
 # A remote URL that is a local path or file://, which gh skips.
-REMOTE_LINE_RE = re.compile(r"(.*) \((fetch|push)\)(?: \[[^\]]*\])?$", re.DOTALL)
-LOCAL_URL_RE = re.compile(r"^(?:[/.~]|file:|[A-Za-z]:[\\/])", re.IGNORECASE)
+REMOTE_LINE_RE = LazyPattern(r"(.*) \((fetch|push)\)(?: \[[^\]]*\])?$", re.DOTALL)
+LOCAL_URL_RE = LazyPattern(r"^(?:[/.~]|file:|[A-Za-z]:[\\/])", re.IGNORECASE)
 ADD_INTERACTIVE = {"-p", "--patch", "-i", "--interactive", "-e", "--edit"}
 # gh pr subcommands that write a PR title/body, or (merge) the squash commit message.
 GH_PR_WRITERS = {"create", "new", "edit", "merge"}
@@ -235,21 +254,21 @@ GH_BODY_TEXT = {"-b", "--body"}
 GH_FILL = {"-f", "--fill", "--fill-first", "--fill-verbose"}
 # A heredoc's opener (`<<EOF`, `<<-'EOF'`), not a here-string (`<<<`).
 # strip_heredocs writes each heredoc's delimiter as this sentinel, numbered as `bodies`.
-SENTINEL_RE = re.compile("\x00H(\\d+)\x00")
+SENTINEL_RE = LazyPattern("\x00H(\\d+)\x00")
 # A command substitution reading a heredoc, `$(cat <<EOF ...)`, after strip_heredocs.
-HEREDOC_SUBST_RE = re.compile("\\$\\(([^()]*\x00H\\d+\x00[^()]*)\\)")
+HEREDOC_SUBST_RE = LazyPattern("\\$\\(([^()]*\x00H\\d+\x00[^()]*)\\)")
 # A word of a heredoc redirection after strip_heredocs: `<<`, `<<-`, the sentinel or both.
-HEREDOC_WORD_RE = re.compile("(?:<<-?)?(?:-?\x00H\\d+\x00)?")
+HEREDOC_WORD_RE = LazyPattern("(?:<<-?)?(?:-?\x00H\\d+\x00)?")
 # Paths gh reads as stdin, as it reads `-`.
 STDIN_PATHS = {"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
 # The place `resolve` tags an unknown command's output with, ` #3)`, never shown.
-TAG_RE = re.compile(r" #\d+\)")
+TAG_RE = LazyPattern(r" #\d+\)")
 # A command substitution with no other inside it, `$(...)`.
-SUBST_RE = re.compile(r"\$\(([^()]*)\)")
+SUBST_RE = LazyPattern(r"\$\(([^()]*)\)")
 # strip_heredocs's sentinel for a file read `$(cat FILE)` captured by `capture`.
-READ_RE = re.compile("\x00R(\\d+)\x00")
+READ_RE = LazyPattern("\x00R(\\d+)\x00")
 # A variable left in a body once the known ones are expanded: set some other way.
-UNSET_VAR_RE = re.compile(r"\$(?:\{[^}]{0,200}\}|[A-Za-z_]\w*)")
+UNSET_VAR_RE = LazyPattern(r"\$(?:\{[^}]{0,200}\}|[A-Za-z_]\w*)")
 # Commands that print one short line, and the words a body counts for it.
 SHORT_OUTPUT = {
     ("git", "rev-parse"): 1,
@@ -296,18 +315,18 @@ IN_PLACE = {"sed": ("i", "--in-place"), "sort": ("o", "--output"), "awk": ("i", 
 # Builtins that assign their `NAME=VALUE` words, as a bare assignment does.
 DECLARERS = {"export", "declare", "local", "typeset", "readonly"}
 # An expansion this check cannot know, in a `gh api` path.
-UNKNOWN_PART_RE = re.compile(r"\$\([^()]*\)|\$\{[^}]*\}|\$\w+|\$$|`")
+UNKNOWN_PART_RE = LazyPattern(r"\$\([^()]*\)|\$\{[^}]*\}|\$\w+|\$$|`")
 GH_BODY_FILE = {"-F", "--body-file"}
 # The gh api REST paths whose `body` field is an issue, PR or comment.
 GH_API_KINDS = (
     (
-        re.compile(r"repos/[^/\s]+/[^/\s]+/(?:issues|pulls)/(?:\d+/comments|comments/\d+)/?$"),
+        LazyPattern(r"repos/[^/\s]+/[^/\s]+/(?:issues|pulls)/(?:\d+/comments|comments/\d+)/?$"),
         "comment",
     ),
-    (re.compile(r"repos/[^/\s]+/[^/\s]+/pulls/\d+/reviews(?:/\d+)?/?$"), "comment"),
-    (re.compile(r"repos/[^/\s]+/[^/\s]+/pulls/(?:\d+/)?comments/\d+/replies/?$"), "comment"),
-    (re.compile(r"repos/[^/\s]+/[^/\s]+/pulls(?:/\d+)?/?$"), "PR"),
-    (re.compile(r"repos/[^/\s]+/[^/\s]+/issues(?:/\d+)?/?$"), "issue"),
+    (LazyPattern(r"repos/[^/\s]+/[^/\s]+/pulls/\d+/reviews(?:/\d+)?/?$"), "comment"),
+    (LazyPattern(r"repos/[^/\s]+/[^/\s]+/pulls/(?:\d+/)?comments/\d+/replies/?$"), "comment"),
+    (LazyPattern(r"repos/[^/\s]+/[^/\s]+/pulls(?:/\d+)?/?$"), "PR"),
+    (LazyPattern(r"repos/[^/\s]+/[^/\s]+/issues(?:/\d+)?/?$"), "issue"),
 )
 # git add flags that pick hunks or only report; the temporary index takes whole paths instead.
 ADD_REPLAY_DROP = ADD_INTERACTIVE | {"-n", "--dry-run", "--ignore-missing"}
@@ -756,6 +775,7 @@ def splice_substitutions(
     if not subs:
         return groups
     lex = lex or tokenize
+    commands = [k for k, g in enumerate(groups) if not is_marker(g)]
     before: dict[int, list[list[str]]] = {}
     lost: list[list[str]] = []
     for start, sub, dq in subs:
@@ -764,16 +784,24 @@ def splice_substitutions(
             inner = split_subcommands(rough_tokenize(sub))
         block = [[PUSH], *inner, [POP]]
         head = lex(text[:start] + ('X"' if dq else "X"))
-        k = len(split_subcommands(head)) - 1 if head else -1
-        if 0 <= k < len(groups) and groups[k][:1] not in ([PUSH], [POP]):
-            before.setdefault(k, []).extend(block)
-        else:
+        # The n-th command of the text before it is the n-th of the line: pipeline stages and
+        # separators add marker groups only once the text after them is seen.
+        n = sum(not is_marker(g) for g in split_subcommands(head)) if head else 0
+        k = next((k for k in commands[n - 1 : n]), None) if n else None
+        if k is None:
             lost.extend(block)
+        else:
+            before.setdefault(k, []).extend(block)
     spliced: list[list[str]] = list(lost)
     for k, g in enumerate(groups):
         spliced.extend(before.get(k, []))
         spliced.append(g)
     return spliced + lost
+
+
+def is_marker(group: list[str]) -> bool:
+    """Whether GROUP is one split_subcommands adds: a `(`, a `)` or a separator."""
+    return len(group) == 1 and group[0][:1] == "\0"
 
 
 def command_groups(text: str) -> list[list[str]] | None:
@@ -964,15 +992,15 @@ def ran_command(
         starts = [k for k, w in enumerate(command) if k and RUNS_GH & shell_names(w)]
         if not starts:
             return None
-        wd = any(w.partition("=")[0] in ("--wd", "--workdir") for w in command[1 : starts[0]])
+        inputs = next((k for k, w in enumerate(command) if w in PARALLEL_INPUTS), len(command))
+        # A working folder named anywhere among its options: they may follow a start's word.
+        wd = any(w.partition("=")[0] in ("--wd", "--workdir") for w in command[1:inputs])
         runs: list[tuple[list[str], bool]] = []
         for j in starts:
             sub = command[j:]
-            end = next((k for k, w in enumerate(sub) if w in (":::", "::::", ":::+")), len(sub))
+            end = next((k for k, w in enumerate(sub) if w in PARALLEL_INPUTS), len(sub))
             words = [*sub[:end], "$INPUT"]
-            runs.append((words, wd))
-            if any(c in w for w in words for c in " \t\n;&|()<>`$"):
-                runs.append((["sh", "-c", " ".join(words)], wd))
+            runs += [(words, wd), (["sh", "-c", " ".join(words)], wd)]
         return command[: starts[0]], runs
     return None
 
@@ -982,6 +1010,7 @@ def shell_names(word: str) -> set[str]:
     return {Path(t).name for t in tokenize(word) or word.split()}
 
 
+PARALLEL_INPUTS = {":::", "::::", ":::+", "::::+"}
 FIND_EXEC = {"-exec", "-execdir", "-ok", "-okdir"}
 FIND_DIRS = {"-execdir", "-okdir"}
 
@@ -1171,12 +1200,12 @@ STATE_CHANGERS = {
     "source", ".", "eval", "exec", "alias", "trap",
 }  # fmt: skip
 # A word that stays one word, never an option, whatever bash does to it.
-PLAIN_WORD_RE = re.compile(r"^[\w.,:@%+=/]+$")
-VAR_WORD_RE = re.compile(r"^\$(?:\{(\w+)\}|(\w+))$")
-NAME_WORD_RE = re.compile(r"^([A-Za-z_]\w*)(?:\+?=|$)")
+PLAIN_WORD_RE = LazyPattern(r"^[\w.,:@%+=/]+$")
+VAR_WORD_RE = LazyPattern(r"^\$(?:\{(\w+)\}|(\w+))$")
+NAME_WORD_RE = LazyPattern(r"^([A-Za-z_]\w*)(?:\+?=|$)")
 # What a virtualenv's activate script never holds: a command that moves the shell or runs
 # other text, or a variable that decides which remotes git and gh read.
-ACTIVATE_RISK_RE = re.compile(
+ACTIVATE_RISK_RE = LazyPattern(
     r"^\s*(?:cd|pushd|popd|eval|exec|source|\.)\s|\b(?:GIT_\w*|GH_\w*|HOME|XDG_CONFIG_HOME)\b",
     re.M,
 )
@@ -1994,9 +2023,9 @@ class Guards:
         # implicit_repo's answer per folder and git environment, for a command of several gh.
         self._implicit: dict[tuple, tuple[str | None, str, str]] = {}
         # Each command on the line that changes the remotes or the set-default mark, by its
-        # index (remote_change), with its words, and the words of the command being checked.
-        self.remote_changes: dict[int, tuple[str, tuple[str, ...]]] = {}
-        self.at: tuple[str, ...] = ()
+        # index (remote_change), and the index of the command being checked.
+        self.remote_changes: dict[int, str] = {}
+        self.at = 0
 
     def enabled(self, key: str, cmd: Command, local: bool = True) -> bool:
         """Whether guard `key` checks this command. A folder that is not there (a removed
@@ -2351,9 +2380,7 @@ class Guards:
         unwrapped = [unwrap_wrappers(drop_redirections(g)) for g in groups]
         if option_on(IMPLICIT_REPO):
             self.remote_changes = {
-                k: (c, tuple(argv))
-                for k, (argv, _, _) in enumerate(unwrapped)
-                if (c := remote_change(argv))
+                k: c for k, (argv, _, _) in enumerate(unwrapped) if (c := remote_change(argv))
             }
         # gh by name, or a command word reads_as_gh may read as gh (`$G pr create`).
         runs_gh = any(Path(t).name == "gh" for g in groups for t in g) or any(
@@ -2398,7 +2425,7 @@ class Guards:
         self.visited = {cwd}
         for k, (argv, chdirs, wrappers) in enumerate(unwrapped):
             group = groups[k]
-            self.at = tuple(argv)
+            self.at = k
             if group == [PUSH]:
                 stack.append(
                     Frame(
@@ -2782,6 +2809,8 @@ class Guards:
         (`--help`, a `-h` that means help there, `gh pr help`, a group alone) only reads."""
         if not words or words[0] in GH_NO_REPO:
             return False
+        if len(words) == 2 and words[1] in GH_REPO_READS.get(words[0], ()):
+            return False  # a read whatever its options say (a nested one holds only reads)
         key, spec, at = gh_command(words, argv, at)
         if key in gh_table()["groups"]:
             return False  # a group alone prints its help
@@ -2934,13 +2963,20 @@ class Guards:
         command sits in one, and each change a command makes (the variables it sets, the
         folder its cd names, or an unknown folder: a target with a variable, CDPATH, -P with
         `..`); None for a line with no such body."""
+        if not any(
+            g[:1] == ["function"]
+            or (g == [PUSH] and groups[k + 1 : k + 2] == [[POP]])
+            or not SHAPE_WORDS.isdisjoint(g)
+            for k, g in enumerate(groups)
+        ):
+            return None  # no body: what `shaped` below would find
         inside: list[bool] = []
         changes: list[tuple[int, bool, set[str], list[str], bool]] = []
         loops: set[str] = set()
         made: set[str] = set()  # the names of the folders the line creates
         depth = 0
         shaped = False
-        env0 = {**os.environ, "PWD": str(cwd)}
+        env0: dict[str, str] | None = None
         for k, (argv, chdirs, wrappers) in enumerate(unwrapped):
             group = groups[k]
             if group == [PUSH] and groups[k + 1 : k + 2] == [[POP]]:
@@ -2973,6 +3009,7 @@ class Guards:
             targets = list(chdirs)
             unknown = False
             if name in ("cd", "pushd"):
+                env0 = env0 or {**os.environ, "PWD": str(cwd)}
                 target, unknown = shape_cd_target(name, argv, env0)
                 targets += [target] if target else []
             if names or targets or unknown:
@@ -3123,8 +3160,8 @@ class Guards:
         folder = ""
         cmd = " ".join(words)
         # Before or after gh in the text (a loop or function may run gh after it), and not
-        # this command's own change (`gh repo fork` alone, also when it is read twice).
-        changed = next((c for c, argv in self.remote_changes.values() if argv != self.at), "")
+        # this command's own change (`gh repo fork` alone).
+        changed = next((c for k, c in self.remote_changes.items() if k != self.at), "")
         if changed:
             self.verdict.deny(
                 IMPLICIT_REPO,
