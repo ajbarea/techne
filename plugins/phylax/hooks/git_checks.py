@@ -2443,7 +2443,34 @@ UNRESOLVED_COMMANDS = {
     "watch", "script", "su", "uv", "uvx", "npx", "flock", "parallel", "xargs", "busybox",
 }  # fmt: skip
 SUBSTITUTION_OK_RE = LazyPattern(r"\$\(\s*(?:cat\s+[^()$`;&|]*|<\s*[^()$`;&|]*)\)")
-GH_WORD_RE = LazyPattern(r"(?<![A-Za-z0-9])gh(?![A-Za-z0-9])")
+# gh as a word that may be a command name: `/usr/bin/gh` counts, `gh-pages` and `x.gh` do not.
+GH_WORD_RE = LazyPattern(r"(?<![A-Za-z0-9.-])gh(?![A-Za-z0-9.-])")
+
+
+def live_starts(text: str, needle: str) -> list[int]:
+    """Where NEEDLE starts in TEXT outside single quotes and not escaped by a backslash: the
+    places bash reads it as syntax, not as a literal."""
+    if needle not in text:
+        return []
+    found: list[int] = []
+    dq, i, n = False, 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'" and not dq:
+            end = text.find("'", i + 1)
+            if end < 0:
+                break
+            i = end + 1
+            continue
+        if c == '"':
+            dq = not dq
+        elif text.startswith(needle, i):
+            found.append(i)
+        i += 1
+    return found
 
 
 def unresolved_form(groups: list[list[str]], text: str, bodies: list, raw: str = "") -> str:
@@ -2451,34 +2478,42 @@ def unresolved_form(groups: list[list[str]], text: str, bodies: list, raw: str =
     bodies out, its heredoc BODIES) whose effect on where gh runs, what it gets or whether it
     runs this guard does not fully read; "" for a line it reads whole. Read whole are plain
     commands joined by `;`, `&&`, `|` and newlines, literal `cd DIR`, `export NAME=VALUE`,
-    `unset NAME`, `NAME=VALUE` prefixes, and `$(cat FILE)` or `$(cat <<'EOF' ...)`
-    values."""
-    if "`" in text:
-        return "a backquoted substitution"
+    `unset NAME`, `NAME=VALUE` prefixes, `$(cat FILE)` or `$(cat <<'EOF' ...)` values, and
+    any text in single quotes or after a backslash, which bash keeps as written."""
+    return next(unresolved_forms(groups, text, bodies, raw), ("", False))[0]
+
+
+def unresolved_forms(groups: list[list[str]], text: str, bodies: list, raw: str = ""):
+    """Each form unresolved_form names, in its order, as (what it is, whether it may run a
+    word as a command this guard never reads: a runner, a command word from an expansion, a
+    body run later). A substitution, subshell or `&` is read as commands, so only its effect
+    on the rest of the line is unread."""
+    if live_starts(text, "`"):
+        yield "a backquoted substitution", True
     if "$'" in raw:
-        return "`$'...'` quoting"
+        yield "`$'...'` quoting", True
     toks = tokenize(text) or []
     for i, tok in enumerate(toks):
         if isinstance(tok, Word) or not SEPARATOR_RE.match(tok):
             continue
         for op in OPERATOR_RE.findall(tok):
             if op == "(" and not (i and toks[i - 1] == "$" and not isinstance(toks[i - 1], Word)):
-                return "a subshell"
+                yield "a subshell", False
             if op == "&":
-                return "a background job (`&`)"
-    for m in re.finditer(r"\$\(", text):
-        if not SUBSTITUTION_OK_RE.match(text, m.start()):
-            return "a command substitution"
+                yield "a background job (`&`)", False
+    for at in live_starts(text, "$("):
+        if not SUBSTITUTION_OK_RE.match(text, at):
+            yield "a command substitution", False
     for _, body, quoted in bodies:
         if not quoted and ("$(" in body or "`" in body):
-            return "a substitution in a heredoc body"
+            yield "a substitution in a heredoc body", True
     states = False
     for g in groups:
         if g in ([PUSH], [POP]):
             continue
         if g == [OR]:
             if states:
-                return "a `||` after a cd or an export"
+                yield "a `||` after a cd or an export", False
             continue
         if is_marker(g):
             continue
@@ -2486,34 +2521,35 @@ def unresolved_form(groups: list[list[str]], text: str, bodies: list, raw: str =
         k = 0
         while k < len(words) and ASSIGNMENT_RE.match(words[k]):
             if "$" in words[k] or "`" in words[k]:
-                return "an assignment from an expansion"
+                yield "an assignment from an expansion", False
             states = True
             k += 1
         if k == len(words):
             continue
         command, args = words[k], words[k + 1 :]
         name = Path(command).name
-        if BRACE_RE.search(command) or (
+        if (BRACE_RE.search(command) and not isinstance(command, Word)) or (
             ("$" in command or "`" in command) and "/" not in EXPANSION_RE.sub("", command)
         ):
-            return f"`{command}` as a command word"  # a path (`"$VENV/bin/python"`) runs a file
+            # A quoted brace word is a Word, kept as written; a path (`"$VENV/bin/python"`)
+            # runs a file.
+            yield f"`{command}` as a command word", True
         if command in RESERVED or command in BLOCK_ENDS or command in BLOCK_CLOSE:
-            return f"`{command}`"
+            yield f"`{command}`", True
         if name in UNRESOLVED_COMMANDS or name in WRAPPERS or name in SHELLS:
-            return f"`{name}`"
+            yield f"`{name}`", True
         if name == "find" and FIND_EXEC & set(args):
-            return "`find -exec`"
+            yield "`find -exec`", True
         if name == "cd":
             if len(args) != 1 or args[0] == "-" or args[0].startswith("~") or "$" in args[0]:
-                return "a `cd` this check cannot place"
+                yield "a `cd` this check cannot place", False
             states = True
         elif name == "export":
             if any(a.startswith("-") or "=" not in a or "$" in a or "`" in a for a in args):
-                return "an `export` this check cannot read"
+                yield "an `export` this check cannot read", False
             states = True
         elif name == "unset":
             states = True
-    return ""
 
 
 def implicit_repo(
@@ -2774,6 +2810,7 @@ class Guards:
         self.raw_text = ""  # the line as given (check)
         self.line_groups: list[list[str]] = []  # the line's commands before splicing (run)
         self._unresolved: str | None = None
+        self._runs_unseen: str | None = None
         self.gh_checked = 0  # gh commands check_gh read on this line
         self.clone_dirs: set[Path] = set()  # the folders clones on the line make (run)
         self.at = 0
@@ -3467,20 +3504,27 @@ class Guards:
             self.note_written(group, argv, run_cwd, env)
             if name not in {"git", "gh"}:
                 self.note_touched(argv, run_cwd, env)
-        # A gh word on a line this check does not read whole, never checked as a command (`$(echo
-        # gh) pr create`), may run as one: its repo cannot be told.
+        # More gh words in the line as written than gh commands checked, beside a form that
+        # may run a word this check never reads (`$(echo gh) pr create`, `xargs gh`): that gh
+        # may run, and its repo cannot be told. A gh read twice (`bash -c "$(gh ...)"`) counts
+        # twice; a gh word that is only an argument (`ls ~/.config/gh`) runs nothing.
         if (
             option_on(IMPLICIT_REPO)
-            and sum(len(GH_WORD_RE.findall(t)) for g in groups for t in g) > self.gh_checked
-            and self.unresolved
             and IMPLICIT_REPO not in self.verdict.guards
+            and self.gh_words() > self.gh_checked
+            and self.runs_unseen
         ):
             self.verdict.deny(
                 IMPLICIT_REPO,
                 f"phylax: this line names gh where this check cannot read the command it runs "
-                f"(with {self.unresolved}), so it cannot tell which repo gh acts on: write the "
+                f"(with {self.runs_unseen}), so it cannot tell which repo gh acts on: write the "
                 "gh command out, naming the repo with `-R OWNER/REPO`.",
             )
+
+    def gh_words(self) -> int:
+        """How many gh words the line holds as written, heredoc bodies included."""
+        texts = [self.text, *(body for _, body, _ in self.bodies)]
+        return sum(len(GH_WORD_RE.findall(t)) for t in texts)
 
     def note_written(
         self, group: list[str], argv: list[str], cwd: Path, env: dict[str, str]
@@ -4048,6 +4092,15 @@ class Guards:
             )
         return self._unresolved
 
+    @property
+    def runs_unseen(self) -> str:
+        """The first form on this line that may run a word as a command this check never
+        reads (unresolved_forms), "" when none; quoting it cannot read counts."""
+        if self._runs_unseen is None:
+            forms = unresolved_forms(self.line_groups, self.text, self.bodies, self.raw_text)
+            self._runs_unseen = next((what for what, runs in forms if runs), "")
+        return self._runs_unseen
+
     def unresolved_refusal(self, cmd: str, key: str) -> str:
         """The refusal of a gh write naming no repo on a line holding an unresolved form."""
         if key == "api":
@@ -4582,7 +4635,7 @@ def check(data: dict, raw: str) -> int:
             if guards.enabled(ATTRIBUTION, Command(cwd)):
                 guards.check_attribution("this command", [raw], [], cwd, "", [], {})
             tokens = rough = rough_tokenize(stripped)
-            guards._unresolved = "quoting this check cannot read"
+            guards._unresolved = guards._runs_unseen = "quoting this check cannot read"
         lex = tokenize if rough is None else rough_tokenize
         guards.run(splice_substitutions(stripped, split_subcommands(tokens), lex), cwd)
     except Exception as exc:

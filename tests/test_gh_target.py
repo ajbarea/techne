@@ -1659,6 +1659,9 @@ UNRESOLVED_LINES = [
     "{env,gh} pr create -t T -b B",
     "$(echo gh) pr create -t T -b B",
     "cat <<EOF\n$(date)\nEOF\ngh pr create -t T -b B",
+    # a single quote inside double quotes is a literal, so the substitution after it is live
+    "echo \"'$(date)'\"; gh pr create -t T -b B",
+    "echo \"'`date`'\"; gh pr create -t T -b B",
 ]
 
 
@@ -1692,6 +1695,51 @@ def test_a_line_read_whole_still_passes_in_a_clone_of_one_repo(tmp_path, command
     one = clone(tmp_path, {"origin": FORK})
     (one / "sub").mkdir()
     assert refusal(command, one) is None, refusal(command, one)
+
+
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        # a gh word no form on the line can run: an argument, a branch name, a literal
+        ("ls ~/.config/gh; echo $(date)", False),
+        ("git checkout gh-pages && x=$(git rev-parse HEAD)", False),
+        ("git push origin HEAD:gh-pages &", False),
+        ('echo "$(gh pr view 3 --json url)"', False),
+        ("x='$(gh pr create -t T -b B)'; echo $(date)", False),
+        ('echo "\\`gh pr create -t T -b B\\`"; echo $(date)', False),
+        # forms read as commands, or that move only the shell, run no unread word
+        ("(ls ~/.config/gh)", False),
+        ("ls ~/.config/gh &", False),
+        ("cd sub || true; ls ~/.config/gh", False),
+        ("X=$HOME; ls ~/.config/gh", False),
+        ("cd $D; ls ~/.config/gh", False),
+        ("export X; ls ~/.config/gh", False),
+        ("echo main | xargs git push origin gh-pages", False),
+        # a gh word a runner, an expansion or an unread body may run
+        ("echo gh | xargs -I{} {} pr create -t T -b B", True),
+        ("$(echo gh) pr create -t T -b B", True),
+        ("bash <<'EOF'\ngh pr create -t T -b B\nEOF", True),
+        ("x=`echo hi`; ls ~/.config/gh", True),
+        ("echo $'x'; ls ~/.config/gh", True),
+        ("cat <<EOF\n$(date)\nEOF\nls ~/.config/gh", True),
+        ("for i in 1; do ls ~/.config/gh; done", True),
+        ("sudo ls ~/.config/gh", True),
+        ("find ~/.config/gh -exec cat {} \\;", True),
+        ('"$X" ls ~/.config/gh', True),
+        ("ls ~/.config/gh 'x", True),  # quoting this check cannot read
+    ],
+)
+def test_a_gh_word_never_checked_refuses_only_where_something_may_run_it(
+    tmp_path, command, refused
+):
+    for remotes in ({"origin": FORK, "upstream": PARENT}, {"origin": FORK}):
+        (tmp_path / "x").mkdir()
+        repo = clone(tmp_path / "x", remotes)
+        why = refusal(command, repo)
+        assert bool(why) is refused, why
+        if refused:
+            assert "-R OWNER/REPO" in (why or ""), why
+        shutil.rmtree(tmp_path / "x")
 
 
 def test_a_cd_reads_its_own_home_or_oldpwd(tmp_path):
