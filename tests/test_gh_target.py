@@ -2024,6 +2024,10 @@ def test_gh_is_read_in_the_folder_bash_runs_it_in(monkeypatch, tmp_path):
         "{ true | true; }", "{ true; } &", "if true; then :; fi &", "{ true; } | cat",
         "time { true & }", "time -p { true & }", "coproc { true & }", "coproc C { true & }",
         "! { true & }", "if true; then time { true; } & fi", "{ true; } && time { true & }",
+        "function h { { :; } & }", "function h { if :; then :; fi & }",
+        "function a { function b { :; } & }", "{ time { :; } & }", "{ coproc { :; } & }",
+        "for i in 1; do time { :; } & done", "{ time case x in x) : ;; esac & }",
+        "! time { true & }", "time case x in x) true & ;; esac",
     ]  # fmt: skip
     lines += [f"cd fork && {c}{op}gh pr comment 5 -b hi" for c in compounds for op in (";", " ")]
     for _ in range(150):
@@ -2115,11 +2119,30 @@ def test_gh_is_read_in_the_folder_bash_runs_it_in(monkeypatch, tmp_path):
             "cd x && { a; } & b",
             [["("], ["cd", "x"], ["&&"], ["{", "a"], [";"], ["}"], [")"], [";"], ["b"]],
         ),
-        # a closing word that is not the open compound's closes nothing
+        # a closing word that is not the open compound's leaves the folder unknown
         (
             "cd x && { a; fi & }",
-            [["cd", "x"], ["&&"], ["{", "a"], [";"], ["("], ["fi"], [")"], [";"], ["}"]],
+            [
+                ["cd", "$RUN_DIR"],
+                [";"],
+                ["cd", "x"],
+                ["&&"],
+                ["{", "a"],
+                [";"],
+                ["("],
+                ["fi"],
+                [")"],
+                [";"],
+                ["}"],
+            ],
         ),
+        # a compound after `function NAME {`, time or coproc scopes its own lists
+        (
+            "function f { { a & } }",
+            [["function", "f", "{", "{"], ["("], ["a"], [")"], [";"], ["}", "}"]],
+        ),
+        ("time -p { a & }", [["time", "-p", "{"], ["("], ["a"], [")"], [";"], ["}"]]),
+        ("coproc C { a & }", [["coproc", "C", "{"], ["("], ["a"], [")"], [";"], ["}"]]),
     ],
 )
 def test_a_compound_scopes_the_subshells_its_lists_make(monkeypatch, line, groups):

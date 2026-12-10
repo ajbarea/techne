@@ -183,10 +183,14 @@ GH_NO_REPO = {
     "completion", "config", "copilot", "extension", "ext", "extensions", "gpg-key", "help",
     "licenses", "preview", "search", "ssh-key", "status", "version", "ruleset", "rs", "event",
     "at",
-    # help topics (`gh reference`): help text only
+}  # fmt: skip
+# gh's help topics (`gh reference`): help text only. `scripts/gh_commands.py --check` fails
+# when gh's list differs, so a topic that becomes a command group is checked again.
+GH_HELP_TOPICS = {
     "accessibility", "actions", "environment", "exit-codes", "formatting", "mintty",
     "reference", "telemetry",
 }  # fmt: skip
+GH_NO_REPO |= GH_HELP_TOPICS
 # In a checked group, the subcommands that never change the resolved repo.
 GH_REPO_READS = {
     "pr": {"view", "list", "ls", "status", "checks", "diff", "checkout", "co"},
@@ -824,6 +828,12 @@ def rough_tokenize(text: str) -> list[str]:
 
 # Words that open a compound command's list, that end one list and open the next in the same
 # compound, and that close it; each only as a command's first word.
+def is_lead(tok: str) -> bool:
+    """Whether TOK may come before a compound command's word at a command's start: a reserved
+    word, `time` (and its -p) or `coproc`."""
+    return tok in RESERVED or tok in ("time", "-p", "coproc")
+
+
 # BLOCK_ENDS maps each opening or next word to the word that closes its compound.
 BLOCK_ENDS = {
     "{": "}", "if": "fi", "then": "fi", "elif": "fi", "else": "fi", "case": "esac",
@@ -851,7 +861,8 @@ class Block:
 def compound_may_start(words: list[str], tok: str) -> bool:
     """Whether TOK, after the words WORDS of a command, is a compound word bash reads as one:
     a closing or next word after reserved words alone; an opening word after reserved words,
-    `time` (with -p or --), `coproc` with at most a NAME, or `function NAME`."""
+    `time` (with -p or --) and `function NAME`, the last of them `coproc` with at most a
+    NAME."""
     if tok in BLOCK_CLOSE or tok in BLOCK_NEXT:
         return all(t in RESERVED for t in words)
     if tok not in BLOCK_OPEN:
@@ -864,17 +875,19 @@ def compound_may_start(words: list[str], tok: str) -> bool:
                 i += 1
         elif words[i] in RESERVED:
             i += 1
+        elif words[i] == "function" and i + 1 < len(words):
+            i += 2  # `function NAME`: its body is a compound command
         elif words[i] == "coproc":
             return len(words) - i <= 2
         else:
-            return words[i] == "function" and len(words) - i == 2 and tok == "{"
+            return False
     return True
 
 
 def is_case_head(words: list[str]) -> bool:
     """Whether WORDS are `case WORD`, after reserved words only: the `in` that follows, on the
     same line or the next, opens its patterns."""
-    return words[-2:-1] == ["case"] and all(t in RESERVED for t in words[:-2])
+    return words[-2:-1] == ["case"] and all(is_lead(t) for t in words[:-2])
 
 
 def split_subcommands(tokens: list[str]) -> list[list[str]]:
@@ -893,6 +906,7 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
     # One entry per open `case`: whether a pattern comes next (after `in`, `;;`, `;&`, `;;&`).
     cases: list[bool] = []
     blocks: list[Block] = []  # the open compounds, innermost last
+    lost = False  # a closing or next word that is not the open compound's
 
     def flush() -> None:
         if cur:
@@ -921,12 +935,15 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
     def opens(tok: str) -> None:
         """Mark where the list a compound word at a command's start begins. A closing word
         closes the innermost compound only when it is that compound's (`}` a `{`, `fi` an
-        if): one that is not is a syntax error bash runs nothing of."""
-        nonlocal stage, start, piped
+        if); one that is not (a syntax error to bash, or a compound this reading missed)
+        leaves the line's folder unknown, so its gh writes refuse."""
+        nonlocal stage, start, piped, lost
         if tok in BLOCK_CLOSE or tok in BLOCK_NEXT:
             if blocks and blocks[-1].close == BLOCK_ENDS.get(tok, tok):
                 top = blocks.pop()
                 stage, start, piped = top.stage, top.start, top.piped
+            else:
+                lost = True
             if tok in BLOCK_CLOSE:
                 return
         blocks.append(Block(len(out), len(cur), stage, start, piped, BLOCK_ENDS[tok]))
@@ -992,7 +1009,7 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
     flush()
     if piped:
         subshell(stage)
-    return out
+    return [["cd", "$RUN_DIR"], [SEP], *out] if lost else out
 
 
 def splice_evals(groups: list[list[str]]) -> list[list[str]]:
@@ -1322,7 +1339,7 @@ def compound_depth(group: list[str], depth: int) -> int:
             depth += 1
         elif tok in COMPOUND_CLOSE:
             depth = max(0, depth - 1)
-        elif tok not in RESERVED:
+        elif not is_lead(tok):
             break
     return depth
 
@@ -2616,7 +2633,7 @@ class Guards:
                     fn = False
                 elif tok == "}":
                     depth -= braces.pop() if braces else 0
-                elif tok not in RESERVED:
+                elif not is_lead(tok):
                     break
             depth = compound_depth(group, depth)
             if any(t.startswith("DIRSTACK") for t in group):
@@ -3123,7 +3140,7 @@ class Guards:
                     shaped = True
                     depth += tok in BODY_OPEN
                     depth -= tok in BODY_CLOSE and depth > 0
-                elif tok not in RESERVED and tok not in ("time", "coproc", "-p"):
+                elif not is_lead(tok):
                     break
             shaped = shaped or group[:1] == ["function"]
             inside.append(depth > 0)

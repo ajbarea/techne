@@ -26,7 +26,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 HOOKS = ROOT / "plugins" / "phylax" / "hooks"
 TABLE = HOOKS / "gh_commands.json"
 sys.path.insert(0, str(HOOKS))
-from git_checks import GH_NO_REPO  # noqa: E402  # ty: ignore[import-not-found]
+from git_checks import GH_HELP_TOPICS, GH_NO_REPO  # noqa: E402  # ty: ignore[import-not-found]
 
 # `-h, --homepage URL   Repository home page URL`, `--fill[=true|false]   ...`: a flag takes a
 # value when a type word follows it; `[=...]` marks one that takes a value only after `=`.
@@ -126,16 +126,17 @@ def build() -> dict[str, object]:
 
 
 def no_repo_gaps() -> list[str]:
-    """Names gh takes as a top-level word that GH_NO_REPO lacks though they act on no repo:
-    an alias of a group it lists (`at` for attestation) and every help topic (`reference`)."""
+    """What GH_NO_REPO gets wrong for this gh: an alias of a group it lists (`at` for
+    attestation) that it lacks, and a help topic GH_HELP_TOPICS lacks or names wrongly (a
+    topic that became a command group would otherwise go unchecked)."""
     with tempfile.TemporaryDirectory() as config:
         top = sections(run_help((), config))
-        names = [m.group(1) for line in top.get("HELP TOPICS", []) if (m := ENTRY_RE.match(line))]
+        topics = {m.group(1) for line in top.get("HELP TOPICS", []) if (m := ENTRY_RE.match(line))}
         listed = [g for g in subcommands(top) if g in GH_NO_REPO]
         with ThreadPoolExecutor(8) as pool:
-            for text in pool.map(lambda g: run_help((g,), config), listed):
-                names += aliases(sections(text))
-    return sorted(set(names) - GH_NO_REPO)
+            names = {a for text in pool.map(lambda g: run_help((g,), config), listed)
+                     for a in aliases(sections(text))}  # fmt: skip
+    return sorted((names - GH_NO_REPO) | (topics ^ GH_HELP_TOPICS))
 
 
 def dump(table: dict[str, object]) -> str:
@@ -154,7 +155,7 @@ def main() -> int:
         print("gh_commands.json matches" if same else "gh_commands.json differs; rebuild it")
         gaps = no_repo_gaps()
         if gaps:
-            print(f"GH_NO_REPO in git_checks.py lacks {', '.join(gaps)}")
+            print(f"GH_NO_REPO or GH_HELP_TOPICS in git_checks.py is wrong about {', '.join(gaps)}")
         return 0 if same and not gaps else 1
     text = dump(table)
     TABLE.write_text(text)
