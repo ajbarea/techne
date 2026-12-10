@@ -210,6 +210,7 @@ WRAPPER_SWITCHES: dict[str, set[str]] = {
 }
 
 
+SPLIT = ("-S", "--split-string")
 # Short options that take a value only attached to them (GNU xargs' -e, -i and -l).
 WRAPPER_OPTIONAL = {"xargs": {"-e", "-i", "-l"}}
 
@@ -1163,7 +1164,7 @@ def splice_evals(groups: list[list[str]]) -> list[list[str]]:
 
 
 # Command words splice_evals reads the text or command of.
-SPLICED = {"eval", "find", "parallel", "trap", "coproc"}
+SPLICED = {"eval", "find", "parallel", "trap", "coproc", "env"}  # env: its -S text
 
 
 def ran_command(
@@ -1311,6 +1312,20 @@ def unwrap(argv: list[str]) -> tuple[list[str], list[str]]:
     return out, chdirs
 
 
+ELEMENT_OPEN_RE = LazyPattern(r"^[A-Za-z_][A-Za-z0-9_]*\[[^\]]*$")
+
+
+def element_words(words: list[str]) -> int:
+    """How many of WORDS make one element assignment whose subscript holds a blank (`a[0 ]=1`
+    is the words `a[0` and `]=1`); 0 when they do not start one."""
+    if not words or not ELEMENT_OPEN_RE.match(words[0]):
+        return 0
+    end = next((k for k, w in enumerate(words) if k and "]" in w), None)
+    if end is None or not ASSIGNMENT_RE.match(" ".join(words[: end + 1])):
+        return 0
+    return end + 1
+
+
 def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[str, list[str]]]]:
     """As unwrap, and each wrapper it stripped: its name and the words it took (its options and
     their values, and for `timeout` its duration, last); a `NAME=value` word comes in its place
@@ -1320,10 +1335,16 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
     wrappers: list[tuple[str, list[str]]] = []
     while out and (
         ASSIGNMENT_RE.match(out[0])
+        or element_words(out)
         or wrapper_name(out[0]) in WRAPPERS
         or out[0] in RESERVED
         or out[0] == "function"
     ):
+        n = element_words(out)
+        if n:  # `a[0 ]=1 git ...`: bash refuses the element, then runs the command
+            wrappers.append(("=", [" ".join(out[:n])]))
+            del out[:n]
+            continue
         word = out.pop(0)
         if ASSIGNMENT_RE.match(word):
             wrappers.append(("=", [word]))
@@ -1367,15 +1388,18 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
                 took.append(out.pop(0))
         if word in ("timeout", "gtimeout") and out:
             took.append(out.pop(0))
-        if word == "env":
-            # `env -S 'gh pr ...'` splits its text into the command's first words.
-            for flag, text in pflag_options(took, value_flags | chdir_flags):
-                if flag in ("-S", "--split-string") and text:
-                    try:
-                        out[0:0] = shlex.split(text)
-                    except ValueError:
-                        out[0:0] = text.split()
         wrappers.append((word, took))
+        if word == "env":
+            # `env -S TEXT` splits TEXT into words that env reads again, options first
+            # (`-S '-C dir gh ...'`), so they come back behind an `env` of their own.
+            texts = [t for f, t in pflag_options(took, value_flags | chdir_flags) if f in SPLIT]
+            for text in reversed([t for t in texts if t]):
+                try:
+                    words = shlex.split(text, comments=True)  # `#` starts a comment there
+                except ValueError:
+                    words = text.split()
+                if words:
+                    out[0:0] = ["env", *words]
     return out, chdirs, wrappers
 
 
@@ -1468,8 +1492,9 @@ def compound_depth(group: list[str], depth: int) -> int:
 ARRAY_WORD_RE = LazyPattern(r"^([A-Za-z_]\w*)\[")
 # An element of a name a repo decision reads, where bash may set one: a word's start (`read
 # 'NAME[1]'`, an assignment), after `${` or an arithmetic operator; never inside prose.
+DECIDING_DEFAULT_RE = LazyPattern(r"\$\{(GH_\w+|GIT_\w+|HOME|XDG_CONFIG_HOME|OLDPWD):?=")
 DECIDING_ELEMENT_RE = LazyPattern(
-    r"(?:^|(?<=\$\{)|(?<=[(,=+*/%&|^!<>?:;-]))(GH_\w+|GIT_\w+|HOME|XDG_CONFIG_HOME|OLDPWD)\["
+    r"(?:^|(?<=\$\{)|(?<=[(,=+*/%&|^!<>?:;\[{-]))(GH_\w+|GIT_\w+|HOME|XDG_CONFIG_HOME|OLDPWD)\["
 )
 ARRAY_TAKERS = {"unset", "export", "declare", "typeset", "local", "readonly"}
 
@@ -2360,6 +2385,7 @@ class Guards:
         # index (remote_change), and the index of the command being checked.
         self.remote_changes: dict[int, str] = {}
         self.clones = False  # whether a git or gh clone is on the line (run)
+        self.unnamed = ""  # a command word from a variable or substitution (run)
         self.at = 0
 
     def enabled(self, key: str, cmd: Command, local: bool = True) -> bool:
@@ -2722,6 +2748,14 @@ class Guards:
             if "[" in t
             for m in DECIDING_ELEMENT_RE.finditer(t)
         }
+        # `${GIT_DIR:=x}` and `${GIT_DIR=x}` assign where they expand, anywhere on the line.
+        self.arrays |= {
+            m.group(1)
+            for g in groups
+            for t in g
+            if "${" in t
+            for m in DECIDING_DEFAULT_RE.finditer(t)
+        }
         unwrapped = [unwrap_wrappers(drop_redirections(g)) for g in groups]
         self.clones = any(
             (Path(a[0]).name == "git" and "clone" in a) or a[1:3] == ["repo", "clone"]
@@ -2911,13 +2945,14 @@ class Guards:
                         env.pop(var, None)
                     self.settle(var, cond, chain, var in self.doubtful or depth > 0)
                 continue
-            if "$" in argv[0] or "`" in argv[0]:
-                # A command word a variable or substitution gives (`C=cd; $C X`): when it may
-                # be cd, source or export, the folder and GH_REPO are unknown from here.
-                word = expand(argv[0], self.known_vars(env), unknown=None)
-                if "$" in word or "`" in word or Path(word).name in STATE_CHANGERS:
-                    alts.add(UNKNOWN_DIR)
-                    self.doubt({"GH_REPO"})
+            if ("$" in argv[0] or "`" in argv[0]) and "/" not in argv[0]:
+                # A command word a variable or substitution gives (`$C fork`) may be cd,
+                # source or export, whatever value it seems to hold here (a loop, a function or
+                # a split may change it): the folder and GH_REPO are unknown from here. One
+                # with a `/` (`"$VENV/bin/python"`) runs a file, which changes neither.
+                alts.add(UNKNOWN_DIR)
+                self.doubt({"GH_REPO"})
+                self.unnamed = self.unnamed or argv[0]
             unset = set() if plain_activate(argv, cwd, env) else set_names(argv)
             self.doubt(unset)
             if ANY_NAME in unset:
@@ -2945,7 +2980,7 @@ class Guards:
                         alts.add(UNKNOWN_DIR)
                     if name == "popd":
                         cwd = dirstack.pop() if dirstack else cwd
-                    elif name == "pushd":
+                    elif name == "pushd" and not args:
                         if not dirstack:
                             continue
                         cwd, dirstack[-1] = dirstack[-1], cwd
@@ -3255,7 +3290,7 @@ class Guards:
         if ANY_NAME in self.doubtful:
             return None  # a sourced file may have set any of them
         known = self.known_vars(env)
-        names = {*self.prefix, *self.child_env, *self.doubtful, *os.environ}
+        names = {*self.prefix, *self.child_env, *self.doubtful, *self.arrays, *os.environ}
         out: dict[str, str | None] = {}
         for name in names:
             if not (name.startswith("GIT_") or name in GIT_HOME_VARS):
@@ -3525,10 +3560,11 @@ class Guards:
     def opted_out(self, where: Path, env: dict[str, str]) -> bool:
         """Whether the repo whose remotes gh reads in WHERE turned this guard off, read with
         the GIT_DIR gh's git calls get."""
-        if not where.is_dir():
-            return False
+        git_env = self.git_env(env)
+        if not where.is_dir() or git_env is None:
+            return False  # a GIT_* value this check cannot know may name any repo
         cmd = Command(where)
-        git_dir = (self.git_env(env) or {}).get("GIT_DIR")
+        git_dir = git_env.get("GIT_DIR")
         if git_dir:
             cmd.repo_args = ["--git-dir", git_dir]
         return not self.enabled(IMPLICIT_REPO, cmd)
@@ -3611,7 +3647,13 @@ class Guards:
             if run_cwd == UNKNOWN_DIR and not os.path.isabs(rel):
                 self.verdict.deny(
                     IMPLICIT_REPO,
-                    f"phylax: `gh {cmd}` names no repo, and a cd, popd or source before it "
+                    f"phylax: `gh {cmd}` names no repo, and "
+                    + (
+                        f"`{self.unnamed}`, a command word this check cannot name, or "
+                        if self.unnamed
+                        else ""
+                    )
+                    + "a cd, popd or source before it "
                     "may have left the shell in a folder this check cannot know, so it cannot "
                     "tell which remotes gh reads. Name the repo with `-R HOST/OWNER/NAME`, or "
                     "write the cd out to a folder.",

@@ -392,6 +392,12 @@ def test_a_refusal_with_an_r_after_an_unreadable_word_says_to_move_it(tmp_path):
     assert "put the -R right after `gh pr merge`" in why
 
 
+def test_the_switch_counts_only_where_the_git_variables_are_known(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    _git(repo, "config", "phylax.blockGhImplicitRepo", "false")
+    assert refusal("GIT_DIR=$X gh pr create -t T -b B", repo)
+
+
 def test_the_switch_is_read_with_the_git_dir_gh_gets(tmp_path):
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
@@ -2021,7 +2027,12 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("OLDPWD={fork}; cd -; gh pr comment 5 -b hi", "one", True),
         ("C=cd; $C {fork}; gh pr comment 5 -b hi", "one", True),
         ('C=cd; "$C" {fork}; gh pr comment 5 -b hi', "one", True),
-        ("P=python3; $P -c 1; gh pr comment 5 -b hi", "one", False),
+        # any command word from a variable may be cd or source; one with a `/` runs a file
+        ("P=python3; $P -c 1; gh pr comment 5 -b hi", "one", True),
+        ("C=python; (true); C=cd; $C {fork}; gh pr comment 5 -b hi", "one", True),
+        ("C=python; f() { $C {fork}; }; C=cd; f; gh pr comment 5 -b hi", "one", True),
+        ("C=.; $C x.sh; gh pr comment 5 -b hi", "one", True),
+        ('"$VENV/bin/python" x && gh pr comment 5 -b hi', "one", False),
         # xargs' -e, -i and -l take only an attached value
         ("echo 5 | xargs -eI gh pr comment -b hi", "fork", True),
         # an endpoint that spells its owner and repo out names them, whatever follows
@@ -2031,6 +2042,19 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         # a clone gives a folder remotes a later cd may enter
         ("gh repo clone me/tool && cd tool && gh pr create -t T -b B", "one", True),
         ("git clone https://github.com/me/tool x && gh pr create -t T -b B", "one", False),
+        # env reads its -S text again, options and shells too
+        ("env -S '-C {fork} gh pr comment 5 -b hi'", "one", True),
+        ("env -S'-C {fork}' gh pr comment 5 -b hi", "one", True),
+        ("env -S '-S \"-C {fork}\" gh pr comment 5 -b hi'", "one", True),
+        ("env -S 'sh -c \"cd {fork}; gh pr comment 5 -b hi\"'", "one", True),
+        # `${NAME:=x}` assigns where it expands
+        (": ${GIT_DIR:={fork}/.git}; export GIT_DIR; gh pr comment 5 -b hi", "one", True),
+        ("unset OLDPWD; : ${OLDPWD:={fork}}; cd -; gh pr comment 5 -b hi", "one", True),
+        (": $[GIT_DIR[1]=0]; gh pr comment 5 -b hi", "fork", True),
+        ("env -S '#x' -C {fork} gh pr comment 5 -b hi", "one", True),  # `#`: a comment
+        ("cd {fork}; cd ..; pushd - >/dev/null; gh pr comment 5 -b hi", "one", True),
+        # an element assignment whose subscript holds a blank, before a command
+        ("cd {fork}; a[0 ]=1 gh pr comment 5 -b hi", "one", True),
         # a `&` after a compound backgrounds the whole and-or list it ends
         ("cd {fork} && { true; } & gh pr create -t T -b B", "one", False),
         ("cd {fork} && if true; then :; fi & gh pr create -t T -b B", "one", False),

@@ -29,7 +29,7 @@ Round 22: remote_repo ports gh's URL parse (file://HOST, //HOST, ftp read; check
 gh); backquotes keep blanks (OpenWord); `]] then` ends the test; wrapper long-option prefixes;
 array elements of GH_*/GIT_* make the name unknown line-wide; opt-out read per folder.
 
-**Next:** round 24 (code-review medium + fresh reader); CI `changed` mutation shards time out
+**Next:** round 25 (code-review medium + fresh reader); CI `changed` mutation shards time out
 at 60 min on this diff (747/4734 ran; evidence on #386): merge waits on that call.
 
 **Deferred (#306, safe side: refuses a valid command):** a remote on a host gh is not signed in to (a GitLab mirror), any `source` but a plain venv
@@ -37,7 +37,7 @@ activate before an implicit-repo write, `if cd X; then gh ...; fi`, `gh api "$EP
 is lost in tokenize), a loop or function line with any change and no literal -R,
 `declare -x GH_REPO=...`, `-R "$(...)"`, `-R git@...` URL, a first-ranked remote gh drops, an unquoted unknown word before -R (it may
 vanish, so reading stops there), a top-level `{ }` with a cd, gh's own `co` alias, `parallel echo ::: gh`,
-`bash -c "echo $(gh repo fork)"` (read twice), a gh subcommand in a variable set on the line (`S=create; gh pr $S -R x`). Not modelled (false pass): `set -k` (a GH_REPO= after the words), an unquoted `$VAR` joined to a quoted blank (`$OPTS" "`), a gh behind a runner
+`bash -c "echo $(gh repo fork)"` (read twice), a gh subcommand in a variable set on the line (`S=create; gh pr $S -R x`). Not modelled (false pass): an unquoted `$X/y` command word whose value holds a blank, `set -k` (a GH_REPO= after the words), an unquoted `$VAR` joined to a quoted blank (`$OPTS" "`), a gh behind a runner
 (`uv run gh`, `npx`, `flock`, `chronic`), a gh spelled with quotes or a backslash (`g\h`: the fast path skips it), a git
 alias or `$G` git for `remote add`, a `.git/config` written by hand, a `case` pattern's `)`
 inside a quoted `$(...)`, an escaped `\$(` or backquote in a double-quoted `bash -c` text, a
