@@ -170,10 +170,19 @@ def _json_arg(text: str) -> Any:
 
 
 def _merge_coverage(old: Coverage, new: Coverage) -> Coverage:
+    """One coverage line for two runs of a source, read the way run_queries reads one run."""
     statuses = {old.status, new.status}
-    status = next((s for s in ("ok", "failed") if s in statuses), new.status)
-    kept = (c for c in (old, new) if status != "ok" or c.status == "ok")
-    notes = [c.note for c in kept if c.note]
+    # A run that searched (ok, failed, empty) outranks one that was skipped and searched nothing.
+    status = next((s for s in ("ok", "failed", "empty") if s in statuses), new.status)
+    notes = []
+    for c in (old, new):
+        if c.status == "skipped" and status in ("ok", "empty"):
+            continue  # why it was skipped no longer describes a source that answered (#557)
+        if c.status == "failed" and status == "ok":
+            # Some queries failed and others answered: run_queries calls that ok, partial.
+            notes.append(f"partial: {c.note}" if c.note else "partial")
+        elif c.note:
+            notes.append(c.note)
     note = "; ".join(dict.fromkeys(notes))
     return Coverage(old.source, status, old.queries + new.queries, old.hits + new.hits, note)
 

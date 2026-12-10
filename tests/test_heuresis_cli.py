@@ -569,12 +569,12 @@ def test_search_twice_keeps_both_record_sets_and_combines_coverage(
         (
             ("ok", 8, 20, ""),
             ("failed", 1, 0, "http 503 from ops.epo.org"),
-            ("ok", 9, 20, ""),
+            ("ok", 9, 20, "partial: http 503 from ops.epo.org"),
         ),
         (
             ("failed", 1, 0, "http 503 from ops.epo.org"),
             ("ok", 8, 20, ""),
-            ("ok", 9, 20, ""),
+            ("ok", 9, 20, "partial: http 503 from ops.epo.org"),
         ),
         (
             ("ok", 8, 20, ""),
@@ -589,7 +589,7 @@ def test_search_twice_keeps_both_record_sets_and_combines_coverage(
         (
             ("ok", 2, 1, "partial: http 429 from ops.epo.org"),
             ("failed", 1, 0, "http 503 from ops.epo.org"),
-            ("ok", 3, 1, "partial: http 429 from ops.epo.org"),
+            ("ok", 3, 1, "partial: http 429 from ops.epo.org; partial: http 503 from ops.epo.org"),
         ),
         (
             ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET"),
@@ -600,6 +600,22 @@ def test_search_twice_keeps_both_record_sets_and_combines_coverage(
             ("failed", 1, 0, "http 503 from ops.epo.org"),
             ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET"),
             ("failed", 1, 0, "http 503 from ops.epo.org; no EPO_OPS_KEY and EPO_OPS_SECRET"),
+        ),
+        # Review of #567: a skipped rerun must not hide that the source was searched.
+        (
+            ("empty", 3, 0, ""),
+            ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET"),
+            ("empty", 3, 0, ""),
+        ),
+        (
+            ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET"),
+            ("empty", 3, 0, ""),
+            ("empty", 3, 0, ""),
+        ),
+        (
+            ("ok", 8, 20, ""),
+            ("empty", 2, 0, ""),
+            ("ok", 10, 20, ""),
         ),
     ],
 )
