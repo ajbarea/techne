@@ -29,8 +29,14 @@ Round 22: remote_repo ports gh's URL parse (file://HOST, //HOST, ftp read; check
 gh); backquotes keep blanks (OpenWord); `]] then` ends the test; wrapper long-option prefixes;
 array elements of GH_*/GIT_* make the name unknown line-wide; opt-out read per folder.
 
-**Next:** round 29 (code-review medium + fresh reader); CI `changed` mutation shards time out
-at 60 min on this diff (747/4734 ran; evidence on #386): merge waits on that call.
+**Next (Heph 12-10 redirect):** review loop stopped at round 28 (82a6a6f). Redesign fail
+closed: a gh write with no literal `-R OWNER/REPO` passes only on a line the model fully
+resolves; any other shell form (substitution but `$(cat <<'EOF')`/`$(cat F)`, eval, sh -c,
+env -S, wrappers, loops/functions/if/case/{ }/subshells, `$` or brace command words,
+unresolved cd/export, source, `$'...'`, `&`, a gh word not checked as a command) refuses
+with one fix. GH_REPO counts only on resolved lines. Regression row per refused form,
+bench green, one fresh Opus reader round to clean. Then a separate PR for #386 (mutation
+shards finish under 60 min), merge both on green.
 
 **Deferred (#306, safe side: refuses a valid command):** a remote on a host gh is not signed in to (a GitLab mirror), any `source` but a plain venv
 activate before an implicit-repo write, `if cd X; then gh ...; fi`, `gh api "$EP"` (quoting
