@@ -2144,6 +2144,19 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ),
         # an export after a maybe-mark is an export
         ("true && export GH_REPO; export GH_REPO=me/tool; gh pr create -t T -b B", "fork", False),
+        # gh's GIT_DIR in a folder a clone makes, or not there at all
+        ("gh repo clone me/tool d && GIT_DIR=d/.git gh pr create -t T -b B", "one", True),
+        ("GIT_DIR=nowhere/.git gh pr create -t T -b B", "one", True),
+        # words that may vanish before wrappers; brace words before gh
+        ("$E command gh pr create -t T -b B", "fork", True),
+        ("`true` nice gh pr create -t T -b B", "fork", True),
+        ("{env,gh} pr create -t T -b B", "fork", True),
+        ("{,gh} pr create -t T -b B", "fork", True),
+        ("$E gh pr view 3", "fork", False),
+        # known values in the words before gh, read as wrappers again
+        ("S=env; GH_REPO=me/tool $S -u GH_REPO gh pr create -t T -b B", "fork", True),
+        ("E=-u; export GH_REPO=me/tool; env $E GH_REPO gh pr create -t T -b B", "fork", True),
+        ("R=me/tool; GH_REPO=$R gh pr create -t T -b B", "fork", False),
         # skill publish --dry-run and --fix publish nothing
         ("gh skill publish --dry-run", "fork", False),
         ("gh skill publish --fix=false", "fork", True),
@@ -2607,3 +2620,45 @@ def test_env_split_reads_text_as_gnu_env_s_does(monkeypatch, tmp_path):
 def test_ansi_c_quoting_reads_as_bash_reads_it(monkeypatch, text, words):
     git_checks = hooks(monkeypatch)
     assert git_checks.tokenize(git_checks.strip_heredocs(text)[0]) == words
+
+
+def test_ansi_c_strings_and_braces_read_as_bash_reads_them(monkeypatch):
+    # A differential against bash: generated `$'...'` strings (escapes and quotes mixed, the
+    # closing quote among them) and brace words read to the words bash makes of them.
+    git_checks = hooks(monkeypatch)
+    rng = random.Random(27)
+    esc = [
+        "\\c",
+        "\\\\",
+        "\\'",
+        "\\x63",
+        "\\143",
+        "\\u0064",
+        "\\n",
+        "\\q",
+        "a",
+        "'",
+        " ",
+        "\\c\\\\",
+    ]
+    ansi = ["$'" + "".join(rng.choices(esc, k=rng.randint(0, 4))) + "'" for _ in range(150)]
+    parts = ["a", "", "gh", "{", "}", ",", "b"]
+    braces = ["".join(rng.choices(parts, k=rng.randint(1, 7))) for _ in range(150)]
+    for kind, lines in (("ansi", ansi), ("brace", braces)):
+        for line in dict.fromkeys(lines):
+            proc = subprocess.run(
+                ["bash", "-c", f"printf '%s\\x1f' {line} END"],
+                capture_output=True,
+                check=False,
+            )
+            if proc.returncode:
+                continue  # bash could not read it either
+            ran = proc.stdout.decode("utf-8", "replace").split("\x1f")[:-2]
+            if kind == "ansi":
+                toks = git_checks.tokenize(git_checks.strip_heredocs(f"{line} END")[0]) or []
+                read = [t for t in toks[:-1]]
+            else:
+                read = [
+                    w for t in (git_checks.tokenize(line) or []) for w in git_checks.brace_expand(t)
+                ]
+            assert read == ran, (kind, line, read, ran)

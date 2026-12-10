@@ -477,7 +477,6 @@ DECLARERS = {"export", "declare", "local", "typeset", "readonly"}
 EXPANSION_RE = LazyPattern(r"\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$\w+")
 # A brace expansion (`{cd,..}`), which bash turns into several words.
 BRACE_RE = LazyPattern(r"\{[^{}]*,[^{}]*\}")
-BRACE_WORD_RE = LazyPattern(r"\{([^{}$`]*,[^{}$`]*)\}")
 UNKNOWN_PART_RE = LazyPattern(r"\$\([^()]*\)|\$\{[^}]*\}|\$\w+|\$$|`")
 NAMED_ENDPOINT_RE = LazyPattern(r"^/?repos/[^/$`{}\s]+/[^/$`{}\s]+(?:/|$)")
 GH_BODY_FILE = {"-F", "--body-file"}
@@ -639,12 +638,31 @@ def ansi_c_escape(text: str, i: int) -> tuple[str, int]:
             digits = re.match(rf"[0-9A-Fa-f]{{1,{most}}}", text[i + 1 :])
             hexes = digits.group(0) if digits else ""
             value = int(hexes, base) if hexes else -1
-            if not 0 <= value <= 0x10FFFF:
+            if not 0 <= value <= 0x10FFFF or 0xD800 <= value <= 0xDFFF:
                 return "\\" + c, 1  # no character: kept as written
             return chr(value), 1 + len(hexes)
-    if c == "c" and i + 1 < len(text) and text[i + 1] != "'":
-        return chr(ord(text[i + 1].upper()) ^ 0x40), 2
+    if c == "c" and i + 1 < len(text):
+        if text[i + 1 : i + 3] == "\\\\":
+            return "\x1c", 3  # `\\c\\\\`: control-backslash
+        nxt = text[i + 1]
+        return ("\x7f" if nxt == "?" else chr(ord(nxt.upper()) & 0x1F)), 2
     return "\\" + c, 1  # bash keeps an unknown escape as written
+
+
+def ansi_c_decode(text: str) -> str:
+    """The string bash's `$'TEXT'` makes, TEXT being what sits between its quotes."""
+    out, i = [], 0
+    while i < len(text):
+        if text[i] == "\\" and i + 1 < len(text):
+            char, size = ansi_c_escape(text, i + 1)
+            if char == "\0":
+                break  # bash's string ends at a NUL
+            out.append(char)
+            i += 1 + size
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out)
 
 
 def strip_heredocs(text: str) -> tuple[str, list[tuple[str, str, bool]]]:
@@ -695,17 +713,6 @@ def strip_heredocs(text: str) -> tuple[str, list[tuple[str, str, bool]]]:
             out.append(ch)
             i += 1
             continue
-        if top == "$'":
-            if ch == "\\" and i + 1 < n:
-                char, size = ansi_c_escape(text, i + 1)
-                out.append("'\\''" if char == "'" else char)
-                i += 1 + size
-                continue
-            if ch == "'":
-                stack.pop()
-            out.append(ch)
-            i += 1
-            continue
         if ch == "\\" and i + 1 < n:
             if text[i + 1] != "\n":
                 out.append(text[i : i + 2])
@@ -727,9 +734,14 @@ def strip_heredocs(text: str) -> tuple[str, list[tuple[str, str, bool]]]:
             i = n if j < 0 else j
             continue
         if text.startswith("$'", i):
-            stack.append("$'")
-            out.append("'")
-            i += 2
+            # Where it ends first, as bash's lexer finds it (a backslash takes one character),
+            # then what it holds: no escape can move its end.
+            j = i + 2
+            while j < n and text[j] != "'":
+                j += 2 if text[j] == "\\" else 1
+            decoded = ansi_c_decode(text[i + 2 : min(j, n)])
+            out.append("'" + decoded.replace("'", "'\\''") + ("'" if j < n else ""))
+            i = j + 1
             continue
         if ch in "'\"":
             stack.append(ch)
@@ -1450,11 +1462,46 @@ def element_words(words: list[str]) -> int:
     return end + 1
 
 
+def brace_expand(word: str) -> list[str]:
+    """WORD's brace expansion as bash makes it (`{gh,p{r,}}` is gh pr p): the first `{...}`
+    holding a comma at its own level gives one word per part, each expanded again; an empty
+    result is dropped. Sequences (`{1..3}`) and a lone `{x}` stay as written."""
+    depth, start = 0, -1
+    for i, c in enumerate(word):
+        if c == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif c == "}" and depth:
+            depth -= 1
+            if depth == 0:
+                parts, level, last = [], 0, start + 1
+                for j in range(start + 1, i):
+                    level += word[j] == "{"
+                    level -= word[j] == "}"
+                    if word[j] == "," and level == 0:
+                        parts.append(word[last:j])
+                        last = j + 1
+                if not parts:
+                    continue
+                parts.append(word[last:i])
+                head, tail = word[:start], word[i + 1 :]
+                return [w for p in parts for w in brace_expand(head + p + tail) if w]
+    return [word]
+
+
 def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[str, list[str]]]]:
     """As unwrap, and each wrapper it stripped: its name and the words it took (its options and
     their values, and for `timeout` its duration, last); a `NAME=value` word comes in its place
     as ("=", [word])."""
-    out = list(argv)
+    # bash expands braces before it runs anything; read them in the words before git or gh
+    # (an argument's quoting is lost here, so a `{a,b}` after gh stays one word).
+    out: list[str] = []
+    for k, word in enumerate(argv):
+        if Path(word).name in ("git", "gh"):
+            out += argv[k:]
+            break
+        out += brace_expand(word) if "{" in word and "," in word else [word]
     chdirs: list[str] = []
     wrappers: list[tuple[str, list[str]]] = []
     while out:
@@ -2319,6 +2366,8 @@ def clone_dests(argv: list[str]) -> list[str] | None:
     dests = []
     for values in readings:
         bare = [v for f, v in pflag_options(args, values) if f is None]
+        # git clone --separate-git-dir makes that folder too
+        dests += [v for f, v in pflag_options(args, values) if f == "--separate-git-dir" and v]
         if not bare:
             return None
         dest = bare[1] if len(bare) > 1 else re.split(r"[/:]", bare[0].rstrip("/"))[-1]
@@ -3257,20 +3306,41 @@ class Guards:
             self.raw = raw
             # What the words before the command do to its environment, not this shell's.
             self.prefix, self.kept = prefix_env(wrappers)
-            brace = BRACE_WORD_RE.fullmatch(argv[0])
-            if brace:  # `{gh,pr} create`: bash makes the words gh pr create
-                argv = [*brace.group(1).split(","), *argv[1:]]
-                name = Path(argv[0]).name
+            whole = drop_redirections(group)
+            head = next((k for k, w in enumerate(whole) if Path(w).name in ("git", "gh")), 0)
             if (
-                ("$" in argv[0] or "`" in argv[0])
-                and argv[1:2]
-                and Path(argv[1]).name in ("git", "gh")
+                head
+                and name not in ("git", "gh")
+                and any("$" in w or "`" in w for w in whole[:head])
             ):
-                # `$SUDO gh ...`, `DRY=; $DRY gh ...`: empty or unknown, it may leave gh first
-                word = expand(argv[0], self.known_vars(env), unknown=None)
-                if not word or "$" in word or "`" in word:
-                    argv = argv[1:]
-                    name = Path(argv[0]).name
+                # Known values in the words before git or gh (`S=env; $S -u GH_REPO gh`, `env
+                # $E GH_REPO gh`), split as bash splits them: the command read again from its
+                # first word.
+                known = self.known_vars(env)
+                words: list[str] = []
+                for w in whole[:head]:
+                    value = expand(w, known, unknown=None)
+                    words += [w] if "$" in value or "`" in value else value.split()
+                again, more_dirs, more = unwrap_wrappers(words + whole[head:])
+                if again and Path(again[0]).name in ("git", "gh"):
+                    argv, name = again, Path(again[0]).name
+                    self.prefix, self.kept = prefix_env(more)
+                    if more_dirs != chdirs:
+                        self.alt_cwds.add(UNKNOWN_DIR)  # a folder the first reading missed
+            rest = argv
+            while rest and ("$" in rest[0] or "`" in rest[0]) and "/" not in rest[0]:
+                # `$SUDO gh ...`, `$E nice gh ...`: a word empty or unknown may vanish, leaving
+                # the words after it, wrappers and all, to run
+                word = expand(rest[0], self.known_vars(env), unknown=None)
+                if word and "$" not in word and "`" not in word:
+                    break
+                rest, more_dirs, more = unwrap_wrappers(rest[1:])
+                if rest and Path(rest[0]).name in ("git", "gh"):
+                    argv, name = rest, Path(rest[0]).name
+                    self.prefix, self.kept = prefix_env(wrappers + more)
+                    if more_dirs:
+                        self.alt_cwds.add(UNKNOWN_DIR)  # `$E env -C dir gh`
+                    break
             try:
                 if name == "git":
                     self.check_git(argv, run_cwd, env)
@@ -3887,6 +3957,24 @@ class Guards:
                 f"gh reads. Name the repo with `-R HOST/OWNER/NAME`, or write the value out.",
             )
             return
+        # gh's git calls read the repo GIT_DIR names: one not there yet, or one a clone on the
+        # line makes, holds remotes this check cannot read now.
+        for var in ("GIT_DIR", "GIT_COMMON_DIR"):
+            value = git_env.get(var)
+            if not value or "$" in value or "`" in value:
+                continue
+            for w in wheres:
+                repo = Path(os.path.normpath(w / os.path.expanduser(value)))
+                if not repo.exists() or any(
+                    repo == d or d in repo.parents for d in self.clone_dirs
+                ):
+                    self.verdict.deny(
+                        IMPLICIT_REPO,
+                        f"phylax: `gh {cmd}` names no repo, and its {var} names {repo}, which "
+                        "is not there yet (a clone on the same command may make it), so this "
+                        "check cannot read its remotes. Name the repo with `-R HOST/OWNER/NAME`.",
+                    )
+                    return
         for run_cwd in runs:
             if run_cwd == UNKNOWN_DIR and not os.path.isabs(rel):
                 self.verdict.deny(
