@@ -637,10 +637,12 @@ def ansi_c_escape(text: str, i: int) -> tuple[str, int]:
     for letter, base, most in ANSI_C_NUMBER:
         if c == letter:
             digits = re.match(rf"[0-9A-Fa-f]{{1,{most}}}", text[i + 1 :])
-            if not digits:
-                return "\\" + c, 1
-            return chr(int(digits.group(0), base)), 1 + len(digits.group(0))
-    if c == "c" and i + 1 < len(text):
+            hexes = digits.group(0) if digits else ""
+            value = int(hexes, base) if hexes else -1
+            if not 0 <= value <= 0x10FFFF:
+                return "\\" + c, 1  # no character: kept as written
+            return chr(value), 1 + len(hexes)
+    if c == "c" and i + 1 < len(text) and text[i + 1] != "'":
         return chr(ord(text[i + 1].upper()) ^ 0x40), 2
     return "\\" + c, 1  # bash keeps an unknown escape as written
 
@@ -1525,7 +1527,11 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
                 # Text env_split cannot read may hold what bash expands first (`"... $B"`):
                 # split on blanks, so the words it may run are still read.
                 words = env_split(text)
-                words = text.split() if words is None else words
+                if words is None:
+                    try:
+                        words = shlex.split(text)
+                    except ValueError:
+                        words = text.split()
                 if words:
                     out[0:0] = ["env", *words]
     return out, chdirs, wrappers
@@ -2263,42 +2269,64 @@ def remote_change(argv: list[str]) -> str:
     return ""
 
 
-# git clone's options that take a value (git's own parse-options, like pflag's here).
+# git clone's options that take a value (git's own parse-options, like pflag's here), and
+# those that take none; an option in neither is read both ways (clone_dests).
 GIT_CLONE_VALUES = {
     "-o", "--origin", "-b", "--branch", "-u", "--upload-pack", "--reference", "-c", "--config",
     "--reference-if-able", "--separate-git-dir", "--depth", "--shallow-since", "-j", "--jobs",
     "--shallow-exclude", "--server-option", "--template", "--filter", "--bundle-uri",
-    "--ref-format",
+    "--ref-format", "--revision",
+}  # fmt: skip
+GIT_CLONE_SWITCHES = {
+    "-v", "--verbose", "-q", "--quiet", "--progress", "-n", "--no-checkout", "--bare",
+    "--mirror", "-l", "--local", "--no-hardlinks", "-s", "--shared", "--recursive",
+    "--recurse-submodules", "--dissociate", "--single-branch", "--no-single-branch",
+    "--no-tags", "--tags", "--shallow-submodules", "--no-shallow-submodules",
+    "--remote-submodules", "--no-remote-submodules", "--sparse", "--reject-shallow",
+    "--no-reject-shallow", "-4", "--ipv4", "-6", "--ipv6", "--also-filter-submodules",
 }  # fmt: skip
 
 
-def clone_dest(argv: list[str]) -> str | None:
-    """The folder a clone ARGV makes (`git clone URL [DIR]`, `gh repo clone REPO [DIR]`, `gh
-    repo create NAME --clone`), as written or named after the repo; "" for no clone; None for
-    a clone whose folder this check cannot read."""
+def clone_dests(argv: list[str]) -> list[str] | None:
+    """The folders a clone ARGV may make (`git clone URL [DIR]`, `gh repo clone REPO [DIR]`,
+    `gh repo create NAME --clone`), as written or named after the repo; [] for no clone; None
+    for a clone whose folder this check cannot read. An option this check does not know is
+    read as taking a value and as not, so each folder it may make is named."""
     name = Path(argv[0]).name if argv else ""
     if name == "git":
         cmd = parse_git(argv, Path(), {})
         if not cmd or cmd.sub != "clone":
-            return ""
-        bare = [v for f, v in pflag_options(cmd.args, GIT_CLONE_VALUES) if f is None]
-    elif name == "gh" and argv[1:3] == ["repo", "clone"]:
-        rest = argv[3:]
-        rest = rest[: rest.index("--")] if "--" in rest else rest
-        bare = [v for f, v in pflag_options(rest, {"-u", "--upstream-remote-name"}) if f is None]
-    elif name == "gh" and argv[1:3] == ["repo", "create"]:
-        options = list(pflag_options(argv[3:], {"-t", "--team", "-d", "--description", "-h"}))
-        if not any(f in ("-c", "--clone") and pflag_true(v) for f, v in options):
-            return ""
-        names = [v for f, v in options if f is None]
-        bare = [names[0].rstrip("/").rpartition("/")[2]] * 2 if names else []
+            return []
+        args, known = cmd.args, GIT_CLONE_VALUES
+        others = {
+            a.partition("=")[0]
+            for a in args
+            if a.startswith("-") and "=" not in a and a not in known | GIT_CLONE_SWITCHES
+        }
+        readings = [known, known | others] if others else [known]
+    elif name == "gh" and argv[1:3] in (["repo", "clone"], ["repo", "create"]):
+        args = argv[3:]
+        args = args[: args.index("--")] if "--" in args else args
+        readings = [gh_values(gh_table()["commands"].get(f"repo {argv[2]}"))]
+        if argv[2] == "create":
+            options = list(pflag_options(args, readings[0]))
+            if not any(f in ("-c", "--clone") and pflag_true(v) for f, v in options):
+                return []
+            names = [v.rstrip("/").rpartition("/")[2] for f, v in options if f is None]
+            return [names[0]] if names and names[0] and "$" not in names[0] else None
     else:
-        return ""
-    if not bare:
-        return None
-    dest = bare[1] if len(bare) > 1 else re.split(r"[/:]", bare[0].rstrip("/"))[-1]
-    dest = dest[:-4] if len(bare) == 1 and dest.endswith(".git") else dest
-    return None if not dest or "$" in dest or "`" in dest else dest
+        return []
+    dests = []
+    for values in readings:
+        bare = [v for f, v in pflag_options(args, values) if f is None]
+        if not bare:
+            return None
+        dest = bare[1] if len(bare) > 1 else re.split(r"[/:]", bare[0].rstrip("/"))[-1]
+        dest = dest[:-4] if len(bare) == 1 and dest.endswith(".git") else dest
+        if not dest or "$" in dest or "`" in dest:
+            return None
+        dests.append(dest)
+    return list(dict.fromkeys(dests))
 
 
 def implicit_repo(
@@ -3060,7 +3088,7 @@ class Guards:
                         if name in self.child_env
                         else name in os.environ
                     )
-                    if self.child_env.get(name) is MAYBE_MARKED:
+                    if body[0] != "export" and self.child_env.get(name) is MAYBE_MARKED:
                         self.child_env[name] = UNKNOWN  # exported only if the mark ran
                     elif body[0] == "export" or held_export:
                         self.child_env[name] = written
@@ -3080,16 +3108,18 @@ class Guards:
                     self.alt_cwds.add(UNKNOWN_DIR)
                 run_cwd = resolve_dir(run_cwd, target, env)
                 self.alt_cwds = move_alts(self.alt_cwds, target, env)
-            dest = clone_dest(argv) if name in ("git", "gh") else ""
-            if dest is None or (dest and not cd_target_known(dest, env)):
+            dests = clone_dests(argv) if name in ("git", "gh") else []
+            if dests is None or any(not cd_target_known(d, env) for d in dests):
                 self.clone_dirs.add(UNKNOWN_DIR)
-            elif dest:
-                git = parse_git(argv, run_cwd, env) if name == "git" else None
-                for base in {git.cwd if git else run_cwd, *self.alt_cwds}:
-                    if base == UNKNOWN_DIR:
-                        self.clone_dirs.add(UNKNOWN_DIR)
-                    else:
-                        self.clone_dirs.add(resolve_dir(base, dest, env))
+            elif dests:
+                for where in {run_cwd, *self.alt_cwds}:
+                    git = parse_git(argv, where, env) if name == "git" else None
+                    base = git.cwd if git else where  # `git -C DIR clone` from each folder
+                    for dest in dests:
+                        unknown = where == UNKNOWN_DIR or base == UNKNOWN_DIR
+                        self.clone_dirs.add(
+                            UNKNOWN_DIR if unknown else resolve_dir(base, dest, env)
+                        )
             if name == "unset" or name in DECLARERS:
                 # `export NAME` exports a variable set earlier; `export -n NAME` and `unset
                 # NAME` take NAME from what this command runs, and unset from the shell too.

@@ -2123,6 +2123,27 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("$'\\x63d' {fork} && gh pr comment 5 -b hi", "one", True),
         # readonly -x is an error, no export
         ("readonly -x GH_REPO; GH_REPO=me/tool; gh pr create -t T -b B", "fork", True),
+        # a -S text env_split cannot read still loses its quotes
+        ("""env -S "'gh' pr create -t T -b $B\"""", "fork", True),
+        # every gh repo create value option, from gh's table; an unknown git clone option both ways
+        (
+            "gh repo create --gitignore Python foo --clone && cd foo && gh pr create -t T -b B",
+            "one",
+            True,
+        ),
+        ("gh repo create -l mit foo --clone && cd foo && gh pr create -t T -b B", "one", True),
+        (
+            "git clone --revision abc https://h/o/tool x && cd x && gh pr create -t T -b B",
+            "one",
+            True,
+        ),
+        (
+            "git clone --new-opt abc https://h/o/tool x && cd x && gh pr create -t T -b B",
+            "one",
+            True,
+        ),
+        # an export after a maybe-mark is an export
+        ("true && export GH_REPO; export GH_REPO=me/tool; gh pr create -t T -b B", "fork", False),
         # skill publish --dry-run and --fix publish nothing
         ("gh skill publish --dry-run", "fork", False),
         ("gh skill publish --fix=false", "fork", True),
@@ -2570,3 +2591,19 @@ def test_env_split_reads_text_as_gnu_env_s_does(monkeypatch, tmp_path):
         if read != ran:
             wrong.append((text, ran, got))
     assert not wrong, wrong[:5]
+
+
+@pytest.mark.parametrize(
+    ("text", "words"),
+    [
+        ("$'\\x63d'", ["cd"]),
+        ("$'\\143d'", ["cd"]),
+        ("$'\\u0063d'", ["cd"]),
+        ("$'\\U00110000' x", ["\\U00110000", "x"]),  # past Unicode: kept as written
+        ("echo $'\\c' && gh pr view 3", ["echo", "\\c", "&&", "gh", "pr", "view", "3"]),
+        ("$'\\q'", ["\\q"]),
+    ],
+)
+def test_ansi_c_quoting_reads_as_bash_reads_it(monkeypatch, text, words):
+    git_checks = hooks(monkeypatch)
+    assert git_checks.tokenize(git_checks.strip_heredocs(text)[0]) == words
