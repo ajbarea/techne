@@ -599,7 +599,12 @@ def test_search_twice_keeps_both_record_sets_and_combines_coverage(
         (
             ("failed", 1, 0, "http 503 from ops.epo.org"),
             ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET"),
-            ("failed", 1, 0, "http 503 from ops.epo.org; no EPO_OPS_KEY and EPO_OPS_SECRET"),
+            ("failed", 1, 0, "http 503 from ops.epo.org"),
+        ),
+        (
+            ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET"),
+            ("failed", 1, 0, "http 503 from ops.epo.org"),
+            ("failed", 1, 0, "http 503 from ops.epo.org"),
         ),
         # Review of #567: a skipped rerun must not hide that the source was searched.
         (
@@ -622,6 +627,26 @@ def test_search_twice_keeps_both_record_sets_and_combines_coverage(
 def test_search_merges_coverage_notes_by_merged_status(
     tmp_path: Path, capsys, monkeypatch, first, second, expected
 ):
+    _assert_searches_merge_to(tmp_path, capsys, monkeypatch, [first, second], expected)
+
+
+SKIP = ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET")
+FAIL = ("failed", 1, 0, "http 503 from ops.epo.org")
+OK = ("ok", 8, 20, "")
+
+
+@pytest.mark.parametrize(
+    "runs",
+    [[SKIP, FAIL, OK], [FAIL, SKIP, OK], [SKIP, OK, FAIL], [OK, SKIP, FAIL], [FAIL, OK, SKIP]],
+)
+def test_search_merges_three_runs_the_same_in_any_order(tmp_path: Path, capsys, monkeypatch, runs):
+    # Review of #567: a skip reason folded into a failed line must not reach the final ok line.
+    expected = ("ok", 9, 20, "partial: http 503 from ops.epo.org")
+    _assert_searches_merge_to(tmp_path, capsys, monkeypatch, runs, expected)
+
+
+def _assert_searches_merge_to(tmp_path: Path, capsys, monkeypatch, runs, expected) -> None:
+    """Run `search` once per (status, queries, hits, note) run and check the merged line."""
     from heuresis.model import Coverage, Record
 
     ideas = init_ideas(tmp_path)
@@ -634,12 +659,12 @@ def test_search_merges_coverage_notes_by_merged_status(
         )
         return records, [Coverage("epo", status, queries, hits, note)]
 
-    batches = iter([batch(first, "one"), batch(second, "two")])
+    batches = iter([batch(spec, f"q{i}") for i, spec in enumerate(runs)])
     monkeypatch.setattr(cli.sources, "run_queries", lambda *a: next(batches))
     args = ["search", "--ideas", str(ideas), "--id", idea_id, "--group", "patents"]
-    assert cli.main([*args, "--query", "one"]) == 0
-    capsys.readouterr()
-    assert cli.main([*args, "--query", "two"]) == 0
+    for i in range(len(runs)):
+        capsys.readouterr()
+        assert cli.main([*args, "--query", f"q{i}"]) == 0
     out = capsys.readouterr().out.strip()
     scout = json.loads((ideas / "runs" / idea_id / "scout-patents.json").read_text())
     expected_cov = Coverage("epo", *expected)

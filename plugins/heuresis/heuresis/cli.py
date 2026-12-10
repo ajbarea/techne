@@ -176,8 +176,10 @@ def _merge_coverage(old: Coverage, new: Coverage) -> Coverage:
     status = next((s for s in ("ok", "failed", "empty") if s in statuses), new.status)
     notes = []
     for c in (old, new):
-        if c.status == "skipped" and status in ("ok", "empty"):
-            continue  # why it was skipped no longer describes a source that answered (#557)
+        if c.status == "skipped" and status != "skipped":
+            # Why it was skipped no longer describes a source that has been searched (#557), and
+            # dropping it here keeps it out of every later merge, whatever the order of runs.
+            continue
         if c.status == "failed" and status == "ok":
             # Some queries failed and others answered: run_queries calls that ok, partial.
             notes.append(f"partial: {c.note}" if c.note else "partial")
