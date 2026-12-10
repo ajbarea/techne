@@ -558,6 +558,117 @@ def test_search_twice_keeps_both_record_sets_and_combines_coverage(
     assert scout["queries"] == ["one", "two"]
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        (
+            ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET"),
+            ("ok", 8, 20, ""),
+            ("ok", 8, 20, ""),
+        ),
+        (
+            ("ok", 8, 20, ""),
+            ("failed", 1, 0, "http 503 from ops.epo.org"),
+            ("ok", 9, 20, ""),
+        ),
+        (
+            ("failed", 1, 0, "http 503 from ops.epo.org"),
+            ("ok", 8, 20, ""),
+            ("ok", 9, 20, ""),
+        ),
+        (
+            ("ok", 8, 20, ""),
+            ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET"),
+            ("ok", 8, 20, ""),
+        ),
+        (
+            ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET"),
+            ("ok", 2, 1, "partial: http 429 from ops.epo.org"),
+            ("ok", 2, 1, "partial: http 429 from ops.epo.org"),
+        ),
+        (
+            ("ok", 2, 1, "partial: http 429 from ops.epo.org"),
+            ("failed", 1, 0, "http 503 from ops.epo.org"),
+            ("ok", 3, 1, "partial: http 429 from ops.epo.org"),
+        ),
+        (
+            ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET"),
+            ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET"),
+            ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET"),
+        ),
+        (
+            ("failed", 1, 0, "http 503 from ops.epo.org"),
+            ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET"),
+            ("failed", 1, 0, "http 503 from ops.epo.org; no EPO_OPS_KEY and EPO_OPS_SECRET"),
+        ),
+    ],
+)
+def test_search_merges_coverage_notes_by_merged_status(
+    tmp_path: Path, capsys, monkeypatch, first, second, expected
+):
+    from heuresis.model import Coverage, Record
+
+    ideas = init_ideas(tmp_path)
+    idea_id = _capture(ideas, capsys)
+
+    def batch(spec: tuple[str, int, int, str], query: str):
+        status, queries, hits, note = spec
+        records = (
+            [(query, Record("P", "https://p.example", "epo", "patent"))] if status == "ok" else []
+        )
+        return records, [Coverage("epo", status, queries, hits, note)]
+
+    batches = iter([batch(first, "one"), batch(second, "two")])
+    monkeypatch.setattr(cli.sources, "run_queries", lambda *a: next(batches))
+    args = ["search", "--ideas", str(ideas), "--id", idea_id, "--group", "patents"]
+    assert cli.main([*args, "--query", "one"]) == 0
+    capsys.readouterr()
+    assert cli.main([*args, "--query", "two"]) == 0
+    out = capsys.readouterr().out.strip()
+    scout = json.loads((ideas / "runs" / idea_id / "scout-patents.json").read_text())
+    expected_cov = Coverage("epo", *expected)
+    assert scout["coverage"] == [expected_cov.to_dict()]
+    assert out == expected_cov.line()
+
+
+def test_patents_search_rerun_after_setting_keys_drops_skipped_note(
+    tmp_path: Path, capsys, monkeypatch
+):
+    from conftest import ROOT
+    from heuresis.sources import patents
+
+    ideas = init_ideas(tmp_path)
+    idea_id = _capture(ideas, capsys)
+    args = ["search", "--ideas", str(ideas), "--id", idea_id, "--group", "patents", "--query", "q"]
+    monkeypatch.delenv("EPO_OPS_KEY", raising=False)
+    monkeypatch.delenv("EPO_OPS_SECRET", raising=False)
+    capsys.readouterr()
+    assert cli.main(args) == 0
+    assert capsys.readouterr().out.strip() == (
+        "epo: skipped, 0 queries, 0 hits (no EPO_OPS_KEY and EPO_OPS_SECRET)"
+    )
+    scout_path = ideas / "runs" / idea_id / "scout-patents.json"
+    assert json.loads(scout_path.read_text())["coverage"] == [
+        {
+            "source": "epo",
+            "status": "skipped",
+            "queries": 0,
+            "hits": 0,
+            "note": "no EPO_OPS_KEY and EPO_OPS_SECRET",
+        }
+    ]
+    body = (ROOT / "tests" / "fixtures" / "heuresis" / "epo_search.xml").read_bytes()
+    monkeypatch.setenv("EPO_OPS_KEY", "k")
+    monkeypatch.setenv("EPO_OPS_SECRET", "s")
+    monkeypatch.setattr(patents.Epo, "token", lambda self: "T")
+    monkeypatch.setattr(patents.http, "get", lambda url, headers=None: body)
+    assert cli.main(args) == 0
+    assert capsys.readouterr().out.strip() == "epo: ok, 1 queries, 3 hits"
+    assert json.loads(scout_path.read_text())["coverage"] == [
+        {"source": "epo", "status": "ok", "queries": 1, "hits": 3, "note": ""}
+    ]
+
+
 def test_similar_excludes_the_named_ideas(tmp_path: Path, capsys):
     ideas = init_ideas(tmp_path)
     first = _capture(ideas, capsys)

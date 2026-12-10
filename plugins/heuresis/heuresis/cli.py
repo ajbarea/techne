@@ -172,7 +172,8 @@ def _json_arg(text: str) -> Any:
 def _merge_coverage(old: Coverage, new: Coverage) -> Coverage:
     statuses = {old.status, new.status}
     status = next((s for s in ("ok", "failed") if s in statuses), new.status)
-    notes = [n for n in (old.note, new.note) if n]
+    kept = (c for c in (old, new) if status != "ok" or c.status == "ok")
+    notes = [c.note for c in kept if c.note]
     note = "; ".join(dict.fromkeys(notes))
     return Coverage(old.source, status, old.queries + new.queries, old.hits + new.hits, note)
 
