@@ -113,9 +113,12 @@ def build() -> dict[str, object]:
         level = [((g,), (g,)) for g in top if g not in GH_NO_REPO]
         with ThreadPoolExecutor(8) as pool:
             while level:
-                texts = list(pool.map(lambda p: run_help(p[1], config), level))
+                # A command reached by several aliases has one help text: run it once.
+                owns = list(dict.fromkeys(own for _, own in level))
+                helps = dict(zip(owns, pool.map(lambda o: run_help(o, config), owns), strict=True))
                 nxt = []
-                for (path, own), text in zip(level, texts, strict=True):
+                for path, own in level:
+                    text = helps[own]
                     secs = sections(text)
                     subs = subcommands(secs)
                     for name in [path[-1], *aliases(secs)]:

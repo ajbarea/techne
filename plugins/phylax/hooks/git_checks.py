@@ -285,7 +285,6 @@ GH_ORG_FLAGS = {"-o", "--org"}
 GH_USER_FLAGS = {"-u", "--user"}
 # A repo as -R or GH_REPO names it: [HOST/]OWNER/NAME, or its URL.
 GH_REPO_RE = LazyPattern(r"^(?:https?://)?(?:[\w.-]+/)?[\w.-]+/[\w.-]+?(?:\.git)?/?$")
-OWNER_NAME_RE = LazyPattern(r"^[\w.-]+/[\w.-]+$")
 REPO_NAME_RE = LazyPattern(r"^[\w.-]+$")
 # An issue or PR URL as the first argument names its repo itself.
 GH_ITEM_URL_RE = LazyPattern(r"^https?://[^/\s]+/[^/\s]+/[^/\s]+/(?:pull|issues)/\d+(?:[/#?]\S*)?$")
@@ -392,6 +391,7 @@ IN_PLACE = {"sed": ("i", "--in-place"), "sort": ("o", "--output"), "awk": ("i", 
 DECLARERS = {"export", "declare", "local", "typeset", "readonly"}
 # An expansion this check cannot know, in a `gh api` path.
 UNKNOWN_PART_RE = LazyPattern(r"\$\([^()]*\)|\$\{[^}]*\}|\$\w+|\$$|`")
+NAMED_ENDPOINT_RE = LazyPattern(r"^/?repos/[^/$`{}\s]+/[^/$`{}\s]+(?:/|$)")
 GH_BODY_FILE = {"-F", "--body-file"}
 # The gh api REST paths whose `body` field is an issue, PR or comment.
 GH_API_KINDS = (
@@ -2359,6 +2359,7 @@ class Guards:
         # Each command on the line that changes the remotes or the set-default mark, by its
         # index (remote_change), and the index of the command being checked.
         self.remote_changes: dict[int, str] = {}
+        self.clones = False  # whether a git or gh clone is on the line (run)
         self.at = 0
 
     def enabled(self, key: str, cmd: Command, local: bool = True) -> bool:
@@ -2722,6 +2723,11 @@ class Guards:
             for m in DECIDING_ELEMENT_RE.finditer(t)
         }
         unwrapped = [unwrap_wrappers(drop_redirections(g)) for g in groups]
+        self.clones = any(
+            (Path(a[0]).name == "git" and "clone" in a) or a[1:3] == ["repo", "clone"]
+            for a, _, _ in unwrapped
+            if a
+        )
         if option_on(IMPLICIT_REPO):
             self.remote_changes = {
                 k: c for k, (argv, _, _) in enumerate(unwrapped) if (c := remote_change(argv))
@@ -3234,7 +3240,8 @@ class Guards:
             writes = not queries or not all(GH_GRAPHQL_READ_RE.match(q) for q in queries)
         if not writes:
             return False
-        if UNKNOWN_PART_RE.search(endpoint):
+        # An endpoint that spells its owner and repo out names them, whatever follows.
+        if UNKNOWN_PART_RE.search(endpoint) and not NAMED_ENDPOINT_RE.match(endpoint):
             return True
         filled = [v.partition("=")[2] for n, v in fields if n in ("-F", "--field")]
         texts = [endpoint, *(t for t in filled if not t.startswith("@"))]
@@ -3506,6 +3513,26 @@ class Guards:
         named = GH_REPO_RE.match(first) or GH_ITEM_URL_RE.match(first) or REPO_NAME_RE.match(first)
         return repo_arg and bool(named)
 
+    def r_after_unknown(self, argv: list[str], at: list[int]) -> bool:
+        """Whether ARGV gives -R or --repo after a word this check cannot read (`"$PR" -R X`),
+        which ends the option read there."""
+        words = [w for j, w in enumerate(argv) if j and j not in at]
+        k = next((j for j, w in enumerate(words) if "$" in w or "`" in w), None)
+        return k is not None and any(
+            w in GH_GLOBAL_VALUE_FLAGS or w.startswith("--repo=") for w in words[k + 1 :]
+        )
+
+    def opted_out(self, where: Path, env: dict[str, str]) -> bool:
+        """Whether the repo whose remotes gh reads in WHERE turned this guard off, read with
+        the GIT_DIR gh's git calls get."""
+        if not where.is_dir():
+            return False
+        cmd = Command(where)
+        git_dir = (self.git_env(env) or {}).get("GIT_DIR")
+        if git_dir:
+            cmd.repo_args = ["--git-dir", git_dir]
+        return not self.enabled(IMPLICIT_REPO, cmd)
+
     def check_gh_target(
         self, words: list[str], argv: list[str], at: list[int], cwd: Path, env: dict[str, str]
     ) -> None:
@@ -3517,9 +3544,18 @@ class Guards:
             return
         # The repo's own opt-out is read in each folder gh may read below; a folder that is
         # not there refuses here, as every blocking guard does.
-        if not option_on(IMPLICIT_REPO) or (
-            not cwd.is_dir() and not self.enabled(IMPLICIT_REPO, Command(cwd))
-        ):
+        if not option_on(IMPLICIT_REPO):
+            return
+        if not cwd.is_dir() and self.clones:
+            self.verdict.deny(
+                IMPLICIT_REPO,
+                f"phylax: `gh {' '.join(words)}` names no repo and runs in {cwd}, a folder a "
+                "clone on the same line makes, whose remotes are not there yet (a clone of a "
+                "fork also gets an `upstream` remote). Name the repo with `-R HOST/OWNER/NAME`, "
+                "or clone in its own command first.",
+            )
+            return
+        if not cwd.is_dir() and not self.enabled(IMPLICIT_REPO, Command(cwd)):
             return
         folder = ""
         cmd = " ".join(words)
@@ -3540,9 +3576,7 @@ class Guards:
         runs = [cwd, *sorted(self.alt_cwds - {cwd})]
         lost = any(r == UNKNOWN_DIR for r in runs) and not os.path.isabs(rel)
         wheres = [Path(os.path.normpath(r / rel)) for r in runs if r != UNKNOWN_DIR or not lost]
-        if not lost and all(
-            w.is_dir() and not self.enabled(IMPLICIT_REPO, Command(w)) for w in wheres
-        ):
+        if not lost and all(self.opted_out(w, env) for w in wheres):
             return  # every repo whose remotes gh may read turned the guard off
         # Before or after gh in the text (a loop or function may run gh after it), and not
         # this command's own change (`gh repo fork` alone).
@@ -3588,7 +3622,7 @@ class Guards:
             if key_env not in self._implicit:
                 self._implicit[key_env] = implicit_repo(where, git_env)
             repo, why, home = self._implicit[key_env]
-            if repo is None and where.is_dir() and not self.enabled(IMPLICIT_REPO, Command(where)):
+            if repo is None and self.opted_out(where, env):
                 continue  # that repo turned the guard off
             if repo is None:
                 if run_cwd != cwd:
@@ -3621,6 +3655,11 @@ class Guards:
             )
         elif not spec["R"]:
             fix = "It takes no -R: run it in a clone whose remotes name that one repo."
+        elif self.r_after_unknown(argv, at):
+            fix = (
+                "Its -R comes after a word this check cannot read, which may be an option "
+                f"that takes the next word: put the -R right after `gh {cmd}`."
+            )
         else:
             fix = f"Name the repo it is for with -R {named(f'-R {meant}')}."
         self.verdict.deny(

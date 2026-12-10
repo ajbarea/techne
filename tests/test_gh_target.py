@@ -380,6 +380,28 @@ def test_the_guard_off_or_switched_off_in_the_repo_passes(tmp_path):
     assert refusal("cd $DIR; gh pr comment 5 -b hi", repo)  # the folder is unknown
 
 
+def test_a_gh_write_in_a_folder_a_clone_on_the_line_makes_says_so(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK})
+    why = refusal("gh repo clone me/tool && cd tool && gh pr create -t T -b B", repo) or ""
+    assert "a folder a clone on the same line makes" in why
+
+
+def test_a_refusal_with_an_r_after_an_unreadable_word_says_to_move_it(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    why = refusal('gh pr merge "$PR" -R me/tool --squash', repo) or ""
+    assert "put the -R right after `gh pr merge`" in why
+
+
+def test_the_switch_is_read_with_the_git_dir_gh_gets(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    a = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    b = clone(tmp_path / "b", {"origin": FORK, "upstream": PARENT})
+    _git(b, "config", "phylax.blockGhImplicitRepo", "false")
+    assert refusal(f"GIT_DIR={b}/.git gh pr create -t T -b B", a) is None
+    assert refusal(f"GIT_DIR={a}/.git gh pr create -t T -b B", b)
+
+
 def test_the_switch_is_read_in_the_repo_whose_remotes_gh_reads(tmp_path):
     (tmp_path / "a").mkdir()
     (tmp_path / "b").mkdir()
@@ -2002,6 +2024,13 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("P=python3; $P -c 1; gh pr comment 5 -b hi", "one", False),
         # xargs' -e, -i and -l take only an attached value
         ("echo 5 | xargs -eI gh pr comment -b hi", "fork", True),
+        # an endpoint that spells its owner and repo out names them, whatever follows
+        ("gh api repos/me/tool/issues/$N/comments -f body=x", "fork", False),
+        ("for n in 3 4; do gh api repos/me/tool/issues/$n/comments -f body=x; done", "fork", False),
+        ("gh api repos/$O/tool/issues -f title=x", "fork", True),
+        # a clone gives a folder remotes a later cd may enter
+        ("gh repo clone me/tool && cd tool && gh pr create -t T -b B", "one", True),
+        ("git clone https://github.com/me/tool x && gh pr create -t T -b B", "one", False),
         # a `&` after a compound backgrounds the whole and-or list it ends
         ("cd {fork} && { true; } & gh pr create -t T -b B", "one", False),
         ("cd {fork} && if true; then :; fi & gh pr create -t T -b B", "one", False),
