@@ -440,6 +440,55 @@ def gh_base(repo: pathlib.Path, config: str, args: tuple[str, ...]) -> str | Non
         proc.wait()
 
 
+# URL spellings gh reads as a repo, or skips, in its own parser (git.ParseURL, ghrepo.FromURL).
+URL_SPELLINGS = [
+    *(
+        "https://github.com/o/r",
+        "file://github.com/o/r",
+        "//github.com/o/r",
+        "//www.github.com/o/r",
+    ),
+    *("ssh+git://github.com/o/r", "git+ssh://git@github.com/o/r", "git://github.com/o/r"),
+    *("http://github.com/o/r", "git+https://github.com/o/r", "github.com:o/r", "/srv/x.git"),
+    *("git@github.com:o/r.git", "file:///srv/x.git", "github.com/o/r", "ftp://github.com/o/r"),
+    *("ssh://git@github.com:22/o/r", "https://github.com//o/r", "HTTPS://github.com/o/r"),
+    *("https://u:p@github.com/o/r.git", "ssh://github.com/o/r.git/", "git@github.com:/o/r"),
+    *(
+        "FILE://github.com/o/r",
+        "file:github.com/o/r",
+        "x://github.com/o/r",
+        "ftps://github.com/o/r",
+    ),
+    *("https://github.com/o/r?x=1", "https://github.com/o/r#y", "../o/r", "https://github.com/o"),
+]
+
+
+@pytest.mark.skipif(GH is None, reason="no gh")
+def test_a_remote_url_reads_as_gh_itself_reads_it(monkeypatch, tmp_path):
+    # Whenever gh resolves a repo from a remote's URL, remote_repo names that repo; where gh
+    # skips the URL, remote_repo skips it too or counts it unreadable (which refuses).
+    (git_checks,) = load_phylax_hooks(monkeypatch, "git_checks")
+    config = str(tmp_path / "gh")
+    query = ("variable", "list")
+
+    def gh_reads(k_url: tuple[int, str]) -> str | None:
+        repo = tmp_path / f"u{k_url[0]}"
+        repo.mkdir()
+        _git(repo, "init", "-q")
+        _git(repo, "remote", "add", "origin", k_url[1])
+        return gh_base(repo, config, query)
+
+    with ThreadPoolExecutor(8) as pool:
+        seen = list(pool.map(gh_reads, enumerate(URL_SPELLINGS)))
+    wrong = [
+        (url, got, git_checks.remote_repo(url))
+        for url, got in zip(URL_SPELLINGS, seen, strict=True)
+        if (got and git_checks.remote_repo(url) != f"github.com/{got.lower()}")
+        or (not got and git_checks.remote_repo(url) not in (None, ""))
+    ]
+    assert not wrong and sum(map(bool, seen)) >= 10, (wrong, seen)
+
+
 @pytest.mark.skipif(GH is None, reason="no gh")
 def test_whenever_the_guard_passes_gh_acts_on_that_repo(monkeypatch, tmp_path):
     # Generated remote layouts, URL spellings, local remotes and set-default marks: whenever
@@ -497,10 +546,14 @@ def test_whenever_the_guard_passes_gh_acts_on_that_repo(monkeypatch, tmp_path):
     ("url", "repo"),
     [
         ("ssh://git@gitlab.example/o/r", "ssh:gitlab.example/o/r"),
-        ("SSH://git@gitlab.example/o/r", "ssh:gitlab.example/o/r"),
+        ("SSH://git@gitlab.example/o/r", ""),  # gh reads a scheme it does not know as HOST:PATH
         ("ssh://git@gitlab.example:22/o/r", "ssh:gitlab.example/o/r"),
         ("git+ssh://git@h.example/o/r", "ssh:h.example/o/r"),
-        ("ssh+git://h.example/o/r", "ssh:h.example/o/r"),
+        ("ssh+git://h.example/o/r", ""),
+        ("file://github.com/o/r", "github.com/o/r"),  # gh reads a host after file:// too
+        ("//github.com/o/r", "github.com/o/r"),
+        ("ftp://github.com/o/r", "github.com/o/r"),
+        ("file:///srv/x.git", None),
         ("https://h.example/o/r", "h.example/o/r"),
         ("ssh://git@ssh.github.com:443/o/r", "github.com/o/r"),
         ("https://github.com/Xavier/toolX", "github.com/xavier/toolx"),
@@ -1900,6 +1953,28 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("cd {fork} && coproc C { if :; then :; fi & }; gh pr comment 5 -b hi", "one", True),
         # an export in a compound after `time` is read as one in a compound
         ("time if true; then export GH_REPO=me/tool; fi; gh pr create -t T -b B", "fork", True),
+        # a backquoted substitution is one word, blanks and all
+        ("cd {fork}; T=`date +%s` gh pr comment 5 -b hi", "one", True),
+        ("cd {fork}; nice -n `echo 1` gh pr comment 5 -b hi", "one", True),
+        ("x=`echo a` gh pr comment 5 -b hi", "one", False),
+        # a compound word right after `]]` ends the test, as after a `;`
+        ("if [[ x ]] then cd {fork}; fi; gh pr comment 5 -b hi", "one", True),
+        ("if ! [[ -z x ]] then cd {fork}; fi; gh pr comment 5 -b hi", "one", True),
+        ("while [[ x ]] do cd {fork}; break; done; gh pr comment 5 -b hi", "one", True),
+        ("echo [[ x ]] then; gh pr comment 5 -b hi", "one", False),
+        # a wrapper's long option by a unique prefix, as getopt_long reads it
+        ("env --chd {fork} gh pr comment 5 -b hi", "one", True),
+        ("timeout --kill 1 5 env -C {fork} gh pr comment 5 -b hi", "one", True),
+        ("export GH_REPO=me/tool; env --uns GH_REPO gh pr create -t T -b B", "fork", True),
+        # an element of GH_REPO set anywhere on the line makes it an array, never exported
+        (
+            "export GH_REPO=me/tool; read 'GH_REPO[1]' </dev/null; gh pr create -t T -b B",
+            "fork",
+            True,
+        ),
+        ("export GH_REPO=me/tool; ((GH_REPO[1]=2)); gh pr create -t T -b B", "fork", True),
+        ("export GH_REPO=me/tool; : ${GH_REPO[1]:=x}; gh pr create -t T -b B", "fork", True),
+        ("export GH_REPO=me/tool; A[1]=x; gh pr create -t T -b B", "fork", False),
         # a `&` after a compound backgrounds the whole and-or list it ends
         ("cd {fork} && { true; } & gh pr create -t T -b B", "one", False),
         ("cd {fork} && if true; then :; fi & gh pr create -t T -b B", "one", False),
@@ -2094,6 +2169,14 @@ def test_gh_is_read_in_the_folder_bash_runs_it_in(monkeypatch, tmp_path):
         "! time { true & }", "time case x in x) true & ;; esac",
     ]  # fmt: skip
     lines += [f"cd fork && {c}{op}gh pr comment 5 -b hi" for c in compounds for op in (";", " ")]
+    # A test's `]]` ending before a compound word; a backquoted word with blanks.
+    lines += [
+        "if [[ x ]] then cd fork; fi; gh pr comment 5 -b hi",
+        "while ! [[ -z x ]] do cd fork; break; done; gh pr comment 5 -b hi",
+        "{ [[ x ]] } && cd fork; gh pr comment 5 -b hi",
+        "cd fork; T=`date +%s` gh pr comment 5 -b hi",
+        "cd fork; x=`echo a b` gh pr comment 5 -b hi",
+    ]
     for _ in range(150):
         parts = [compound_line(rng) for _ in range(rng.randint(1, 3))]
         parts.insert(rng.randint(0, len(parts)), "gh pr comment 5 -b hi")

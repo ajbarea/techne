@@ -23,15 +23,14 @@ Round 19 (12-09 eve, fifth Opus author): ssh -G inside the hook's time left, onc
 gh --help width, `at` and help topics (gh_commands.py --check fails on a gap); compound lists
 (`{ }`, function, case arm, if/loop) scope a `&` or pipe (split_subcommands `blocks`), with a
 differential against bash for the folder each gh runs in; parallel runs git, --work-dir.
+Rounds 20-21: one command-start rule (compound_may_start, is_lead), matched closers fail
+closed (SOMEWHERE marker), arrays, grouped wrapper options, gh agent aliases.
+Round 22: remote_repo ports gh's URL parse (file://HOST, //HOST, ftp read; checked against
+gh); backquotes keep blanks (OpenWord); `]] then` ends the test; wrapper long-option prefixes;
+array elements of GH_*/GIT_* make the name unknown line-wide; opt-out read per folder.
 
-Round 21: unknown folder is a SOMEWHERE marker, not `cd $RUN_DIR`; backquote spans quote
-operators; closers after esac or [[ ]]; array words are text. Array GH_REPO (`X[0]=`, `X=(..)`, `declare -a`, `unset 'X[0]'`) reads unknown;
-wrapper short options grouped or attached; gh aliases on one line (`gh agent`); a colon-less
-remote is a path; mismatched closers fail closed; BODY_*/COMPOUND_* derive from BLOCK_*.
-
-**Next:** round 22 reader (resumed after the limit), round 23; CI `changed` mutation shards time
-out at 60 min on this diff (747/4734 mutants ran): needs a fix outside this PR.
-Before merge: `git checkout origin/main -- IMPL.md`.
+**Next:** round 23 (code-review medium + fresh reader); CI `changed` mutation shards time out
+at 60 min on this diff (747/4734 ran; evidence on #386): merge waits on that call.
 
 **Deferred (#306, safe side: refuses a valid command):** a remote on a host gh is not signed in to (a GitLab mirror), any `source` but a plain venv
 activate before an implicit-repo write, `if cd X; then gh ...; fi`, `gh api "$EP"` (quoting

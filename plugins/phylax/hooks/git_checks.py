@@ -109,14 +109,27 @@ OPERATOR_RE = LazyPattern(r"\|\||&&|\|&|;;&?|;&|[;&|()\n]")
 # Spans whose operator characters are text to the line: quotes, an escape, and a backquoted
 # substitution (its own commands run in a subshell, read by hidden_substitutions).
 QUOTED_RE = LazyPattern(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"|`(?:[^`\\]|\\.)*`|\\.", re.DOTALL)
+# Characters a quoted span keeps as text, each swapped for a private-use stand-in while shlex
+# splits the line; a backquoted span keeps its blanks too, since shlex does not read backquotes.
 OP_MARKS = str.maketrans({c: chr(0xE000 + i) for i, c in enumerate(";&|()<>\n")})
-OP_UNMARKS = str.maketrans({chr(0xE000 + i): c for i, c in enumerate(";&|()<>\n")})
-OP_MARK_RE = LazyPattern("[\ue000-\ue007]")
+BQ_MARKS = str.maketrans({c: chr(0xE000 + i) for i, c in enumerate(";&|()<>\n \t")})
+OP_UNMARKS = str.maketrans({chr(0xE000 + i): c for i, c in enumerate(";&|()<>\n \t")})
+OP_MARK_RE = LazyPattern("[\ue000-\ue009]")
 
 
 class Word(str):
     """A token holding a quoted or escaped operator character: always a word, never an
     operator, though it compares equal to one (find's `\\;` is still its `;`)."""
+
+
+class OpenWord(Word):
+    """A Word holding an unquoted backquoted span with a blank in it (`x=`echo a``): bash
+    splits what it outputs, so unlike a quoted word with a blank it may become any words."""
+
+
+def quoted_blank(word: str) -> bool:
+    """Whether WORD has a blank that says it was quoted: one word whatever it expands to."""
+    return not isinstance(word, OpenWord) and any(c.isspace() for c in word)
 
 
 # Global git options that take the next token as their value.
@@ -154,21 +167,57 @@ WRAPPERS: dict[str, tuple[set[str], set[str]]] = {
     "nohup": (set(), set()),
     "coproc": (set(), set()),
     "setsid": (set(), set()),
-    "ionice": ({"-c", "-n", "--class", "--classdata"}, set()),
+    "ionice": (
+        {"-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"},
+        set(),
+    ),
     "unbuffer": (set(), set()),
     "doas": ({"-u", "-C"}, set()),
     "stdbuf": ({"-i", "-o", "-e", "--input", "--output", "--error"}, set()),
     "timeout": ({"-k", "-s", "--kill-after", "--signal"}, set()),
     "gtimeout": ({"-k", "-s", "--kill-after", "--signal"}, set()),  # Homebrew coreutils
     "sudo": (
-        {"-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "--user", "--group", "--host", "--prompt"},
+        {"-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-R", "-T", "--user", "--group", "--host"}
+        | {"--prompt", "--close-from", "--chroot", "--role", "--type", "--other-user"}
+        | {"--command-timeout", "--login-class"},
         {"-D", "--chdir"},
     ),
     "xargs": (
-        {"-I", "-d", "-L", "-P", "-a", "-E", "-s", "-n", "--delimiter", "--arg-file", "--max-args"},
+        {"-I", "-d", "-L", "-P", "-a", "-E", "-s", "-n", "--delimiter", "--arg-file", "--max-args"}
+        | {"--max-chars", "--max-procs", "--process-slot-var"},
         set(),
     ),
 }
+# Each wrapper's long options that take no value, or one only after `=`: with WRAPPERS' own,
+# the names a long option's unique prefix (`--uns`, as getopt_long reads it) resolves among.
+WRAPPER_SWITCHES: dict[str, set[str]] = {
+    "env": {"--ignore-environment", "--null", "--block-signal", "--default-signal"}
+    | {"--ignore-signal", "--list-signal-handling", "--debug", "--help", "--version"},
+    "time": {"--append", "--verbose", "--portability", "--quiet", "--help", "--version"},
+    "nice": {"--help", "--version"},
+    "ionice": {"--ignore", "--help", "--version"},
+    "stdbuf": {"--help", "--version"},
+    "timeout": {"--foreground", "--preserve-status", "--verbose", "--help", "--version"},
+    "gtimeout": {"--foreground", "--preserve-status", "--verbose", "--help", "--version"},
+    "setsid": {"--ctty", "--fork", "--wait", "--help", "--version"},
+    "nohup": {"--help", "--version"},
+    "sudo": {"--askpass", "--background", "--bell", "--edit", "--help", "--list", "--login"}
+    | {"--non-interactive", "--preserve-env", "--preserve-groups", "--remove-timestamp"}
+    | {"--reset-timestamp", "--set-home", "--shell", "--stdin", "--validate", "--version"},
+    "xargs": {"--eof", "--exit", "--help", "--interactive", "--max-lines", "--no-run-if-empty"}
+    | {"--null", "--open-tty", "--replace", "--show-limits", "--verbose", "--version"},
+}
+
+
+def long_option(name: str, known: set[str]) -> str:
+    """NAME (`--uns`) as getopt_long reads it among KNOWN: itself when known, else the one
+    option it is a prefix of; as written when none or several are."""
+    if name in known:
+        return name
+    hits = [o for o in known if o.startswith(name)]
+    return hits[0] if len(hits) == 1 else name
+
+
 # Shell keywords that can precede a command in a list or compound command.
 RESERVED = {"{", "}", "!", "if", "then", "else", "elif", "fi", "do", "done", "while", "until"}
 CD_FLAGS = {"-L", "-P", "-e", "-@"}
@@ -242,11 +291,14 @@ GH_API_READS = {"GET", "HEAD", "OPTIONS"}
 # A GraphQL document that only reads: it opens with `query` or `{` and holds no mutation and
 # no command substitution (`$name` is a GraphQL variable).
 GH_GRAPHQL_READ_RE = LazyPattern(r"^\s*(?:query\b|\{)(?!.*\bmutation\b)(?!.*(?:\$\(|`))", re.S)
-SCHEME_URL_RE = LazyPattern(r"^[A-Za-z][\w+.-]*://(?:[^@/]*@)?([^/:]+)(?::\d*)?/(.*)$")
-SCP_URL_RE = LazyPattern(r"^(?:[^@/:]*@)?([^/:]+):(?!//)(.*)$")
-# A remote URL that is a local path or file://, which gh skips.
+# A `git remote -v` line's URL and kind (a partial clone's fetch line ends `[blob:none]`).
 REMOTE_LINE_RE = LazyPattern(r"(.*) \((fetch|push)\)(?: \[[^\]]*\])?$", re.DOTALL)
-LOCAL_URL_RE = LazyPattern(r"^(?:[/.~]|file:|[A-Za-z]:[\\/])", re.IGNORECASE)
+# The URL schemes gh parses as written (git.ParseURL's isPossibleProtocol, case-sensitive);
+# any other URL with a colon it reads as scp-like `HOST:PATH`.
+GH_URL_SCHEMES = (
+    "ssh:", "git+ssh:", "git:", "http:", "git+https:", "https:", "ftp:", "ftps:", "file:",
+)  # fmt: skip
+URL_SCHEME_RE = LazyPattern(r"^([A-Za-z][A-Za-z0-9+.-]*):")
 ADD_INTERACTIVE = {"-p", "--patch", "-i", "--interactive", "-e", "--edit"}
 # gh pr subcommands that write a PR title/body, or (merge) the squash commit message.
 GH_PR_WRITERS = {"create", "new", "edit", "merge"}
@@ -658,7 +710,9 @@ def stdin_redirect(group: list[str]) -> tuple[str, str] | None:
 def tokenize(text: str) -> list[str] | None:
     """The words and operators of TEXT. A token with a quoted or escaped operator character
     in it is a Word, so `find . -exec true \\; -exec gh ...` stays one command."""
-    text = QUOTED_RE.sub(lambda m: m.group(0).translate(OP_MARKS), text)
+    text = QUOTED_RE.sub(
+        lambda m: m.group(0).translate(BQ_MARKS if m.group(0)[0] == "`" else OP_MARKS), text
+    )
     lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>\n")
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
@@ -672,7 +726,8 @@ def tokenize(text: str) -> list[str] | None:
     out: list[str] = []
     for tok in tokens:
         if OP_MARK_RE.search(tok):
-            out.append(Word(tok.translate(OP_UNMARKS)))
+            kind = OpenWord if "\ue008" in tok or "\ue009" in tok else Word
+            out.append(kind(tok.translate(OP_UNMARKS)))
         elif len(tok) > 1 and set(tok) <= set("()<>") and set(tok) & set("()"):
             out.extend(re.findall(r"[()]|[<>]+", tok))
         else:
@@ -869,9 +924,11 @@ def compound_may_start(words: list[str], tok: str) -> bool:
     a closing or next word after reserved words alone; an opening word after reserved words,
     `time` (with -p or --), `function NAME` and `coproc` (with its NAME)."""
     if tok in BLOCK_CLOSE or tok in BLOCK_NEXT:
-        # after reserved words, or right after a compound that ends (`esac }`, `[[ x ]] }`)
+        # after reserved words, or right after a compound that ends: `esac }`, `[[ x ]] }`,
+        # `if [[ x ]] then`, `while ! [[ x ]] do`
+        rest = words[next((i for i, t in enumerate(words) if not is_lead(t)), len(words)) :]
         return all(t in RESERVED or t == "esac" for t in words) or (
-            words[:1] == ["[["] and words[-1:] == ["]]"]
+            rest[:1] == ["[["] and rest[-1:] == ["]]"]
         )
     if tok not in BLOCK_OPEN:
         return False
@@ -963,6 +1020,15 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
     for tok in tokens:
         if isinstance(tok, Word) or not SEPARATOR_RE.match(tok):
             at_start = compound_may_start(cur, tok)
+            if at_start and cur and (tok in BLOCK_CLOSE or tok in BLOCK_NEXT):
+                if not all(t in RESERVED or t == "esac" for t in cur):
+                    # `[[ x ]] then`: the test ends where its `]]` does, as at a `;`
+                    flush()
+                    if piped:
+                        subshell(stage)
+                        piped = False
+                    out.append([SEP])
+                    stage = start = len(out)
             if tok == "esac" and cases and (cases[-1] or not cur):
                 cases.pop()  # where a pattern or a command may start
                 cur.append(tok)
@@ -1266,7 +1332,11 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
             flag, eq, value = took[-1].partition("=")
             if flag == "--":
                 break
-            if not flag.startswith("--") and len(flag) > 2:
+            if flag.startswith("--"):
+                known = {f for f in value_flags | chdir_flags if f[:2] == "--"}
+                flag = long_option(flag, known | WRAPPER_SWITCHES.get(word, set()))
+                took[-1] = flag + eq + value
+            elif len(flag) > 2:
                 # Short options grouped or with a value attached (`-vu X`, `-C/dir`, `-n5`):
                 # the first that takes a value takes the rest of the word, else the next one.
                 for k in range(1, len(took[-1])):
@@ -1376,10 +1446,16 @@ def compound_depth(group: list[str], depth: int) -> int:
 
 
 ARRAY_WORD_RE = LazyPattern(r"^([A-Za-z_]\w*)\[")
+DECIDING_ELEMENT_RE = LazyPattern(r"(?<!\w)(GH_\w+|GIT_\w+|HOME|XDG_CONFIG_HOME)\[")
 ARRAY_TAKERS = {"unset", "export", "declare", "typeset", "local", "readonly"}
 
 
 def set_names(argv: list[str]) -> set[str]:
+    """set_names_of ARGV, each name without an element (`read 'GH_REPO[1]'` sets GH_REPO)."""
+    return {n.split("[", 1)[0] for n in set_names_of(argv)}
+
+
+def set_names_of(argv: list[str]) -> set[str]:
     """The variables a command sets in a way `Guards.run` does not follow: the names `read`,
     `mapfile` (`readarray`), `getopts`, `let` and `printf -v` assign, and for `source`, `.`,
     `eval`, an alias and a trap that fires before the line ends, which may set or unset any,
@@ -1844,31 +1920,37 @@ def parse_gh_pr(args: list[str], words: tuple[str, ...] = ()) -> tuple[list[str]
 
 
 def remote_repo(url: str) -> str | None:
-    """The repo a remote URL names, as HOST/OWNER/NAME lowercased; "" when it names none gh
-    can read (its path is not exactly OWNER/NAME, or its spelling is one this check does not
-    parse); None for a local path (any URL with no colon) or a file:// URL, which gh skips.
-    A github.com subdomain (www., ssh.) reads as github.com, as gh folds it. gh resolves an
-    ssh URL's host through ssh config, so any other ssh host reads as `ssh:HOST`, never the
-    https host spelled alike."""
-    # With no colon there is no scheme and no host: git reads a path (`../mirror`), gh skips it.
-    if LOCAL_URL_RE.match(url) or (url and ":" not in url):
-        return None
-    m = SCHEME_URL_RE.match(url)
-    ssh = bool(m) and url.split(":", 1)[0].lower() in ("ssh", "git+ssh", "ssh+git")
-    if not m:
-        m = SCP_URL_RE.match(url)
-        ssh = bool(m)
-    if not m:
+    """The repo a remote URL names, as gh reads it (its git.ParseURL, then ghrepo.FromURL):
+    HOST/OWNER/NAME lowercased; None when the URL has no host, which gh skips (a local path,
+    `file:///srv/x.git`); "" when it has a host but no OWNER/NAME gh can read. A scheme gh
+    does not know (`ssh+git:`, `HTTPS:`) is read as scp-like `HOST:PATH`, as gh reads it. A
+    github.com subdomain (www., ssh.) reads as github.com, as gh folds it. gh resolves an ssh
+    URL's host through ssh config, so any other ssh host reads as `ssh:HOST`."""
+    if not url:
         return ""
-    host = m.group(1).lower()
-    host = "github.com" if host == "github.com" or host.endswith(".github.com") else host
-    host = f"ssh:{host}" if ssh and host != "github.com" else host
-    path = m.group(2).strip("/")
-    path = path[:-4] if path.endswith(".git") else path
-    parts = path.split("/")
+    if not url.startswith(GH_URL_SCHEMES) and ":" in url and "\\" not in url:
+        url = "ssh://" + url.replace(":", "/", 1)
+    m = URL_SCHEME_RE.match(url)
+    scheme = m.group(1).lower() if m else ""
+    rest = url[m.end() :] if m else url
+    if not rest.startswith("//"):
+        return None  # no host: a path, or an opaque `file:x`
+    authority, slash, path = rest[2:].partition("/")
+    authority, path = re.split(r"[?#]", authority)[0], re.split(r"[?#]", slash + path)[0]
+    host = authority.rpartition("@")[2]
+    host = (host.rpartition(":")[0] if ":" in host else host).lower()
+    if not host:
+        return None
+    scheme = {"git+https": "https", "git+ssh": "ssh"}.get(scheme, scheme)
+    if scheme == "ssh" and path.startswith("//"):
+        path = path[1:]
+    parts = path.strip("/").split("/")
     if len(parts) != 2 or not all(parts):
         return ""
-    return f"{host}/{'/'.join(parts).lower()}"
+    owner, name = parts[0], parts[1][:-4] if parts[1].endswith(".git") else parts[1]
+    host = "github.com" if host == "github.com" or host.endswith(".github.com") else host
+    host = f"ssh:{host}" if scheme == "ssh" and host != "github.com" else host
+    return f"{host}/{owner}/{name}".lower()
 
 
 SSH_TIMEOUT = 5  # for all of one hook run's `ssh -G` calls together
@@ -2225,6 +2307,7 @@ class Guards:
         self.child_env: dict[str, str | None] = {}
         # Names a command bash may have skipped set (`false && R=x`): unknown to repo decisions.
         self.doubtful: set[str] = set()
+        self.arrays: set[str] = set()  # names the line makes arrays (run)
         # Other folders the subcommand being checked may run in (a cd bash may have skipped).
         self.alt_cwds: set[Path] = set()
         # Each file's text as `resolve` read it, which READ_RE sentinels name.
@@ -2600,6 +2683,16 @@ class Guards:
     def run(self, groups: list[list[str]], cwd: Path) -> None:
         """Check each subcommand; `groups` keep their redirections for the side text."""
         groups = splice_evals(groups)
+        # An element of a variable a repo decision reads, set anywhere on the line (`read
+        # 'GH_REPO[1]'`, `((GH_REPO[1]=2))`, `${GH_REPO[1]:=x}`), makes it an array, which
+        # bash never exports: it is unknown for the whole line, whatever sets it later.
+        self.arrays = {
+            m.group(1)
+            for g in groups
+            for t in g
+            if "[" in t
+            for m in DECIDING_ELEMENT_RE.finditer(t)
+        }
         unwrapped = [unwrap_wrappers(drop_redirections(g)) for g in groups]
         if option_on(IMPLICIT_REPO):
             self.remote_changes = {
@@ -3090,7 +3183,7 @@ class Guards:
             # A word that is an unknown expansion, with no space in it to say it was quoted,
             # may split into any options (`$OPTS` holding `-X POST`).
             unknown = "$" in word or "`" in word
-            if unknown and a[:1] in ("$", "`") and not any(c.isspace() for c in a):
+            if unknown and a[:1] in ("$", "`") and not quoted_blank(a):
                 return True
             words.append(word)
         endpoint, options = parse_gh_api(words)
@@ -3118,7 +3211,7 @@ class Guards:
         if ANY_NAME in self.doubtful:
             return None  # a sourced file may have set any of them
         known = self.known_vars(env)
-        names = {*self.prefix, *self.child_env, *self.doubtful, *os.environ}
+        names = {*self.prefix, *self.child_env, *self.doubtful, *self.arrays, *os.environ}
         out: dict[str, str | None] = {}
         for name in names:
             if not (name.startswith("GIT_") or name in GIT_HOME_VARS):
@@ -3146,7 +3239,7 @@ class Guards:
         for j, a in enumerate(argv):
             if not j or j in at:
                 continue
-            quoted = any(c.isspace() for c in a)
+            quoted = quoted_blank(a)
             if "$" in a or "`" in a:
                 a = expand(a, known_env, unknown=None)
             unknown = "$" in a or "`" in a
@@ -3302,7 +3395,7 @@ class Guards:
             return self.prefix[name]
         if self.kept is not None and name not in self.kept:
             return None
-        if name in self.doubtful:
+        if name in self.doubtful or name in self.arrays:
             return UNKNOWN
         if name in self.child_env:
             return self.child_env[name]
