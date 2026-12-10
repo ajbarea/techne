@@ -83,7 +83,8 @@ GIT_BASE = ("git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false")
 # shlex joins adjacent punctuation, so a separator is any run of these, such as "&&\n".
 SEPARATOR_RE = LazyPattern(r"^[;&|()\n]+$")
 REDIRECT_RE = LazyPattern(r"^[<>&]*[<>][<>&]*$")
-ASSIGNMENT_RE = LazyPattern(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
+# `NAME=`, `NAME+=`, and `NAME[i]=` (bash refuses an element before a command, then runs it).
+ASSIGNMENT_RE = LazyPattern(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
 HEREDOC_RE = LazyPattern(r"<<(-?)\s*\\?(['\"]?)([A-Za-z_][\w.-]*)\2")
 VAR_RE = LazyPattern(r"\$(?:\{(\w+)\}|(\w+))")
 # Marker groups split_subcommands emits around a `( ... )` subshell or `$(...)`.
@@ -209,6 +210,10 @@ WRAPPER_SWITCHES: dict[str, set[str]] = {
 }
 
 
+# Short options that take a value only attached to them (GNU xargs' -e, -i and -l).
+WRAPPER_OPTIONAL = {"xargs": {"-e", "-i", "-l"}}
+
+
 def long_option(name: str, known: set[str]) -> str:
     """NAME (`--uns`) as getopt_long reads it among KNOWN: itself when known, else the one
     option it is a prefix of; as written when none or several are."""
@@ -291,8 +296,9 @@ GH_API_READS = {"GET", "HEAD", "OPTIONS"}
 # A GraphQL document that only reads: it opens with `query` or `{` and holds no mutation and
 # no command substitution (`$name` is a GraphQL variable).
 GH_GRAPHQL_READ_RE = LazyPattern(r"^\s*(?:query\b|\{)(?!.*\bmutation\b)(?!.*(?:\$\(|`))", re.S)
-# A `git remote -v` line's URL and kind (a partial clone's fetch line ends `[blob:none]`).
-REMOTE_LINE_RE = LazyPattern(r"(.*) \((fetch|push)\)(?: \[[^\]]*\])?$", re.DOTALL)
+# A `git remote -v` line's URL and kind, as gh's remoteRE reads it: the URL is the last word
+# before the kind (a partial clone's fetch line ends `[blob:none]`).
+REMOTE_LINE_RE = LazyPattern(r"(?:.*\s)?(\S+)\s+\((fetch|push)\)(?: \[[^\]]*\])?$", re.DOTALL)
 # The URL schemes gh parses as written (git.ParseURL's isPossibleProtocol, case-sensitive);
 # any other URL with a colon it reads as scp-like `HOST:PATH`.
 GH_URL_SCHEMES = (
@@ -1345,6 +1351,8 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
                 # the first that takes a value takes the rest of the word, else the next one.
                 for k in range(1, len(took[-1])):
                     short = "-" + took[-1][k]
+                    if short in WRAPPER_OPTIONAL.get(word, ()):
+                        break  # its value is the rest of the word, if any (`xargs -eI`)
                     if short in chdir_flags or short in value_flags:
                         rest = took[-1][k + 1 :]
                         if not rest and out:
@@ -1461,7 +1469,7 @@ ARRAY_WORD_RE = LazyPattern(r"^([A-Za-z_]\w*)\[")
 # An element of a name a repo decision reads, where bash may set one: a word's start (`read
 # 'NAME[1]'`, an assignment), after `${` or an arithmetic operator; never inside prose.
 DECIDING_ELEMENT_RE = LazyPattern(
-    r"(?:^|(?<=\$\{)|(?<=[(,=+*/%&|^!<>?:;-]))(GH_\w+|GIT_\w+|HOME|XDG_CONFIG_HOME)\["
+    r"(?:^|(?<=\$\{)|(?<=[(,=+*/%&|^!<>?:;-]))(GH_\w+|GIT_\w+|HOME|XDG_CONFIG_HOME|OLDPWD)\["
 )
 ARRAY_TAKERS = {"unset", "export", "declare", "typeset", "local", "readonly"}
 
@@ -1960,8 +1968,6 @@ def remote_repo(url: str) -> str | None:
         return ""  # an IPv6 literal, a stray character, a port that is no number: gh errs
     host = host.lower()
     scheme = {"git+https": "https", "git+ssh": "ssh"}.get(scheme, scheme)
-    if scheme == "ssh" and path.startswith("//"):
-        path = path[1:]
     if "%" in slash + path:  # Go decodes the path; a bad escape is an error
         if PERCENT_BAD_RE.search(path):
             return ""
@@ -2899,6 +2905,13 @@ class Guards:
                         env.pop(var, None)
                     self.settle(var, cond, chain, var in self.doubtful or depth > 0)
                 continue
+            if "$" in argv[0] or "`" in argv[0]:
+                # A command word a variable or substitution gives (`C=cd; $C X`): when it may
+                # be cd, source or export, the folder and GH_REPO are unknown from here.
+                word = expand(argv[0], self.known_vars(env), unknown=None)
+                if "$" in word or "`" in word or Path(word).name in STATE_CHANGERS:
+                    alts.add(UNKNOWN_DIR)
+                    self.doubt({"GH_REPO"})
             unset = set() if plain_activate(argv, cwd, env) else set_names(argv)
             self.doubt(unset)
             if ANY_NAME in unset:
@@ -2932,8 +2945,10 @@ class Guards:
                         cwd, dirstack[-1] = dirstack[-1], cwd
                     else:
                         cwd = Path(cenv.get("OLDPWD", str(cwd)))
-                        if not cd_target_known(str(cwd), cenv):
-                            alts.add(UNKNOWN_DIR)
+                        if not cd_target_known(str(cwd), cenv) or (
+                            "OLDPWD" in self.doubtful or "OLDPWD" in self.arrays
+                        ):
+                            alts.add(UNKNOWN_DIR)  # `read OLDPWD`, `OLDPWD[0]=X`
                 elif name == "pushd" and args[0][:1] in "+-":
                     alts.add(UNKNOWN_DIR)  # `pushd +N` rotates the stack, `-n` keeps the folder
                     continue
@@ -3233,7 +3248,7 @@ class Guards:
         if ANY_NAME in self.doubtful:
             return None  # a sourced file may have set any of them
         known = self.known_vars(env)
-        names = {*self.prefix, *self.child_env, *self.doubtful, *self.arrays, *os.environ}
+        names = {*self.prefix, *self.child_env, *self.doubtful, *os.environ}
         out: dict[str, str | None] = {}
         for name in names:
             if not (name.startswith("GIT_") or name in GIT_HOME_VARS):
@@ -3508,18 +3523,6 @@ class Guards:
             return
         folder = ""
         cmd = " ".join(words)
-        # Before or after gh in the text (a loop or function may run gh after it), and not
-        # this command's own change (`gh repo fork` alone).
-        changed = next((c for k, c in self.remote_changes.items() if k != self.at), "")
-        if changed:
-            self.verdict.deny(
-                IMPLICIT_REPO,
-                f"phylax: `gh {cmd}` names no repo, and `{changed}` in the same "
-                "command changes the remotes or default repo gh reads, so this check cannot "
-                "tell which repo gh acts on. Name the repo with `-R HOST/OWNER/NAME`, or run "
-                f"`{changed}` in its own command first.",
-            )
-            return
         if key == "skill publish":
             # It reads the remotes of the folder it is given, not the current one.
             args = self.gh_args(argv, at, env)
@@ -3532,6 +3535,27 @@ class Guards:
                     "cannot tell which repo it publishes to. Write the folder out.",
                 )
                 return
+        # Each folder the shell may be in: a cd bash may have skipped leaves it where it was.
+        rel = os.path.expanduser(folder)
+        runs = [cwd, *sorted(self.alt_cwds - {cwd})]
+        lost = any(r == UNKNOWN_DIR for r in runs) and not os.path.isabs(rel)
+        wheres = [Path(os.path.normpath(r / rel)) for r in runs if r != UNKNOWN_DIR or not lost]
+        if not lost and all(
+            w.is_dir() and not self.enabled(IMPLICIT_REPO, Command(w)) for w in wheres
+        ):
+            return  # every repo whose remotes gh may read turned the guard off
+        # Before or after gh in the text (a loop or function may run gh after it), and not
+        # this command's own change (`gh repo fork` alone).
+        changed = next((c for k, c in self.remote_changes.items() if k != self.at), "")
+        if changed:
+            self.verdict.deny(
+                IMPLICIT_REPO,
+                f"phylax: `gh {cmd}` names no repo, and `{changed}` in the same "
+                "command changes the remotes or default repo gh reads, so this check cannot "
+                "tell which repo gh acts on. Name the repo with `-R HOST/OWNER/NAME`, or run "
+                f"`{changed}` in its own command first.",
+            )
+            return
         git_env = self.git_env(env)
         if git_env is None and ANY_NAME in self.doubtful:
             self.verdict.deny(
@@ -3549,9 +3573,7 @@ class Guards:
                 f"gh reads. Name the repo with `-R HOST/OWNER/NAME`, or write the value out.",
             )
             return
-        # Each folder the shell may be in: a cd bash may have skipped leaves it where it was.
-        rel = os.path.expanduser(folder)
-        for run_cwd in [cwd, *sorted(self.alt_cwds - {cwd})]:
+        for run_cwd in runs:
             if run_cwd == UNKNOWN_DIR and not os.path.isabs(rel):
                 self.verdict.deny(
                     IMPLICIT_REPO,

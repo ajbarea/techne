@@ -374,6 +374,10 @@ def test_the_guard_off_or_switched_off_in_the_repo_passes(tmp_path):
     assert refusal("gh pr create -t T -b B", repo, on=("block_long_bodies",)) is None
     _git(repo, "config", "phylax.blockGhImplicitRepo", "false")
     assert refusal("gh pr create -t T -b B", repo) is None
+    # every refusal of this guard reads the switch first, a remote change on the line too
+    assert refusal("git remote add y https://github.com/x/y; gh pr comment 5 -b hi", repo) is None
+    assert refusal("gh repo set-default org/tool; gh pr comment 5 -b hi", repo) is None
+    assert refusal("cd $DIR; gh pr comment 5 -b hi", repo)  # the folder is unknown
 
 
 def test_the_switch_is_read_in_the_repo_whose_remotes_gh_reads(tmp_path):
@@ -598,20 +602,18 @@ def test_a_clone_with_no_remote_leaves_gh_to_stop_on_its_own(monkeypatch, tmp_pa
     assert git_checks.implicit_repo(clone(tmp_path, {})) == ("", "", "")
 
 
-def test_a_remote_url_with_a_space_is_read_whole(monkeypatch, tmp_path):
+def test_a_remote_url_with_a_blank_is_read_by_its_last_word_as_gh_reads_it(monkeypatch, tmp_path):
+    # gh's remoteRE takes the URL as the last word before `(fetch)`.
     (git_checks,) = load_phylax_hooks(monkeypatch, "git_checks")
     repo = clone(tmp_path, {"origin": "https://github.com/me/my tool.git"})
-    assert git_checks.implicit_repo(repo) == ("github.com/me/my tool", "", "github.com/me/my tool")
-
-
-def test_a_remote_url_with_a_tab_is_read_whole(monkeypatch, tmp_path):
-    (git_checks,) = load_phylax_hooks(monkeypatch, "git_checks")
-    repo = clone(tmp_path, {"origin": "https://github.com/me/my\ttool.git"})
-    assert git_checks.implicit_repo(repo) == (
-        "github.com/me/my\ttool",
-        "",
-        "github.com/me/my\ttool",
-    )
+    assert git_checks.implicit_repo(repo) == ("", "", "")  # `tool.git`: no host, skipped
+    (tmp_path / "t").mkdir()
+    tab = clone(tmp_path / "t", {"origin": "https://github.com/me/my\ttool.git"})
+    assert git_checks.implicit_repo(tab) == ("", "", "")
+    (tmp_path / "two").mkdir()
+    two = clone(tmp_path / "two", {"a": "/srv/x https://github.com/org/tool", "b": FORK})
+    why = git_checks.implicit_repo(two)[1]
+    assert "github.com/me/tool, github.com/org/tool" in why
 
 
 def test_a_local_fetch_url_with_an_unreadable_push_url_still_counts(tmp_path):
@@ -1988,6 +1990,18 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("export GH_REPO=me/tool; gh pr create -t T -b 'set GH_REPO[0] first'", "fork", False),
         ("export GH_REPO=me/tool; ((x=1,GH_REPO[1]=2)); gh pr create -t T -b B", "fork", True),
         ("ionice -p 123 gh pr comment 5 -b hi", "fork", False),
+        # an element assignment before a command is refused by bash, which still runs it
+        ("cd {fork}; x[0]=1 gh pr comment 5 -b hi", "one", True),
+        ("GH_REPO[0]=me/tool gh pr comment 5 -b hi", "fork", True),
+        # cd - to an OLDPWD the line set by read or as an element; cd from a variable
+        ("read OLDPWD <<< {fork}; cd -; gh pr comment 5 -b hi", "one", True),
+        ("OLDPWD[0]={fork}; cd -; gh pr comment 5 -b hi", "one", True),
+        ("OLDPWD={fork}; cd -; gh pr comment 5 -b hi", "one", True),
+        ("C=cd; $C {fork}; gh pr comment 5 -b hi", "one", True),
+        ('C=cd; "$C" {fork}; gh pr comment 5 -b hi', "one", True),
+        ("P=python3; $P -c 1; gh pr comment 5 -b hi", "one", False),
+        # xargs' -e, -i and -l take only an attached value
+        ("echo 5 | xargs -eI gh pr comment -b hi", "fork", True),
         # a `&` after a compound backgrounds the whole and-or list it ends
         ("cd {fork} && { true; } & gh pr create -t T -b B", "one", False),
         ("cd {fork} && if true; then :; fi & gh pr create -t T -b B", "one", False),
