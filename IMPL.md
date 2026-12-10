@@ -10,24 +10,10 @@ cleanup check holds this file to 50 lines.
 clone's remotes name more than one. Per-command facts come from `hooks/gh_commands.json`
 (`scripts/gh_commands.py` reads gh's own help); every decision goes through `pflag_options`.
 
-**Done:** rounds 9-15 (git log 5bedb85..29ba55d and on; each commit message lists its
-fixes): gh's option table, bash's environment as gh gets it, unknown folders refuse, shaped
-lines need a literal -R (`shape_names`), wrappers read as commands, scope in the docstring.
-Rounds 16-18 (12-09, fourth Opus author; git log 772f38f..28646e0): remote or set-default
-changes on the line refuse implicit-repo writes; substitutions placed where bash runs them;
-parallel's command at any gh/shell word; a second fork refuses. Bench gate was real (+23%):
-`typing`/NamedTuple cost 4.6 ms per import on 3.14, now TYPE_CHECKING = False, slotted
-classes, gh's table and line shape loaded only when a write needs them, lazy regexes.
-
-Round 19 (12-09 eve, fifth Opus author): ssh -G inside the hook's time left, once per alias;
-gh --help width, `at` and help topics (gh_commands.py --check fails on a gap); compound lists
-(`{ }`, function, case arm, if/loop) scope a `&` or pipe (split_subcommands `blocks`), with a
-differential against bash for the folder each gh runs in; parallel runs git, --work-dir.
-Rounds 20-21: one command-start rule (compound_may_start, is_lead), matched closers fail
-closed (SOMEWHERE marker), arrays, grouped wrapper options, gh agent aliases.
-Round 22: remote_repo ports gh's URL parse (file://HOST, //HOST, ftp read; checked against
-gh); backquotes keep blanks (OpenWord); `]] then` ends the test; wrapper long-option prefixes;
-array elements of GH_*/GIT_* make the name unknown line-wide; opt-out read per folder.
+**Done:** rounds 9-28 (git log 5bedb85..82a6a6f; each commit message lists its fixes):
+gh's option table, bash's environment as gh gets it, compound lists, remote changes, clones,
+export marks; parsers checked by differentials against bash ($'...', braces), env (-S) and
+gh (remote URLs). Bench gate +23% fixed (no typing import; lazy table and regexes).
 
 **Next (Heph 12-10 redirect):** review loop stopped at round 28 (82a6a6f). Redesign fail
 closed: a gh write with no literal `-R OWNER/REPO` passes only on a line the model fully
