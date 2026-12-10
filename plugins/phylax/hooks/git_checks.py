@@ -826,15 +826,15 @@ def rough_tokenize(text: str) -> list[str]:
     return [w.replace("'", "").replace('"', "") for w in words]
 
 
-# Words that open a compound command's list, that end one list and open the next in the same
-# compound, and that close it; each only as a command's first word.
 def is_lead(tok: str) -> bool:
     """Whether TOK may come before a compound command's word at a command's start: a reserved
     word, `time` (and its -p) or `coproc`."""
     return tok in RESERVED or tok in ("time", "-p", "coproc")
 
 
-# BLOCK_ENDS maps each opening or next word to the word that closes its compound.
+# Words that open a compound command's list, that end one list and open the next in the same
+# compound, and that close it, each only as a command's first word; BLOCK_ENDS maps each
+# opening or next word to the word that closes its compound.
 BLOCK_ENDS = {
     "{": "}", "if": "fi", "then": "fi", "elif": "fi", "else": "fi", "case": "esac",
     "while": "done", "until": "done", "for": "done", "select": "done", "do": "done",
@@ -977,6 +977,11 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
             if cases and op in (";;", ";&", ";;&"):
                 cases[-1] = True
             if op == "(":
+                if cur and not isinstance(cur[-1], Word) and cur[-1].endswith("="):
+                    # `NAME=(a b)`, `NAME+=(c)`: NAME becomes an array, which bash never exports
+                    word = ASSIGNMENT_RE.match(cur[-1])
+                    if word:
+                        cur[-1] = word.group(0).rstrip("+=") + "[@]="
                 stack.append((stage, start, piped))
                 flush()
                 out.append([PUSH])
@@ -1248,6 +1253,19 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
             flag, eq, value = took[-1].partition("=")
             if flag == "--":
                 break
+            if not flag.startswith("--") and len(flag) > 2:
+                # Short options grouped or with a value attached (`-vu X`, `-C/dir`, `-n5`):
+                # the first that takes a value takes the rest of the word, else the next one.
+                for k in range(1, len(took[-1])):
+                    short = "-" + took[-1][k]
+                    if short in chdir_flags or short in value_flags:
+                        rest = took[-1][k + 1 :]
+                        if not rest and out:
+                            took.append(rest := out.pop(0))
+                        if short in chdir_flags:
+                            chdirs.append(rest)
+                        break
+                continue
             if flag in chdir_flags and (eq or out):
                 chdirs.append(value if eq else out.pop(0))
             elif flag in value_flags and not eq and out:
@@ -1298,8 +1316,8 @@ def prefix_env(
 
 
 # The words that open and close a compound command's body, as the first words of a command.
-COMPOUND_OPEN = {"if", "while", "until", "for", "case", "select"}
-COMPOUND_CLOSE = {"fi", "done", "esac"}
+COMPOUND_OPEN = BLOCK_OPEN - {"{"}
+COMPOUND_CLOSE = BLOCK_CLOSE - {"}"}
 READ_VALUES = {"-a", "-d", "-i", "-n", "-N", "-p", "-t", "-u"}
 MAPFILE_VALUES = {"-d", "-n", "-O", "-s", "-u", "-C", "-c"}
 # A name `set_names` gives for `source`, `.` and `eval`: any variable may be set or unset.
@@ -1313,8 +1331,8 @@ SHAPE_WORDS = {
 }  # fmt: skip
 # How many folders a shaped line's cds may reach before the folder counts as unknown.
 MAX_SHAPE_DIRS = 64
-BODY_OPEN = {"if", "while", "until", "for", "select", "case", "{"}
-BODY_CLOSE = {"fi", "done", "esac", "}"}
+BODY_OPEN = BLOCK_OPEN
+BODY_CLOSE = BLOCK_CLOSE
 # Commands that change the shell's folder or variables.
 STATE_CHANGERS = {
     "cd", "pushd", "popd", "export", "unset", "declare", "typeset", "local", "readonly",
@@ -1344,6 +1362,10 @@ def compound_depth(group: list[str], depth: int) -> int:
     return depth
 
 
+ARRAY_WORD_RE = LazyPattern(r"^([A-Za-z_]\w*)\[")
+ARRAY_TAKERS = {"unset", "export", "declare", "typeset", "local", "readonly"}
+
+
 def set_names(argv: list[str]) -> set[str]:
     """The variables a command sets in a way `Guards.run` does not follow: the names `read`,
     `mapfile` (`readarray`), `getopts`, `let` and `printf -v` assign, and for `source`, `.`,
@@ -1352,6 +1374,14 @@ def set_names(argv: list[str]) -> set[str]:
     name = argv[0] if argv else ""
     if name in ("source", ".", "eval"):
         return {"GH_REPO", ANY_NAME}
+    # An array element or array flag makes NAME an array, which bash never exports:
+    # `NAME[0]=x`, `unset 'NAME[0]'`, `declare -a NAME`.
+    words = argv if ARRAY_WORD_RE.match(name) else argv[1:] if name in ARRAY_TAKERS else []
+    arrays = {m.group(1) for w in words if (m := ARRAY_WORD_RE.match(w))}
+    if name in DECLARERS and any(w[:1] == "-" and set(w[1:]) & {"a", "A"} for w in argv[1:]):
+        arrays |= {m.group(1) for w in argv[1:] if (m := NAME_WORD_RE.match(w))}
+    if arrays:
+        return arrays
     if name == "alias" and any("=" in a for a in argv[1:]):
         return {"GH_REPO", ANY_NAME}  # with expand_aliases on, a later word may run any text
     if name in ("for", "select"):  # each pass sets NAME
@@ -1803,10 +1833,12 @@ def parse_gh_pr(args: list[str], words: tuple[str, ...] = ()) -> tuple[list[str]
 def remote_repo(url: str) -> str | None:
     """The repo a remote URL names, as HOST/OWNER/NAME lowercased; "" when it names none gh
     can read (its path is not exactly OWNER/NAME, or its spelling is one this check does not
-    parse); None for a local path or a file:// URL, which gh skips. A github.com subdomain
-    (www., ssh.) reads as github.com, as gh folds it. gh resolves an ssh URL's host through
-    ssh config, so any other ssh host reads as `ssh:HOST`, never the https host spelled alike."""
-    if LOCAL_URL_RE.match(url):
+    parse); None for a local path (any URL with no colon) or a file:// URL, which gh skips.
+    A github.com subdomain (www., ssh.) reads as github.com, as gh folds it. gh resolves an
+    ssh URL's host through ssh config, so any other ssh host reads as `ssh:HOST`, never the
+    https host spelled alike."""
+    # With no colon there is no scheme and no host: git reads a path (`../mirror`), gh skips it.
+    if LOCAL_URL_RE.match(url) or (url and ":" not in url):
         return None
     m = SCHEME_URL_RE.match(url)
     ssh = bool(m) and url.split(":", 1)[0].lower() in ("ssh", "git+ssh", "ssh+git")
@@ -2696,6 +2728,9 @@ class Guards:
                     continue
                 drop = name == "unset" or any("n" in o for o in opts)
                 for a in argv[1:]:
+                    if ARRAY_WORD_RE.match(a):  # `unset 'GH_REPO[0]'`: an array from here
+                        self.doubt({ARRAY_WORD_RE.match(a).group(1)})
+                        continue
                     var, eq, _ = a.partition("=")
                     if eq or name not in ("export", "unset"):
                         self.doubt({var.rstrip("+")})

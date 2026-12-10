@@ -40,9 +40,14 @@ def run_help(path: tuple[str, ...], config: str) -> str:
     env = {k: v for k, v in os.environ.items() if not k.startswith("GH_")}
     env.update(GH_CONFIG_DIR=config, XDG_DATA_HOME=config, GH_PAGER="cat", NO_COLOR="1")
     env.update(GH_NO_UPDATE_NOTIFIER="1")
-    out = subprocess.run(
-        ["gh", *path, "--help"], capture_output=True, text=True, env=env, check=True
-    )
+    try:
+        out = subprocess.run(
+            ["gh", *path, "--help"], capture_output=True, text=True, env=env, timeout=30
+        )
+    except subprocess.TimeoutExpired:
+        sys.exit(f"gh {' '.join(path)} --help ran past 30 s")
+    if out.returncode:
+        sys.exit(f"gh {' '.join(path)} --help exited {out.returncode}: {out.stderr.strip()}")
     return out.stdout
 
 
@@ -68,7 +73,13 @@ def subcommands(secs: dict[str, list[str]]) -> list[str]:
 
 
 def aliases(secs: dict[str, list[str]]) -> list[str]:
-    return [line.split()[-1] for line in secs.get("ALIASES", []) if line.strip()]
+    """The names an ALIASES section gives the command: `gh agent-tasks, gh agent` is two."""
+    return [
+        part.split()[-1]
+        for line in secs.get("ALIASES", [])
+        for part in line.split(",")
+        if part.strip()
+    ]
 
 
 def leaf(secs: dict[str, list[str]], path: str) -> dict[str, object]:

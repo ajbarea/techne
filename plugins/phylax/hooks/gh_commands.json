@@ -1,7 +1,9 @@
 {
  "gh": "2.106.1",
  "groups": [
+  "agent",
   "agent-task",
+  "agent-tasks",
   "agents",
   "cache",
   "discussion",
@@ -24,6 +26,45 @@
   "workflow"
  ],
  "commands": {
+  "agent create": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--base",
+    "--custom-agent",
+    "--from-file",
+    "-F",
+    "-a",
+    "-b"
+   ],
+   "is": "agent-task create"
+  },
+  "agent list": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--limit",
+    "--template",
+    "-L",
+    "-q",
+    "-t"
+   ],
+   "is": "agent-task list"
+  },
+  "agent view": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "-q",
+    "-t"
+   ],
+   "is": "agent-task view"
+  },
   "agent-task create": {
    "R": true,
    "h": true,
@@ -59,6 +100,45 @@
     "-q",
     "-t"
    ]
+  },
+  "agent-tasks create": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--base",
+    "--custom-agent",
+    "--from-file",
+    "-F",
+    "-a",
+    "-b"
+   ],
+   "is": "agent-task create"
+  },
+  "agent-tasks list": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--limit",
+    "--template",
+    "-L",
+    "-q",
+    "-t"
+   ],
+   "is": "agent-task list"
+  },
+  "agent-tasks view": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "-q",
+    "-t"
+   ],
+   "is": "agent-task view"
   },
   "agents create": {
    "R": true,

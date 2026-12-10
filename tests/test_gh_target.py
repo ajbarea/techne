@@ -480,7 +480,10 @@ def test_whenever_the_guard_passes_gh_acts_on_that_repo(monkeypatch, tmp_path):
         ("ssh://git@ssh.github.com:443/o/r", "github.com/o/r"),
         ("https://github.com/Xavier/toolX", "github.com/xavier/toolx"),
         ("https://github.com//o/r/", "github.com/o/r"),
-        ("not a url", ""),
+        ("not: a url", ""),
+        ("not a url", None),  # no colon: no host, a path to git, skipped by gh
+        ("backup-clone", None),
+        ("../mirror", None),
         ("https://github.com/o", ""),
         ("/srv/mirror.git", None),
     ],
@@ -1836,6 +1839,26 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("cd {fork} && if true & then :; fi; gh pr create -t T -b B", "one", True),
         ("x | { cd {fork}; gh pr create -t T -b B & }", "one", True),
         ("f() { true & cd {fork}; }; f; gh pr create -t T -b B", "one", True),
+        # an array GH_REPO is never exported, whatever an earlier export said
+        ("export GH_REPO=me/tool; GH_REPO[0]=me/tool; gh pr create -t T -b B", "fork", True),
+        ("export GH_REPO=me/tool; unset 'GH_REPO[0]'; gh pr create -t T -b B", "fork", True),
+        ("export GH_REPO=me/tool; declare -a GH_REPO; gh pr create -t T -b B", "fork", True),
+        ("export GH_REPO=me/tool; GH_REPO+=(a); gh pr create -t T -b B", "fork", True),
+        ("export GH_REPO=me/tool; A=(x y); gh pr create -t T -b B", "fork", False),
+        # a wrapper's short options grouped or with a value attached
+        ("env -vu X gh pr create -t T -b B", "fork", True),
+        ("sudo -Eu me gh pr create -t T -b B", "fork", True),
+        ("timeout -vk 1 5 gh pr create -t T -b B", "fork", True),
+        ("timeout -sKILL 5 gh pr create -R me/tool -t T -b B", "fork", False),
+        ("env -C{fork} gh pr create -t T -b B", "one", True),
+        ("env -vC {fork} gh pr create -t T -b B", "one", True),
+        # gh's aliases listed on one line (`gh agent-tasks, gh agent`)
+        ("gh agent list", "fork", False),
+        ("gh agent create -R me/tool x", "fork", False),
+        ("gh agent create x", "fork", True),
+        # a closing word as an argument closes nothing; after `time`, a case still has patterns
+        ("echo } fi done esac; gh pr comment 5 -b hi", "one", False),
+        ("time case x in x) : ;; esac; gh pr comment 5 -b hi", "one", False),
         # a `&` after a compound backgrounds the whole and-or list it ends
         ("cd {fork} && { true; } & gh pr create -t T -b B", "one", False),
         ("cd {fork} && if true; then :; fi & gh pr create -t T -b B", "one", False),
@@ -2079,6 +2102,10 @@ def test_gh_is_read_in_the_folder_bash_runs_it_in(monkeypatch, tmp_path):
         (
             "time { a | b; }",
             [["time", "{"], ["("], ["a"], [")"], ["("], ["b"], [")"], [";"], ["}"]],
+        ),
+        (
+            "time case y in y) a & ;; esac",
+            [["time", "case", "y", "in"], ["("], ["a"], [")"], [";"], ["esac"]],
         ),
         (
             "cd x && case y in y) b; a & ;; esac",
