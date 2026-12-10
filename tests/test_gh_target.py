@@ -3,6 +3,7 @@ remote of the clone names one repo."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pathlib
@@ -146,7 +147,7 @@ def fix_for(command: str) -> str:
         )
     if words[1:3] in (["repo", "edit"], ["repo", "delete"], ["repo", "archive"]):
         return "as its argument"
-    return "Name the repo it is for with -R (origin's: add `-R github.com/me/tool`)"
+    return "Name the repo it is for with -R (origin's: `-R github.com/me/tool`)"
 
 
 def test_help_before_a_subcommand_is_read_as_cobra_reads_it(tmp_path):
@@ -297,7 +298,7 @@ def test_the_refusal_names_the_host_and_never_offers_a_default(tmp_path):
     # gh reads a bare OWNER/NAME on its default host, and some commands ignore a default
     repo = clone(tmp_path, {"origin": "https://ghe.corp.example/me/tool.git", "public": PARENT})
     why = refusal("gh pr create -t T -b B", repo)
-    assert why and "add `-R ghe.corp.example/me/tool`" in why and "set-default me" not in why
+    assert why and "`-R ghe.corp.example/me/tool`" in why and "set-default me" not in why
 
 
 def fake_ssh(tmp_path: pathlib.Path, hosts: dict[str, str]) -> str:
@@ -316,10 +317,10 @@ def fake_ssh(tmp_path: pathlib.Path, hosts: dict[str, str]) -> str:
     ("url", "advice"),
     [
         # ssh config maps the alias to github.com, as gh reads it through `ssh -G`
-        ("git@gh-me:me/tool.git", "add `-R github.com/me/tool`"),
+        ("git@gh-me:me/tool.git", "`-R github.com/me/tool`"),
         # an Enterprise host over ssh: a bare OWNER/NAME would name github.com
-        ("git@ghe.corp.example:me/tool.git", "add `-R ghe.corp.example/me/tool`"),
-        ("ssh://git@ssh.ghe.example:22/me/tool", "add `-R ssh.ghe.example/me/tool`"),
+        ("git@ghe.corp.example:me/tool.git", "`-R ghe.corp.example/me/tool`"),
+        ("ssh://git@ssh.ghe.example:22/me/tool", "`-R ssh.ghe.example/me/tool`"),
     ],
 )
 def test_an_ssh_remote_is_advised_on_the_host_ssh_maps_it_to(tmp_path, url, advice):
@@ -336,14 +337,14 @@ def test_an_ssh_alias_ssh_cannot_resolve_names_its_host_as_unknown(tmp_path):
     alias = clone(tmp_path, {"origin": "git@gh-me:me/tool.git", "upstream": PARENT})
     path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
     why = refusal("gh pr create -t T -b B", alias, PATH=path) or ""
-    assert "add `-R HOST/me/tool (HOST: where ssh host gh-me goes)`" in why
+    assert "(origin's: `-R HOST/me/tool (HOST: where ssh host gh-me goes)`)" in why
 
 
 def test_remotes_of_several_repos_with_no_origin_say_so(tmp_path):
     repo = clone(tmp_path, {"a": FORK, "b": "https://github.com/x/y/z.git"})
     why = refusal("gh pr create -t T -b B", repo)
     assert why and "remote `b` (a URL it cannot read)" in why
-    assert "add `-R HOST/OWNER/NAME`" in why
+    assert "with -R (`-R HOST/OWNER/NAME`)" in why and "origin's" not in why
 
 
 def test_the_check_follows_cd_into_the_clone(tmp_path):
@@ -564,7 +565,7 @@ def test_the_refusal_says_what_gh_would_weigh_and_never_suggests_an_unreadable_o
     why = refusal("gh pr create -t T -b B", repo) or ""
     assert "`gh pr create` names no repo" in why
     assert "so which one gh acts on depends on its remote order, `gh repo set-default`" in why
-    assert "add `-R HOST/OWNER/NAME`" in why
+    assert "with -R (`-R HOST/OWNER/NAME`)" in why and "origin's" not in why
 
 
 @pytest.mark.parametrize(
@@ -1108,6 +1109,21 @@ def test_ssh_host_stops_at_the_hooks_time_left_and_kills_its_group(monkeypatch, 
         time.sleep(0.05)
     else:
         pytest.fail("ssh's child outlived the timeout")
+
+
+def test_ssh_host_returns_when_a_helper_that_left_its_group_holds_the_pipe(monkeypatch, tmp_path):
+    git_checks = hooks(monkeypatch)
+    pid_file = tmp_path / "helper.pid"
+    logging_ssh(tmp_path, monkeypatch, f'setsid sleep 30 & echo $! > "{pid_file}"\nsleep 30')
+    monkeypatch.setattr(git_checks, "time_left", lambda cap: min(cap, 0.5))
+    start = time.monotonic()
+    try:
+        assert git_checks.ssh_host("detached") is None
+        assert time.monotonic() - start < 5
+    finally:
+        if pid_file.exists():
+            with contextlib.suppress(OSError, ValueError):
+                os.kill(int(pid_file.read_text()), 9)
 
 
 def test_ssh_host_reads_none_once_the_budget_is_spent(monkeypatch, tmp_path):
@@ -1819,6 +1835,7 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("cd {fork} && case x in x) true & ;; esac; gh pr create -t T -b B", "one", True),
         ("cd {fork} && if true & then :; fi; gh pr create -t T -b B", "one", True),
         ("x | { cd {fork}; gh pr create -t T -b B & }", "one", True),
+        ("f() { true & cd {fork}; }; f; gh pr create -t T -b B", "one", True),
         # a `&` after a compound backgrounds the whole and-or list it ends
         ("cd {fork} && { true; } & gh pr create -t T -b B", "one", False),
         ("cd {fork} && if true; then :; fi & gh pr create -t T -b B", "one", False),
@@ -2005,6 +2022,8 @@ def test_gh_is_read_in_the_folder_bash_runs_it_in(monkeypatch, tmp_path):
         "g() { true & }; g", "function g { true & }", "case x in x) true & ;; esac",
         "if true & then :; fi", "for i in 1; do true & done", "until true & do :; done",
         "{ true | true; }", "{ true; } &", "if true; then :; fi &", "{ true; } | cat",
+        "time { true & }", "time -p { true & }", "coproc { true & }", "coproc C { true & }",
+        "! { true & }", "if true; then time { true; } & fi", "{ true; } && time { true & }",
     ]  # fmt: skip
     lines += [f"cd fork && {c}{op}gh pr comment 5 -b hi" for c in compounds for op in (";", " ")]
     for _ in range(150):
@@ -2044,3 +2063,51 @@ def test_gh_is_read_in_the_folder_bash_runs_it_in(monkeypatch, tmp_path):
     # Lines read exactly, without the leeway, show both outcomes: a refusal and a pass.
     plain = [c for c in checked if not any(s in c[0] for s in shaped)]
     assert any(str(fork) in r for _, r, _ in plain) and any(not d for _, _, d in plain)
+
+
+@pytest.mark.parametrize(
+    ("line", "groups"),
+    [
+        # the words that open a compound stay outside the subshell a `&` in it makes
+        ("cd x && { a & }", [["cd", "x"], ["&&"], ["{"], ["("], ["a"], [")"], [";"], ["}"]]),
+        ("f() { a & }", [["f"], ["("], [")"], ["{"], ["("], ["a"], [")"], [";"], ["}"]]),
+        ("{ { a & } }", [["{", "{"], ["("], ["a"], [")"], [";"], ["}", "}"]]),
+        (
+            "time { a | b; }",
+            [["time", "{"], ["("], ["a"], [")"], ["("], ["b"], [")"], [";"], ["}"]],
+        ),
+        (
+            "cd x && case y in y) b; a & ;; esac",
+            [
+                ["cd", "x"],
+                ["&&"],
+                ["case", "y", "in"],
+                ["b"],
+                [";"],
+                ["("],
+                ["a"],
+                [")"],
+                [";"],
+                ["esac"],
+            ],
+        ),
+        # after it closes, a `&` takes the compound and the list before it
+        (
+            "cd x && { a; } & b",
+            [["("], ["cd", "x"], ["&&"], ["{", "a"], [";"], ["}"], [")"], [";"], ["b"]],
+        ),
+        # a closing word that is not the open compound's closes nothing
+        (
+            "cd x && { a; fi & }",
+            [["cd", "x"], ["&&"], ["{", "a"], [";"], ["("], ["fi"], [")"], [";"], ["}"]],
+        ),
+    ],
+)
+def test_a_compound_scopes_the_subshells_its_lists_make(monkeypatch, line, groups):
+    git_checks = hooks(monkeypatch)
+    names = {git_checks.PUSH: "(", git_checks.POP: ")", git_checks.SEP: ";", git_checks.AND: "&&"}
+    got = [
+        [names.get(t, t) for t in g]
+        for g in git_checks.split_subcommands(git_checks.tokenize(line))
+    ]
+    assert got == groups

@@ -824,10 +824,51 @@ def rough_tokenize(text: str) -> list[str]:
 
 # Words that open a compound command's list, that end one list and open the next in the same
 # compound, and that close it; each only as a command's first word.
+# BLOCK_ENDS maps each opening or next word to the word that closes its compound.
+BLOCK_ENDS = {
+    "{": "}", "if": "fi", "then": "fi", "elif": "fi", "else": "fi", "case": "esac",
+    "while": "done", "until": "done", "for": "done", "select": "done", "do": "done",
+}  # fmt: skip
 BLOCK_OPEN = {"{", "if", "while", "until", "for", "select", "case"}
 BLOCK_NEXT = {"then", "do", "else", "elif"}
 BLOCK_CLOSE = {"}", "fi", "done", "esac"}
-BLOCK_WORDS = BLOCK_OPEN | BLOCK_NEXT | BLOCK_CLOSE
+
+
+class Block:
+    """An open compound command in split_subcommands: its inner list starts in out[group]
+    after that group's first WORDS words (0: at out[group]); stage, start and piped are the
+    outer ones, back in force once CLOSE closes it."""
+
+    __slots__ = ("close", "group", "piped", "stage", "start", "words")
+
+    def __init__(
+        self, group: int, words: int, stage: int, start: int, piped: bool, close: str
+    ) -> None:
+        self.group, self.words, self.close = group, words, close
+        self.stage, self.start, self.piped = stage, start, piped
+
+
+def compound_may_start(words: list[str], tok: str) -> bool:
+    """Whether TOK, after the words WORDS of a command, is a compound word bash reads as one:
+    a closing or next word after reserved words alone; an opening word after reserved words,
+    `time` (with -p or --), `coproc` with at most a NAME, or `function NAME`."""
+    if tok in BLOCK_CLOSE or tok in BLOCK_NEXT:
+        return all(t in RESERVED for t in words)
+    if tok not in BLOCK_OPEN:
+        return False
+    i = 0
+    while i < len(words):
+        if words[i] == "time":
+            i += 1
+            while i < len(words) and words[i] in ("-p", "--"):
+                i += 1
+        elif words[i] in RESERVED:
+            i += 1
+        elif words[i] == "coproc":
+            return len(words) - i <= 2
+        else:
+            return words[i] == "function" and len(words) - i == 2 and tok == "{"
+    return True
 
 
 def is_case_head(words: list[str]) -> bool:
@@ -851,10 +892,7 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
     stack: list[tuple[int, int, bool]] = []
     # One entry per open `case`: whether a pattern comes next (after `in`, `;;`, `;&`, `;;&`).
     cases: list[bool] = []
-    # One entry per open compound: [group, words, stage, start, piped]: its inner list starts
-    # in out[group] after that group's first WORDS words (0: at out[group]); the rest is the
-    # outer stage, start and piped, back in force once it closes.
-    blocks: list[list] = []
+    blocks: list[Block] = []  # the open compounds, innermost last
 
     def flush() -> None:
         if cur:
@@ -865,12 +903,12 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
         """AT, or past the open compound's words when its inner list starts in AT's group:
         that group is split there, so the words that open the compound stay outside."""
         nonlocal stage, start
-        if not blocks or blocks[-1][0] != at or not blocks[-1][1]:
+        top = blocks[-1] if blocks else None
+        if top is None or top.group != at or not top.words:
             return at
-        words = blocks[-1][1]
-        if words < len(out[at]):
-            out[at : at + 1] = [out[at][:words], out[at][words:]]
-        blocks[-1][0:2] = [at + 1, 0]
+        if top.words < len(out[at]):
+            out[at : at + 1] = [out[at][: top.words], out[at][top.words :]]
+        top.group, top.words = at + 1, 0
         stage, start = (at + 1 if stage == at else stage), (at + 1 if start == at else start)
         return at + 1
 
@@ -881,22 +919,23 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
             out.append([POP])
 
     def opens(tok: str) -> None:
-        """Mark where the list a compound word at a command's start begins."""
+        """Mark where the list a compound word at a command's start begins. A closing word
+        closes the innermost compound only when it is that compound's (`}` a `{`, `fi` an
+        if): one that is not is a syntax error bash runs nothing of."""
         nonlocal stage, start, piped
         if tok in BLOCK_CLOSE or tok in BLOCK_NEXT:
-            if blocks:
-                stage, start, piped = blocks.pop()[2:]
+            if blocks and blocks[-1].close == BLOCK_ENDS.get(tok, tok):
+                top = blocks.pop()
+                stage, start, piped = top.stage, top.start, top.piped
             if tok in BLOCK_CLOSE:
                 return
-        blocks.append([len(out), len(cur), stage, start, piped])
+        blocks.append(Block(len(out), len(cur), stage, start, piped, BLOCK_ENDS[tok]))
         stage = start = len(out)
         piped = False
 
     for tok in tokens:
         if isinstance(tok, Word) or not SEPARATOR_RE.match(tok):
-            at_start = all(t in RESERVED for t in cur) or (
-                cur[:1] == ["function"] and len(cur) == 2
-            )
+            at_start = compound_may_start(cur, tok)
             if tok == "esac" and cases and (cases[-1] or not cur):
                 cases.pop()  # where a pattern or a command may start
                 cur.append(tok)
@@ -907,7 +946,7 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
             elif tok == "in" and is_case_head(cur or (out[-2] if out[-1:] == [[SEP]] else [])):
                 cases.append(True)
             cur.append(tok)
-            if at_start and not isinstance(tok, Word) and tok in BLOCK_WORDS:
+            if at_start and not isinstance(tok, Word):
                 opens(tok)
             continue
         for op in OPERATOR_RE.findall(tok):
@@ -915,9 +954,7 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
                 if op == ")":  # the pattern ends; its commands follow
                     cases[-1] = False
                     flush()
-                    if blocks:  # an arm's list starts here
-                        blocks[-1][0:2] = [len(out), 0]
-                    stage = start = len(out)
+                    stage = start = len(out)  # an arm's list starts here
                     piped = False
                 continue
             if cases and op in (";;", ";&", ";;&"):
@@ -1807,7 +1844,10 @@ def ssh_host(alias: str) -> str | None:
                 os.killpg(proc.pid, signal.SIGKILL)
             except OSError:
                 pass
-            proc.communicate()
+            # A helper that left the group may still hold the pipe: close it, wait for ssh.
+            if proc.stdout:
+                proc.stdout.close()
+            proc.wait()
             out = ""
         for line in out.splitlines() if proc.returncode == 0 else []:
             key, _, value = line.partition(" ")
@@ -3321,29 +3361,32 @@ class Guards:
         else:
             return
         meant = repo_flag(home) if home else "HOST/OWNER/NAME"
+
+        def named(form: str) -> str:
+            """FORM naming origin's repo as one choice, or the placeholder with no origin."""
+            return f"(origin's: `{form}`)" if home else f"(`{form}`)"
+
         if spec is None:
             fix = (
                 "phylax cannot tell which command this runs (a variable, an alias, an extension "
                 "or a gh newer than its table), so it cannot tell whether -R or GH_REPO counts: "
-                "write the gh command out in full, with `-R` and the repo it is for "
-                f"(origin's: `-R {meant}`)."
+                f"write the gh command out in full, with `-R` and the repo it is for "
+                f"{named(f'-R {meant}')}."
             )
         elif key == "skill publish":
             fix = "It reads its repo from that folder's remotes: publish from a clone of one repo."
         elif key == "api":
-            fix = (
-                "gh api takes no -R: prefix it with the repo it is for "
-                f"(origin's: `GH_REPO={meant}`)."
-            )
+            prefix = named(f"GH_REPO={meant}")
+            fix = f"gh api takes no -R: prefix it with the repo it is for {prefix}."
         elif key.split()[0] == "repo" and not spec["R"]:
             fix = (
                 "It takes no -R: name the repo it is for as its argument "
-                f"(origin's: `gh {cmd} {meant}`)."
+                f"{named(f'gh {cmd} {meant}')}."
             )
         elif not spec["R"]:
             fix = "It takes no -R: run it in a clone whose remotes name that one repo."
         else:
-            fix = f"Name the repo it is for with -R (origin's: add `-R {meant}`)."
+            fix = f"Name the repo it is for with -R {named(f'-R {meant}')}."
         self.verdict.deny(
             IMPLICIT_REPO,
             f"phylax: `gh {cmd}` names no repo, and {why}, so which one gh acts on depends on "

@@ -67,16 +67,19 @@ def compare(
     new: dict,
     threshold: float = THRESHOLD,
     wall_threshold: float = WALL_THRESHOLD,
-    annotate: bool = False,
+    notes: list[str] | None = None,
 ) -> tuple[int, list[str]]:
-    """The exit code and the report lines for NEW against BASELINE; with ANNOTATE, also a
-    GitHub Actions `::error` line naming each case that failed, so the run's summary says it."""
+    """The exit code and the report lines for NEW against BASELINE. NOTES, when given, gets
+    a GitHub Actions `::error` line for each case that failed (or for a run it cannot
+    compare), so the run's summary says it."""
     if minor(baseline["python"]) != minor(new["python"]):
         why = (
             f"cannot compare: the baseline ran on python3 {baseline['python']} and this run on "
             f"{new['python']}; record a baseline on {minor(new['python'])}"
         )
-        return 2, [why, *([annotation(why)] if annotate else [])]
+        if notes is not None:
+            notes.append(annotation(why))
+        return 2, [why]
     lines = []
     if baseline.get("label") != new.get("label"):
         lines.append(
@@ -112,8 +115,8 @@ def compare(
         ]
     for case_id in sorted(new["cases"].keys() - baseline["cases"].keys()):
         lines.append(f"{case_id:30} {'-':>9} {new['cases'][case_id]['ratio']:6.2f}x no baseline")
-    if annotate:
-        lines += [annotation(e) for e in errors]
+    if notes is not None:
+        notes += [annotation(e) for e in errors]
     if code:
         lines.append(
             "FAIL: a case was not measured, or grew past its limit (instructions "
@@ -131,18 +134,16 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if not all(x >= 1 for x in (args.threshold, args.wall_threshold)):  # NaN too
         ap.error("a threshold is a growth factor, 1 or more")
+    notes: list[str] | None = [] if os.environ.get("GITHUB_ACTIONS") == "true" else None
     code, lines = compare(
         json.loads(args.baseline.read_text()),
         json.loads(args.new.read_text()),
         args.threshold,
         args.wall_threshold,
-        annotate=os.environ.get("GITHUB_ACTIONS") == "true",
+        notes=notes,
     )
-    # The runner reads workflow commands from stdout; a failure to compare goes to stderr.
-    notes = [line for line in lines if line.startswith("::")]
-    rest = [line for line in lines if not line.startswith("::")]
-    print("\n".join(rest), file=sys.stderr if code == 2 else sys.stdout)
-    if notes:
+    print("\n".join(lines), file=sys.stderr if code == 2 else sys.stdout)
+    if notes:  # the runner reads workflow commands from stdout
         print("\n".join(notes))
     return code
 

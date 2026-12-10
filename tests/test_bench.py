@@ -412,14 +412,14 @@ def test_an_unusable_instruction_ratio_falls_back_to_wall(value):
 def test_compare_names_each_failing_case_for_github_actions():
     base = summary(a=2.0, b=1.0, c=1.0)
     new = summary(a=2.6, b=1.0)
-    code, lines = compare.compare(base, new, annotate=True)
+    notes: list[str] = []
+    code, lines = compare.compare(base, new, notes=notes)
     assert code == 1
-    errors = [line for line in lines if line.startswith("::error")]
-    assert errors == [
+    assert notes == [
         "::error title=Bench regression::a grew +30.0%25 wall, past the 1.15x limit",
         "::error title=Bench regression::c was not measured",
     ]
-    assert not [line for line in compare.compare(base, new)[1] if line.startswith("::")]
+    assert not [line for line in lines if line.startswith("::")]
 
 
 def test_an_annotation_is_escaped_and_a_python_mismatch_is_annotated(capsys, tmp_path, monkeypatch):
