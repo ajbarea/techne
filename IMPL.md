@@ -12,8 +12,7 @@ clone's remotes name more than one. Per-command facts come from `hooks/gh_comman
 
 **Done:** rounds 9-15 (git log 5bedb85..29ba55d and on; each commit message lists its
 fixes): gh's option table, bash's environment as gh gets it, unknown folders refuse, shaped
-lines need a literal -R (`shape_names`), wrappers read as commands, scope in the module
-docstring and docs. CI's `changed` shards are the full mutation check. #512: parse_gh_pr.
+lines need a literal -R (`shape_names`), wrappers read as commands, scope in the docstring.
 Rounds 16-18 (12-09, fourth Opus author; git log 772f38f..28646e0): remote or set-default
 changes on the line refuse implicit-repo writes; substitutions placed where bash runs them;
 parallel's command at any gh/shell word; a second fork refuses. Bench gate was real (+23%):
