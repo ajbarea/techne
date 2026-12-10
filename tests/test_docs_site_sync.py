@@ -177,6 +177,7 @@ def test_this_repos_own_site_matches_the_shared_files() -> None:
 
 HOOK_FILES = (
     "docs_hooks/mermaid_svg.py",
+    "docs_hooks/prune_cache.py",
     "docs_hooks/mermaid.css",
     "docs_hooks/render.mjs",
     "docs_hooks/package.json",

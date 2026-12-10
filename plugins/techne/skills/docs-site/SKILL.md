@@ -120,27 +120,40 @@ A site with a diagram needs, beyond the sync:
   [templates/markdown_extensions.toml](templates/markdown_extensions.toml) whole.
 - The build runs as `python -m zensical build` (and `python -m zensical serve`), which puts
   the repo root on the import path; plain `zensical build` cannot import `docs_hooks`.
-- `docs.yml`: `actions/setup-node` (Node 22.13+), two `actions/cache` steps, and
-  `MERMAID_SVG_REQUIRED: "1"` on the build step, so a diagram the runner cannot draw fails the
-  build rather than shipping the browser fallback. The runner's own Chrome draws it. Keep the
-  caches apart: the drawings are small and keyed on the docs, while `node_modules` (about
+- `docs.yml`: `actions/setup-node` (Node 22.13+), two `actions/cache` steps,
+  `MERMAID_SVG_REQUIRED: "1"` on the build step (so a diagram the runner cannot draw fails the
+  build rather than shipping the browser fallback), and a `Prune Mermaid cache` step after the
+  build so stale `.svg` files are dropped before `actions/cache` saves `.cache/mermaid-svg`
+  (`mermaid_svg.py` records used keys in `.cache/mermaid-svg.used` when the build exits, and
+  `prune_cache.py` leaves the cache untouched when that manifest is missing; prune only after a
+  `--clean` build, since an incremental one skips unchanged pages and their keys). The runner's own Chrome draws it. Keep
+  the caches apart: the drawings are small and keyed on the docs, while `node_modules` (about
   460 MB) is keyed on the lockfile alone with no `restore-keys`, so a docs edit never saves
   another copy of it. keryx's workflow is the reference:
 
   ```yaml
   - name: Cache Mermaid drawings
+    if: hashFiles('docs_hooks/package-lock.json') != ''
     uses: actions/cache@<pinned sha> # v6
     with:
       path: .cache/mermaid-svg
       key: mermaid-svg-${{ hashFiles('docs/**/*.md', 'docs_hooks/*.py', 'docs_hooks/*.mjs', 'docs_hooks/*.css', 'docs_hooks/package-lock.json') }}
       restore-keys: mermaid-svg-
   - name: Cache the Mermaid CLI
+    if: hashFiles('docs_hooks/package-lock.json') != ''
     uses: actions/cache@<pinned sha> # v6
     with:
       path: docs_hooks/node_modules
       key: mermaid-cli-${{ runner.os }}-${{ hashFiles('docs_hooks/package-lock.json') }}
+  - name: Build Documentation
+    env:
+      MERMAID_SVG_REQUIRED: "1"
+    run: uv run python -m zensical build --clean --strict
+  - name: Prune Mermaid cache
+    if: hashFiles('docs_hooks/prune_cache.py') != ''
+    run: python3 docs_hooks/prune_cache.py
   ```
-- `.gitignore`: `docs_hooks/node_modules/` and `.cache/mermaid-svg/`.
+- `.gitignore`: `docs_hooks/node_modules/`, `.cache/mermaid-svg/`, and `.cache/mermaid-svg.used`.
 - Ruff config: `extend-exclude = ["docs_hooks"]`. techne lints the canonical copy, and a site's
   own rules (such as `S`, `N`, `PTH`) would otherwise fail on a file it must not edit.
   `sync_shared.py --check` reports a site that still lints it.

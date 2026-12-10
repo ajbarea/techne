@@ -78,6 +78,13 @@ jobs:
           MERMAID_SVG_REQUIRED: "1"
         run: uv run python -m zensical build --clean --strict
 
+      # Drop drawings this build did not use before actions/cache saves .cache/mermaid-svg
+      # at the end of the job. Without a manifest (an older renderer), prune_cache.py leaves
+      # the cache untouched.
+      - name: Prune Mermaid cache
+        if: hashFiles('docs_hooks/prune_cache.py') != ''
+        run: python3 docs_hooks/prune_cache.py
+
       - name: Configure Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 

@@ -48,7 +48,8 @@ jobs:
       # For a site with Mermaid diagrams (docs_hooks/ from the docs-site sync):
       # docs_hooks/mermaid_svg.py draws each one to inline SVG with the Mermaid CLI (Node
       # 22.13+, the runner's Chrome). Drawings are cached by content, so an unchanged diagram
-      # skips Node and Chrome. A site with no diagrams (no docs_hooks/) skips these three steps.
+      # skips Node and Chrome, and unused drawings are pruned before the cache saves. A site
+      # with no diagrams (no docs_hooks/) skips these steps.
       - name: Set up Node
         if: hashFiles('docs_hooks/package-lock.json') != ''
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -78,6 +79,13 @@ jobs:
         env:
           MERMAID_SVG_REQUIRED: "1"
         run: uv run python -m zensical build --clean --strict
+
+      # Drop drawings this build did not use before actions/cache saves .cache/mermaid-svg
+      # at the end of the job. Without a manifest (an older renderer), prune_cache.py leaves
+      # the cache untouched.
+      - name: Prune Mermaid cache
+        if: hashFiles('docs_hooks/prune_cache.py') != ''
+        run: python3 docs_hooks/prune_cache.py
 
       - name: Configure Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0

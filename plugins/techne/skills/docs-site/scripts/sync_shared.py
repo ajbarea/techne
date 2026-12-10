@@ -55,6 +55,7 @@ FILES = (
     *FIGURES,
     NAV_TEST,
     HOOKS / "mermaid_svg.py",
+    HOOKS / "prune_cache.py",
     HOOKS / "mermaid.css",
     HOOKS / "render.mjs",
     HOOKS / "package.json",
