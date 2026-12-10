@@ -868,6 +868,18 @@ def write_plan(env, child_pid: int, **over) -> pathlib.Path:
     return path
 
 
+def wait_for_trap(pid: int, sig: int, field: str, timeout: float = 10) -> None:
+    """Poll /proc/<pid>/status until `sig` is set in `field` (SigIgn or SigCgt): the trap is in."""
+    bit = 1 << (sig - 1)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for line in pathlib.Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith(f"{field}:") and int(line.split()[1], 16) & bit:
+                return
+        time.sleep(0.01)
+    raise AssertionError(f"pid {pid} never set {signal.Signals(sig).name} in {field}")
+
+
 def run_handoff(env, plan: pathlib.Path, **extra) -> subprocess.CompletedProcess:
     return subprocess.run(
         [HOOK_PYTHON, str(SCRIPT), "handoff", str(plan)],
@@ -957,7 +969,7 @@ def test_handoff_refuses_a_shared_state_dir(env, old_claude):
 def test_handoff_never_escalates_past_sigterm(env):
     child = subprocess.Popen(["bash", "-c", "trap '' TERM; sleep 60 & wait"])
     try:
-        time.sleep(0.3)
+        wait_for_trap(child.pid, signal.SIGTERM, "SigIgn")
         put_real_session(env, child)
         proc = run_handoff(env, write_plan(env, child.pid))
         assert proc.returncode == 1
@@ -1034,6 +1046,8 @@ def test_handoff_respawns_a_shell_pane_only_while_the_shell_is_empty(env, old_cl
     assert job_shell.poll() is None
 
 
+# A fixed sleep waits for the hook's countdown, so it runs alone (#542).
+@pytest.mark.serial
 def test_handoff_cancel_is_remembered(env, old_claude):
     put_real_session(env, old_claude)
     plan = write_plan(env, old_claude.pid)
@@ -1065,7 +1079,7 @@ def test_handoff_keeps_waiting_for_a_late_exit_and_resumes(env):
     # Slow SessionEnd hooks: the process exits well after TERM_WAIT.
     child = subprocess.Popen(["bash", "-c", "trap 'sleep 2; exit 0' TERM; sleep 60 & wait"])
     try:
-        time.sleep(0.3)
+        wait_for_trap(child.pid, signal.SIGTERM, "SigCgt")
         put_real_session(env, child)
         plan = write_plan(env, child.pid)
         proc = run_handoff(env, plan, PHYLAX_RESTART_TERM_WAIT="1", PHYLAX_RESTART_LATE_WAIT="10")
@@ -1085,6 +1099,8 @@ def test_handoff_refuses_before_signalling_when_the_directory_is_gone(env, old_c
     assert old_claude.poll() is None
 
 
+# A fixed sleep waits for the hook's countdown, so it runs alone (#542).
+@pytest.mark.serial
 @pytest.mark.parametrize("sig", [signal.SIGHUP, signal.SIGINT])
 def test_handoff_closing_or_interrupting_the_countdown_cancels(env, old_claude, sig):
     put_real_session(env, old_claude)
@@ -1129,10 +1145,12 @@ def test_docs_list_every_carried_flag(sr):
         assert f"`{flag}`" in section, flag
 
 
+# A fixed sleep waits for the hook's countdown, so it runs alone (#542).
+@pytest.mark.serial
 def test_handoff_ctrl_c_while_waiting_stops_the_wait_without_a_traceback(env):
     child = subprocess.Popen(["bash", "-c", "trap '' TERM; sleep 60 & wait"])
     try:
-        time.sleep(0.3)
+        wait_for_trap(child.pid, signal.SIGTERM, "SigIgn")
         put_real_session(env, child)
         proc = subprocess.Popen(
             [HOOK_PYTHON, str(SCRIPT), "handoff", str(write_plan(env, child.pid))],
