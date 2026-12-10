@@ -211,6 +211,84 @@ WRAPPER_SWITCHES: dict[str, set[str]] = {
 
 
 SPLIT = ("-S", "--split-string")
+ENV_ESCAPES = {"f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "#": "#", "$": "$"}
+ENV_ESCAPES.update({"\\": "\\", '"': '"', "'": "'"})
+ENV_BLANKS = " \t\n\v\f\r"
+
+
+def env_split(text: str) -> list[str] | None:
+    """The words GNU env's -S makes of TEXT: blanks part words, `\\_` too outside quotes (a
+    space inside double quotes), `#` at a word's start begins a comment, `\\c` ends the text,
+    single quotes keep all but `\\\\` and `\\'`, and `${NAME}` stays as written for the
+    checks to read as unknown. None where env refuses the text (another `$`, an unknown
+    escape, an open quote): it then runs nothing."""
+    words: list[str] = []
+    cur: list[str] = []
+    started = False
+    quote = ""
+    i, n = 0, len(text)
+
+    def flush() -> None:
+        nonlocal started
+        if cur or started:
+            words.append("".join(cur))
+        cur.clear()
+        started = False
+
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            if c == "'":
+                quote = ""
+            elif c == "\\" and text[i + 1 : i + 2] in ("\\", "'"):
+                cur.append(text[i + 1])
+                i += 1
+            else:
+                cur.append(c)
+            i += 1
+            continue
+        if c == "\\":
+            d = text[i + 1 : i + 2]
+            if d == "c":
+                break
+            if d == "_":
+                cur.append(" ") if quote else flush()
+            elif d in ENV_ESCAPES:
+                cur.append(ENV_ESCAPES[d])
+            else:
+                return None
+            started = True if quote or d != "_" else started
+            i += 2
+            continue
+        if c == "$":
+            end = text.find("}", i)
+            if text[i + 1 : i + 2] != "{" or end < 0 or not NAME_WORD_RE.match(text[i + 2 : end]):
+                return None
+            cur.append(text[i : end + 1])
+            i = end + 1
+            continue
+        if quote == '"':
+            if c == '"':
+                quote = ""
+            else:
+                cur.append(c)
+            i += 1
+            continue
+        if c in ENV_BLANKS:
+            flush()
+        elif c == "#" and not cur and not started:
+            break
+        elif c in "'\"":
+            quote, started = c, True
+        else:
+            cur.append(c)
+        i += 1
+    if quote:
+        return None
+    flush()
+    return words
+
+
 # Short options that take a value only attached to them (GNU xargs' -e, -i and -l).
 WRAPPER_OPTIONAL = {"xargs": {"-e", "-i", "-l"}}
 
@@ -391,6 +469,8 @@ IN_PLACE = {"sed": ("i", "--in-place"), "sort": ("o", "--output"), "awk": ("i", 
 # Builtins that assign their `NAME=VALUE` words, as a bare assignment does.
 DECLARERS = {"export", "declare", "local", "typeset", "readonly"}
 # An expansion this check cannot know, in a `gh api` path.
+# The expansions in a word (`${C/x/}`, `$(...)`, backquotes, `$C`), whose `/` is no path's.
+EXPANSION_RE = LazyPattern(r"\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$\w+")
 UNKNOWN_PART_RE = LazyPattern(r"\$\([^()]*\)|\$\{[^}]*\}|\$\w+|\$$|`")
 NAMED_ENDPOINT_RE = LazyPattern(r"^/?repos/[^/$`{}\s]+/[^/$`{}\s]+(?:/|$)")
 GH_BODY_FILE = {"-F", "--body-file"}
@@ -1315,6 +1395,13 @@ def unwrap(argv: list[str]) -> tuple[list[str], list[str]]:
 ELEMENT_OPEN_RE = LazyPattern(r"^[A-Za-z_][A-Za-z0-9_]*\[[^\]]*$")
 
 
+def env_assignment(word: str, wrappers: list[tuple[str, list[str]]]) -> bool:
+    """Whether WORD, right after env's options, is a NAME=VALUE env sets though bash would not
+    (`A#=1`): env reads any word with `=` there as one, never as the command."""
+    after_env = bool(wrappers) and wrappers[-1][0] == "env"
+    return after_env and "=" in word and not word.startswith("-") and not ASSIGNMENT_RE.match(word)
+
+
 def element_words(words: list[str]) -> int:
     """How many of WORDS make one element assignment whose subscript holds a blank (`a[0 ]=1`
     is the words `a[0` and `]=1`); 0 when they do not start one."""
@@ -1335,11 +1422,15 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
     wrappers: list[tuple[str, list[str]]] = []
     while out and (
         ASSIGNMENT_RE.match(out[0])
+        or env_assignment(out[0], wrappers)
         or element_words(out)
         or wrapper_name(out[0]) in WRAPPERS
         or out[0] in RESERVED
         or out[0] == "function"
     ):
+        if env_assignment(out[0], wrappers):  # env sets any NAME=VALUE (`A#=1`)
+            wrappers.append(("=", [out.pop(0)]))
+            continue
         n = element_words(out)
         if n:  # `a[0 ]=1 git ...`: bash refuses the element, then runs the command
             wrappers.append(("=", [" ".join(out[:n])]))
@@ -1394,10 +1485,10 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
             # (`-S '-C dir gh ...'`), so they come back behind an `env` of their own.
             texts = [t for f, t in pflag_options(took, value_flags | chdir_flags) if f in SPLIT]
             for text in reversed([t for t in texts if t]):
-                try:
-                    words = shlex.split(text, comments=True)  # `#` starts a comment there
-                except ValueError:
-                    words = text.split()
+                words = env_split(text)
+                if words is None:
+                    out[:] = []  # env refuses the text and runs nothing
+                    break
                 if words:
                     out[0:0] = ["env", *words]
     return out, chdirs, wrappers
@@ -1500,8 +1591,12 @@ ARRAY_TAKERS = {"unset", "export", "declare", "typeset", "local", "readonly"}
 
 
 def set_names(argv: list[str]) -> set[str]:
-    """set_names_of ARGV, each name without an element (`read 'GH_REPO[1]'` sets GH_REPO)."""
-    return {n.split("[", 1)[0] for n in set_names_of(argv)}
+    """set_names_of ARGV, each name without an element (`read 'GH_REPO[1]'` sets GH_REPO); a
+    name this check cannot read (`printf -v "$v"`) may be any, GH_REPO and ANY_NAME."""
+    names = {n.split("[", 1)[0] for n in set_names_of(argv)}
+    if any("$" in n or "`" in n for n in names):
+        names |= {"GH_REPO", ANY_NAME}
+    return names
 
 
 def set_names_of(argv: list[str]) -> set[str]:
@@ -1568,6 +1663,9 @@ def resolve_dir(cwd: Path, target: str, env: dict[str, str]) -> Path:
 # A folder the shell may be in that this check cannot know: a cd to an unknown target, a `cd -`
 # or `popd` after a cd bash may have skipped, a sourced file.
 UNKNOWN_DIR = Path("/\0unknown")
+# child_env's value for a name `export NAME` marked while unset: exported once assigned.
+MARKED = "\0marked"
+SET_A_RE = LazyPattern(r"^-[A-Za-z]*a")
 # `cd` targets that name the clone's own top folder, which has the same remotes as cwd.
 TOPLEVEL_TARGETS = {"$(git rev-parse --show-toplevel)", "`git rev-parse --show-toplevel`"}
 
@@ -2092,16 +2190,14 @@ CONFIG_READS = {"--get", "--get-all", "--get-regexp"}
 # Config keys that change the URLs gh reads: the remotes, `url.<base>.insteadOf` rewrites and
 # included files that may hold either.
 REMOTE_KEYS = ("remote.", "url.", "include.", "includeif.")
-# A clone into the current folder gives it remotes.
-HERE = {".", "./", "$PWD", "${PWD}"}
 
 
 def remote_change(argv: list[str]) -> str:
     """The words of ARGV when it changes the clone's remotes or the repo `gh repo set-default`
     marks (`git remote add|rename|remove|set-url`, `git config` writing a remote.*, url.*,
-    include.* or includeIf.* key or `--edit`, a git or gh clone into the current folder,
+    include.* or includeIf.* key or `--edit`, any git or gh clone (a cd may enter its folder),
     `gh repo set-default NAME|--unset`, `gh repo fork`, `gh repo rename`, `gh repo create` with
-    a source or remote); else ""."""
+    a source, a remote or a clone); else ""."""
     name = Path(argv[0]).name if argv else ""
     words = argv[1:]
     if name == "git":
@@ -2116,18 +2212,18 @@ def remote_change(argv: list[str]) -> str:
             reads = CONFIG_READS & set(args) or bare[:1] == ["get"]
             if not reads and any(a.lower().startswith(REMOTE_KEYS) for a in bare):
                 return "git config remote.*"
-        if sub == "clone" and HERE & set(bare):
-            return "git clone into ."
+        if sub == "clone":
+            return "git clone"  # its folder's remotes, which a cd may enter, are not there yet
     elif name == "gh" and words[:1] == ["repo"]:
         bare = [a for a in words[1:] if not a.startswith("-")]
         if bare[:1] in (["fork"], ["rename"]):
             return f"gh repo {bare[0]}"
-        if bare[:1] == ["clone"] and HERE & set(bare[2:]):
-            return "gh repo clone into ."
+        if bare[:1] == ["clone"]:
+            return "gh repo clone"  # a fork's clone gets an `upstream` remote too
         given = {a.partition("=")[0] if a.startswith("--") else a[:2] for a in words[2:]}
-        if bare[:1] == ["create"] and {"-s", "--source", "-r", "--remote"} & given:
+        if bare[:1] == ["create"] and {"-s", "--source", "-r", "--remote", "-c", "--clone"} & given:
             return "gh repo create --source"
-        if bare[:1] == ["set-default"] and not {"-v", "--view"} & set(words):
+        if bare[:1] == ["set-default"] and not {"-v", "--view"} & given:
             return "gh repo set-default"
     return ""
 
@@ -2381,10 +2477,10 @@ class Guards:
         self._repo_off: dict[tuple[str, tuple[str, ...]], set[str]] = {}
         # implicit_repo's answer per folder and git environment, for a command of several gh.
         self._implicit: dict[tuple, tuple[str | None, str, str]] = {}
+        self._opt_out: dict[tuple, bool] = {}  # opted_out's answer per folder and git env
         # Each command on the line that changes the remotes or the set-default mark, by its
         # index (remote_change), and the index of the command being checked.
         self.remote_changes: dict[int, str] = {}
-        self.clones = False  # whether a git or gh clone is on the line (run)
         self.unnamed = ""  # a command word from a variable or substitution (run)
         self.at = 0
 
@@ -2757,11 +2853,6 @@ class Guards:
             for m in DECIDING_DEFAULT_RE.finditer(t)
         }
         unwrapped = [unwrap_wrappers(drop_redirections(g)) for g in groups]
-        self.clones = any(
-            (Path(a[0]).name == "git" and "clone" in a) or a[1:3] == ["repo", "clone"]
-            for a, _, _ in unwrapped
-            if a
-        )
         if option_on(IMPLICIT_REPO):
             self.remote_changes = {
                 k: c for k, (argv, _, _) in enumerate(unwrapped) if (c := remote_change(argv))
@@ -2936,6 +3027,13 @@ class Guards:
                     var, eq, _ = a.partition("=")
                     if eq or name not in ("export", "unset"):
                         self.doubt({var.rstrip("+")})
+                        if not eq and any("x" in o for o in opts) and var not in raw:
+                            self.child_env[var] = MARKED  # `declare -x NAME`
+                        continue
+                    if not drop and var not in raw and name == "export":
+                        # `export NAME` on an unset name marks it: a later value reaches gh
+                        if var not in os.environ:
+                            self.child_env[var] = MARKED
                         continue
                     if not (drop or var in raw):
                         continue
@@ -2945,7 +3043,7 @@ class Guards:
                         env.pop(var, None)
                     self.settle(var, cond, chain, var in self.doubtful or depth > 0)
                 continue
-            if ("$" in argv[0] or "`" in argv[0]) and "/" not in argv[0]:
+            if ("$" in argv[0] or "`" in argv[0]) and "/" not in EXPANSION_RE.sub("", argv[0]):
                 # A command word a variable or substitution gives (`$C fork`) may be cd,
                 # source or export, whatever value it seems to hold here (a loop, a function or
                 # a split may change it): the folder and GH_REPO are unknown from here. One
@@ -2953,6 +3051,8 @@ class Guards:
                 alts.add(UNKNOWN_DIR)
                 self.doubt({"GH_REPO"})
                 self.unnamed = self.unnamed or argv[0]
+            if name == "set" and ("allexport" in argv or any(SET_A_RE.match(a) for a in argv[1:])):
+                self.doubt({"GH_REPO", ANY_NAME})  # `set -a`: every later value is exported
             unset = set() if plain_activate(argv, cwd, env) else set_names(argv)
             self.doubt(unset)
             if ANY_NAME in unset:
@@ -3239,6 +3339,10 @@ class Guards:
                 user = next((v for f, v in reversed(options) if f in GH_USER_FLAGS), "false")
                 if (org and org != "\0") or pflag_true(user):
                     return False
+            if path[:2] == ["skill", "publish"] and any(
+                f in ("--dry-run", "--fix") and pflag_true(v) for f, v in options
+            ):
+                return False  # validates, or fixes local files, without publishing
             if path[:2] == ["issue", "develop"] and any(
                 f in ("-l", "--list") and pflag_true(v) for f, v in options
             ):
@@ -3477,7 +3581,8 @@ class Guards:
         if name in self.doubtful or name in self.arrays:
             return UNKNOWN
         if name in self.child_env:
-            return self.child_env[name]
+            value = self.child_env[name]
+            return None if value is MARKED else value
         return os.environ.get(name)
 
     def names_repo(
@@ -3559,15 +3664,19 @@ class Guards:
 
     def opted_out(self, where: Path, env: dict[str, str]) -> bool:
         """Whether the repo whose remotes gh reads in WHERE turned this guard off, read with
-        the GIT_DIR gh's git calls get."""
+        the git variables gh's git calls get (GIT_DIR, GIT_CONFIG_*, HOME)."""
         git_env = self.git_env(env)
         if not where.is_dir() or git_env is None:
             return False  # a GIT_* value this check cannot know may name any repo
-        cmd = Command(where)
-        git_dir = git_env.get("GIT_DIR")
-        if git_dir:
-            cmd.repo_args = ["--git-dir", git_dir]
-        return not self.enabled(IMPLICIT_REPO, cmd)
+        key = (str(where), tuple(sorted(git_env.items())))
+        if key not in self._opt_out:
+            listing = run_git(where, [], "config", "--get-regexp", r"^phylax\.", env=git_env) or ""
+            self._opt_out[key] = any(
+                name.lower() == repo_key(IMPLICIT_REPO).lower()
+                and value.strip().lower() in FALSE_VALUES
+                for name, _, value in (line.partition(" ") for line in listing.splitlines())
+            )
+        return self._opt_out[key]
 
     def check_gh_target(
         self, words: list[str], argv: list[str], at: list[int], cwd: Path, env: dict[str, str]
@@ -3578,20 +3687,8 @@ class Guards:
         key, spec, at = gh_command(words, argv, at)
         if self.names_repo(key, spec, argv, at, env):
             return
-        # The repo's own opt-out is read in each folder gh may read below; a folder that is
-        # not there refuses here, as every blocking guard does.
+        # The repo's own opt-out is read in each folder gh may read below.
         if not option_on(IMPLICIT_REPO):
-            return
-        if not cwd.is_dir() and self.clones:
-            self.verdict.deny(
-                IMPLICIT_REPO,
-                f"phylax: `gh {' '.join(words)}` names no repo and runs in {cwd}, a folder a "
-                "clone on the same line makes, whose remotes are not there yet (a clone of a "
-                "fork also gets an `upstream` remote). Name the repo with `-R HOST/OWNER/NAME`, "
-                "or clone in its own command first.",
-            )
-            return
-        if not cwd.is_dir() and not self.enabled(IMPLICIT_REPO, Command(cwd)):
             return
         folder = ""
         cmd = " ".join(words)
@@ -3626,6 +3723,8 @@ class Guards:
                 f"`{changed}` in its own command first.",
             )
             return
+        if not cwd.is_dir() and not self.enabled(IMPLICIT_REPO, Command(cwd)):
+            return  # a folder that is not there refuses, as every blocking guard does
         git_env = self.git_env(env)
         if git_env is None and ANY_NAME in self.doubtful:
             self.verdict.deny(

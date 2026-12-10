@@ -29,7 +29,7 @@ Round 22: remote_repo ports gh's URL parse (file://HOST, //HOST, ftp read; check
 gh); backquotes keep blanks (OpenWord); `]] then` ends the test; wrapper long-option prefixes;
 array elements of GH_*/GIT_* make the name unknown line-wide; opt-out read per folder.
 
-**Next:** round 25 (code-review medium + fresh reader); CI `changed` mutation shards time out
+**Next:** round 26 (code-review medium + fresh reader); CI `changed` mutation shards time out
 at 60 min on this diff (747/4734 ran; evidence on #386): merge waits on that call.
 
 **Deferred (#306, safe side: refuses a valid command):** a remote on a host gh is not signed in to (a GitLab mirror), any `source` but a plain venv

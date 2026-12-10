@@ -383,7 +383,7 @@ def test_the_guard_off_or_switched_off_in_the_repo_passes(tmp_path):
 def test_a_gh_write_in_a_folder_a_clone_on_the_line_makes_says_so(tmp_path):
     repo = clone(tmp_path, {"origin": FORK})
     why = refusal("gh repo clone me/tool && cd tool && gh pr create -t T -b B", repo) or ""
-    assert "a folder a clone on the same line makes" in why
+    assert "`gh repo clone` in the same command changes the remotes" in why
 
 
 def test_a_refusal_with_an_r_after_an_unreadable_word_says_to_move_it(tmp_path):
@@ -1414,7 +1414,7 @@ def test_each_folder_is_read_for_its_own_remotes(monkeypatch, tmp_path):
     ("command", "says"),
     [
         ('gh skill publish --tag "$V"', "Write the folder out."),
-        ('gh skill publish --dry-run --tag "$V"', "Write the folder out."),
+        ('gh skill publish --tag "$V"', "Write the folder out."),
         ('gh skill publish "$DIR x"', "a folder this check cannot know"),
         ('GIT_DIR="$(mktemp -d)" gh pr create -t T -b B', "value this check cannot know"),
     ],
@@ -2041,7 +2041,9 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("gh api repos/$O/tool/issues -f title=x", "fork", True),
         # a clone gives a folder remotes a later cd may enter
         ("gh repo clone me/tool && cd tool && gh pr create -t T -b B", "one", True),
-        ("git clone https://github.com/me/tool x && gh pr create -t T -b B", "one", False),
+        ("git clone https://github.com/me/tool x && gh pr create -t T -b B", "one", True),
+        ("gh repo create foo --public --clone && cd foo && gh pr create -t T -b B", "one", True),
+        ("gh repo set-default --view=true && gh pr create -t T -b B", "one", False),
         # env reads its -S text again, options and shells too
         ("env -S '-C {fork} gh pr comment 5 -b hi'", "one", True),
         ("env -S'-C {fork}' gh pr comment 5 -b hi", "one", True),
@@ -2053,6 +2055,29 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         (": $[GIT_DIR[1]=0]; gh pr comment 5 -b hi", "fork", True),
         ("env -S '#x' -C {fork} gh pr comment 5 -b hi", "one", True),  # `#`: a comment
         ("cd {fork}; cd ..; pushd - >/dev/null; gh pr comment 5 -b hi", "one", True),
+        # a `/` inside an expansion is no path's
+        ("C=cd; ${C/x/} {fork}; gh pr comment 5 -b hi", "one", True),
+        ("`basename /x/cd` {fork}; gh pr comment 5 -b hi", "one", True),
+        # env -S's own grammar
+        ("cd {fork} && env -S 'X=1#2 gh pr comment 5 -b hi'", "one", True),
+        ("env -S 'gh\\_pr\\_comment 5 -b hi' -C {fork}", "one", True),
+        ("cd {fork} && env -S 'gh pr comment 5 -b hi \\c -R me/tool'", "one", True),
+        # a name export marks while unset is exported once assigned; set -a exports all
+        ("export GIT_DIR; GIT_DIR={fork}/.git; gh pr comment 5 -b hi", "one", True),
+        ("declare -x GIT_DIR; GIT_DIR={fork}/.git; gh pr comment 5 -b hi", "one", True),
+        ("set -a; GIT_DIR={fork}/.git; gh pr comment 5 -b hi", "one", True),
+        ("(export GIT_DIR); GIT_DIR={fork}/.git; gh pr comment 5 -b hi", "one", False),
+        ("(export GH_REPO); GH_REPO=me/tool; gh pr create -t T -b B", "fork", True),
+        ("env -S'-C\\_{fork}\\_gh\\_pr\\_comment 5 -b hi'", "one", True),  # `_` parts words
+        ("cd {fork} && env -S 'A#=1 gh pr comment 5 -b hi'", "one", True),  # env sets A#
+        (
+            'export GIT_DIR; v=GIT_DIR; printf -v "$v" {fork}/.git; gh pr comment 5 -b hi',
+            "one",
+            True,
+        ),
+        # skill publish --dry-run and --fix publish nothing
+        ("gh skill publish --dry-run", "fork", False),
+        ("gh skill publish --fix=false", "fork", True),
         # an element assignment whose subscript holds a blank, before a command
         ("cd {fork}; a[0 ]=1 gh pr comment 5 -b hi", "one", True),
         # a `&` after a compound backgrounds the whole and-or list it ends
@@ -2091,7 +2116,7 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("gh repo create new -s . -r upstream --push && gh issue create -t T -b B", "one", True),
         ("gh repo create new --public; gh pr create -t T -b B", "one", False),
         ("gh repo clone me/tool . && gh pr create -t T -b B", "one", True),
-        ("gh repo clone me/tool other && gh pr create -t T -b B", "one", False),
+        ("gh repo clone me/tool other && gh pr create -t T -b B", "one", True),
         ("git clone https://github.com/me/tool . && gh pr create -t T -b B", "one", True),
         ("gh repo rename new; gh pr create -t T -b B", "one", True),
         ("git remote add upstream https://github.com/org/tool; gh repo fork", "one", True),
@@ -2469,3 +2494,31 @@ def test_is_lead_names_the_words_before_a_compound(monkeypatch, tok, lead):
 )
 def test_parallel_reads_its_working_folder_option_and_abbreviations(monkeypatch, name, wd):
     assert hooks(monkeypatch).is_parallel_wd(name) is wd
+
+
+def test_env_split_reads_text_as_gnu_env_s_does(monkeypatch, tmp_path):
+    # A differential against env itself: for generated -S texts env runs, env_split gives the
+    # words env passes (with ${NAME} filled as env fills it); where env refuses, it runs nothing.
+    git_checks = hooks(monkeypatch)
+    printer = tmp_path / "args"
+    printer.write_text("#!/bin/sh\nfor a; do printf '%s\\0' \"$a\"; done\n")
+    printer.chmod(0o755)
+    pieces = ["a", "b c", "\\_", "\\c", "#", "\\#", "'", '"', "\\'", '\\"', "\\\\", "\\t"]
+    pieces += [" ", "\t", "${V}", "$V", "\\q", "x#y", "''", '""', "\\$"]
+    rng = random.Random(25)
+    texts = ["".join(rng.choices(pieces, k=rng.randint(1, 6))) for _ in range(300)]
+    wrong = []
+    for text in dict.fromkeys(texts):
+        proc = subprocess.run(
+            ["env", "-i", "V=v w", "env", "-S", f"{printer} {text}"],
+            capture_output=True,
+            check=False,
+        )
+        got = git_checks.env_split(f"{printer} {text}")
+        if proc.returncode:
+            continue  # env refused the text: nothing ran, whatever env_split read
+        ran = proc.stdout.decode().split("\0")[:-1]
+        read = [w.replace("${V}", "v w") for w in got[1:]] if got else None
+        if read != ran:
+            wrong.append((text, ran, got))
+    assert not wrong, wrong[:5]

@@ -5,7 +5,8 @@ const GUARDS = ['block_attribution_trailers', 'block_commits_md', 'warn_main_che
 // The guards that refuse a command; warn_main_checkout_commit only warns.
 const BLOCKING = ['block_attribution_trailers', 'block_commits_md', 'block_secrets', 'block_long_bodies', 'block_gh_implicit_repo'] as const
 // git_guards.py looks no further at a command without one of these words.
-const GIT_OR_GH = /\b(git|gh)\b/
+// `_` parts words too: env -S reads `gh\_pr\_create` as `gh pr create`.
+const GIT_OR_GH = /(?<![A-Za-z0-9])(git|gh)(?![A-Za-z0-9])/
 // A commit makes a few git calls of 5 s each and one secret scan of 20 s inside git_checks.py.
 const GUARD_TIMEOUT_MS = 55_000
 

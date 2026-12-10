@@ -109,13 +109,13 @@ gh run without a terminal, as Claude runs it, picks a repo when a clone's remote
 
 **What names a repo.** `-R`/`--repo` with OWNER/NAME, HOST/OWNER/NAME or a URL, or `GH_REPO` as gh's process gets it: exported, a prefix or the hook's own environment, read as bash hands it on (an array, an export in a subshell, or one `env -u` or `sudo` removes, does not count). A `gh pr` or `gh issue` command may also name it with a URL as its first argument, and a `gh repo` command that takes no `-R` with the repo as its argument.
 
-**How the remotes are read.** With the git variables gh's git calls get. Remotes are keyed by host and OWNER/NAME; an ssh alias is read through ssh config, as gh reads it, when the remotes otherwise disagree. A local path, a `file://` URL or a URL with no colon is skipped, as gh skips it. A command on the same line that changes the remotes or the mark (`git remote add`, `git config remote.*`, `gh repo fork`, a clone into the current folder) refuses every gh write on the line that names no repo. A repo turns the guard off with `git config phylax.blockGhImplicitRepo false`, read in the folder whose remotes gh reads.
+**How the remotes are read.** With the git variables gh's git calls get. Remotes are keyed by host and OWNER/NAME; an ssh alias is read through ssh config, as gh reads it, when the remotes otherwise disagree. A local path, a `file://` URL or a URL with no colon is skipped, as gh skips it. A command on the same line that changes the remotes or the mark (`git remote add`, `git config remote.*`, `gh repo fork`, a clone) refuses every gh write on the line that names no repo. A repo turns the guard off with `git config phylax.blockGhImplicitRepo false`, read in the folder whose remotes gh reads.
 
 **Where gh runs.** The guard reads the line as bash runs it: a `cd` bash may skip leaves the earlier folder checked, a `&` or pipe inside a compound command reaches back only to where that compound's list starts, and a folder it cannot know (a `cd` to a variable, a sourced file, `find -execdir`, a command word from a variable, unless a path with a `/`) refuses. On a line with a loop, function, `case`, `if` or `{ }` whose body changes the folder or variables, those changes count for every gh command they reach. `eval`, `bash -c` and `env -S` texts, substitutions, and gh run by `find -exec`, `xargs` or `parallel` are checked.
 
 **What it does not see.** gh run from other text (`$(...)` or backquotes as the command word, `su -c`, `watch`), behind a runner (`uv run`, `npx`, `flock`), spelled with quotes or a backslash (`g\h`), or in a substitution inside an unquoted heredoc body.
 
-**Cost.** At most two git calls per folder, no network call; a refusal may run `ssh -G`, which reads ssh config and never connects, within five seconds in all.
+**Cost.** At most three git calls per folder, no network call; a refusal may run `ssh -G`, which reads ssh config and never connects, within five seconds in all.
 
 ## Restart on update
 
