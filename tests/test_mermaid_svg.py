@@ -1382,10 +1382,13 @@ def test_zensical_build_gives_two_pages_the_same_base_id_and_stable_rebuilds(tmp
     (site / "docs" / "p2.md").write_text(p2)
 
     # Run inside a subprocess so zensical's global config/module import stays isolated.
+    # _install is disabled just like in the real fixture: node_modules links to the shared CLI_DIR.
     probe = (
         "import json, re\n"
+        "import docs_hooks.mermaid_svg as ms\n"
         "from zensical.config import parse_config\n"
         "from zensical.markdown.render import render\n"
+        "ms._install = lambda: None\n"
         "parse_config('zensical.toml')\n"
         "p1 = open('docs/p1.md').read()\n"
         "p2 = open('docs/p2.md').read()\n"
