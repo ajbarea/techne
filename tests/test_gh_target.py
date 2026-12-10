@@ -392,6 +392,14 @@ def test_a_refusal_with_an_r_after_an_unreadable_word_says_to_move_it(tmp_path):
     assert "put the -R right after `gh pr merge`" in why
 
 
+def test_a_switch_given_on_the_line_is_no_repos_choice(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    inline = (
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=phylax.blockGhImplicitRepo GIT_CONFIG_VALUE_0=false"
+    )
+    assert refusal(f"{inline} gh pr create -t T -b B", repo)
+
+
 def test_the_switch_reads_its_last_value_as_git_does(tmp_path):
     repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
     glob = tmp_path / "global"
@@ -2102,6 +2110,19 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("export GH_REPO; GH_REPO=me/tool; gh pr create -t T -b B", "fork", False),
         # every NAME=VALUE among env's operands
         ("env A=1 B#=2 gh pr create -t T -b B", "fork", True),
+        # env -C DIR keeps DIR as its value, so a -S after it is still read
+        ('env -C {fork} -S "gh pr comment 5 -b hi"', "one", True),
+        ('env --chdir {fork} -S "gh pr comment 5 -b hi"', "one", True),
+        # an empty or unknown word before gh may leave gh the command
+        ("$U gh pr create -t T -b B", "fork", True),
+        ("DRY=; $DRY gh pr create -t T -b B", "fork", True),
+        ("X=echo; $X gh pr view 3", "fork", False),
+        # brace expansion and ANSI-C quoting in a command word, as bash reads them
+        ("{gh,pr} create -t T -b B", "fork", True),
+        ("{cd,{fork}} && gh pr comment 5 -b hi", "one", True),
+        ("$'\\x63d' {fork} && gh pr comment 5 -b hi", "one", True),
+        # readonly -x is an error, no export
+        ("readonly -x GH_REPO; GH_REPO=me/tool; gh pr create -t T -b B", "fork", True),
         # skill publish --dry-run and --fix publish nothing
         ("gh skill publish --dry-run", "fork", False),
         ("gh skill publish --fix=false", "fork", True),

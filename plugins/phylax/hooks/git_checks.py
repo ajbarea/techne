@@ -214,6 +214,7 @@ SPLIT = ("-S", "--split-string")
 ENV_ESCAPES = {"f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "#": "#", "$": "$"}
 ENV_ESCAPES.update({"\\": "\\", '"': '"', "'": "'"})
 ENV_BLANKS = " \t\n\v\f\r"
+ENV_VARS_RE = LazyPattern(r"(?:\$\{\w+\})*")
 
 
 def env_split(text: str) -> list[str] | None:
@@ -276,7 +277,10 @@ def env_split(text: str) -> list[str] | None:
             continue
         if c in ENV_BLANKS:
             flush()
-        elif c == "#" and not cur and not started:
+        elif c == "#" and not started and ENV_VARS_RE.fullmatch("".join(cur)):
+            # After nothing, or after `${NAME}`s that may be empty, env reads a comment: read
+            # it as one, so no word env may drop counts here.
+            flush()
             break
         elif c in "'\"":
             quote, started = c, True
@@ -471,6 +475,9 @@ DECLARERS = {"export", "declare", "local", "typeset", "readonly"}
 # An expansion this check cannot know, in a `gh api` path.
 # The expansions in a word (`${C/x/}`, `$(...)`, backquotes, `$C`), whose `/` is no path's.
 EXPANSION_RE = LazyPattern(r"\$\{[^}]*\}|\$\([^)]*\)|`[^`]*`|\$\w+")
+# A brace expansion (`{cd,..}`), which bash turns into several words.
+BRACE_RE = LazyPattern(r"\{[^{}]*,[^{}]*\}")
+BRACE_WORD_RE = LazyPattern(r"\{([^{}$`]*,[^{}$`]*)\}")
 UNKNOWN_PART_RE = LazyPattern(r"\$\([^()]*\)|\$\{[^}]*\}|\$\w+|\$$|`")
 NAMED_ENDPOINT_RE = LazyPattern(r"^/?repos/[^/$`{}\s]+/[^/$`{}\s]+(?:/|$)")
 GH_BODY_FILE = {"-F", "--body-file"}
@@ -612,6 +619,31 @@ def is_arith(text: str, start: int) -> bool:
     return True
 
 
+ANSI_C = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r"}
+ANSI_C.update({"t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"})
+ANSI_C_NUMBER = (("x", 16, 2), ("u", 16, 4), ("U", 16, 8))
+
+
+def ansi_c_escape(text: str, i: int) -> tuple[str, int]:
+    """The character bash's `$'...'` makes of the escape whose letter is at TEXT[I], and how
+    many characters it spans: `\\x63` is `c`, `\\143` too, `\\cA` a control character."""
+    c = text[i]
+    if c in ANSI_C:
+        return ANSI_C[c], 1
+    if c in "01234567":
+        digits = re.match(r"[0-7]{1,3}", text[i:]).group(0)  # ty: ignore[possibly-missing-attribute]
+        return chr(int(digits, 8) & 0xFF), len(digits)
+    for letter, base, most in ANSI_C_NUMBER:
+        if c == letter:
+            digits = re.match(rf"[0-9A-Fa-f]{{1,{most}}}", text[i + 1 :])
+            if not digits:
+                return "\\" + c, 1
+            return chr(int(digits.group(0), base)), 1 + len(digits.group(0))
+    if c == "c" and i + 1 < len(text):
+        return chr(ord(text[i + 1].upper()) ^ 0x40), 2
+    return "\\" + c, 1  # bash keeps an unknown escape as written
+
+
 def strip_heredocs(text: str) -> tuple[str, list[tuple[str, str, bool]]]:
     """Remove heredoc bodies and line continuations so the command tokenizes.
 
@@ -662,9 +694,9 @@ def strip_heredocs(text: str) -> tuple[str, list[tuple[str, str, bool]]]:
             continue
         if top == "$'":
             if ch == "\\" and i + 1 < n:
-                nxt = text[i + 1]
-                out.append({"n": "\n", "t": "\t", "'": "'\\''"}.get(nxt, nxt))
-                i += 2
+                char, size = ansi_c_escape(text, i + 1)
+                out.append("'\\''" if char == "'" else char)
+                i += 1 + size
                 continue
             if ch == "'":
                 stack.pop()
@@ -1476,7 +1508,9 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
                         break
                 continue
             if flag in chdir_flags and (eq or out):
-                chdirs.append(value if eq else out.pop(0))
+                if not eq:
+                    took.append(value := out.pop(0))  # kept, so -S after it is no value
+                chdirs.append(value)
             elif flag in value_flags and not eq and out:
                 took.append(out.pop(0))
         if word in ("timeout", "gtimeout") and out:
@@ -3080,7 +3114,8 @@ class Guards:
                     if eq or name not in ("export", "unset"):
                         self.doubt({var.rstrip("+")})
                         if not eq and any("x" in o for o in opts) and var not in raw:
-                            self.mark(var, cond, depth)  # `declare -x NAME`
+                            if name in ("declare", "typeset"):  # bash rejects `readonly -x`
+                                self.mark(var, cond, depth)  # `declare -x NAME`
                         continue
                     if not drop and var not in raw and name == "export":
                         # `export NAME` on an unset name marks it: a later value reaches gh
@@ -3095,7 +3130,9 @@ class Guards:
                         env.pop(var, None)
                     self.settle(var, cond, chain, var in self.doubtful or depth > 0)
                 continue
-            if ("$" in argv[0] or "`" in argv[0]) and "/" not in EXPANSION_RE.sub("", argv[0]):
+            if (
+                ("$" in argv[0] or "`" in argv[0]) and "/" not in EXPANSION_RE.sub("", argv[0])
+            ) or BRACE_RE.search(argv[0]):
                 # A command word a variable or substitution gives (`$C fork`) may be cd,
                 # source or export, whatever value it seems to hold here (a loop, a function or
                 # a split may change it): the folder and GH_REPO are unknown from here. One
@@ -3189,6 +3226,20 @@ class Guards:
             self.raw = raw
             # What the words before the command do to its environment, not this shell's.
             self.prefix, self.kept = prefix_env(wrappers)
+            brace = BRACE_WORD_RE.fullmatch(argv[0])
+            if brace:  # `{gh,pr} create`: bash makes the words gh pr create
+                argv = [*brace.group(1).split(","), *argv[1:]]
+                name = Path(argv[0]).name
+            if (
+                ("$" in argv[0] or "`" in argv[0])
+                and argv[1:2]
+                and Path(argv[1]).name in ("git", "gh")
+            ):
+                # `$SUDO gh ...`, `DRY=; $DRY gh ...`: empty or unknown, it may leave gh first
+                word = expand(argv[0], self.known_vars(env), unknown=None)
+                if not word or "$" in word or "`" in word:
+                    argv = argv[1:]
+                    name = Path(argv[0]).name
             try:
                 if name == "git":
                     self.check_git(argv, run_cwd, env)
@@ -3715,12 +3766,14 @@ class Guards:
         )
 
     def opted_out(self, where: Path, env: dict[str, str]) -> bool:
-        """Whether the repo whose remotes gh reads in WHERE turned this guard off, read with
-        the git variables gh's git calls get (GIT_DIR, GIT_CONFIG_*, HOME)."""
+        """Whether the repo whose remotes gh reads in WHERE turned this guard off, read in that
+        repo (the GIT_DIR gh's git calls get) with the hook's own git config."""
         git_env = self.git_env(env)
         if not where.is_dir() or git_env is None:
             return False  # a GIT_* value this check cannot know may name any repo
-        return not self.enabled(IMPLICIT_REPO, Command(where, git_env))
+        # Only the repo gh reads: a GIT_CONFIG_* or HOME on the line is no repo's choice.
+        repo_env = {k: v for k, v in git_env.items() if k in ("GIT_DIR", "GIT_COMMON_DIR")}
+        return not self.enabled(IMPLICIT_REPO, Command(where, repo_env))
 
     def mark(self, name: str, cond: str, depth: int) -> None:
         """`export NAME` or `declare -x NAME` on an unset NAME: a later value reaches gh, or,
