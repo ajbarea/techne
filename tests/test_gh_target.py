@@ -2163,6 +2163,13 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("$A env -u GH_REPO $B gh pr create -t T -b B", "fork", True),
         ("{gh,p{r,}} create -t T -b B", "fork", True),
         ("'{gh,pr}' view 3", "fork", False),
+        # a quoted brace is text; a known value holding gh is gh
+        ("env -u '{X,y}' gh pr create -t T -b B", "fork", True),
+        ("S='gh pr'; $S create -t T -b B", "fork", True),
+        ("S='nice gh'; $S pr create -t T -b B", "fork", True),
+        # gh repo clone's folder, as gh's parseCloneArgs finds it
+        ("gh repo clone me/tool -- mydir && cd mydir && gh pr create -t T -b B", "one", True),
+        ("gh repo clone me/tool -- --bare && cd tool.git && gh pr create -t T -b B", "one", True),
         # skill publish --dry-run and --fix publish nothing
         ("gh skill publish --dry-run", "fork", False),
         ("gh skill publish --fix=false", "fork", True),
@@ -2648,12 +2655,12 @@ def test_ansi_c_strings_and_braces_read_as_bash_reads_them(monkeypatch):
         "\\c\\\\",
     ]
     ansi = ["$'" + "".join(rng.choices(esc, k=rng.randint(0, 4))) + "'" for _ in range(150)]
-    parts = ["a", "", "gh", "{", "}", ",", "b"]
+    parts = ["a", "", "gh", "{", "}", ",", "b", "'{'", "','", '"}"', "\\{", "\\,", "${x}"]
     braces = ["".join(rng.choices(parts, k=rng.randint(1, 7))) for _ in range(150)]
     for kind, lines in (("ansi", ansi), ("brace", braces)):
         for line in dict.fromkeys(lines):
             proc = subprocess.run(
-                ["bash", "-c", f"printf '%s\\x1f' {line} END"],
+                ["bash", "-c", f"x='${{x}}'; printf '%s\\x1f' {line} END"],
                 capture_output=True,
                 check=False,
             )
@@ -2664,8 +2671,12 @@ def test_ansi_c_strings_and_braces_read_as_bash_reads_them(monkeypatch):
                 toks = git_checks.tokenize(git_checks.strip_heredocs(f"{line} END")[0]) or []
                 read = [t for t in toks[:-1]]
             else:
+                # a quoted or escaped brace or comma makes the token a Word, never expanded
+                toks = git_checks.tokenize(line) or []
                 read = [
-                    w for t in (git_checks.tokenize(line) or []) for w in git_checks.brace_expand(t)
+                    w
+                    for t in toks
+                    for w in ([t] if isinstance(t, git_checks.Word) else git_checks.brace_expand(t))
                 ]
             assert read == ran, (kind, line, read, ran)
 

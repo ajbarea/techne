@@ -112,10 +112,20 @@ OPERATOR_RE = LazyPattern(r"\|\||&&|\|&|;;&?|;&|[;&|()\n]")
 QUOTED_RE = LazyPattern(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"|`(?:[^`\\]|\\.)*`|\\.", re.DOTALL)
 # Characters a quoted span keeps as text, each swapped for a private-use stand-in while shlex
 # splits the line; a backquoted span keeps its blanks too, since shlex does not read backquotes.
-OP_MARKS = str.maketrans({c: chr(0xE000 + i) for i, c in enumerate(";&|()<>\n")})
-BQ_MARKS = str.maketrans({c: chr(0xE000 + i) for i, c in enumerate(";&|()<>\n \t")})
-OP_UNMARKS = str.maketrans({chr(0xE000 + i): c for i, c in enumerate(";&|()<>\n \t")})
-OP_MARK_RE = LazyPattern("[\ue000-\ue009]")
+# Braces and commas too, so a quoted `{a,b}` is never brace-expanded nor a reserved `{`.
+OP_MARKS = str.maketrans(
+    {c: chr(0xE000 + i) for i, c in enumerate(";&|()<>\n")}
+    | {c: chr(0xE00A + i) for i, c in enumerate("{},")}
+)
+BQ_MARKS = str.maketrans(
+    {c: chr(0xE000 + i) for i, c in enumerate(";&|()<>\n \t")}
+    | {c: chr(0xE00A + i) for i, c in enumerate("{},")}
+)
+OP_UNMARKS = str.maketrans(
+    {chr(0xE000 + i): c for i, c in enumerate(";&|()<>\n \t")}
+    | {chr(0xE00A + i): c for i, c in enumerate("{},")}
+)
+OP_MARK_RE = LazyPattern("[\ue000-\ue00c]")
 
 
 class Word(str):
@@ -2374,16 +2384,31 @@ def clone_dests(argv: list[str]) -> list[str] | None:
                 if f"-{letter}" not in GIT_CLONE_SWITCHES:
                     others.add(f"-{letter}")
         readings = [known, known | others] if others else [known]
-    elif name == "gh" and argv[1:3] in (["repo", "clone"], ["repo", "create"]):
+    elif name == "gh" and argv[1:3] == ["repo", "clone"]:
+        # gh's parseCloneArgs: after the repo, the first word names the folder unless it is a
+        # flag; the words after `--` go to git clone, and `--bare` there adds `.git`.
+        values = gh_values(gh_table()["commands"].get("repo clone"))
+        bare = [v for f, v in pflag_options(argv[3:], values) if f is None]
+        if not bare:
+            return None
+        extra, gitflags = bare[1:], argv[argv.index("--") + 1 :] if "--" in argv else []
+        if extra and not extra[0].startswith("-"):
+            dest = extra[0]
+        elif any(not x.startswith("-") for x in extra):
+            return None  # a git clone positional among its flags: this check cannot place it
+        else:
+            dest = re.split(r"[/:]", bare[0].rstrip("/"))[-1]
+            dest = dest[:-4] if dest.endswith(".git") else dest
+            dest += ".git" if "--bare" in gitflags else ""
+        return None if not dest or "$" in dest or "`" in dest else [dest]
+    elif name == "gh" and argv[1:3] == ["repo", "create"]:
         args = argv[3:]
         args = args[: args.index("--")] if "--" in args else args
-        readings = [gh_values(gh_table()["commands"].get(f"repo {argv[2]}"))]
-        if argv[2] == "create":
-            options = list(pflag_options(args, readings[0]))
-            if not any(f in ("-c", "--clone") and pflag_true(v) for f, v in options):
-                return []
-            names = [v.rstrip("/").rpartition("/")[2] for f, v in options if f is None]
-            return [names[0]] if names and names[0] and "$" not in names[0] else None
+        options = list(pflag_options(args, gh_values(gh_table()["commands"].get("repo create"))))
+        if not any(f in ("-c", "--clone") and pflag_true(v) for f, v in options):
+            return []
+        names = [v.rstrip("/").rpartition("/")[2] for f, v in options if f is None]
+        return [names[0]] if names and names[0] and "$" not in names[0] else None
     else:
         return []
     dests = []
@@ -3867,27 +3892,31 @@ class Guards:
         only add checks, never move the shell."""
         self.reread_argv = None
         whole = drop_redirections(group)
-        head = 0  # where the words read as written start: at git or gh, or past a brace naming it
+        known = self.known_vars(env)
+
+        def read(w: str) -> list[str]:
+            """W as bash may make it: a `$` word by its known value split on blanks (gone when
+            empty or unknown), an unquoted brace word expanded (a quoted one is a Word)."""
+            if "$" in w or "`" in w:
+                value = expand(w, known, unknown=None)
+                return [] if "$" in value or "`" in value else value.split()
+            if BRACE_RE.search(w) and not isinstance(w, Word):
+                return brace_expand(w)
+            return [w]
+
+        head = 0  # where the words read as written start: at git or gh, or past a word naming it
         for k, w in enumerate(whole):
             if Path(w).name in ("git", "gh"):
                 head = k
                 break
-            if "{" in w and any(Path(x).name in ("git", "gh") for x in brace_expand(w)):
-                head = k + 1
+            if ("$" in w or "`" in w or "{" in w) and any(
+                Path(x).name in ("git", "gh") for x in read(w)
+            ):
+                head = k + 1  # `S='gh pr'; $S create`, `{env,gh} pr create`
                 break
         if not head or not any("$" in w or "`" in w or "{" in w for w in whole[:head]):
             return
-        known = self.known_vars(env)
-        words: list[str] = []
-        for w in whole[:head]:
-            if "$" in w or "`" in w:
-                value = expand(w, known, unknown=None)
-                if "$" not in value and "`" not in value:
-                    words += value.split()  # an unknown or empty one: read as gone
-            elif BRACE_RE.search(w):
-                words += brace_expand(w)
-            else:
-                words.append(w)
+        words = [x for w in whole[:head] for x in read(w)]
         again, more_dirs, more = unwrap_wrappers(words + whole[head:])
         if not again or Path(again[0]).name not in ("git", "gh"):
             return
