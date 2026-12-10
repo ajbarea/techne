@@ -206,9 +206,19 @@ def _clock_scale(node: ast.expr, imports: _Imports, scope: _Scope) -> float | No
 
 def _elapsed_scale(node: ast.expr, imports: _Imports, scope: _Scope) -> float | None:
     """Seconds per unit when `node` is an elapsed time: `<clock> - start`, a name bound to one,
-    or one wrapped in round/abs/float/int."""
+    one wrapped in round/abs/float/int, or one scaled by a number (`* 1000`, `/ 1e9`)."""
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub):
         return _clock_scale(node.left, imports, scope)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Div)):
+        pairs = [(node.left, node.right)]
+        if isinstance(node.op, ast.Mult):
+            pairs.append((node.right, node.left))
+        for inner, factor_expr in pairs:
+            scale = _elapsed_scale(inner, imports, scope)
+            factor = _numeric_value(factor_expr, scope.constants)
+            if scale is not None and factor:
+                return scale / factor if isinstance(node.op, ast.Mult) else scale * factor
+        return None
     if isinstance(node, ast.Name):
         return scope.diff_vars.get(node.id)
     if (
@@ -390,10 +400,10 @@ def _scan_function(
     tight_hits: list[tuple[int, float]] = []
     sleep_hits: list[tuple[int, str]] = []
     first_sleep_pos: tuple[int, int] | None = None
-    popen_seen = False
+    popen_pending = False  # a process started since the last fixed sleep or polling loop
 
     def walk(stmts: list[ast.stmt], *, in_loop: bool, in_finally: bool) -> None:
-        nonlocal first_sleep_pos, popen_seen
+        nonlocal first_sleep_pos, popen_pending
         for stmt in stmts:
             if isinstance(stmt, ast.Assert):
                 bound = _tight_bound_hit(stmt, imports, scope)
@@ -404,15 +414,19 @@ def _scan_function(
                     if in_finally:
                         continue
                     pos = (getattr(node, "lineno", 0), getattr(node, "col_offset", 0))
-                    if first_sleep_pos is None:
-                        if in_loop or _fixed_sleep_seconds(node, imports, scope) is None:
-                            popen_seen = popen_seen or _is_popen(node)
+                    popen_pending = popen_pending or _is_popen(node)
+                    if _fixed_sleep_seconds(node, imports, scope) is not None:
+                        if in_loop:
+                            popen_pending = False  # a polling loop is a readiness wait
                             continue
-                        first_sleep_pos = pos
-                        if popen_seen:
-                            # A fixed sleep right after starting a process waits for it to be ready.
+                        if popen_pending:
+                            # A fixed sleep after starting a process waits for it to be ready.
                             sleep_hits.append((pos[0], "after Popen (a startup wait)"))
-                    elif pos > first_sleep_pos:
+                            popen_pending = False
+                        if first_sleep_pos is None:
+                            first_sleep_pos = pos
+                            continue
+                    if first_sleep_pos is not None and pos > first_sleep_pos:
                         reason = _race_followup_reason(node, imports, scope)
                         if reason is not None:
                             sleep_hits.append(
@@ -531,6 +545,8 @@ def _test_body(body: str) -> str:
         "    assert time.monotonic() - a < B\n",
         _test_body("deadline = time.monotonic() + 1\nassert time.monotonic() < deadline\n"),
         _test_body("deadline = 2 + time.monotonic()\nassert deadline >= time.monotonic()\n"),
+        _test_body("a = time.monotonic()\nms = (time.monotonic() - a) * 1000\nassert ms < 500\n"),
+        _test_body("a = time.monotonic_ns()\nassert (time.monotonic_ns() - a) / 1e9 < 1\n"),
         _test_body(
             "for _ in range(2):\n    a = time.monotonic()\n    assert time.monotonic() - a < 1\n"
         ),
@@ -560,6 +576,7 @@ def test_scanner_flags_unmarked_tight_wall_clock_bounds(snippet: str) -> None:
         ),
         _test_body("deadline = time.monotonic() + 30\nassert time.monotonic() < deadline\n"),
         _test_body("a = time.monotonic()\nb = 7\nassert b - a < 1\n"),
+        _test_body("a = time.monotonic()\nassert (time.monotonic() - a) * 1000 < 5000\n"),
     ],
 )
 def test_scanner_accepts_marked_or_generous_bounds(snippet: str) -> None:
@@ -588,6 +605,9 @@ def test_scanner_accepts_marked_or_generous_bounds(snippet: str) -> None:
         "    child = subprocess.Popen(['bash', '-c', 'trap \"\" TERM; sleep 60'])\n"
         "    try:\n        time.sleep(0.3)\n        run_handoff(env)\n"
         "    finally:\n        child.kill()\n",
+        # Verify pass of #565: a Popen after an earlier, unrelated sleep.
+        "import subprocess, time\ndef test_x(env):\n    time.sleep(0.01)\n"
+        "    p = subprocess.Popen(['bash'])\n    time.sleep(0.3)\n    run_handoff(env)\n",
     ],
 )
 def test_scanner_flags_unmarked_fixed_sleep_races(snippet: str) -> None:
