@@ -25,7 +25,8 @@ gh --help width, `at` and help topics (gh_commands.py --check fails on a gap); c
 (`{ }`, function, case arm, if/loop) scope a `&` or pipe (split_subcommands `blocks`), with a
 differential against bash for the folder each gh runs in; parallel runs git, --work-dir.
 
-Round 21: array GH_REPO (`X[0]=`, `X=(..)`, `declare -a`, `unset 'X[0]'`) reads unknown;
+Round 21: unknown folder is a SOMEWHERE marker, not `cd $RUN_DIR`; backquote spans quote
+operators; closers after esac or [[ ]]; array words are text. Array GH_REPO (`X[0]=`, `X=(..)`, `declare -a`, `unset 'X[0]'`) reads unknown;
 wrapper short options grouped or attached; gh aliases on one line (`gh agent`); a colon-less
 remote is a path; mismatched closers fail closed; BODY_*/COMPOUND_* derive from BLOCK_*.
 

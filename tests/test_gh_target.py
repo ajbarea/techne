@@ -1859,6 +1859,22 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         # a closing word as an argument closes nothing; after `time`, a case still has patterns
         ("echo } fi done esac; gh pr comment 5 -b hi", "one", False),
         ("time case x in x) : ;; esac; gh pr comment 5 -b hi", "one", False),
+        # the unknown folder -execdir gives is no command: a RUN_DIR set on the line names none
+        ("RUN_DIR=/tmp; find . -maxdepth 0 -execdir gh pr comment 5 -b hi \\;", "fork", True),
+        # a closing word right after a compound ends (`esac }`, `[[ x ]] }`)
+        ("cd {fork}; cd .. && { case x in x) :;; esac } & gh pr comment 5 -b hi", "one", True),
+        ("cd {fork}; cd .. && { [[ -n x ]] } & gh pr comment 5 -b hi", "one", True),
+        # a backquoted substitution's operators are its own
+        ("cd {fork} && echo `true & true` && gh pr comment 5 -b hi", "one", True),
+        ("cd {fork} && x=`true & true`; gh pr comment 5 -b hi", "one", True),
+        ("echo `gh pr comment 5 -b hi`", "fork", True),
+        ("echo `for i in 1; do :; done`; gh pr comment 5 -b hi", "one", False),
+        # an array's words are text, never compound words
+        ("a=( fi ); gh pr comment 5 -b hi", "one", False),
+        ("declare -a x=( done ); gh pr comment 5 -b hi", "one", False),
+        ("cd {fork} && coproc C { if :; then :; fi & }; gh pr comment 5 -b hi", "one", True),
+        # an export in a compound after `time` is read as one in a compound
+        ("time if true; then export GH_REPO=me/tool; fi; gh pr create -t T -b B", "fork", True),
         # a `&` after a compound backgrounds the whole and-or list it ends
         ("cd {fork} && { true; } & gh pr create -t T -b B", "one", False),
         ("cd {fork} && if true; then :; fi & gh pr create -t T -b B", "one", False),
@@ -2150,8 +2166,7 @@ def test_gh_is_read_in_the_folder_bash_runs_it_in(monkeypatch, tmp_path):
         (
             "cd x && { a; fi & }",
             [
-                ["cd", "$RUN_DIR"],
-                [";"],
+                ["?"],
                 ["cd", "x"],
                 ["&&"],
                 ["{", "a"],
@@ -2168,6 +2183,21 @@ def test_gh_is_read_in_the_folder_bash_runs_it_in(monkeypatch, tmp_path):
             "function f { { a & } }",
             [["function", "f", "{", "{"], ["("], ["a"], [")"], [";"], ["}", "}"]],
         ),
+        (
+            "coproc C { if b; then :; fi & }",
+            [
+                ["coproc", "C", "{"],
+                ["("],
+                ["if", "b"],
+                [";"],
+                ["then", ":"],
+                [";"],
+                ["fi"],
+                [")"],
+                [";"],
+                ["}"],
+            ],
+        ),
         ("time -p { a & }", [["time", "-p", "{"], ["("], ["a"], [")"], [";"], ["}"]]),
         ("coproc C { a & }", [["coproc", "C", "{"], ["("], ["a"], [")"], [";"], ["}"]]),
     ],
@@ -2175,6 +2205,7 @@ def test_gh_is_read_in_the_folder_bash_runs_it_in(monkeypatch, tmp_path):
 def test_a_compound_scopes_the_subshells_its_lists_make(monkeypatch, line, groups):
     git_checks = hooks(monkeypatch)
     names = {git_checks.PUSH: "(", git_checks.POP: ")", git_checks.SEP: ";", git_checks.AND: "&&"}
+    names[git_checks.SOMEWHERE] = "?"
     got = [
         [names.get(t, t) for t in g]
         for g in git_checks.split_subcommands(git_checks.tokenize(line))

@@ -90,6 +90,10 @@ VAR_RE = LazyPattern(r"\$(?:\{(\w+)\}|(\w+))")
 PUSH, POP = "\0(", "\0)"
 # Marker groups split_subcommands emits for `&&`, `||` and the end of a list.
 AND, OR, SEP = "\0&&", "\0||", "\0;"
+# A marker group for "from here the shell may be in a folder this check cannot know" (a
+# command find -execdir runs, a line whose compounds did not read): no command, so no
+# variable a line or the environment sets can name a folder for it.
+SOMEWHERE = "\0?"
 # A value this check cannot know, as a variable's value: it names no repo and no folder.
 UNKNOWN = "\0?"
 # An option taking a value that stands in for an unknown word, and how many unknown words
@@ -102,7 +106,9 @@ MAX_HOLES = 4
 OPERATOR_RE = LazyPattern(r"\|\||&&|\|&|;;&?|;&|[;&|()\n]")
 # A quoted or backslash-escaped piece of a command, and the stand-ins tokenize gives the
 # operator characters in it so shlex keeps them in a word (`find -exec cmd \;`, `-b ';'`).
-QUOTED_RE = LazyPattern(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"|\\.", re.DOTALL)
+# Spans whose operator characters are text to the line: quotes, an escape, and a backquoted
+# substitution (its own commands run in a subshell, read by hidden_substitutions).
+QUOTED_RE = LazyPattern(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"|`(?:[^`\\]|\\.)*`|\\.", re.DOTALL)
 OP_MARKS = str.maketrans({c: chr(0xE000 + i) for i, c in enumerate(";&|()<>\n")})
 OP_UNMARKS = str.maketrans({chr(0xE000 + i): c for i, c in enumerate(";&|()<>\n")})
 OP_MARK_RE = LazyPattern("[\ue000-\ue007]")
@@ -861,10 +867,12 @@ class Block:
 def compound_may_start(words: list[str], tok: str) -> bool:
     """Whether TOK, after the words WORDS of a command, is a compound word bash reads as one:
     a closing or next word after reserved words alone; an opening word after reserved words,
-    `time` (with -p or --) and `function NAME`, the last of them `coproc` with at most a
-    NAME."""
+    `time` (with -p or --), `function NAME` and `coproc` (with its NAME)."""
     if tok in BLOCK_CLOSE or tok in BLOCK_NEXT:
-        return all(t in RESERVED for t in words)
+        # after reserved words, or right after a compound that ends (`esac }`, `[[ x ]] }`)
+        return all(t in RESERVED or t == "esac" for t in words) or (
+            words[:1] == ["[["] and words[-1:] == ["]]"]
+        )
     if tok not in BLOCK_OPEN:
         return False
     i = 0
@@ -878,7 +886,8 @@ def compound_may_start(words: list[str], tok: str) -> bool:
         elif words[i] == "function" and i + 1 < len(words):
             i += 2  # `function NAME`: its body is a compound command
         elif words[i] == "coproc":
-            return len(words) - i <= 2
+            i += 1  # and its NAME, when a compound follows it
+            i += i < len(words) and words[i] not in RESERVED
         else:
             return False
     return True
@@ -907,6 +916,7 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
     cases: list[bool] = []
     blocks: list[Block] = []  # the open compounds, innermost last
     lost = False  # a closing or next word that is not the open compound's
+    arrays: list[int] = []  # the `stack` depth of each open `NAME=(` list: its words are text
 
     def flush() -> None:
         if cur:
@@ -936,7 +946,7 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
         """Mark where the list a compound word at a command's start begins. A closing word
         closes the innermost compound only when it is that compound's (`}` a `{`, `fi` an
         if); one that is not (a syntax error to bash, or a compound this reading missed)
-        leaves the line's folder unknown, so its gh writes refuse."""
+        leaves the line's folder unknown (SOMEWHERE), so its gh writes refuse."""
         nonlocal stage, start, piped, lost
         if tok in BLOCK_CLOSE or tok in BLOCK_NEXT:
             if blocks and blocks[-1].close == BLOCK_ENDS.get(tok, tok):
@@ -963,7 +973,7 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
             elif tok == "in" and is_case_head(cur or (out[-2] if out[-1:] == [[SEP]] else [])):
                 cases.append(True)
             cur.append(tok)
-            if at_start and not isinstance(tok, Word):
+            if at_start and not isinstance(tok, Word) and not arrays:
                 opens(tok)
             continue
         for op in OPERATOR_RE.findall(tok):
@@ -982,6 +992,7 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
                     word = ASSIGNMENT_RE.match(cur[-1])
                     if word:
                         cur[-1] = word.group(0).rstrip("+=") + "[@]="
+                        arrays.append(len(stack) + 1)
                 stack.append((stage, start, piped))
                 flush()
                 out.append([PUSH])
@@ -990,6 +1001,8 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
                 continue
             flush()
             if op == ")":
+                if arrays and arrays[-1] == len(stack):
+                    arrays.pop()
                 if piped:
                     subshell(stage)
                 while out and out[-1] == [SEP]:  # `$(cat <<EOF ... EOF\n)` ends a list too
@@ -1014,7 +1027,7 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
     flush()
     if piped:
         subshell(stage)
-    return [["cd", "$RUN_DIR"], [SEP], *out] if lost else out
+    return [[SOMEWHERE], *out] if lost else out
 
 
 def splice_evals(groups: list[list[str]]) -> list[list[str]]:
@@ -1043,7 +1056,7 @@ def splice_evals(groups: list[list[str]]) -> list[list[str]]:
             before, subs = ran
             out.append([*argv[: len(argv) - len(command)], *before])
             for sub, unknown_dir in subs:
-                body = [["cd", "$RUN_DIR"]] if unknown_dir else []
+                body = [[SOMEWHERE]] if unknown_dir else []
                 out.extend([[PUSH], *body, *splice_evals([sub]), [POP]])
             continue
         if name == "trap":
@@ -2612,6 +2625,10 @@ class Guards:
         for k, (argv, chdirs, wrappers) in enumerate(unwrapped):
             group = groups[k]
             self.at = k
+            if group == [SOMEWHERE]:
+                alts.add(UNKNOWN_DIR)
+                moved_maybe = True
+                continue
             if group == [PUSH]:
                 stack.append(
                     Frame(
