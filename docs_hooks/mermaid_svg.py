@@ -140,16 +140,18 @@ TRANSLATE = re.compile(r"\s*translate\(\s*([-\d.e]+)[\s,]+([-\d.e]+)\s*\)")
 DIRECTION = re.compile(r"^([ \t]*direction[ \t]+)(LR|RL)\b", re.M)
 MOTION = re.compile(r"^[ \t]*%%[ \t]*motion:[ \t]*(.*?)[ \t]*$", re.M)
 # Flowchart link operators (with optional edge-id prefix and |label| suffix) for splitting
-# ambiguous L_<from>_<to>_<n> edge ids.
+# ambiguous L_<from>_<to>_<n> edge ids. An o or x opens a link (o--o) only after a space,
+# so `box-->b` keeps its x; an arrow head is tried before a bare run of dashes, so `--->`
+# keeps its >; a label may sit flush against its dashes (`--text-->`).
 ARROW_RE = re.compile(
-    r"(?:[A-Za-z0-9_-]+@)?[ox<]?"
+    r"(?:[A-Za-z0-9_-]+@)?(?:<|(?<!\S)[ox])?"
     r"(?:"
     r"-+\.-+[>ox]?|"
     r"-\.[^\n]*?\.-+[>ox]?|"
-    r"--[ \t]+(?:[^\n]*?[ \t]+)?-{2,}[->ox]?|"
-    r"-{3,}|-{2,}[>ox]|"
-    r"==[ \t]+(?:[^\n]*?[ \t]+)?={2,}[=>ox]?|"
-    r"={3,}|={2,}[>ox]|"
+    r"--(?![->ox])[^\n]*?-{2,}[->ox]?|"
+    r"-{2,}[>ox]|-{3,}|"
+    r"==(?![=>ox])[^\n]*?={2,}[=>ox]?|"
+    r"={2,}[>ox]|={3,}|"
     r"~{3,}"
     r")"
     r"(?:[ \t]*\|[^|\n]*\|)?"
@@ -475,12 +477,16 @@ class _Renderer:
                         self.proc.wait(timeout=5)
                     except subprocess.TimeoutExpired:
                         pass
+        reading = False
         if self._reader is not None:
             self._reader.join(timeout=1)
+            # A reader still blocked in readline() holds the stream's lock, and closing the
+            # stream would wait on it; leave that pipe to the daemon thread.
+            reading = self._reader.is_alive()
             self._reader = None
         self._lines = None
         if self.proc:
-            for stream in (self.proc.stdin, self.proc.stdout):
+            for stream in (self.proc.stdin, None if reading else self.proc.stdout):
                 if stream:
                     try:
                         stream.close()
@@ -601,6 +607,7 @@ def _source_edges(source: str) -> set[tuple[str, str]]:
         if nxt == text:
             break
         text = nxt
+    text = re.sub(r"(?<=[A-Za-z0-9_])>[^\[\]\n]*\]", "", text)  # the asymmetric shape A>text]
     text = re.sub(r":::[A-Za-z0-9_-]+", "", text)
     edges: set[tuple[str, str]] = set()
     for stmt in re.split(r"[;\n]+", text):

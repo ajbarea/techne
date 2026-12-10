@@ -1505,3 +1505,72 @@ def test_underscore_link_ids_end_to_end_description_and_pulse_with_real_renderer
     assert at["L_a_a_b_0"] == 0
     assert at["L_a_b_c_0"] == 1
     assert at["L_b_c_d_0"] == 0
+
+
+# Link syntaxes with the (from, to) pair real Mermaid 11 links them by (its L_<from>_<to>_<n>
+# ids, read from a render of each line); the differential test below re-asks Mermaid itself.
+LINK_SYNTAX = {
+    "A --> B": {("A", "B")},
+    "A ---> B": {("A", "B")},
+    "A ----> B": {("A", "B")},
+    "A ===> B": {("A", "B")},
+    "A ====> B": {("A", "B")},
+    "A --- B": {("A", "B")},
+    "A -.-> B": {("A", "B")},
+    "A --o B": {("A", "B")},
+    "A o--o B": {("A", "B")},
+    "A <--> B": {("A", "B")},
+    "A --text--> B": {("A", "B")},
+    "A-- text -->B": {("A", "B")},
+    "A ==text==> B": {("A", "B")},
+    "A -.text.-> B": {("A", "B")},
+    "A -- t --- B": {("A", "B")},
+    "box-->bee": {("box", "bee")},
+    "A>flag] --> B": {("A", "B")},
+    "A --> B --> C": {("A", "B"), ("B", "C")},
+    "A --- B --> C": {("A", "B"), ("B", "C")},
+    "A & B --> C & D": {("A", "C"), ("A", "D"), ("B", "C"), ("B", "D")},
+    "A -->|a b| B -->|c| C": {("A", "B"), ("B", "C")},
+}
+
+
+@pytest.mark.parametrize("line", list(LINK_SYNTAX))
+def test_source_edges_read_each_link_syntax_as_mermaid_does(m, line):
+    assert m._source_edges(f"flowchart LR\n  {line}\n") == LINK_SYNTAX[line]
+
+
+def test_source_edges_agree_with_the_link_ids_real_mermaid_emits(real):
+    for line, pairs in LINK_SYNTAX.items():
+        svg = real.render(f"flowchart LR\n  {line}\n")
+        emitted = {tuple(e.split("_")[1:3]) for e in re.findall(r'data-id="(L_[^"]+)"', svg)}
+        assert emitted == pairs, line
+
+
+def test_close_leaves_a_pipe_that_a_live_reader_still_blocks_on(m):
+    """A reader thread stuck in readline() holds the stream's lock; close() must not wait on it."""
+    import threading
+
+    read_fd, write_fd = os.pipe()
+    stdout = open(read_fd, encoding="utf-8")
+    lines, reader = m._start_reader(stdout)
+
+    class Dead:
+        stdin = None
+
+        def __init__(self):
+            self.stdout = stdout
+
+        def poll(self):
+            return 0
+
+    r = m._Renderer()
+    r.proc, r._lines, r._reader = Dead(), lines, reader
+    done = threading.Event()
+    threading.Thread(target=lambda: (r.close(), done.set()), daemon=True).start()
+    try:
+        assert done.wait(5), "close() hung on a stream its reader thread still holds"
+        assert r.proc is None and r._reader is None and r._lines is None
+    finally:
+        os.close(write_fd)  # EOF: the reader ends and the stream can be closed
+        reader.join(5)
+        stdout.close()
