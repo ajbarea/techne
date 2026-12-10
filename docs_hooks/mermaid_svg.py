@@ -43,6 +43,7 @@ import html
 import itertools
 import json
 import os
+import queue
 import re
 import select
 import shutil
@@ -55,6 +56,7 @@ import tomllib
 import urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import IO, Any
 
 HERE = Path(__file__).resolve().parent
 STYLES = HERE / "mermaid.css"
@@ -137,6 +139,21 @@ TURN = {"LR": "TB", "RL": "BT", ">": "v", "<": "^"}
 TRANSLATE = re.compile(r"\s*translate\(\s*([-\d.e]+)[\s,]+([-\d.e]+)\s*\)")
 DIRECTION = re.compile(r"^([ \t]*direction[ \t]+)(LR|RL)\b", re.M)
 MOTION = re.compile(r"^[ \t]*%%[ \t]*motion:[ \t]*(.*?)[ \t]*$", re.M)
+# Flowchart link operators (with optional edge-id prefix and |label| suffix) for splitting
+# ambiguous L_<from>_<to>_<n> edge ids.
+ARROW_RE = re.compile(
+    r"(?:[A-Za-z0-9_-]+@)?[ox<]?"
+    r"(?:"
+    r"-+\.-+[>ox]?|"
+    r"-\.[^\n]*?\.-+[>ox]?|"
+    r"--[ \t]+(?:[^\n]*?[ \t]+)?-{2,}[->ox]?|"
+    r"-{3,}|-{2,}[>ox]|"
+    r"==[ \t]+(?:[^\n]*?[ \t]+)?={2,}[=>ox]?|"
+    r"={3,}|={2,}[>ox]|"
+    r"~{3,}"
+    r")"
+    r"(?:[ \t]*\|[^|\n]*\|)?"
+)
 SVG_NS = "http://www.w3.org/2000/svg"
 XHTML_NS = "http://www.w3.org/1999/xhtml"
 WORD_TAGS = {f"{{{SVG_NS}}}text", f"{{{XHTML_NS}}}p"}
@@ -147,6 +164,9 @@ KINDS = {
     "classDiagram": "Class diagram",
     "er": "Entity relationship diagram",
 }
+
+# select.select() raises on pipes on Windows, so read stdout via a daemon thread and queue there.
+_USE_QUEUE = sys.platform == "win32"
 
 _render_lock = threading.Lock()
 _install_lock = threading.Lock()
@@ -323,6 +343,24 @@ def _font_css(font: str | None) -> list[str]:
     return [*sheets, "data:text/css," + urllib.parse.quote(rule)]
 
 
+def _start_reader(stdout: IO[str]) -> tuple[queue.Queue[str], threading.Thread]:
+    """Read lines from a child stdout pipe into a queue, ending with an empty string on EOF."""
+    lines: queue.Queue[str] = queue.Queue()
+
+    def pump() -> None:
+        try:
+            while line := stdout.readline():
+                lines.put(line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            lines.put("")
+
+    thread = threading.Thread(target=pump, daemon=True)
+    thread.start()
+    return lines, thread
+
+
 class _Renderer:
     """One Node process, and so one Chrome, that draws every diagram of the build."""
 
@@ -330,6 +368,8 @@ class _Renderer:
         self.proc: subprocess.Popen[str] | None = None
         self.log = None
         self.tmp: tempfile.TemporaryDirectory[str] | None = None
+        self._lines: queue.Queue[str] | None = None
+        self._reader: threading.Thread | None = None
 
     def _start(self) -> None:
         node = shutil.which("node")
@@ -354,20 +394,48 @@ class _Renderer:
             text=True,
             encoding="utf-8",
         )
+        if _USE_QUEUE:
+            assert self.proc.stdout
+            self._lines, self._reader = _start_reader(self.proc.stdout)
         hello = self._read()
         if not hello.get("ready"):
             self.close()
             raise Unavailable(hello.get("error") or "the renderer did not start")
 
-    def _read(self) -> dict:
+    def _read_line(self) -> str:
         assert self.proc and self.proc.stdout
+        if self._lines is not None:
+            try:
+                return self._lines.get(timeout=RENDER_TIMEOUT)
+            except queue.Empty:
+                return ""
         ready, _, _ = select.select([self.proc.stdout], [], [], RENDER_TIMEOUT)
-        line = self.proc.stdout.readline() if ready else ""
+        return self.proc.stdout.readline() if ready else ""
+
+    def _read(self) -> dict:
+        line = self._read_line()
         if not line:
             tail = self._log_tail()
             self.close()
             raise Unavailable(f"the renderer stopped or timed out{': ' + tail if tail else ''}")
-        return json.loads(line)
+        try:
+            reply = json.loads(line)
+        except json.JSONDecodeError as exc:
+            tail = self._log_tail()
+            self.close()
+            preview = line.strip()[:120]
+            raise Unavailable(
+                f"the renderer sent non-JSON output ({preview!r}): {exc}"
+                f"{': ' + tail if tail else ''}"
+            ) from exc
+        if not isinstance(reply, dict):
+            tail = self._log_tail()
+            self.close()
+            raise Unavailable(
+                f"the renderer sent a {type(reply).__name__}, expected a JSON object"
+                f"{': ' + tail if tail else ''}"
+            )
+        return reply
 
     def _log_tail(self) -> str:
         if not self.log:
@@ -403,6 +471,21 @@ class _Renderer:
                     self.proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     self.proc.kill()
+                    try:
+                        self.proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+        if self._reader is not None:
+            self._reader.join(timeout=1)
+            self._reader = None
+        self._lines = None
+        if self.proc:
+            for stream in (self.proc.stdin, self.proc.stdout):
+                if stream:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
         self.proc = None
         if self.log:
             self.log.close()
@@ -507,21 +590,52 @@ def _clusters(root: ET.Element, svg_id: str) -> dict[str, str]:
     return found
 
 
-def _edges(root: ET.Element, nodes: dict) -> list[tuple[str, str, str, str]]:
+def _source_edges(source: str) -> set[tuple[str, str]]:
+    """Node pairs connected by a link in Mermaid flowchart source."""
+    front = FRONT_MATTER.match(source)
+    text = source[front.end() :] if front else source
+    text = re.sub(r'%%\{.*?\}%%|%%[^\n]*|"[^"]*"', "", text, flags=re.S)
+    text = re.sub(r"@\{[^{}]*\}", "", text)
+    while True:
+        nxt = re.sub(r"\[[^\[\]\n]*\]|\([^()\n]*\)|\{[^{}\n]*\}", "", text)
+        if nxt == text:
+            break
+        text = nxt
+    text = re.sub(r":::[A-Za-z0-9_-]+", "", text)
+    edges: set[tuple[str, str]] = set()
+    for stmt in re.split(r"[;\n]+", text):
+        parts = ARROW_RE.split(stmt)
+        if len(parts) < 2:
+            continue
+        groups = [[tok.strip() for tok in p.split("&") if tok.strip()] for p in parts]
+        for left, right in zip(groups, groups[1:]):
+            for u in left:
+                for v in right:
+                    edges.add((u, v))
+    return edges
+
+
+def _edges(root: ET.Element, nodes: dict, source: str = "") -> list[tuple[str, str, str, str]]:
     """Each link as (its data-id, from, to, its label), in drawing order."""
     labels = {
         g.get("data-id"): _text(g)
         for g in root.iter(f"{{{SVG_NS}}}g")
         if "label" in (g.get("class") or "").split() and g.get("data-id")
     }
+    in_source = _source_edges(source) if source else set()
     edges = []
     for path in root.iter(f"{{{SVG_NS}}}path"):
         edge = path.get("data-id") or ""
         body = re.sub(r"_\d+$", "", edge[2:]) if edge.startswith("L_") else ""
-        for i, ch in enumerate(body):
-            if ch == "_" and body[:i] in nodes and body[i + 1 :] in nodes:
-                edges.append((edge, body[:i], body[i + 1 :], labels.get(edge, "")))
-                break
+        splits = [
+            (body[:i], body[i + 1 :])
+            for i, ch in enumerate(body)
+            if ch == "_" and body[:i] in nodes and body[i + 1 :] in nodes
+        ]
+        if not splits:
+            continue
+        pair = next((p for p in splits if p in in_source), splits[0])
+        edges.append((edge, *pair, labels.get(edge, "")))
     return edges
 
 
@@ -561,7 +675,9 @@ def tag_roles(svg: str, svg_id: str, roles: dict[str, str]) -> str:
     return re.sub(r'<g\b[^>]*\bclass="[^"]*\bnode\b[^"]*"[^>]*>', mark, svg)
 
 
-def _summary(root: ET.Element, svg_id: str, roles: dict[str, str] | None = None) -> tuple[str, str]:
+def _summary(
+    root: ET.Element, svg_id: str, roles: dict[str, str] | None = None, source: str = ""
+) -> tuple[str, str]:
     """A title and a text description of the drawing, for readers who cannot see it.
 
     A flowchart or state diagram is described link by link ("A to B (label)"), a node with
@@ -578,7 +694,7 @@ def _summary(root: ET.Element, svg_id: str, roles: dict[str, str] | None = None)
                 words = f"{words} ({ROLES[tag][1].lower()})"
             names[nid] = words
     links = []
-    for _, a, b, label in _edges(root, names):
+    for _, a, b, label in _edges(root, names, source):
         link = f"{names[a]} to {names[b]}"
         links.append(f"{link} ({label})" if label else link)
     if links:
@@ -588,7 +704,7 @@ def _summary(root: ET.Element, svg_id: str, roles: dict[str, str] | None = None)
     return kind, ", ".join(seen) + "." if seen else kind
 
 
-def accessible(svg: str, svg_id: str, roles: dict[str, str] | None = None) -> str:
+def accessible(svg: str, svg_id: str, roles: dict[str, str] | None = None, source: str = "") -> str:
     """Name the drawing as one image: role img, with a title and a description.
 
     A title or description the author gave (accTitle, accDescr) is kept; otherwise one
@@ -597,7 +713,7 @@ def accessible(svg: str, svg_id: str, roles: dict[str, str] | None = None) -> st
     re-serialised, so the HTML inside its labels keeps its plain tag names.
     """
     root = ET.fromstring(svg)
-    kind, made = _summary(root, svg_id, roles)
+    kind, made = _summary(root, svg_id, roles, source)
     start = re.match(r"\s*(<svg\b[^>]*>)", svg)
     if not start:
         raise MermaidError("Mermaid returned no <svg> element")
@@ -925,7 +1041,11 @@ def _sized(svg: str, width: float | None, name: str) -> str:
 Drawing = tuple[str, str, float | None, dict[str, str], dict[str, int], str]
 
 
-def _drawing(source: str, known: dict[str, str] | None = None) -> Drawing:
+def _drawing(
+    source: str,
+    known: dict[str, str] | None = None,
+    seen: dict[str, int] | None = None,
+) -> Drawing:
     """One drawing: role shapes, ids of its own, a name, and its pulse.
 
     `known` is a flowchart's roles already read, with their shapes already in `source` (the
@@ -942,8 +1062,8 @@ def _drawing(source: str, known: dict[str, str] | None = None) -> Drawing:
             "colours, the legend and the pulse need the classic or neo look"
         )
     if rough or not _is_flowchart(first):
-        svg, svg_id = _unique(slim(svg), svg_id)
-        return accessible(svg, svg_id), svg_id, _width(svg), {}, {}, source
+        svg, svg_id = _unique(slim(svg), svg_id, seen)
+        return accessible(svg, svg_id, source=source), svg_id, _width(svg), {}, {}, source
     roles = known
     if roles is None:
         roles = roles_of(_nodes(first, svg_id), source)
@@ -952,14 +1072,14 @@ def _drawing(source: str, known: dict[str, str] | None = None) -> Drawing:
             source, svg = shaped, render(shaped)
             svg_id = f"mermaid-{_key(source)[:12]}"
     # Tagged before slim(), which keeps only the style rules whose classes appear.
-    svg, svg_id = _unique(slim(tag_roles(svg, svg_id, roles)), svg_id)
+    svg, svg_id = _unique(slim(tag_roles(svg, svg_id, roles)), svg_id, seen)
     root = ET.fromstring(svg)
     at = steps(
         source,
-        _edges(root, {**_clusters(root, svg_id), **_nodes(root, svg_id)}),
+        _edges(root, {**_clusters(root, svg_id), **_nodes(root, svg_id)}, source),
         members(root, svg_id),
     )
-    svg = accessible(svg, svg_id, roles)
+    svg = accessible(svg, svg_id, roles, source)
     if at:
         svg = with_pulse(svg, at)
     return svg, svg_id, _width(svg), roles, at, source
@@ -978,11 +1098,37 @@ def _legend(roles: set[str]) -> str:
     return f'<figcaption class="fig-legend"><ul>{keys}</ul></figcaption>'
 
 
-def _unique(svg: str, svg_id: str) -> tuple[str, str]:
-    """Give a repeat of the same diagram on one page its own ids."""
-    seen = getattr(_page_ids, "seen", None)
+def _page_seen(md: Any) -> dict[str, int] | None:
+    """The per-page id table for Markdown `md`, resetting across pages and rebuilds."""
+    if md is None:
+        return None
+    for prep in getattr(md, "preprocessors", ()):
+        if getattr(prep, "name", None) == "rendering_context" and hasattr(prep, "page"):
+            page = prep.page
+            seen: dict[str, int] | None = getattr(page, "_mermaid_svg_seen", None)
+            if seen is None:
+                seen = {}
+                setattr(page, "_mermaid_svg_seen", seen)
+            return seen
+    lines = getattr(md, "lines", None)
+    if lines is not None:
+        if getattr(md, "_mermaid_svg_lines", None) is not lines:
+            setattr(md, "_mermaid_svg_lines", lines)
+            setattr(md, "_mermaid_svg_seen", {})
+        return getattr(md, "_mermaid_svg_seen")
+    seen = getattr(md, "_mermaid_svg_seen", None)
     if seen is None:
-        seen = _page_ids.seen = {}
+        seen = {}
+        setattr(md, "_mermaid_svg_seen", seen)
+    return seen
+
+
+def _unique(svg: str, svg_id: str, seen: dict[str, int] | None = None) -> tuple[str, str]:
+    """Give a repeat of the same diagram on one page its own ids."""
+    if seen is None:
+        seen = getattr(_page_ids, "seen", None)
+        if seen is None:
+            seen = _page_ids.seen = {}
     n = seen.get(svg_id, 0)
     seen[svg_id] = n + 1
     if not n:
@@ -991,7 +1137,7 @@ def _unique(svg: str, svg_id: str) -> tuple[str, str]:
     return re.sub(rf"\b{re.escape(svg_id)}\b", new, svg), new
 
 
-def figure(source: str) -> str:
+def figure(source: str, seen: dict[str, int] | None = None) -> str:
     """The HTML for one diagram: a figure holding the inline SVG, and its legend.
 
     A flowchart with a left-to-right part too wide for a phone is drawn twice; the figure
@@ -999,11 +1145,11 @@ def figure(source: str) -> str:
     labels below 12 px (a container query, so it holds before any script runs and moves
     nothing).
     """
-    svg, svg_id, width, roles, at, drawn = _drawing(source)
+    svg, svg_id, width, roles, at, drawn = _drawing(source, seen=seen)
     narrow = None
     turned = flipped(drawn)
     if turned and width and width * MIN_SCALE > PHONE_COLUMN:
-        narrow = _drawing(turned, roles)
+        narrow = _drawing(turned, roles, seen=seen)
         # A fan-out turned top to bottom can come out wider; then the original serves all.
         if not narrow[2] or narrow[2] >= width:
             narrow = None
@@ -1038,7 +1184,7 @@ def figure(source: str) -> str:
 def fence(source, language, class_name, options, md, **kwargs):
     """pymdownx.superfences format function for ```mermaid."""
     try:
-        return figure(source)
+        return figure(source, seen=_page_seen(md))
     except FALLBACK_ERRORS as exc:
         if _required():
             raise
