@@ -2091,6 +2091,25 @@ def test_gh_is_read_in_the_folder_bash_runs_it_in(monkeypatch, tmp_path):
                 ["esac"],
             ],
         ),
+        # a group a pipe feeds is one stage: its lists run in that one subshell
+        (
+            "x | { a; b; } | y",
+            [
+                ["("],
+                ["x"],
+                [")"],
+                ["("],
+                ["{", "a"],
+                [";"],
+                ["b"],
+                [";"],
+                ["}"],
+                [")"],
+                ["("],
+                ["y"],
+                [")"],
+            ],
+        ),
         # after it closes, a `&` takes the compound and the list before it
         (
             "cd x && { a; } & b",
