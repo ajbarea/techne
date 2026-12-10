@@ -270,8 +270,8 @@ def test_an_empty_prefix_assignment_names_nothing(tmp_path):
         # one OWNER/NAME on two hosts is two repos
         ({"origin": "https://ghe.corp.example/org/tool.git", "upstream": PARENT}, {}, True),
         ({"origin": "https://ghe.corp.example/me/tool.git"}, {"origin": "me/tool"}, False),
-        # gh resolves an ssh host through ssh config, an https one as written
-        ({"origin": "https://corp/me/tool.git", "zzz": "git@corp:me/tool.git"}, {}, True),
+        # gh resolves an ssh host through ssh config (here none: corp is corp), https as written
+        ({"origin": "https://corp/me/tool.git", "zzz": "git@corp:me/tool.git"}, {}, False),
         ({"origin": "git@gh-me:me/tool.git", "upstream": "git@gh-me:org/tool.git"}, {}, True),
         ({"origin": FORK, "upstream": PARENT}, {"upstream": "not-a-repo"}, True),
     ],
@@ -329,6 +329,19 @@ def test_an_ssh_remote_is_advised_on_the_host_ssh_maps_it_to(tmp_path, url, advi
     assert advice in (refusal("gh pr create -t T -b B", alias, PATH=path) or "")
 
 
+def test_an_ssh_alias_and_https_naming_one_repo_are_one_repo(tmp_path):
+    path = fake_ssh(tmp_path, {"gh-work": "ssh.github.com"})
+    one = clone(tmp_path, {"origin": "git@gh-work:me/tool.git", "mirror": FORK})
+    assert refusal("gh pr create -t T -b B", one, PATH=path) is None
+    (tmp_path / "c").mkdir()
+    corp = clone(tmp_path / "c", {"origin": "https://corp/me/tool.git", "z": "git@gh-work:me/tool"})
+    assert refusal("gh pr create -t T -b B", corp, PATH=path)  # gh-work is github.com, not corp
+    (tmp_path / "f").mkdir()
+    two = clone(tmp_path / "f", {"origin": "git@gh-work:me/tool.git", "upstream": PARENT})
+    why = refusal("gh pr create -t T -b B", two, PATH=path) or ""
+    assert "name github.com/me/tool, github.com/org/tool" in why
+
+
 def test_an_ssh_alias_ssh_cannot_resolve_names_its_host_as_unknown(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -361,6 +374,18 @@ def test_the_guard_off_or_switched_off_in_the_repo_passes(tmp_path):
     assert refusal("gh pr create -t T -b B", repo, on=("block_long_bodies",)) is None
     _git(repo, "config", "phylax.blockGhImplicitRepo", "false")
     assert refusal("gh pr create -t T -b B", repo) is None
+
+
+def test_the_switch_is_read_in_the_repo_whose_remotes_gh_reads(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    a = clone(tmp_path / "a", {"origin": FORK, "upstream": PARENT})
+    b = clone(tmp_path / "b", {"origin": FORK, "upstream": PARENT})
+    _git(b, "config", "phylax.blockGhImplicitRepo", "false")
+    assert refusal(f"cd {b} && gh pr create -t T -b B", a) is None  # b turned it off
+    assert refusal(f"cd {a} && gh pr create -t T -b B", b)  # a did not
+    assert refusal(f"gh skill publish {a}", b)
+    assert refusal(f"gh skill publish {b}", a) is None
 
 
 # --- against gh itself ------------------------------------------------------------------------
@@ -2211,3 +2236,73 @@ def test_a_compound_scopes_the_subshells_its_lists_make(monkeypatch, line, group
         for g in git_checks.split_subcommands(git_checks.tokenize(line))
     ]
     assert got == groups
+
+
+@pytest.mark.parametrize(
+    ("words", "tok", "starts"),
+    [
+        ([], "{", True),
+        (["!"], "if", True),
+        (["!", "x"], "{", False),
+        (["time"], "{", True),
+        (["time", "-p"], "{", True),
+        (["time", "--"], "{", True),
+        (["time", "-p", "x"], "{", False),
+        (["time", "x"], "{", False),
+        (["!", "time", "-p"], "while", True),
+        (["function", "f"], "{", True),
+        (["function", "f"], "if", True),
+        (["function"], "{", False),
+        (["function", "f", "x"], "{", False),
+        (["x", "function", "f"], "{", False),
+        (["coproc"], "{", True),
+        (["coproc", "C"], "{", True),
+        (["coproc", "C", "{"], "if", True),
+        (["coproc", "!"], "{", True),
+        (["coproc", "C", "D"], "{", False),
+        (["!", "coproc", "C", "D"], "{", False),
+        (["echo"], "{", False),
+        (["time"], "echo", False),
+        ([], "}", True),
+        (["}"], "}", True),
+        (["esac"], "}", True),
+        (["fi", "esac"], "done", True),
+        (["[[", "a", "]]"], "}", True),
+        (["[[", "]]"], "fi", True),
+        (["[[", "a"], "}", False),
+        (["a", "]]"], "}", False),
+        (["[[", "a", "]]", "b"], "}", False),
+        (["echo"], "}", False),
+        (["{", "a"], "}", False),
+        (["time"], "}", False),
+        (["coproc"], "fi", False),
+        (["function", "f"], "}", False),
+    ],
+)
+def test_a_compound_word_starts_a_command_only_where_bash_reads_one(
+    monkeypatch, words, tok, starts
+):
+    assert hooks(monkeypatch).compound_may_start(words, tok) is starts
+
+
+@pytest.mark.parametrize(
+    ("tok", "lead"),
+    [
+        *[("!", True), ("{", True), ("time", True), ("-p", True), ("coproc", True)],
+        *[("-P", False), ("COPROC", False), ("x", False), ("function", False)],
+    ],
+)
+def test_is_lead_names_the_words_before_a_compound(monkeypatch, tok, lead):
+    assert hooks(monkeypatch).is_lead(tok) is lead
+
+
+@pytest.mark.parametrize(
+    ("name", "wd"),
+    [
+        *[("--wd", True), ("--wo", True), ("--work", True), ("--workdir", True)],
+        *[("--work-dir", True), ("--w", False), ("--wdx", False), ("--wait", False)],
+        *[("--workdirs", False), ("-wd", False)],
+    ],
+)
+def test_parallel_reads_its_working_folder_option_and_abbreviations(monkeypatch, name, wd):
+    assert hooks(monkeypatch).is_parallel_wd(name) is wd

@@ -6,11 +6,11 @@ body_gate, secret_scan, shutil, subprocess and tempfile load in the checks that 
 a command that runs no git and commits, pushes or posts nothing does not pay for them.
 
 Parsing is best effort: a command run from text other than the line's own words is not seen
-(`$(...)` as a command word, `su -c`, `script -c`, `watch`, `env -S`, `uv run`, a command word
-spelled with quotes or a backslash, a shell fed on stdin:
-`bash <<EOF`, `... | bash`, `source <(...)`); `eval`, `bash -c`, trap texts, command
-substitutions in a word (`$(...)` quoted or not, backquotes) and the commands find -exec,
-xargs and parallel run are read as commands.
+(`$(...)` as a command word, `su -c`, `script -c`, `watch`, `env -S`, a runner such as `uv
+run`, `npx` or `flock`, a command word spelled with quotes or a backslash, a substitution in
+an unquoted heredoc body, a shell fed on stdin: `bash <<EOF`, `... | bash`, `source <(...)`);
+`eval`, `bash -c`, trap texts, command substitutions in a word (`$(...)` quoted or not,
+backquotes) and the commands find -exec, xargs and parallel run are read as commands.
 Runs on the system python3, so it stays compatible with 3.9 (macOS's).
 """
 
@@ -1871,23 +1871,31 @@ def remote_repo(url: str) -> str | None:
     return f"{host}/{'/'.join(parts).lower()}"
 
 
-SSH_TIMEOUT = 5
+SSH_TIMEOUT = 5  # for all of one hook run's `ssh -G` calls together
 _ssh_hosts: dict[str, str | None] = {}
+_ssh_deadline: list[float] = []
 
 
 def ssh_host(alias: str) -> str | None:
     """The host ssh connects to for ALIAS (`ssh -G`, which reads ssh config and never
     connects), as gh resolves an ssh remote's host; a github.com subdomain reads as
-    github.com. None when ssh cannot say within the hook's time left. Read once per alias;
+    github.com. None when ssh cannot say within SSH_TIMEOUT, shared by every alias of one
+    hook run, and the hook's time left. Read once per alias;
     ssh runs in its own process group, killed whole on timeout (a `Match exec` helper too)."""
     if alias in _ssh_hosts:
         return _ssh_hosts[alias]
     import signal
     import subprocess
+    import time
 
     host = None
+    if not _ssh_deadline:
+        _ssh_deadline.append(time.monotonic() + SSH_TIMEOUT)
     try:
-        limit = time_left(SSH_TIMEOUT)
+        left = _ssh_deadline[0] - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("ssh's share of the hook's time is spent")
+        limit = time_left(left)
         proc = subprocess.Popen(
             ["ssh", "-G", "--", alias],
             stdin=subprocess.DEVNULL,
@@ -1921,15 +1929,25 @@ def ssh_host(alias: str) -> str | None:
     return host
 
 
+def resolved_repo(repo: str) -> str:
+    """REPO with an ssh alias's host (`ssh:ALIAS/OWNER/NAME`) read through ssh config, as gh
+    reads it; as it was when ssh cannot say."""
+    if not repo.startswith("ssh:"):
+        return repo
+    alias, _, rest = repo[4:].partition("/")
+    real = ssh_host(alias)
+    return f"{real}/{rest}" if real else repo
+
+
 def repo_flag(repo: str) -> str:
     """A repo key as `-R` takes it: HOST/OWNER/NAME, so gh does not read it on its default
     host. An ssh remote's host is the one ssh config maps it to, as gh maps it; HOST/OWNER/NAME
     with the alias named when ssh cannot say."""
-    host, _, rest = repo.partition("/")
-    if not host.startswith("ssh:"):
-        return repo
-    real = ssh_host(host[4:])
-    return f"{real}/{rest}" if real else f"HOST/{rest} (HOST: where ssh host {host[4:]} goes)"
+    real = resolved_repo(repo)
+    if not real.startswith("ssh:"):
+        return real
+    alias, _, rest = real[4:].partition("/")
+    return f"HOST/{rest} (HOST: where ssh host {alias} goes)"
 
 
 # What a gh write that names no repo reads; a command on the same line that changes them
@@ -2009,6 +2027,12 @@ def implicit_repo(
     home = next((r for n, r in remotes.items() if n.lower() == "origin"), "")
     home = "" if home.startswith("?") else home
     repos = sorted(set(remotes.values()))
+    if len(repos) > 1 and any(r.startswith("ssh:") for r in repos):
+        # gh maps an ssh alias to its host through ssh config: the same repo reached by an
+        # alias and by https is one repo. Only a refusal pays for `ssh -G`.
+        remotes = {n: resolved_repo(r) for n, r in remotes.items()}
+        home = resolved_repo(home)
+        repos = sorted(set(remotes.values()))
     if len(repos) > 1:
         named = ", ".join(
             f"remote `{r[1:]}` (a URL it cannot read)" if r.startswith("?") else repo_flag(r)
@@ -3361,7 +3385,11 @@ class Guards:
         key, spec, at = gh_command(words, argv, at)
         if self.names_repo(key, spec, argv, at, env):
             return
-        if not self.enabled(IMPLICIT_REPO, Command(cwd)):
+        # The repo's own opt-out is read in each folder gh may read below; a folder that is
+        # not there refuses here, as every blocking guard does.
+        if not option_on(IMPLICIT_REPO) or (
+            not cwd.is_dir() and not self.enabled(IMPLICIT_REPO, Command(cwd))
+        ):
             return
         folder = ""
         cmd = " ".join(words)
@@ -3423,6 +3451,8 @@ class Guards:
             if key_env not in self._implicit:
                 self._implicit[key_env] = implicit_repo(where, git_env)
             repo, why, home = self._implicit[key_env]
+            if repo is None and where.is_dir() and not self.enabled(IMPLICIT_REPO, Command(where)):
+                continue  # that repo turned the guard off
             if repo is None:
                 if run_cwd != cwd:
                     why = f"a cd before it may not have run, leaving the shell in {where}: {why}"
