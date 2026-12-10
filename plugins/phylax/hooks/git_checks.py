@@ -2448,11 +2448,14 @@ GH_WORD_RE = LazyPattern(r"(?<![A-Za-z0-9.-])gh(?![A-Za-z0-9.-])")
 
 
 def live_starts(text: str, needle: str) -> list[int]:
-    """Where NEEDLE starts in TEXT outside single quotes and not escaped by a backslash: the
-    places bash reads it as syntax, not as a literal."""
+    """Where NEEDLE starts in TEXT as bash reads it as syntax: outside single quotes and
+    comments, not escaped by a backslash. Quoting starts afresh inside `$(...)`, as in bash;
+    an unclosed single quote hides nothing."""
     if needle not in text:
         return []
     found: list[int] = []
+    stack: list[bool] = []  # per open `$(`: whether it sits in double quotes; a `)` that
+    # closes a subshell in it closes it early, which only finds more
     dq, i, n = False, 0, len(text)
     while i < n:
         c = text[i]
@@ -2461,14 +2464,23 @@ def live_starts(text: str, needle: str) -> list[int]:
             continue
         if c == "'" and not dq:
             end = text.find("'", i + 1)
-            if end < 0:
-                break
-            i = end + 1
+            i = i + 1 if end < 0 else end + 1
             continue
+        if c == "#" and not dq and (i == 0 or text[i - 1] in " \t\n;&|()"):
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        if text.startswith(needle, i):
+            found.append(i)
         if c == '"':
             dq = not dq
-        elif text.startswith(needle, i):
-            found.append(i)
+        elif text.startswith("$(", i):
+            stack.append(dq)
+            dq = False
+            i += 2
+            continue
+        elif c == ")" and stack and not dq:
+            dq = stack.pop()
         i += 1
     return found
 

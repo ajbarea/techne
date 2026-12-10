@@ -1662,7 +1662,29 @@ UNRESOLVED_LINES = [
     # a single quote inside double quotes is a literal, so the substitution after it is live
     "echo \"'$(date)'\"; gh pr create -t T -b B",
     "echo \"'`date`'\"; gh pr create -t T -b B",
+    # quoting starts afresh inside `$(...)`, and a comment's quote is a literal
+    'echo "$(cat "it\'s")"; echo $(date); gh pr create -t \'T\' -b B',
+    "echo hi # don't\necho $(date) # won't\ngh pr create -t T -b B",
 ]
+
+
+@pytest.mark.parametrize(
+    ("text", "live"),
+    [
+        ("x='$(a)' \"$(b)\" \\$(c) \"'$(d)'\"", ["$(b)", "$(d)"]),
+        ('echo "$(cat "it\'s")"; x=$(d)\'y\'', ["$(ca", "$(d)"]),
+        ("echo \"$(cat f)'\"; x=$(d)'y'", ["$(ca", "$(d)"]),
+        ('"$(echo ")")" \'$(e)\' $(f)', ["$(ec", "$(f)"]),
+        ("'a $(b)", ["$(b)"]),
+        ("# don't\n$(d) # won't $(e)", ["$(d)"]),
+        ("a#'b' ${#x} '$(y)' $(z)", ["$(z)"]),
+        ('echo "x #" $(c)', ["$(c)"]),
+    ],
+)
+def test_live_starts_reads_quotes_and_comments_as_bash(monkeypatch, text, live):
+    starts = hooks(monkeypatch).live_starts(text, "$(")
+    assert [text[i : i + 4][: len(w)] for i, w in zip(starts, live, strict=False)] == live
+    assert len(starts) == len(live)
 
 
 @pytest.mark.parametrize("command", UNRESOLVED_LINES)
