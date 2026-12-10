@@ -1462,31 +1462,51 @@ def element_words(words: list[str]) -> int:
     return end + 1
 
 
+BRACE_LIMIT = 64  # words; past it a brace word stays as written (bash would make 2^N)
+
+
 def brace_expand(word: str) -> list[str]:
     """WORD's brace expansion as bash makes it (`{gh,p{r,}}` is gh pr p): the first `{...}`
-    holding a comma at its own level gives one word per part, each expanded again; an empty
-    result is dropped. Sequences (`{1..3}`) and a lone `{x}` stay as written."""
-    depth, start = 0, -1
-    for i, c in enumerate(word):
+    holding a comma at its own level gives one word per part, each expanded again, an empty
+    one dropped; a `{...}` with none is looked into. `${...}`, sequences (`{1..3}`) and more
+    than BRACE_LIMIT words stay as written."""
+    out = _brace_expand(word)
+    return out if 0 < len(out) <= BRACE_LIMIT else [word]
+
+
+def _brace_expand(word: str) -> list[str]:
+    depth, start, i = 0, -1, 0
+    while i < len(word):
+        c = word[i]
+        if c == "$" and word[i + 1 : i + 2] == "{":
+            end = word.find("}", i)
+            i = len(word) if end < 0 else end + 1  # a parameter, never a brace expansion
+            continue
         if c == "{":
-            if depth == 0:
-                start = i
+            start = i if depth == 0 else start
             depth += 1
         elif c == "}" and depth:
             depth -= 1
             if depth == 0:
-                parts, level, last = [], 0, start + 1
-                for j in range(start + 1, i):
-                    level += word[j] == "{"
-                    level -= word[j] == "}"
-                    if word[j] == "," and level == 0:
-                        parts.append(word[last:j])
+                head, inner, tail = word[:start], word[start + 1 : i], word[i + 1 :]
+                parts, level, last = [], 0, 0
+                for j, d in enumerate(inner):
+                    level += (d == "{") - (d == "}")
+                    if d == "," and level == 0:
+                        parts.append(inner[last:j])
                         last = j + 1
-                if not parts:
-                    continue
-                parts.append(word[last:i])
-                head, tail = word[:start], word[i + 1 :]
-                return [w for p in parts for w in brace_expand(head + p + tail) if w]
+                if parts:
+                    parts.append(inner[last:])
+                    out = []
+                    for p in parts:
+                        out += [w for w in _brace_expand(head + p + tail) if w]
+                        if len(out) > BRACE_LIMIT:
+                            return out
+                    return out
+                nested = _brace_expand(inner)
+                if len(nested) > 1:  # `{x{env,}}` is `{xenv} {x}`
+                    return [w for n in nested for w in _brace_expand(head + "{" + n + "}" + tail)]
+        i += 1
     return [word]
 
 
@@ -1494,14 +1514,7 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
     """As unwrap, and each wrapper it stripped: its name and the words it took (its options and
     their values, and for `timeout` its duration, last); a `NAME=value` word comes in its place
     as ("=", [word])."""
-    # bash expands braces before it runs anything; read them in the words before git or gh
-    # (an argument's quoting is lost here, so a `{a,b}` after gh stays one word).
-    out: list[str] = []
-    for k, word in enumerate(argv):
-        if Path(word).name in ("git", "gh"):
-            out += argv[k:]
-            break
-        out += brace_expand(word) if "{" in word and "," in word else [word]
+    out = list(argv)
     chdirs: list[str] = []
     wrappers: list[tuple[str, list[str]]] = []
     while out:
@@ -2289,7 +2302,7 @@ def remote_change(argv: list[str]) -> str:
     marks (`git remote add|rename|remove|set-url`, `git config` writing a remote.*, url.*,
     include.* or includeIf.* key or `--edit`, `gh repo set-default NAME|--unset`, `gh repo
     fork`, `gh repo rename`, `gh repo create` with a source or remote); else "". A clone makes
-    a folder of its own: clone_dest."""
+    a folder of its own: clone_dests."""
     name = Path(argv[0]).name if argv else ""
     words = argv[1:]
     if name == "git":
@@ -2345,11 +2358,21 @@ def clone_dests(argv: list[str]) -> list[str] | None:
         if not cmd or cmd.sub != "clone":
             return []
         args, known = cmd.args, GIT_CLONE_VALUES
-        others = {
-            a.partition("=")[0]
-            for a in args
-            if a.startswith("-") and "=" not in a and a not in known | GIT_CLONE_SWITCHES
-        }
+        others: set[str] = set()  # options this check does not know, read both ways
+        for a in args:
+            if a == "--":
+                break
+            if not a.startswith("-") or "=" in a:
+                continue
+            if a.startswith("--"):
+                if a not in known | GIT_CLONE_SWITCHES and not a.startswith("--no-"):
+                    others.add(a)
+                continue
+            for letter in a[1:]:  # a cluster (`-qn`), read a letter at a time as pflag does
+                if f"-{letter}" in known:
+                    break  # takes the rest as its value
+                if f"-{letter}" not in GIT_CLONE_SWITCHES:
+                    others.add(f"-{letter}")
         readings = [known, known | others] if others else [known]
     elif name == "gh" and argv[1:3] in (["repo", "clone"], ["repo", "create"]):
         args = argv[3:]
@@ -2631,6 +2654,7 @@ class Guards:
         # index (remote_change), and the index of the command being checked.
         self.remote_changes: dict[int, str] = {}
         self.unnamed = ""  # a command word from a variable or substitution (run)
+        self.reread_argv: list[str] | None = None  # reread's command, when it finds one
         self.clone_dirs: set[Path] = set()  # the folders clones on the line make (run)
         self.at = 0
 
@@ -3306,41 +3330,10 @@ class Guards:
             self.raw = raw
             # What the words before the command do to its environment, not this shell's.
             self.prefix, self.kept = prefix_env(wrappers)
-            whole = drop_redirections(group)
-            head = next((k for k, w in enumerate(whole) if Path(w).name in ("git", "gh")), 0)
-            if (
-                head
-                and name not in ("git", "gh")
-                and any("$" in w or "`" in w for w in whole[:head])
-            ):
-                # Known values in the words before git or gh (`S=env; $S -u GH_REPO gh`, `env
-                # $E GH_REPO gh`), split as bash splits them: the command read again from its
-                # first word.
-                known = self.known_vars(env)
-                words: list[str] = []
-                for w in whole[:head]:
-                    value = expand(w, known, unknown=None)
-                    words += [w] if "$" in value or "`" in value else value.split()
-                again, more_dirs, more = unwrap_wrappers(words + whole[head:])
-                if again and Path(again[0]).name in ("git", "gh"):
-                    argv, name = again, Path(again[0]).name
-                    self.prefix, self.kept = prefix_env(more)
-                    if more_dirs != chdirs:
-                        self.alt_cwds.add(UNKNOWN_DIR)  # a folder the first reading missed
-            rest = argv
-            while rest and ("$" in rest[0] or "`" in rest[0]) and "/" not in rest[0]:
-                # `$SUDO gh ...`, `$E nice gh ...`: a word empty or unknown may vanish, leaving
-                # the words after it, wrappers and all, to run
-                word = expand(rest[0], self.known_vars(env), unknown=None)
-                if word and "$" not in word and "`" not in word:
-                    break
-                rest, more_dirs, more = unwrap_wrappers(rest[1:])
-                if rest and Path(rest[0]).name in ("git", "gh"):
-                    argv, name = rest, Path(rest[0]).name
-                    self.prefix, self.kept = prefix_env(wrappers + more)
-                    if more_dirs:
-                        self.alt_cwds.add(UNKNOWN_DIR)  # `$E env -C dir gh`
-                    break
+            if name not in ("git", "gh"):
+                self.reread(group, env, chdirs)
+                if self.reread_argv:
+                    argv, name = self.reread_argv, Path(self.reread_argv[0]).name
             try:
                 if name == "git":
                     self.check_git(argv, run_cwd, env)
@@ -3865,6 +3858,43 @@ class Guards:
         return k is not None and any(
             w in GH_GLOBAL_VALUE_FLAGS or w.startswith("--repo=") for w in words[k + 1 :]
         )
+
+    def reread(self, group: list[str], env: dict[str, str], chdirs: list[str]) -> None:
+        """Whether a git or gh after words this check could not read first may be the command
+        bash runs: the words before it read once more, each `$` word by its known value split
+        as bash splits it or as gone when it may be empty, each brace word expanded, all
+        wrappers kept. Sets reread_argv (and prefix and folders) when it is; these readings
+        only add checks, never move the shell."""
+        self.reread_argv = None
+        whole = drop_redirections(group)
+        head = 0  # where the words read as written start: at git or gh, or past a brace naming it
+        for k, w in enumerate(whole):
+            if Path(w).name in ("git", "gh"):
+                head = k
+                break
+            if "{" in w and any(Path(x).name in ("git", "gh") for x in brace_expand(w)):
+                head = k + 1
+                break
+        if not head or not any("$" in w or "`" in w or "{" in w for w in whole[:head]):
+            return
+        known = self.known_vars(env)
+        words: list[str] = []
+        for w in whole[:head]:
+            if "$" in w or "`" in w:
+                value = expand(w, known, unknown=None)
+                if "$" not in value and "`" not in value:
+                    words += value.split()  # an unknown or empty one: read as gone
+            elif BRACE_RE.search(w):
+                words += brace_expand(w)
+            else:
+                words.append(w)
+        again, more_dirs, more = unwrap_wrappers(words + whole[head:])
+        if not again or Path(again[0]).name not in ("git", "gh"):
+            return
+        self.reread_argv = again
+        self.prefix, self.kept = prefix_env(more)
+        if more_dirs != chdirs:
+            self.alt_cwds.add(UNKNOWN_DIR)  # a folder the first reading did not see
 
     def opted_out(self, where: Path, env: dict[str, str]) -> bool:
         """Whether the repo whose remotes gh reads in WHERE turned this guard off, read in that

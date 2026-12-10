@@ -2157,6 +2157,12 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("S=env; GH_REPO=me/tool $S -u GH_REPO gh pr create -t T -b B", "fork", True),
         ("E=-u; export GH_REPO=me/tool; env $E GH_REPO gh pr create -t T -b B", "fork", True),
         ("R=me/tool; GH_REPO=$R gh pr create -t T -b B", "fork", False),
+        # a quoted brace word never moves the shell; wrappers between vanishing words count
+        ("cd {fork}; '{cd,..}'; gh pr comment 5 -b hi", "one", True),
+        ("$A env -C {fork} $B gh pr comment 5 -b hi", "one", True),
+        ("$A env -u GH_REPO $B gh pr create -t T -b B", "fork", True),
+        ("{gh,p{r,}} create -t T -b B", "fork", True),
+        ("'{gh,pr}' view 3", "fork", False),
         # skill publish --dry-run and --fix publish nothing
         ("gh skill publish --dry-run", "fork", False),
         ("gh skill publish --fix=false", "fork", True),
@@ -2662,3 +2668,30 @@ def test_ansi_c_strings_and_braces_read_as_bash_reads_them(monkeypatch):
                     w for t in (git_checks.tokenize(line) or []) for w in git_checks.brace_expand(t)
                 ]
             assert read == ran, (kind, line, read, ran)
+
+
+@pytest.mark.parametrize(
+    ("word", "words"),
+    [
+        ("${X,,}", ["${X,,}"]),  # a parameter, never braces
+        ("{x{env,}}", ["{xenv}", "{x}"]),
+        ("{1..3}", ["{1..3}"]),  # a sequence stays as written
+        ("{a,b}" * 7, ["{a,b}" * 7]),  # 128 words: past the limit, as written
+        (
+            "{a,b}" * 6,
+            [w for w in ("".join(p) for p in __import__("itertools").product("ab", repeat=6))],
+        ),
+    ],
+)
+def test_brace_expansion_is_bounded_and_skips_parameters(monkeypatch, word, words):
+    assert hooks(monkeypatch).brace_expand(word) == words
+
+
+def test_clone_dests_read_no_switches_and_clusters(monkeypatch):
+    git_checks = hooks(monkeypatch)
+    assert git_checks.clone_dests(["git", "clone", "--no-progress", "https://h/o/tool"]) == ["tool"]
+    assert git_checks.clone_dests(["git", "clone", "-qn", "https://h/o/tool", "d"]) == ["d"]
+    assert set(git_checks.clone_dests(["git", "clone", "-qZ", "v", "https://h/o/tool"]) or []) == {
+        "https://h/o/tool",
+        "tool",
+    }
