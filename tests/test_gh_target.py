@@ -895,11 +895,11 @@ def test_the_denial_log_names_this_guard(tmp_path):
         ("env --unset=GH_REPO gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
         ("env -i gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
         ("env - gh pr create -t T -b B", True, {}),
-        ("env -i GH_REPO=me/tool gh pr create -t T -b B", True, {}),
+        ("env -i GH_REPO=me/tool gh pr create -t T -b B", False, {}),
         ("GH_REPO=me/tool env -i gh pr create -t T -b B", True, {}),
         ("sudo gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
-        ("sudo -E gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
-        ("sudo --preserve-env=GH_REPO gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
+        ("sudo -E gh pr create -t T -b B", False, {"GH_REPO": "me/tool"}),
+        ("sudo --preserve-env=GH_REPO gh pr create -t T -b B", False, {"GH_REPO": "me/tool"}),
         ("sudo --preserve-env=PATH gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
         ("GH_REPO+=x gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
         ("sudo -E env -u GH_REPO gh pr create -t T -b B", True, {"GH_REPO": "me/tool"}),
@@ -935,7 +935,7 @@ def test_gh_reads_the_remotes_of_the_clone_its_git_dir_names(tmp_path):
     assert refusal(f"GIT_DIR={git_dir} gh pr create -t T -b B", one)
     assert refusal(f"export GIT_DIR={git_dir}; gh pr create -t T -b B", one)
     assert refusal("gh pr create -t T -b B", one, GIT_DIR=str(git_dir))
-    assert refusal("env -u GIT_DIR gh pr create -t T -b B", one, GIT_DIR=str(git_dir))
+    assert refusal("env -u GIT_DIR gh pr create -t T -b B", one, GIT_DIR=str(git_dir)) is None
     assert refusal(f"GIT_DIR={one / '.git'} gh pr create -t T -b B", fork) is None
     why = refusal('GIT_DIR="$(mktemp -d)" gh pr create -t T -b B', one) or ""
     assert "-R OWNER/REPO" in why
@@ -1340,7 +1340,7 @@ def test_a_command_the_table_lacks_is_read_by_its_words(monkeypatch, words, refu
         # exec -c runs the command with an empty environment
         ("export GH_REPO=me/tool; exec -c gh pr create -t T -b B", True),
         ("export GH_REPO=me/tool; exec -cl gh pr create -t T -b B", True),
-        ("export GH_REPO=me/tool; exec -a x gh pr create -t T -b B", True),
+        ("export GH_REPO=me/tool; exec -a x gh pr create -t T -b B", False),
         # -f acts on functions, not variables
         ("GH_REPO=me/tool; export -f GH_REPO; gh pr create -t T -b B", True),
         ("export GH_REPO=me/tool; unset -f GH_REPO; gh pr create -t T -b B", False),
@@ -1517,9 +1517,8 @@ def test_a_plain_virtualenv_activate_script_changes_nothing_gh_reads(tmp_path):
         "deactivate () { unset VIRTUAL_ENV; }\nVIRTUAL_ENV=/x\nexport VIRTUAL_ENV\n"
         'PATH="$VIRTUAL_ENV/bin:$PATH"\nexport PATH\n'
     )
-    # a sourced script is not read whole: name the repo
-    assert refusal("source .venv/bin/activate && gh pr create -t T -b B", repo)
-    assert refusal(". .venv/bin/activate; gh pr create -R me/tool -t T -b B", repo) is None
+    assert refusal("source .venv/bin/activate && gh pr create -t T -b B", repo) is None
+    assert refusal(". .venv/bin/activate; gh pr create -t T -b B", repo) is None
     for risky in ("cd /tmp", "export GIT_DIR=/x/.git", "export GH_REPO=org/tool", "eval x"):
         (bin_dir / "activate").write_text(f"VIRTUAL_ENV=/x\n{risky}\n")
         assert refusal("source .venv/bin/activate && gh pr create -t T -b B", repo), risky
@@ -1597,7 +1596,7 @@ def test_cdpath_or_cd_p_makes_the_folder_unknown(tmp_path):
         ("bash -c 'gh pr create -t T -b B'", True),
         ('sh -c "gh issue create -t T -b B"', True),
         ("bash -c 'gh pr create -R me/tool -t T -b B'", False),
-        ("GH_REPO=me/tool bash -c 'gh pr create -t T -b B'", True),
+        ("GH_REPO=me/tool bash -c 'gh pr create -t T -b B'", False),
         ("find . -name x -exec gh pr create -t T -b B \\;", True),
         ("find . -name x -execdir gh pr create -R me/tool -t T -b B \\;", False),
         ("echo 3 | xargs gh pr close", True),
@@ -1642,12 +1641,6 @@ UNRESOLVED_LINES = [
     "echo $'x'; gh pr create -t T -b B",
     "eval :; gh pr create -t T -b B",
     "source env.sh; gh pr create -t T -b B",
-    "bash -c 'gh pr create -t T -b B'",
-    "env -S 'gh pr create -t T -b B'",
-    "env GH_REPO=me/tool gh pr create -t T -b B",
-    "sudo -E gh pr create -t T -b B",
-    "nice gh pr create -t T -b B",
-    "xargs gh pr create -t T -b B < /dev/null",
     "find . -maxdepth 0 -exec gh pr create -t T -b B \\;",
     "export GH_REPO; GH_REPO=me/tool; gh pr create -t T -b B",
     "export GH_REPO=$R; gh pr create -t T -b B",
@@ -1711,6 +1704,17 @@ def test_a_line_this_check_does_not_read_whole_needs_the_repo_named(tmp_path, co
         "echo x | gh pr create -t T -F -",
         '"$VENV/bin/python" x && gh pr create -t T -b B',
         "for i in 1; do gh pr view 3; done",
+        # a command run by another cannot change this shell
+        "bash -c 'gh pr create -t T -b B'",
+        "env -S 'gh pr create -t T -b B'",
+        "env GH_REPO=me/tool gh pr create -t T -b B",
+        "sudo -E gh pr create -t T -b B",
+        "nice gh pr create -t T -b B",
+        "xargs gh pr create -t T -b B < /dev/null",
+        "uv run pytest -q && gh pr create -t T -b B",
+        "timeout 600 make test; gh pr create -t T -b B",
+        "bash scripts/check.sh && gh pr create -t T -b B",
+        "set -euo pipefail; gh pr create -t T -b B",
     ],
 )
 def test_a_line_read_whole_still_passes_in_a_clone_of_one_repo(tmp_path, command):
@@ -1742,11 +1746,11 @@ def test_a_line_read_whole_still_passes_in_a_clone_of_one_repo(tmp_path, command
         ("echo gh | xargs -I{} {} pr create -t T -b B", True),
         ("$(echo gh) pr create -t T -b B", True),
         ("bash <<'EOF'\ngh pr create -t T -b B\nEOF", True),
-        ("x=`echo hi`; ls ~/.config/gh", True),
-        ("echo $'x'; ls ~/.config/gh", True),
+        ("x=`echo hi`; ls ~/.config/gh", False),
+        ("echo $'x'; ls ~/.config/gh", False),
         ("cat <<EOF\n$(date)\nEOF\nls ~/.config/gh", True),
-        ("sudo ls ~/.config/gh", True),
-        ("find ~/.config/gh -exec cat {} \\;", True),
+        ("sudo ls ~/.config/gh", False),
+        ("find ~/.config/gh -exec cat {} \\;", False),
         ('"$X" ls ~/.config/gh', True),
         ("ls ~/.config/gh 'x", True),  # quoting this check cannot read
     ],
@@ -1772,7 +1776,7 @@ def test_a_gh_word_never_checked_refuses_only_where_something_may_run_it(
         ("gh pr create -t T -b B && echo $(date)", "off", False),
         ("git status; $(echo gh) pr create -t T -b B", "off", True),  # it may be a cd
         ("ls ~/.config/gh | xargs echo; gh pr create -t T -b B", "off", False),
-        ("ls ~/.config/gh | xargs echo", "fork", True),
+        ("ls ~/.config/gh | xargs echo", "fork", False),  # xargs runs echo
         ("for x in 1; do gh pr create -t T -b B; done", "fork", True),
         # an underscore is part of a word
         ("uv run pytest tests/test_gh_target.py", "fork", False),
@@ -1817,6 +1821,84 @@ def test_round_29_shapes(tmp_path, command, where, refused):
         _git(repo, "config", "phylax.blockGhImplicitRepo", "false")
     why = refusal(command, repo)
     assert bool(why) is refused, why
+
+
+@pytest.mark.parametrize(
+    ("command", "where", "refused"),
+    [
+        # a gh some runner may run, beside a gh read twice, is still unread
+        ("parallel gh pr view ::: 1 2; uv run gh pr create -t T -b B", "fork", True),
+        ('bash -c "echo $(gh pr view 1)"; npx gh pr create -t T -b B', "fork", True),
+        ("G=gh; $G pr view 1; $G pr view 2; npx gh pr create -t T -b B", "fork", True),
+        ('bash -c "echo $(gh pr view 1)"; $(echo gh) pr create -t T -b B', "fork", True),
+        ("echo gh pr create -t T | xargs -I{} sh -c {}; gh pr create -R me/tool -t T", "one", True),
+        ("uv run gh pr view 3", "one", True),
+        ("su -c 'gh pr view 3'", "one", True),
+        # gh only as text, beside a loop, if, xargs, find -exec, sudo or $'...'
+        ("sudo apt install gh", "fork", False),
+        ("for f in a b; do git add $f; done; git commit -m 'gh: x'", "fork", False),
+        ('grep -rl "gh pr" docs | xargs sed -i "s/a/b/"', "fork", False),
+        ('find . -name "*.md" -exec grep -l "gh api" {} +', "fork", False),
+        ('if grep -q "gh pr create" README.md; then echo yes; fi', "fork", False),
+        ("git commit -m $'phylax: gh fix\\n\\nbody'", "fork", False),
+        # a gh the check read through a word it resolved counts as read
+        ("$E gh pr view 3", "fork", False),
+        ("busybox sh -c 'gh pr view 3'", "fork", False),
+        # a command run by another process cannot change this shell
+        ("npx prettier -w . && gh pr create -t T -b B", "one", False),
+        ("env FOO=1 make && gh pr create -t T -b B", "one", False),
+        ("echo a | xargs rm -f && gh pr create -t T -b B", "one", False),
+        ("source .venv/bin/activate && gh pr create -t T -b B", "one", True),  # not there
+        # a gh in a substitution or arithmetic is read as its own command, or is a name
+        ('"$X" ls; echo "Created $(gh pr view 3)"', "fork", False),
+        ('"$X" ls; echo "made `gh pr view 3`"', "fork", False),
+        ('"$X" ls; echo $((gh + 1))', "fork", False),
+        # what may turn text into a command: parallel's input, a shell xargs runs, eval of
+        # an expansion, a script or sourced file the line writes, an unreadable -c text
+        ("echo gh | parallel '{} pr create -t T -b B'", "fork", True),
+        ("echo 'gh pr create -t T -b B' | xargs -0 sh -c", "fork", True),
+        ("eval true; git commit -m 'fix gh'", "fork", False),
+        ("echo 'gh pr create -t T -b B' > x.sh; source x.sh", "fork", True),
+        ("echo 'gh pr create -t T -b B' | tee x.sh; bash x.sh", "fork", True),
+        ("bash x.sh && git commit -m 'fix gh'", "fork", False),
+        ("""bash -c 'gh pr create -t "T'""", "fork", True),
+    ],
+)
+def test_round_30_shapes(tmp_path, command, where, refused):
+    remotes = {"origin": FORK} if where == "one" else {"origin": FORK, "upstream": PARENT}
+    why = refusal(command, clone(tmp_path, remotes))
+    assert bool(why) is refused, why
+
+
+@pytest.mark.parametrize(
+    ("argv", "dests"),
+    [
+        ("git clone https://github.com/me/tool", ["tool"]),
+        ("git clone --bare https://github.com/me/tool", ["tool.git"]),
+        ("git clone --mirror https://github.com/me/tool.git", ["tool.git"]),
+        ("git clone --mirror https://github.com/me/tool d", ["d"]),
+        ("gh repo clone me/tool", ["tool"]),
+        ("gh repo clone me/tool -- --bare", ["tool.git"]),
+        ("gh repo clone me/tool -- --mirror", ["tool.git"]),
+        ("gh repo clone me/tool dir -- --depth 1", ["dir"]),
+        ("gh repo clone me/tool -- --depth 1 dir", None),  # a folder among git's flags
+    ],
+)
+@pytest.mark.parametrize(
+    ("command", "form"),
+    [
+        ("x=$(date); gh pr create -t T -b B", "a command substitution"),
+        ("f() { :; }; gh pr create -t T -b B", "a function"),
+        ("(cd sub); gh pr create -t T -b B", "a subshell"),
+    ],
+)
+def test_a_refusal_names_the_form_it_cannot_read(tmp_path, command, form):
+    why = refusal(command, clone(tmp_path, {"origin": FORK})) or ""
+    assert f"on a line with {form}," in why, why
+
+
+def test_clone_dests_names_the_folder_a_clone_makes(monkeypatch, argv, dests):
+    assert hooks(monkeypatch).clone_dests(argv.split()) == dests
 
 
 def test_a_cd_reads_its_own_home_or_oldpwd(tmp_path):
@@ -2212,7 +2294,7 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         # prose naming an element is no assignment; ionice -p runs no command
         ("export GH_REPO=me/tool; gh pr create -t T -b 'set GH_REPO[0] first'", "fork", False),
         ("export GH_REPO=me/tool; ((x=1,GH_REPO[1]=2)); gh pr create -t T -b B", "fork", True),
-        ("ionice -p 123 gh pr comment 5 -b hi", "fork", True),
+        ("ionice -p 123 gh pr comment 5 -b hi", "fork", False),
         # an element assignment before a command is refused by bash, which still runs it
         ("cd {fork}; x[0]=1 gh pr comment 5 -b hi", "one", True),
         ("GH_REPO[0]=me/tool gh pr comment 5 -b hi", "fork", True),

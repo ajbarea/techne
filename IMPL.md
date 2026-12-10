@@ -10,31 +10,35 @@ cleanup check holds this file to 50 lines.
 clone's remotes name more than one. Per-command facts come from `hooks/gh_commands.json`
 (`scripts/gh_commands.py` reads gh's own help); every decision goes through `pflag_options`.
 
-**Done:** rounds 9-28 (git log 5bedb85..82a6a6f; each commit message lists its fixes):
-gh's option table, bash's environment as gh gets it, compound lists, remote changes, clones,
-export marks; parsers checked by differentials against bash ($'...', braces), env (-S) and
-gh (remote URLs). Bench gate +23% fixed (no typing import; lazy table and regexes).
+**Done:** rounds 9-28 (git log 5bedb85..82a6a6f): gh's option table, bash's environment as
+gh gets it, compound lists, remote changes, clones, export marks; differentials against bash,
+env and gh. Fail closed (Heph 12-10, 974215a), then rounds 29-30 (fin-304, 12-10):
+`unresolved_forms` sorts each form by what it does. Shell-state forms (substitution, loop,
+`&`, eval, source, `set -a`, unplaceable cd/export) keep the line from being read whole: a gh
+write without -R refuses, GH_REPO does not count. Commands another process runs (wrappers,
+`bash -c`, `uv run`, xargs) are read whole. A gh word never read as a command refuses in the
+words of an "own" runner (`uv run gh`, `npx`, `su -c`, a git that may run one) or, beside a
+"line" form (`$X` command word, `xargs -I`, parallel, a shell reading input or a written
+script, `eval $..`), anywhere outside a checked command; matched word for word against the
+commands check_gh read, never by count. The repo opt-out turns both off. Quoted text,
+comments and `\` escapes are literals (`live_starts`). A row and a hand mutant per branch.
 
-Fail closed (Heph 12-10): unresolved_form names the first shell form a line holds that the
-model does not read whole; a gh write with no literal -R on such a line refuses with one fix
-(`-R OWNER/REPO`), GH_REPO does not count there, and a gh word never checked refuses too.
-Tests: UNRESOLVED_LINES (one row per refused form) and a resolved-lines pass table.
+**Next:** round 31: fresh Opus reader + `/code-review medium` on 82a6a6f..HEAD, fix and verify
+to clean, CI green, merge. Then the #386 PR (branch fix/mutation-pr-budget-386, worktree
+mut-386): per-test budgets from the trace, no survivor confirm on PR runs; measured, then
+reviewed and merged.
 
-**Next:** one fresh Opus reader round against the fail-closed rule, fix and verify to clean;
-then a separate PR for #386 (mutation shards under 60 min); merge both on green.
+**Deferred (#306, safe side: refuses a valid command):** a remote on a host gh is not signed
+in to, `if cd X; then gh ...; fi`, `gh api "$EP"`, a loop or function line with no literal
+-R, `declare -x GH_REPO=...`, `-R "$(...)"`, `-R git@...`, a first-ranked remote gh drops, an
+unknown word before -R, gh's own `co` alias, `uv run gh ... -R x` (an own runner), a gh word
+beside a line form (`"$X" ls; git commit -m "fix gh"`), `$(echo gh)`-style rows in an
+opted-out repo (the command word may be a cd). Not modelled (false pass): gh behind a runner
+it does not know (`op run --`, `pnpm exec`, `poetry run`, `python3 -c`), spelled with quotes,
+a backslash or a brace, a program that rewrites the remotes or the folder's repo before gh
+runs (`ln -s`, a `.git` file, a script), `set -k`, an unquoted `$X/y` command word whose
+value holds a blank, a `case` pattern's `)` inside a quoted `$(...)`, a gh whose command
+word is a variable the line never sets.
 
-**Deferred (#306, safe side: refuses a valid command):** a remote on a host gh is not signed in to (a GitLab mirror), any `source` but a plain venv
-activate before an implicit-repo write, `if cd X; then gh ...; fi`, `gh api "$EP"` (quoting
-is lost in tokenize), a loop or function line with any change and no literal -R,
-`declare -x GH_REPO=...`, `-R "$(...)"`, `-R git@...` URL, a first-ranked remote gh drops, an unquoted unknown word before -R (it may
-vanish, so reading stops there), a top-level `{ }` with a cd, gh's own `co` alias, `parallel echo ::: gh`,
-`bash -c "echo $(gh repo fork)"` (read twice), a gh subcommand in a variable set on the line (`S=create; gh pr $S -R x`). Not modelled (false pass): an unquoted `$X/y` command word whose value holds a blank, `set -k` (a GH_REPO= after the words), an unquoted `$VAR` joined to a quoted blank (`$OPTS" "`), a gh behind a runner
-(`uv run gh`, `npx`, `flock`, `chronic`), a gh spelled with quotes, a backslash or a brace (`g\h`, `{g,}h`: the fast path skips it), a git
-alias or `$G` git for `remote add`, a `.git/config` written by hand, a `case` pattern's `)`
-inside a quoted `$(...)`, an escaped `\$(` or backquote in a double-quoted `bash -c` text, a
-substitution in an unquoted heredoc body; a gh
-whose command word is a variable the line never sets (the hook's fast path skips a line
-naming neither git nor gh).
-
-**Verify:** `uv run pytest -q tests/test_gh_target.py tests/test_body_gate.py`; `make lint`;
-`uv run python scripts/gh_commands.py --check`; mutation in CI (`changed` shards).
+**Verify:** `uv run pytest -q -n 4 tests/test_gh_target.py tests/test_git_guards.py`;
+`make lint`; `uv run python scripts/gh_commands.py --check`; mutation in CI (`changed`).
