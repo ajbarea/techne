@@ -4,10 +4,12 @@ empty, so no curation session starts."""
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import pathlib
 import subprocess
+import time
 
 import pytest
 from conftest import ROOT
@@ -138,9 +140,17 @@ def test_a_second_run_waits_for_the_first(world):
     with lock.open("w") as fh:
         held = subprocess.Popen(["flock", "-x", str(lock), "sleep", "5"])
         try:
-            import time
-
-            time.sleep(0.5)
+            # Wait until flock holds the lock, not a fixed sleep that load can outlast (#542).
+            deadline = time.monotonic() + 10
+            while True:
+                with lock.open() as probe:
+                    try:
+                        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        break
+                    fcntl.flock(probe, fcntl.LOCK_UN)
+                assert held.poll() is None and time.monotonic() < deadline, "flock never locked"
+                time.sleep(0.01)
             assert run(world).returncode == 0
             assert "another fold-back is running" in log(world)
         finally:
