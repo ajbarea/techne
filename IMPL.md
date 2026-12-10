@@ -15,14 +15,13 @@ gh's option table, bash's environment as gh gets it, compound lists, remote chan
 export marks; parsers checked by differentials against bash ($'...', braces), env (-S) and
 gh (remote URLs). Bench gate +23% fixed (no typing import; lazy table and regexes).
 
-**Next (Heph 12-10 redirect):** review loop stopped at round 28 (82a6a6f). Redesign fail
-closed: a gh write with no literal `-R OWNER/REPO` passes only on a line the model fully
-resolves; any other shell form (substitution but `$(cat <<'EOF')`/`$(cat F)`, eval, sh -c,
-env -S, wrappers, loops/functions/if/case/{ }/subshells, `$` or brace command words,
-unresolved cd/export, source, `$'...'`, `&`, a gh word not checked as a command) refuses
-with one fix. GH_REPO counts only on resolved lines. Regression row per refused form,
-bench green, one fresh Opus reader round to clean. Then a separate PR for #386 (mutation
-shards finish under 60 min), merge both on green.
+Fail closed (Heph 12-10): unresolved_form names the first shell form a line holds that the
+model does not read whole; a gh write with no literal -R on such a line refuses with one fix
+(`-R OWNER/REPO`), GH_REPO does not count there, and a gh word never checked refuses too.
+Tests: UNRESOLVED_LINES (one row per refused form) and a resolved-lines pass table.
+
+**Next:** one fresh Opus reader round against the fail-closed rule, fix and verify to clean;
+then a separate PR for #386 (mutation shards under 60 min); merge both on green.
 
 **Deferred (#306, safe side: refuses a valid command):** a remote on a host gh is not signed in to (a GitLab mirror), any `source` but a plain venv
 activate before an implicit-repo write, `if cd X; then gh ...; fi`, `gh api "$EP"` (quoting

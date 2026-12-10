@@ -11,6 +11,8 @@ run`, `npx` or `flock`, a command word spelled with quotes or a backslash, a sub
 an unquoted heredoc body, a shell fed on stdin: `bash <<EOF`, `... | bash`, `source <(...)`);
 `eval`, `bash -c`, trap texts, command substitutions in a word (`$(...)` quoted or not,
 backquotes) and the commands find -exec, xargs and parallel run are read as commands.
+block_gh_implicit_repo fails closed: a gh write naming no repo passes only on a line
+unresolved_form reads whole; on any other it refuses with one fix, `-R OWNER/REPO`.
 Runs on the system python3, so it stays compatible with 3.9 (macOS's).
 """
 
@@ -2391,15 +2393,19 @@ def clone_dests(argv: list[str]) -> list[str] | None:
         bare = [v for f, v in pflag_options(argv[3:], values) if f is None]
         if not bare:
             return None
-        extra, gitflags = bare[1:], argv[argv.index("--") + 1 :] if "--" in argv else []
+        extra = bare[1:]
+        gitflags = argv[argv.index("--") + 1 :] if "--" in argv else []
+        bare_repo = any(
+            f in ("--bare", "--mirror") for f, _ in pflag_options(gitflags, GIT_CLONE_VALUES)
+        )
         if extra and not extra[0].startswith("-"):
             dest = extra[0]
-        elif any(not x.startswith("-") for x in extra):
+        elif any(f is None for f, _ in pflag_options(gitflags, GIT_CLONE_VALUES)):
             return None  # a git clone positional among its flags: this check cannot place it
         else:
             dest = re.split(r"[/:]", bare[0].rstrip("/"))[-1]
             dest = dest[:-4] if dest.endswith(".git") else dest
-            dest += ".git" if "--bare" in gitflags else ""
+            dest += ".git" if bare_repo else ""
         return None if not dest or "$" in dest or "`" in dest else [dest]
     elif name == "gh" and argv[1:3] == ["repo", "create"]:
         args = argv[3:]
@@ -2420,10 +2426,94 @@ def clone_dests(argv: list[str]) -> list[str] | None:
             return None
         dest = bare[1] if len(bare) > 1 else re.split(r"[/:]", bare[0].rstrip("/"))[-1]
         dest = dest[:-4] if len(bare) == 1 and dest.endswith(".git") else dest
+        if len(bare) == 1 and {"--bare", "--mirror"} & set(args):
+            dest += ".git"  # git names a bare clone NAME.git
         if not dest or "$" in dest or "`" in dest:
             return None
         dests.append(dest)
     return list(dict.fromkeys(dests))
+
+
+# Commands whose effect on the folder, the environment or what runs next this guard does not
+# fully read: a gh write that names no repo on a line holding one refuses (unresolved_form).
+UNRESOLVED_COMMANDS = {
+    "eval", "source", ".", "exec", "trap", "alias", "unalias", "set", "shopt", "enable",
+    "builtin", "command", "hash", "read", "mapfile", "readarray", "let", "getopts", "wait",
+    "coproc", "declare", "typeset", "local", "readonly", "pushd", "popd", "function",
+    "watch", "script", "su", "uv", "uvx", "npx", "flock", "parallel", "xargs", "busybox",
+}  # fmt: skip
+SUBSTITUTION_OK_RE = LazyPattern(r"\$\(\s*(?:cat\s+[^()$`;&|]*|<\s*[^()$`;&|]*)\)")
+GH_WORD_RE = LazyPattern(r"(?<![A-Za-z0-9])gh(?![A-Za-z0-9])")
+
+
+def unresolved_form(groups: list[list[str]], text: str, bodies: list, raw: str = "") -> str:
+    """The first shell form in a line (its GROUPS before splicing, its TEXT with heredoc
+    bodies out, its heredoc BODIES) whose effect on where gh runs, what it gets or whether it
+    runs this guard does not fully read; "" for a line it reads whole. Read whole are plain
+    commands joined by `;`, `&&`, `|` and newlines, literal `cd DIR`, `export NAME=VALUE`,
+    `unset NAME`, `NAME=VALUE` prefixes, and `$(cat FILE)` or `$(cat <<'EOF' ...)`
+    values."""
+    if "`" in text:
+        return "a backquoted substitution"
+    if "$'" in raw:
+        return "`$'...'` quoting"
+    toks = tokenize(text) or []
+    for i, tok in enumerate(toks):
+        if isinstance(tok, Word) or not SEPARATOR_RE.match(tok):
+            continue
+        for op in OPERATOR_RE.findall(tok):
+            if op == "(" and not (i and toks[i - 1] == "$" and not isinstance(toks[i - 1], Word)):
+                return "a subshell"
+            if op == "&":
+                return "a background job (`&`)"
+    for m in re.finditer(r"\$\(", text):
+        if not SUBSTITUTION_OK_RE.match(text, m.start()):
+            return "a command substitution"
+    for _, body, quoted in bodies:
+        if not quoted and ("$(" in body or "`" in body):
+            return "a substitution in a heredoc body"
+    states = False
+    for g in groups:
+        if g in ([PUSH], [POP]):
+            continue
+        if g == [OR]:
+            if states:
+                return "a `||` after a cd or an export"
+            continue
+        if is_marker(g):
+            continue
+        words = drop_redirections(g)
+        k = 0
+        while k < len(words) and ASSIGNMENT_RE.match(words[k]):
+            if "$" in words[k] or "`" in words[k]:
+                return "an assignment from an expansion"
+            states = True
+            k += 1
+        if k == len(words):
+            continue
+        command, args = words[k], words[k + 1 :]
+        name = Path(command).name
+        if BRACE_RE.search(command) or (
+            ("$" in command or "`" in command) and "/" not in EXPANSION_RE.sub("", command)
+        ):
+            return f"`{command}` as a command word"  # a path (`"$VENV/bin/python"`) runs a file
+        if command in RESERVED or command in BLOCK_ENDS or command in BLOCK_CLOSE:
+            return f"`{command}`"
+        if name in UNRESOLVED_COMMANDS or name in WRAPPERS or name in SHELLS:
+            return f"`{name}`"
+        if name == "find" and FIND_EXEC & set(args):
+            return "`find -exec`"
+        if name == "cd":
+            if len(args) != 1 or args[0] == "-" or args[0].startswith("~") or "$" in args[0]:
+                return "a `cd` this check cannot place"
+            states = True
+        elif name == "export":
+            if any(a.startswith("-") or "=" not in a or "$" in a or "`" in a for a in args):
+                return "an `export` this check cannot read"
+            states = True
+        elif name == "unset":
+            states = True
+    return ""
 
 
 def implicit_repo(
@@ -2680,6 +2770,11 @@ class Guards:
         self.remote_changes: dict[int, str] = {}
         self.unnamed = ""  # a command word from a variable or substitution (run)
         self.reread_argv: list[str] | None = None  # reread's command, when it finds one
+        self.text = ""  # the line, heredoc bodies out (check)
+        self.raw_text = ""  # the line as given (check)
+        self.line_groups: list[list[str]] = []  # the line's commands before splicing (run)
+        self._unresolved: str | None = None
+        self.gh_checked = 0  # gh commands check_gh read on this line
         self.clone_dirs: set[Path] = set()  # the folders clones on the line make (run)
         self.at = 0
 
@@ -3034,6 +3129,7 @@ class Guards:
 
     def run(self, groups: list[list[str]], cwd: Path) -> None:
         """Check each subcommand; `groups` keep their redirections for the side text."""
+        self.line_groups = groups
         groups = splice_evals(groups)
         # An element of a variable a repo decision reads, set anywhere on the line (`read
         # 'GH_REPO[1]'`, `((GH_REPO[1]=2))`, `${GH_REPO[1]:=x}`), makes it an array, which
@@ -3371,6 +3467,20 @@ class Guards:
             self.note_written(group, argv, run_cwd, env)
             if name not in {"git", "gh"}:
                 self.note_touched(argv, run_cwd, env)
+        # A gh word on a line this check does not read whole, never checked as a command (`$(echo
+        # gh) pr create`), may run as one: its repo cannot be told.
+        if (
+            option_on(IMPLICIT_REPO)
+            and sum(len(GH_WORD_RE.findall(t)) for g in groups for t in g) > self.gh_checked
+            and self.unresolved
+            and IMPLICIT_REPO not in self.verdict.guards
+        ):
+            self.verdict.deny(
+                IMPLICIT_REPO,
+                f"phylax: this line names gh where this check cannot read the command it runs "
+                f"(with {self.unresolved}), so it cannot tell which repo gh acts on: write the "
+                "gh command out, naming the repo with `-R OWNER/REPO`.",
+            )
 
     def note_written(
         self, group: list[str], argv: list[str], cwd: Path, env: dict[str, str]
@@ -3463,6 +3573,10 @@ class Guards:
         self.git_before = True
 
     def check_gh(self, argv: list[str], cwd: Path, env: dict[str, str]) -> None:
+        self.gh_checked += 1
+        self._check_gh(argv, cwd, env)
+
+    def _check_gh(self, argv: list[str], cwd: Path, env: dict[str, str]) -> None:
         words: list[str] = []
         at: list[int] = []  # where each subcommand word sits in argv
         i = 1
@@ -3862,7 +3976,7 @@ class Guards:
                     repo = value
             if repo:  # its words are expanded already; gh reads GH_REPO for an empty one
                 return bool(GH_REPO_RE.match(repo))
-        if spec["R"] or key == "api":
+        if (spec["R"] or key == "api") and not (option_on(IMPLICIT_REPO) and self.unresolved):
             value = self.gh_repo_value("GH_REPO")
             if value and GH_REPO_RE.match(expand(value, self.known_vars(env))):
                 return True
@@ -3925,6 +4039,29 @@ class Guards:
         if more_dirs != chdirs:
             self.alt_cwds.add(UNKNOWN_DIR)  # a folder the first reading did not see
 
+    @property
+    def unresolved(self) -> str:
+        """unresolved_form of this line, read once, only when a check needs it."""
+        if self._unresolved is None:
+            self._unresolved = unresolved_form(
+                self.line_groups, self.text, self.bodies, self.raw_text
+            )
+        return self._unresolved
+
+    def unresolved_refusal(self, cmd: str, key: str) -> str:
+        """The refusal of a gh write naming no repo on a line holding an unresolved form."""
+        if key == "api":
+            fix = "spell the repo out in its endpoint (`repos/OWNER/REPO/...`)"
+        elif key.split()[0] == "repo":
+            fix = "name the repo, as its argument or with `-R OWNER/REPO`"
+        else:
+            fix = "name the repo with `-R OWNER/REPO`"
+        return (
+            f"phylax: `{cmd}` names no repo, on a line with {self.unresolved}, which this check "
+            f"does not read whole, so it cannot tell which repo gh acts on: {fix}. "
+            f"To allow this in this repo, run `git config {repo_key(IMPLICIT_REPO)} false`."
+        )
+
     def opted_out(self, where: Path, env: dict[str, str]) -> bool:
         """Whether the repo whose remotes gh reads in WHERE turned this guard off, read in that
         repo (the GIT_DIR gh's git calls get) with the hook's own git config."""
@@ -3951,6 +4088,9 @@ class Guards:
             return
         # The repo's own opt-out is read in each folder gh may read below.
         if not option_on(IMPLICIT_REPO):
+            return
+        if self.unresolved:
+            self.verdict.deny(IMPLICIT_REPO, self.unresolved_refusal(f"gh {' '.join(words)}", key))
             return
         folder = ""
         cmd = " ".join(words)
@@ -4433,6 +4573,7 @@ def check(data: dict, raw: str) -> int:
     rough = None
     guards = Guards(bodies, str(data.get("agent_type") or data.get("agent_id") or ""))
     guards.verdict.agy = hook_output.from_agy(data)
+    guards.text, guards.raw_text = stripped, raw
     errored = False
     try:
         if tokens is None:
@@ -4441,6 +4582,7 @@ def check(data: dict, raw: str) -> int:
             if guards.enabled(ATTRIBUTION, Command(cwd)):
                 guards.check_attribution("this command", [raw], [], cwd, "", [], {})
             tokens = rough = rough_tokenize(stripped)
+            guards._unresolved = "quoting this check cannot read"
         lex = tokenize if rough is None else rough_tokenize
         guards.run(splice_substitutions(stripped, split_subcommands(tokens), lex), cwd)
     except Exception as exc:
