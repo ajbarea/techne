@@ -12,7 +12,9 @@ diagram styles (mermaid.css), so a diagram looks as it did when the browser drew
 follows the site's light and dark colours through CSS variables. The site's text font is
 loaded before Mermaid measures a label, so each label fits the font the page paints.
 Drawings are cached under .cache/mermaid-svg/ by a hash of the source, the styles, the
-renderer, the font and the lockfile, so an unchanged diagram never starts a browser.
+renderer, the font and the lockfile, so an unchanged diagram never starts a browser. Each
+build records every key it reads or draws in .cache/mermaid-svg.used beside the cache
+(empty when nothing was drawn), so CI can prune old drawings before saving the cache.
 
 When Node or Chrome is missing the fence falls back to Zensical's browser rendering, with a
 warning; MERMAID_SVG_REQUIRED=1 (set in CI) turns that into a build error. A diagram
@@ -147,7 +149,10 @@ KINDS = {
 
 _render_lock = threading.Lock()
 _install_lock = threading.Lock()
+_manifest_lock = threading.Lock()
 _page_ids = threading.local()
+_used_keys: set[str] = set()
+_manifest_written = False
 
 
 class MermaidError(RuntimeError):
@@ -168,6 +173,35 @@ def _required() -> bool:
 
 def _cache_dir() -> Path:
     return Path(os.environ.get("MERMAID_SVG_CACHE") or ".cache/mermaid-svg")
+
+
+def _manifest_path() -> Path:
+    cache = _cache_dir().resolve()
+    return cache.parent / f"{cache.name}.used"
+
+
+def _write_manifest() -> None:
+    manifest = _manifest_path()
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=manifest.parent, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            for key in sorted(_used_keys):
+                fh.write(key + "\n")
+        os.replace(tmp, manifest)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _record_used(key: str) -> None:
+    global _manifest_written
+    with _manifest_lock:
+        if key in _used_keys and _manifest_written:
+            return
+        _used_keys.add(key)
+        _write_manifest()
+        _manifest_written = True
 
 
 def _key(source: str) -> str:
@@ -373,8 +407,15 @@ class _Renderer:
             self.tmp = None
 
 
+def _finish() -> None:
+    _renderer.close()
+    with _manifest_lock:
+        if not _manifest_written:
+            _write_manifest()
+
+
 _renderer = _Renderer()
-atexit.register(_renderer.close)
+atexit.register(_finish)
 
 
 def _draw(source: str, svg_id: str) -> str:
@@ -399,10 +440,14 @@ def render(source: str) -> str:
     cache = _cache_dir()
     hit = cache / f"{key}.svg"
     if hit.is_file():
-        return hit.read_text(encoding="utf-8")
+        svg = hit.read_text(encoding="utf-8")
+        _record_used(key)
+        return svg
     with _render_lock:
         if hit.is_file():
-            return hit.read_text(encoding="utf-8")
+            svg = hit.read_text(encoding="utf-8")
+            _record_used(key)
+            return svg
         global _broken
         if _broken and time.monotonic() - _broken[0] < RETRY_AFTER:
             raise Unavailable(f"skipped, the renderer failed under a minute ago ({_broken[1]})")
@@ -417,6 +462,7 @@ def render(source: str) -> str:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(svg)
         os.replace(tmp, hit)
+        _record_used(key)
         return svg
 
 
