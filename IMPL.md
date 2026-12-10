@@ -30,10 +30,11 @@ operators; closers after esac or [[ ]]; array words are text. Array GH_REPO (`X[
 wrapper short options grouped or attached; gh aliases on one line (`gh agent`); a colon-less
 remote is a path; mismatched closers fail closed; BODY_*/COMPOUND_* derive from BLOCK_*.
 
-**Next:** round 22 review (code-review medium + fresh Opus reader); CI green; merge.
+**Next:** round 22 reader (resumed after the limit), round 23; CI `changed` mutation shards time
+out at 60 min on this diff (747/4734 mutants ran): needs a fix outside this PR.
 Before merge: `git checkout origin/main -- IMPL.md`.
 
-**Deferred (#306, safe side: refuses a valid command):** any `source` but a plain venv
+**Deferred (#306, safe side: refuses a valid command):** a remote on a host gh is not signed in to (a GitLab mirror), any `source` but a plain venv
 activate before an implicit-repo write, `if cd X; then gh ...; fi`, `gh api "$EP"` (quoting
 is lost in tokenize), a loop or function line with any change and no literal -R,
 `declare -x GH_REPO=...`, `-R "$(...)"`, `-R git@...` URL, a first-ranked remote gh drops, an unquoted unknown word before -R (it may
