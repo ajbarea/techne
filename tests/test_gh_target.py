@@ -1852,7 +1852,7 @@ def test_round_29_shapes(tmp_path, command, where, refused):
         # a gh in a substitution or arithmetic is read as its own command, or is a name
         ('"$X" ls; echo "Created $(gh pr view 3)"', "fork", False),
         ('"$X" ls; echo "made `gh pr view 3`"', "fork", False),
-        ('"$X" ls; echo $((gh + 1))', "fork", False),
+        ('"$X" ls; echo "$((gh + 1))"', "fork", False),
         # what may turn text into a command: parallel's input, a shell xargs runs, eval of
         # an expansion, a script or sourced file the line writes, an unreadable -c text
         ("echo gh | parallel '{} pr create -t T -b B'", "fork", True),
@@ -1871,6 +1871,19 @@ def test_round_30_shapes(tmp_path, command, where, refused):
 
 
 @pytest.mark.parametrize(
+    ("command", "form"),
+    [
+        ("x=$(date); gh pr create -t T -b B", "a command substitution"),
+        ("f() { :; }; gh pr create -t T -b B", "a function"),
+        ("(cd sub); gh pr create -t T -b B", "a subshell"),
+    ],
+)
+def test_a_refusal_names_the_form_it_cannot_read(tmp_path, command, form):
+    why = refusal(command, clone(tmp_path, {"origin": FORK})) or ""
+    assert f"on a line with {form}," in why, why
+
+
+@pytest.mark.parametrize(
     ("argv", "dests"),
     [
         ("git clone https://github.com/me/tool", ["tool"]),
@@ -1884,19 +1897,6 @@ def test_round_30_shapes(tmp_path, command, where, refused):
         ("gh repo clone me/tool -- --depth 1 dir", None),  # a folder among git's flags
     ],
 )
-@pytest.mark.parametrize(
-    ("command", "form"),
-    [
-        ("x=$(date); gh pr create -t T -b B", "a command substitution"),
-        ("f() { :; }; gh pr create -t T -b B", "a function"),
-        ("(cd sub); gh pr create -t T -b B", "a subshell"),
-    ],
-)
-def test_a_refusal_names_the_form_it_cannot_read(tmp_path, command, form):
-    why = refusal(command, clone(tmp_path, {"origin": FORK})) or ""
-    assert f"on a line with {form}," in why, why
-
-
 def test_clone_dests_names_the_folder_a_clone_makes(monkeypatch, argv, dests):
     assert hooks(monkeypatch).clone_dests(argv.split()) == dests
 
