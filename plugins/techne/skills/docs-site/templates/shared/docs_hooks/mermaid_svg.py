@@ -13,8 +13,9 @@ follows the site's light and dark colours through CSS variables. The site's text
 loaded before Mermaid measures a label, so each label fits the font the page paints.
 Drawings are cached under .cache/mermaid-svg/ by a hash of the source, the styles, the
 renderer, the font and the lockfile, so an unchanged diagram never starts a browser. Each
-build records every key it reads or draws in .cache/mermaid-svg.used beside the cache
-(empty when nothing was drawn), so CI can prune old drawings before saving the cache.
+build records every key it reads or draws in .cache/mermaid-svg.used beside the cache when
+it exits (empty when nothing was drawn), so CI can prune old drawings after a --clean build
+and before saving the cache.
 
 When Node or Chrome is missing the fence falls back to Zensical's browser rendering, with a
 warning; MERMAID_SVG_REQUIRED=1 (set in CI) turns that into a build error. A diagram
@@ -152,7 +153,6 @@ _install_lock = threading.Lock()
 _manifest_lock = threading.Lock()
 _page_ids = threading.local()
 _used_keys: set[str] = set()
-_manifest_written = False
 
 
 class MermaidError(RuntimeError):
@@ -181,27 +181,32 @@ def _manifest_path() -> Path:
 
 
 def _write_manifest() -> None:
+    """Write the keys this build used, once, at exit.
+
+    A manifest that could not be written in full is removed, so prune_cache.py skips the
+    cache rather than pruning on a partial or older list.
+    """
     manifest = _manifest_path()
-    manifest.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=manifest.parent, suffix=".tmp")
+    tmp = None
     try:
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=manifest.parent, suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            for key in sorted(_used_keys):
-                fh.write(key + "\n")
+            fh.writelines(key + "\n" for key in sorted(_used_keys))
         os.replace(tmp, manifest)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    except OSError as exc:
+        if tmp:
+            Path(tmp).unlink(missing_ok=True)
+        try:
+            manifest.unlink(missing_ok=True)
+        except OSError:
+            pass
+        _warn(f"could not write the cache manifest {manifest} ({exc}); the cache is not pruned")
 
 
 def _record_used(key: str) -> None:
-    global _manifest_written
     with _manifest_lock:
-        if key in _used_keys and _manifest_written:
-            return
         _used_keys.add(key)
-        _write_manifest()
-        _manifest_written = True
 
 
 def _key(source: str) -> str:
@@ -410,8 +415,7 @@ class _Renderer:
 def _finish() -> None:
     _renderer.close()
     with _manifest_lock:
-        if not _manifest_written:
-            _write_manifest()
+        _write_manifest()
 
 
 _renderer = _Renderer()

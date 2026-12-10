@@ -6,15 +6,22 @@ sync, never in a site.
 
 mermaid_svg.py writes the keys it read or drew to .cache/mermaid-svg.used beside the cache.
 When that manifest is missing (for instance, an older renderer), this script deletes nothing
-so the cache is left intact.
+so the cache is left intact. Only files named like a drawing's key (64 hex digits, .svg) are
+ever deleted, so a cache path pointed at a folder of other SVGs loses none of them. Run it
+after a `zensical build --clean`: an incremental build skips unchanged pages, so their keys
+are missing from the manifest and their drawings would be drawn again next time.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
+
+
+KEY = re.compile(r"[0-9a-f]{64}")
 
 
 def cache_dir() -> Path:
@@ -40,7 +47,7 @@ def prune(cache: Path | None = None, manifest: Path | None = None) -> tuple[int,
     kept = 0
     pruned = 0
     for svg in sorted(target.glob("*.svg")):
-        if not svg.is_file():
+        if not svg.is_file() or not KEY.fullmatch(svg.stem):
             continue
         if svg.stem in used:
             kept += 1

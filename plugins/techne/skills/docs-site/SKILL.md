@@ -124,8 +124,9 @@ A site with a diagram needs, beyond the sync:
   `MERMAID_SVG_REQUIRED: "1"` on the build step (so a diagram the runner cannot draw fails the
   build rather than shipping the browser fallback), and a `Prune Mermaid cache` step after the
   build so stale `.svg` files are dropped before `actions/cache` saves `.cache/mermaid-svg`
-  (`mermaid_svg.py` records used keys in `.cache/mermaid-svg.used`, and `prune_cache.py` leaves
-  the cache untouched when that manifest is missing). The runner's own Chrome draws it. Keep
+  (`mermaid_svg.py` records used keys in `.cache/mermaid-svg.used` when the build exits, and
+  `prune_cache.py` leaves the cache untouched when that manifest is missing; prune only after a
+  `--clean` build, since an incremental one skips unchanged pages and their keys). The runner's own Chrome draws it. Keep
   the caches apart: the drawings are small and keyed on the docs, while `node_modules` (about
   460 MB) is keyed on the lockfile alone with no `restore-keys`, so a docs edit never saves
   another copy of it. keryx's workflow is the reference:

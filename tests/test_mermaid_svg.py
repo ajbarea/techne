@@ -1007,6 +1007,8 @@ def test_render_records_fresh_draws_and_cache_hits_in_manifest(m, monkeypatch, t
     monkeypatch.setattr(m, "_draw", lambda source, svg_id: f'<svg id="{svg_id}"/>')
     m.render(s1)
     m.render(s2)
+    m.render(s1)
+    m._finish()
 
     cache = tmp_path / "cache"
     manifest = tmp_path / "cache.used"
@@ -1022,6 +1024,7 @@ def test_render_records_fresh_draws_and_cache_hits_in_manifest(m, monkeypatch, t
             second, "_draw", lambda source, svg_id: pytest.fail("cache hit should not draw")
         )
         second.render(s1)
+        second._finish()
         assert manifest.read_text(encoding="utf-8").splitlines() == [second._key(s1)]
     finally:
         atexit.unregister(second._finish)
@@ -1037,12 +1040,11 @@ def test_failed_draw_is_not_recorded_in_manifest(m, monkeypatch, tmp_path):
     monkeypatch.setattr(m, "_draw", draw)
     with pytest.raises(m.MermaidError):
         m.render("graph LR\n  BAD --> B\n")
-    assert not (tmp_path / "cache.used").exists()
-
     good = "graph LR\n  A --> B\n"
     m.render(good)
     with pytest.raises(m.MermaidError):
         m.render("graph LR\n  BAD --> C\n")
+    m._finish()
     assert (tmp_path / "cache.used").read_text(encoding="utf-8").splitlines() == [m._key(good)]
 
 
@@ -1064,17 +1066,21 @@ def test_build_that_renders_nothing_writes_an_empty_manifest_and_prunes_stale_sv
     )
     cache = site / ".cache" / "mermaid-svg"
     cache.mkdir(parents=True)
-    stale = cache / "deadbeef.svg"
+    stale = cache / f"{KEY_A}.svg"
     stale.write_text("<svg/>")
     manifest = site / ".cache" / "mermaid-svg.used"
-    manifest.write_text("deadbeef\n")
+    manifest.write_text(f"{KEY_A}\n")
+    # Never inherit a real cache path: this build writes an empty manifest and prunes.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MERMAID_SVG_")}
 
     build = subprocess.run(
         [sys.executable, "-m", "zensical", "build", "--clean"],
         cwd=site,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
+        timeout=180,
     )
     assert build.returncode == 0, build.stderr
     assert manifest.is_file()
@@ -1083,46 +1089,102 @@ def test_build_that_renders_nothing_writes_an_empty_manifest_and_prunes_stale_sv
     pruned = subprocess.run(
         [sys.executable, str(hooks / "prune_cache.py")],
         cwd=site,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
+        timeout=60,
     )
     assert pruned.returncode == 0, pruned.stderr
     assert not stale.exists()
+
+
+KEY_A, KEY_B, KEY_C, KEY_D = (f"{n:064x}" for n in range(1, 5))
 
 
 def test_prune_keeps_used_drops_unused_and_handles_empty_manifest(tmp_path):
     prune_mod = load(name="prune_cache")
     cache = tmp_path / "cache"
     cache.mkdir()
-    for name in ("used1.svg", "used2.svg", "stale.svg", "notes.txt"):
+    for name in (f"{KEY_A}.svg", f"{KEY_B}.svg", f"{KEY_C}.svg", "notes.txt"):
         (cache / name).write_text("x")
     manifest = tmp_path / "cache.used"
-    manifest.write_text("used1\nused2\n")
+    manifest.write_text(f"{KEY_A}\n{KEY_B}\n")
 
     assert prune_mod.prune(cache, manifest) == (2, 1)
-    assert (cache / "used1.svg").is_file()
-    assert (cache / "used2.svg").is_file()
+    assert (cache / f"{KEY_A}.svg").is_file()
+    assert (cache / f"{KEY_B}.svg").is_file()
     assert (cache / "notes.txt").is_file()
-    assert not (cache / "stale.svg").exists()
+    assert not (cache / f"{KEY_C}.svg").exists()
 
     manifest.write_text("")
     assert prune_mod.prune(cache, manifest) == (0, 2)
-    assert not (cache / "used1.svg").exists()
-    assert not (cache / "used2.svg").exists()
+    assert not (cache / f"{KEY_A}.svg").exists()
+    assert not (cache / f"{KEY_B}.svg").exists()
     assert (cache / "notes.txt").is_file()
+
+
+@pytest.mark.parametrize(
+    "name", ["logo.svg", "deadbeef.svg", f"{'AB' * 32}.svg", f"{KEY_A}0.svg", f"x{KEY_A}.svg"]
+)
+def test_prune_never_deletes_an_svg_that_is_not_a_drawing_key(tmp_path, name):
+    # MERMAID_SVG_CACHE can point anywhere; only the renderer's own key-named files may go.
+    prune_mod = load(name="prune_cache")
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / name).write_text("<svg/>")
+    (cache / f"{KEY_D}.svg").write_text("<svg/>")
+    manifest = tmp_path / "cache.used"
+    manifest.write_text("")
+
+    assert prune_mod.prune(cache, manifest) == (0, 1)
+    assert (cache / name).is_file()
+    assert not (cache / f"{KEY_D}.svg").exists()
 
 
 def test_prune_deletes_nothing_when_manifest_is_missing(tmp_path):
     prune_mod = load(name="prune_cache")
     cache = tmp_path / "cache"
     cache.mkdir()
-    for name in ("old1.svg", "old2.svg"):
+    for name in (f"{KEY_A}.svg", f"{KEY_B}.svg"):
         (cache / name).write_text("<svg/>")
 
     assert prune_mod.prune(cache, tmp_path / "cache.used") == (0, 0)
-    assert (cache / "old1.svg").is_file()
-    assert (cache / "old2.svg").is_file()
+    assert (cache / f"{KEY_A}.svg").is_file()
+    assert (cache / f"{KEY_B}.svg").is_file()
+
+
+def test_a_manifest_that_cannot_be_written_never_fails_a_render_and_is_removed(
+    m, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setattr(m, "_draw", lambda source, svg_id: f'<svg id="{svg_id}"/>')
+    manifest = tmp_path / "cache.used"
+    manifest.write_text(f"{KEY_A}\n")  # an older build's list must not survive
+    good = "graph LR\n  A --> B\n"
+    assert "<svg" in m.render(good)
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(m.tempfile, "mkstemp", refuse)
+    m._finish()
+    assert not manifest.exists()
+    assert "the cache is not pruned" in capsys.readouterr().err
+    assert load(name="prune_cache").prune(tmp_path / "cache", manifest) == (0, 0)
+
+
+@pytest.mark.parametrize("cache", ["", "rel/cache", "/abs/dir/cache", "rel/cache/"])
+def test_renderer_and_prune_agree_on_the_manifest_path(monkeypatch, tmp_path, cache):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MERMAID_SVG_CACHE", cache)
+    renderer = load()
+    try:
+        prune_mod = load(name="prune_cache")
+        assert renderer._manifest_path() == prune_mod.manifest_path(prune_mod.cache_dir())
+        assert renderer._cache_dir() == prune_mod.cache_dir()
+    finally:
+        atexit.unregister(renderer._finish)
+        renderer._renderer.close()
 
 
 def test_prune_cli_uses_env_var_and_flags(tmp_path):
@@ -1135,18 +1197,18 @@ def test_prune_cli_uses_env_var_and_flags(tmp_path):
     assert "no manifest, skipped" in missing.stdout
 
     cache.mkdir()
-    (cache / "keep.svg").write_text("<svg/>")
-    (cache / "drop.svg").write_text("<svg/>")
+    (cache / f"{KEY_A}.svg").write_text("<svg/>")
+    (cache / f"{KEY_B}.svg").write_text("<svg/>")
     manifest = tmp_path / "cache.used"
-    manifest.write_text("keep\n")
+    manifest.write_text(f"{KEY_A}\n")
 
     ran = subprocess.run([sys.executable, script], env=env, capture_output=True, text=True)
     assert ran.returncode == 0
     assert "kept 1, pruned 1" in ran.stdout
-    assert (cache / "keep.svg").is_file()
-    assert not (cache / "drop.svg").exists()
+    assert (cache / f"{KEY_A}.svg").is_file()
+    assert not (cache / f"{KEY_B}.svg").exists()
 
-    (cache / "extra.svg").write_text("<svg/>")
+    (cache / f"{KEY_C}.svg").write_text("<svg/>")
     flagged = subprocess.run(
         [sys.executable, script, "--cache", str(cache), "--manifest", str(manifest)],
         capture_output=True,
@@ -1154,5 +1216,5 @@ def test_prune_cli_uses_env_var_and_flags(tmp_path):
     )
     assert flagged.returncode == 0
     assert "kept 1, pruned 1" in flagged.stdout
-    assert (cache / "keep.svg").is_file()
-    assert not (cache / "extra.svg").exists()
+    assert (cache / f"{KEY_A}.svg").is_file()
+    assert not (cache / f"{KEY_C}.svg").exists()
