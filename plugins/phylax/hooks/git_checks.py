@@ -6,7 +6,7 @@ body_gate, secret_scan, shutil, subprocess and tempfile load in the checks that 
 a command that runs no git and commits, pushes or posts nothing does not pay for them.
 
 Parsing is best effort: a command run from text other than the line's own words is not seen
-(`$(...)` as a command word, `su -c`, `script -c`, `watch`, `env -S`, a runner such as `uv
+(`$(...)` or backquotes as a command word, `su -c`, `script -c`, `watch`, a runner such as `uv
 run`, `npx` or `flock`, a command word spelled with quotes or a backslash, a substitution in
 an unquoted heredoc body, a shell fed on stdin: `bash <<EOF`, `... | bash`, `source <(...)`);
 `eval`, `bash -c`, trap texts, command substitutions in a word (`$(...)` quoted or not,
@@ -168,7 +168,7 @@ WRAPPERS: dict[str, tuple[set[str], set[str]]] = {
     "coproc": (set(), set()),
     "setsid": (set(), set()),
     "ionice": (
-        {"-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"},
+        {"-c", "-n", "--class", "--classdata"},
         set(),
     ),
     "unbuffer": (set(), set()),
@@ -195,7 +195,7 @@ WRAPPER_SWITCHES: dict[str, set[str]] = {
     | {"--ignore-signal", "--list-signal-handling", "--debug", "--help", "--version"},
     "time": {"--append", "--verbose", "--portability", "--quiet", "--help", "--version"},
     "nice": {"--help", "--version"},
-    "ionice": {"--ignore", "--help", "--version"},
+    "ionice": {"--ignore", "--pid", "--pgid", "--uid", "--help", "--version"},
     "stdbuf": {"--help", "--version"},
     "timeout": {"--foreground", "--preserve-status", "--verbose", "--help", "--version"},
     "gtimeout": {"--foreground", "--preserve-status", "--verbose", "--help", "--version"},
@@ -299,6 +299,9 @@ GH_URL_SCHEMES = (
     "ssh:", "git+ssh:", "git:", "http:", "git+https:", "https:", "ftp:", "ftps:", "file:",
 )  # fmt: skip
 URL_SCHEME_RE = LazyPattern(r"^([A-Za-z][A-Za-z0-9+.-]*):")
+URL_HOST_RE = LazyPattern(r"[A-Za-z0-9._~!$&'()*+,;=-]+")
+PERCENT_RE = LazyPattern(r"%([0-9A-Fa-f]{2})")
+PERCENT_BAD_RE = LazyPattern(r"%(?![0-9A-Fa-f]{2})")
 ADD_INTERACTIVE = {"-p", "--patch", "-i", "--interactive", "-e", "--edit"}
 # gh pr subcommands that write a PR title/body, or (merge) the squash commit message.
 GH_PR_WRITERS = {"create", "new", "edit", "merge"}
@@ -999,6 +1002,24 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
             out.insert(at, [PUSH])
             out.append([POP])
 
+    def ends(op: str) -> None:
+        """What a list operator OP (not a paren) does once the command before it is out: a
+        pipe or `&` makes subshells; `&&` and `||` mark the and-or list; the rest end it."""
+        nonlocal stage, start, piped
+        pipe = op in ("|", "|&")
+        if pipe or piped:
+            subshell(stage)
+        piped = pipe
+        if op == "&":
+            subshell(start)
+        if op in ("&&", "||"):
+            out.append([AND if op == "&&" else OR])
+        elif not pipe:
+            if out and out[-1] not in ([SEP], [PUSH], [AND], [OR]):
+                out.append([SEP])
+            start = len(out)
+        stage = len(out)
+
     def opens(tok: str) -> None:
         """Mark where the list a compound word at a command's start begins. A closing word
         closes the innermost compound only when it is that compound's (`}` a `{`, `fi` an
@@ -1022,13 +1043,8 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
             at_start = compound_may_start(cur, tok)
             if at_start and cur and (tok in BLOCK_CLOSE or tok in BLOCK_NEXT):
                 if not all(t in RESERVED or t == "esac" for t in cur):
-                    # `[[ x ]] then`: the test ends where its `]]` does, as at a `;`
-                    flush()
-                    if piped:
-                        subshell(stage)
-                        piped = False
-                    out.append([SEP])
-                    stage = start = len(out)
+                    flush()  # `[[ x ]] then`: the test ends where its `]]` does, as at a `;`
+                    ends(";")
             if tok == "esac" and cases and (cases[-1] or not cur):
                 cases.pop()  # where a pattern or a command may start
                 cur.append(tok)
@@ -1077,19 +1093,7 @@ def split_subcommands(tokens: list[str]) -> list[list[str]]:
                 if stack:  # the group, or the command `$(...)` sits in, goes on
                     stage, start, piped = stack.pop()
                 continue
-            pipe = op in ("|", "|&")
-            if pipe or piped:
-                subshell(stage)
-            piped = pipe
-            if op == "&":
-                subshell(start)
-            if op in ("&&", "||"):
-                out.append([AND if op == "&&" else OR])
-            elif not pipe:
-                if out and out[-1] not in ([SEP], [PUSH], [AND], [OR]):
-                    out.append([SEP])
-                start = len(out)
-            stage = len(out)
+            ends(op)
     flush()
     if piped:
         subshell(stage)
@@ -1355,6 +1359,14 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
                 took.append(out.pop(0))
         if word in ("timeout", "gtimeout") and out:
             took.append(out.pop(0))
+        if word == "env":
+            # `env -S 'gh pr ...'` splits its text into the command's first words.
+            for flag, text in pflag_options(took, value_flags | chdir_flags):
+                if flag in ("-S", "--split-string") and text:
+                    try:
+                        out[0:0] = shlex.split(text)
+                    except ValueError:
+                        out[0:0] = text.split()
         wrappers.append((word, took))
     return out, chdirs, wrappers
 
@@ -1446,7 +1458,11 @@ def compound_depth(group: list[str], depth: int) -> int:
 
 
 ARRAY_WORD_RE = LazyPattern(r"^([A-Za-z_]\w*)\[")
-DECIDING_ELEMENT_RE = LazyPattern(r"(?<!\w)(GH_\w+|GIT_\w+|HOME|XDG_CONFIG_HOME)\[")
+# An element of a name a repo decision reads, where bash may set one: a word's start (`read
+# 'NAME[1]'`, an assignment), after `${` or an arithmetic operator; never inside prose.
+DECIDING_ELEMENT_RE = LazyPattern(
+    r"(?:^|(?<=\$\{)|(?<=[(,=+*/%&|^!<>?:;-]))(GH_\w+|GIT_\w+|HOME|XDG_CONFIG_HOME)\["
+)
 ARRAY_TAKERS = {"unset", "export", "declare", "typeset", "local", "readonly"}
 
 
@@ -1930,20 +1946,26 @@ def remote_repo(url: str) -> str | None:
         return ""
     if not url.startswith(GH_URL_SCHEMES) and ":" in url and "\\" not in url:
         url = "ssh://" + url.replace(":", "/", 1)
+    url = url.partition("#")[0].partition("?")[0]  # Go's url.Parse cuts these first
     m = URL_SCHEME_RE.match(url)
     scheme = m.group(1).lower() if m else ""
     rest = url[m.end() :] if m else url
     if not rest.startswith("//"):
         return None  # no host: a path, or an opaque `file:x`
     authority, slash, path = rest[2:].partition("/")
-    authority, path = re.split(r"[?#]", authority)[0], re.split(r"[?#]", slash + path)[0]
-    host = authority.rpartition("@")[2]
-    host = (host.rpartition(":")[0] if ":" in host else host).lower()
-    if not host:
+    host, colon, port = authority.rpartition("@")[2].partition(":")
+    if not host and not colon:
         return None
+    if not URL_HOST_RE.fullmatch(host) or (port and not port.isdigit()):
+        return ""  # an IPv6 literal, a stray character, a port that is no number: gh errs
+    host = host.lower()
     scheme = {"git+https": "https", "git+ssh": "ssh"}.get(scheme, scheme)
     if scheme == "ssh" and path.startswith("//"):
         path = path[1:]
+    if "%" in slash + path:  # Go decodes the path; a bad escape is an error
+        if PERCENT_BAD_RE.search(path):
+            return ""
+        path = PERCENT_RE.sub(lambda e: chr(int(e.group(1), 16)), path)
     parts = path.strip("/").split("/")
     if len(parts) != 2 or not all(parts):
         return ""

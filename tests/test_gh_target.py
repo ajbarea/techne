@@ -460,6 +460,10 @@ URL_SPELLINGS = [
         "ftps://github.com/o/r",
     ),
     *("https://github.com/o/r?x=1", "https://github.com/o/r#y", "../o/r", "https://github.com/o"),
+    *("https://github.com?x/o/r", "https://github.com#x/o/r", "https://github.com:abc/o/r"),
+    *("ssh://git@github.com:abc/o/r", "https://[::1]/o/r", "https://github.com/ow%6Eer/r"),
+    *("https://github.com/o/r%2Egit", "https://github.com/o%2Fx/r", "https://github.com/o/r%zz"),
+    *("https://github.com:/o/r", "https://:443/o/r", "git@github.com:o/r#frag"),
 ]
 
 
@@ -1975,6 +1979,15 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("export GH_REPO=me/tool; ((GH_REPO[1]=2)); gh pr create -t T -b B", "fork", True),
         ("export GH_REPO=me/tool; : ${GH_REPO[1]:=x}; gh pr create -t T -b B", "fork", True),
         ("export GH_REPO=me/tool; A[1]=x; gh pr create -t T -b B", "fork", False),
+        # `env -S` splits its text into the command
+        ("env -S 'gh pr comment 5 -b hi'", "fork", True),
+        ("env -iS 'gh pr comment 5 -b hi'", "fork", True),
+        ("sudo -E env --split-s='gh pr comment 5 -b hi'", "fork", True),
+        ("env -S 'gh pr comment 5 -R me/tool -b hi'", "fork", False),
+        # prose naming an element is no assignment; ionice -p runs no command
+        ("export GH_REPO=me/tool; gh pr create -t T -b 'set GH_REPO[0] first'", "fork", False),
+        ("export GH_REPO=me/tool; ((x=1,GH_REPO[1]=2)); gh pr create -t T -b B", "fork", True),
+        ("ionice -p 123 gh pr comment 5 -b hi", "fork", False),
         # a `&` after a compound backgrounds the whole and-or list it ends
         ("cd {fork} && { true; } & gh pr create -t T -b B", "one", False),
         ("cd {fork} && if true; then :; fi & gh pr create -t T -b B", "one", False),

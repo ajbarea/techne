@@ -113,7 +113,7 @@ gh run without a terminal, as Claude runs it, picks a repo itself when a clone's
 
 **Where gh runs.** The guard reads the line as bash runs it: a `cd` bash may skip leaves the earlier folder checked too, a `&` or pipe inside a compound command reaches back only to where that compound's list starts, and a folder it cannot know (a `cd` to a variable, a sourced file, `find -execdir`) refuses. On a line with a loop, function, `case`, `if` or `{ }` whose body changes the folder or variables, those changes count for every gh command they may reach. `eval` and `bash -c` texts, command substitutions and gh run by `find -exec`, `xargs` or `parallel` are checked.
 
-**What it does not see.** gh run from other text (`$(...)` as the command word, `su -c`, `watch`), behind a runner (`uv run`, `npx`, `flock`), spelled with quotes or a backslash (`g\h`), or in a substitution inside an unquoted heredoc body.
+**What it does not see.** gh run from other text (`$(...)` or backquotes as the command word, `su -c`, `watch`), behind a runner (`uv run`, `npx`, `flock`), spelled with quotes or a backslash (`g\h`), or in a substitution inside an unquoted heredoc body.
 
 **Cost.** At most two git calls per folder, no network call; a refusal may run `ssh -G`, which reads ssh config and never connects, within five seconds in all.
 
