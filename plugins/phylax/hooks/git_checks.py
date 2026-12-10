@@ -2442,9 +2442,29 @@ UNRESOLVED_COMMANDS = {
     "coproc", "declare", "typeset", "local", "readonly", "pushd", "popd", "function",
     "watch", "script", "su", "uv", "uvx", "npx", "flock", "parallel", "xargs", "busybox",
 }  # fmt: skip
-SUBSTITUTION_OK_RE = LazyPattern(r"\$\(\s*(?:cat\s+[^()$`;&|]*|<\s*[^()$`;&|]*)\)")
-# gh as a word that may be a command name: `/usr/bin/gh` counts, `gh-pages` and `x.gh` do not.
-GH_WORD_RE = LazyPattern(r"(?<![A-Za-z0-9.-])gh(?![A-Za-z0-9.-])")
+# Those that may run a word of their own, or text they read, as a command (unresolved_forms).
+RUNNERS = {
+    "eval", "source", ".", "exec", "trap", "alias", "enable", "builtin", "command", "hash",
+    "coproc", "watch", "script", "su", "uv", "uvx", "npx", "flock", "parallel", "xargs",
+    "busybox",
+}  # fmt: skip
+# git subcommands that run no command named on the line; any other (`rebase --exec`, `bisect
+# run`, an alias) may, as may any git given `-c`, `--config-env` or `--exec-path`.
+GIT_RUNS_NOTHING = {
+    "add", "am", "apply", "blame", "branch", "cat-file", "checkout", "cherry-pick", "clean",
+    "clone", "commit", "config", "describe", "diff", "fetch", "format-patch", "gc", "grep",
+    "init", "log", "ls-files", "ls-remote", "merge", "mv", "notes", "pull", "push", "reflog",
+    "remote", "reset", "restore", "rev-list", "rev-parse", "revert", "rm", "shortlog", "show",
+    "stash", "status", "switch", "tag", "worktree",
+}  # fmt: skip
+# `$(cat FILE)`, `$(< FILE)`, `$(cat <<'EOF' ...)` (its body stripped to a marker) and `$((...))`.
+SUBSTITUTION_OK_RE = LazyPattern(
+    r"\$\(\(|\$\(\s*(?:cat\s+[^()$`;&|<>\n]*|<\s*[^()$`;&|<>\n]*"
+    r"|cat\s*<<-?\s*\0H\d+\0\s*)\)"
+)
+# gh as a word that may be a command name: `/usr/bin/gh` counts; `gh-pages`, `x.gh` and
+# `test_gh_target` do not.
+GH_WORD_RE = LazyPattern(r"(?<![\w.-])gh(?![\w.-])")
 
 
 def live_starts(text: str, needle: str) -> list[int]:
@@ -2492,40 +2512,46 @@ def unresolved_form(groups: list[list[str]], text: str, bodies: list, raw: str =
     commands joined by `;`, `&&`, `|` and newlines, literal `cd DIR`, `export NAME=VALUE`,
     `unset NAME`, `NAME=VALUE` prefixes, `$(cat FILE)` or `$(cat <<'EOF' ...)` values, and
     any text in single quotes or after a backslash, which bash keeps as written."""
-    return next(unresolved_forms(groups, text, bodies, raw), ("", False))[0]
+    forms = unresolved_forms(groups, text, bodies, raw)
+    return next((what for what, _, whole in forms if whole), "")
 
 
 def unresolved_forms(groups: list[list[str]], text: str, bodies: list, raw: str = ""):
-    """Each form unresolved_form names, in its order, as (what it is, whether it may run a
-    word as a command this guard never reads: a runner, a command word from an expansion, a
-    body run later). A substitution, subshell or `&` is read as commands, so only its effect
-    on the rest of the line is unread."""
+    """Each form of the line, in its order, as (what it is, whether it may run a word as a
+    command this guard never reads (a runner, a command word from an expansion), whether it
+    keeps the line from being read whole). A substitution, subshell or `&` is read as
+    commands, so only its effect on the rest of the line is unread; a loop or `if` body is
+    read as commands too; a git that may run a command changes nothing else."""
     if live_starts(text, "`"):
-        yield "a backquoted substitution", True
-    if "$'" in raw:
-        yield "`$'...'` quoting", True
+        yield "a backquoted substitution", True, True
+    # strip_heredocs decodes `$'...'`, so the line as given is read, one line at a time so a
+    # quote in a heredoc body hides nothing after it.
+    if "$'" in raw and any(live_starts(line, "$'") for line in raw.splitlines()):
+        yield "`$'...'` quoting", True, True
     toks = tokenize(text) or []
     for i, tok in enumerate(toks):
         if isinstance(tok, Word) or not SEPARATOR_RE.match(tok):
             continue
         for op in OPERATOR_RE.findall(tok):
-            if op == "(" and not (i and toks[i - 1] == "$" and not isinstance(toks[i - 1], Word)):
-                yield "a subshell", False
+            after_dollar = i and toks[i - 1] == "$" and not isinstance(toks[i - 1], Word)
+            arithmetic = i > 1 and toks[i - 1] == "(" and toks[i - 2] == "$"
+            if op == "(" and not (after_dollar or arithmetic):
+                yield "a subshell", False, True
             if op == "&":
-                yield "a background job (`&`)", False
+                yield "a background job (`&`)", False, True
     for at in live_starts(text, "$("):
         if not SUBSTITUTION_OK_RE.match(text, at):
-            yield "a command substitution", False
+            yield "a command substitution", False, True
     for _, body, quoted in bodies:
         if not quoted and ("$(" in body or "`" in body):
-            yield "a substitution in a heredoc body", True
+            yield "a substitution in a heredoc body", True, True
     states = False
     for g in groups:
         if g in ([PUSH], [POP]):
             continue
         if g == [OR]:
             if states:
-                yield "a `||` after a cd or an export", False
+                yield "a `||` after a cd or an export", False, True
             continue
         if is_marker(g):
             continue
@@ -2533,7 +2559,7 @@ def unresolved_forms(groups: list[list[str]], text: str, bodies: list, raw: str 
         k = 0
         while k < len(words) and ASSIGNMENT_RE.match(words[k]):
             if "$" in words[k] or "`" in words[k]:
-                yield "an assignment from an expansion", False
+                yield "an assignment from an expansion", False, True
             states = True
             k += 1
         if k == len(words):
@@ -2545,23 +2571,72 @@ def unresolved_forms(groups: list[list[str]], text: str, bodies: list, raw: str 
         ):
             # A quoted brace word is a Word, kept as written; a path (`"$VENV/bin/python"`)
             # runs a file.
-            yield f"`{command}` as a command word", True
+            yield f"`{command}` as a command word", True, True
         if command in RESERVED or command in BLOCK_ENDS or command in BLOCK_CLOSE:
-            yield f"`{command}`", True
-        if name in UNRESOLVED_COMMANDS or name in WRAPPERS or name in SHELLS:
-            yield f"`{name}`", True
+            yield f"`{command}`", False, True
+        if name == "set" and not set_exports(args):
+            pass  # `set -euo pipefail`: no variable reaches gh that was not exported before
+        elif name in UNRESOLVED_COMMANDS or name in WRAPPERS or name in SHELLS:
+            yield f"`{name}`", name in RUNNERS or name in WRAPPERS or name in SHELLS, True
+        if name == "git" and git_may_run(args):
+            yield "a git that may run a command (`-c`, an alias, `rebase --exec`)", True, False
         if name == "find" and FIND_EXEC & set(args):
-            yield "`find -exec`", True
+            yield "`find -exec`", True, True
         if name == "cd":
             if len(args) != 1 or args[0] == "-" or args[0].startswith("~") or "$" in args[0]:
-                yield "a `cd` this check cannot place", False
+                yield "a `cd` this check cannot place", False, True
             states = True
         elif name == "export":
             if any(a.startswith("-") or "=" not in a or "$" in a or "`" in a for a in args):
-                yield "an `export` this check cannot read", False
+                yield "an `export` this check cannot read", False, True
             states = True
         elif name == "unset":
             states = True
+
+
+def set_exports(args: list[str]) -> bool:
+    """Whether `set` with ARGS may export what later assignments set: `-a` (allexport), `-k`
+    (keyword), their `-o` names, or anything this check does not know as a plain switch."""
+    named = iter(args)
+    for tok in named:
+        if tok in ("-o", "+o"):
+            if next(named, "allexport") not in SET_SAFE_NAMES:
+                return True
+        elif tok == "--":
+            return False
+        elif tok[:1] not in "-+" or len(tok) < 2:
+            return True
+        elif tok[-1] == "o" and not set(tok[1:-1]) - SET_SAFE_FLAGS:
+            if next(named, "allexport") not in SET_SAFE_NAMES:
+                return True
+        elif set(tok[1:]) - SET_SAFE_FLAGS:
+            return True
+    return False
+
+
+SET_SAFE_FLAGS = set("eubvxfhmnBCEHPT")
+SET_SAFE_NAMES = {
+    "errexit", "nounset", "pipefail", "xtrace", "verbose", "noglob", "noclobber", "errtrace",
+    "functrace", "hashall", "monitor", "noexec", "notify", "physical", "braceexpand",
+    "histexpand", "history", "ignoreeof", "interactive-comments", "posix", "vi", "emacs",
+}  # fmt: skip
+
+
+def git_may_run(args: list[str]) -> bool:
+    """Whether git with ARGS (its words after `git`) may run a command named on the line: a
+    `-c`, `--config-env` or `--exec-path` option, or a subcommand not in GIT_RUNS_NOTHING."""
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok in ("-c", "--config-env") or tok.startswith(("-c", "--config-env=", "--exec-path")):
+            return True
+        if tok in GIT_GLOBAL_VALUE:
+            i += 2
+            continue
+        if not tok.startswith("-"):
+            return tok not in GIT_RUNS_NOTHING
+        i += 1
+    return False
 
 
 def implicit_repo(
@@ -2823,7 +2898,7 @@ class Guards:
         self.line_groups: list[list[str]] = []  # the line's commands before splicing (run)
         self._unresolved: str | None = None
         self._runs_unseen: str | None = None
-        self.gh_checked = 0  # gh commands check_gh read on this line
+        self.gh_checked: set[tuple[str, ...]] = set()  # each gh command check_gh read
         self.clone_dirs: set[Path] = set()  # the folders clones on the line make (run)
         self.at = 0
 
@@ -3519,12 +3594,13 @@ class Guards:
         # More gh words in the line as written than gh commands checked, beside a form that
         # may run a word this check never reads (`$(echo gh) pr create`, `xargs gh`): that gh
         # may run, and its repo cannot be told. A gh read twice (`bash -c "$(gh ...)"`) counts
-        # twice; a gh word that is only an argument (`ls ~/.config/gh`) runs nothing.
+        # once (a set); a gh word that is only an argument (`ls ~/.config/gh`) runs nothing.
         if (
             option_on(IMPLICIT_REPO)
             and IMPLICIT_REPO not in self.verdict.guards
-            and self.gh_words() > self.gh_checked
+            and self.gh_words() > len(self.gh_checked)
             and self.runs_unseen
+            and not self.opted_out_everywhere(self.visited | alts | self.alt_cwds, env)
         ):
             self.verdict.deny(
                 IMPLICIT_REPO,
@@ -3629,7 +3705,7 @@ class Guards:
         self.git_before = True
 
     def check_gh(self, argv: list[str], cwd: Path, env: dict[str, str]) -> None:
-        self.gh_checked += 1
+        self.gh_checked.add(tuple(argv))
         self._check_gh(argv, cwd, env)
 
     def _check_gh(self, argv: list[str], cwd: Path, env: dict[str, str]) -> None:
@@ -4110,7 +4186,7 @@ class Guards:
         reads (unresolved_forms), "" when none; quoting it cannot read counts."""
         if self._runs_unseen is None:
             forms = unresolved_forms(self.line_groups, self.text, self.bodies, self.raw_text)
-            self._runs_unseen = next((what for what, runs in forms if runs), "")
+            self._runs_unseen = next((what for what, runs, _ in forms if runs), "")
         return self._runs_unseen
 
     def unresolved_refusal(self, cmd: str, key: str) -> str:
@@ -4137,6 +4213,11 @@ class Guards:
         repo_env = {k: v for k, v in git_env.items() if k in ("GIT_DIR", "GIT_COMMON_DIR")}
         return not self.enabled(IMPLICIT_REPO, Command(where, repo_env))
 
+    def opted_out_everywhere(self, folders: set[Path], env: dict[str, str]) -> bool:
+        """Whether the repo of every folder in FOLDERS turned this guard off; a folder that is
+        not there, one this check cannot know among them, never did."""
+        return all(self.opted_out(f, env) for f in folders)
+
     def mark(self, name: str, cond: str, depth: int) -> None:
         """`export NAME` or `declare -x NAME` on an unset NAME: a later value reaches gh, or,
         when bash may have skipped the mark (after `&&` or `||`, in a body), may."""
@@ -4155,7 +4236,10 @@ class Guards:
         if not option_on(IMPLICIT_REPO):
             return
         if self.unresolved:
-            self.verdict.deny(IMPLICIT_REPO, self.unresolved_refusal(f"gh {' '.join(words)}", key))
+            if not self.opted_out_everywhere({cwd, *self.alt_cwds}, env):
+                self.verdict.deny(
+                    IMPLICIT_REPO, self.unresolved_refusal(f"gh {' '.join(words)}", key)
+                )
             return
         folder = ""
         cmd = " ".join(words)

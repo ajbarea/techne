@@ -1736,6 +1736,7 @@ def test_a_line_read_whole_still_passes_in_a_clone_of_one_repo(tmp_path, command
         ("X=$HOME; ls ~/.config/gh", False),
         ("cd $D; ls ~/.config/gh", False),
         ("export X; ls ~/.config/gh", False),
+        ("for i in 1; do ls ~/.config/gh; done", False),
         ("echo main | xargs git push origin gh-pages", False),
         # a gh word a runner, an expansion or an unread body may run
         ("echo gh | xargs -I{} {} pr create -t T -b B", True),
@@ -1744,7 +1745,6 @@ def test_a_line_read_whole_still_passes_in_a_clone_of_one_repo(tmp_path, command
         ("x=`echo hi`; ls ~/.config/gh", True),
         ("echo $'x'; ls ~/.config/gh", True),
         ("cat <<EOF\n$(date)\nEOF\nls ~/.config/gh", True),
-        ("for i in 1; do ls ~/.config/gh; done", True),
         ("sudo ls ~/.config/gh", True),
         ("find ~/.config/gh -exec cat {} \\;", True),
         ('"$X" ls ~/.config/gh', True),
@@ -1762,6 +1762,61 @@ def test_a_gh_word_never_checked_refuses_only_where_something_may_run_it(
         if refused:
             assert "-R OWNER/REPO" in (why or ""), why
         shutil.rmtree(tmp_path / "x")
+
+
+@pytest.mark.parametrize(
+    ("command", "where", "refused"),
+    [
+        # the repo's own opt-out turns off the fail-closed refusals too
+        ("for x in 1; do gh pr create -t T -b B; done", "off", False),
+        ("gh pr create -t T -b B && echo $(date)", "off", False),
+        ("git status; $(echo gh) pr create -t T -b B", "off", True),  # it may be a cd
+        ("ls ~/.config/gh | xargs echo; gh pr create -t T -b B", "off", False),
+        ("ls ~/.config/gh | xargs echo", "fork", True),
+        ("for x in 1; do gh pr create -t T -b B; done", "fork", True),
+        # an underscore is part of a word
+        ("uv run pytest tests/test_gh_target.py", "fork", False),
+        ("uv run pytest -k gh_target", "fork", False),
+        # a gh read twice does not hide one never read
+        ('bash -c "echo $(gh pr view 1)"; $(echo gh) pr create -t T -b B', "fork", True),
+        # git may run gh: an alias, `rebase --exec`, `bisect run`
+        ("git -c alias.p='!gh pr create -t T -b B' p", "fork", True),
+        ("git rebase --exec 'gh pr create -t T -b B' HEAD~1", "fork", True),
+        ("git bisect run gh pr create -t T -b B", "fork", True),
+        ("git -C . rebase -x 'gh pr create -t T -b B' HEAD~1", "fork", True),
+        ("git commit -m 'fix gh bug' && gh pr view 3", "fork", False),
+        ("git -c user.name=x commit -m m && gh pr create -t T -b B -R me/tool", "one", False),
+        # a loop body is read as commands: its prose runs nothing
+        ('for f in a b; do echo $f; done; git commit -m "fix gh bug"', "fork", False),
+        # only a `$'` bash reads as one is ANSI-C quoting
+        ("git commit -m 'costs 5$' && gh pr create -t T -b B", "one", False),
+        ("echo $'x' && gh pr create -t T -b B", "one", True),
+        # `set` with plain switches exports nothing; -a or -k may
+        ("set -euo pipefail; gh pr create -t T -b B", "one", False),
+        ("set -e -o pipefail -- a b; gh pr create -t T -b B", "one", False),
+        ("set -a; gh pr create -t T -b B", "one", True),
+        ("set -o allexport; gh pr create -t T -b B", "one", True),
+        ("set -ek; gh pr create -t T -b B", "one", True),
+        ("set -o onecmd; gh pr create -t T -b B", "one", True),
+        ("cd $D; gh pr create -t T -b B", "off", True),  # a folder whose repo it cannot know
+        ("read x < /dev/null; ls ~/.config/gh", "fork", False),  # read runs nothing
+        ("git -c user.name=x commit -m m && gh pr create -t T -b B", "one", False),
+        ("git -c core.pager='gh pr create -t T -b B' log", "fork", True),
+        ("git -C ~/.config/gh status", "fork", False),
+        # `$((...))` runs no command; a `$(cat ...)` spanning a line or a redirect may
+        ("echo $((1 + 2)); gh pr create -t T -b B", "one", False),
+        ("echo $(cat a\ntouch b); gh pr create -t T -b B", "one", True),
+        ("echo $(cat a > b); gh pr create -t T -b B", "one", True),
+        ("echo $(< a); gh pr create -t T -b B", "one", False),
+    ],
+)
+def test_round_29_shapes(tmp_path, command, where, refused):
+    remotes = {"origin": FORK} if where == "one" else {"origin": FORK, "upstream": PARENT}
+    repo = clone(tmp_path, remotes)
+    if where == "off":
+        _git(repo, "config", "phylax.blockGhImplicitRepo", "false")
+    why = refusal(command, repo)
+    assert bool(why) is refused, why
 
 
 def test_a_cd_reads_its_own_home_or_oldpwd(tmp_path):
