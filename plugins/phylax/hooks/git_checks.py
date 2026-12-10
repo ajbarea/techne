@@ -1396,10 +1396,12 @@ ELEMENT_OPEN_RE = LazyPattern(r"^[A-Za-z_][A-Za-z0-9_]*\[[^\]]*$")
 
 
 def env_assignment(word: str, wrappers: list[tuple[str, list[str]]]) -> bool:
-    """Whether WORD, right after env's options, is a NAME=VALUE env sets though bash would not
+    """Whether WORD, among env's operands, is a NAME=VALUE env sets though bash would not
     (`A#=1`): env reads any word with `=` there as one, never as the command."""
-    after_env = bool(wrappers) and wrappers[-1][0] == "env"
-    return after_env and "=" in word and not word.startswith("-") and not ASSIGNMENT_RE.match(word)
+    last = next((w for w, _ in reversed(wrappers) if w != "="), "")
+    return (
+        last == "env" and "=" in word and not word.startswith("-") and not ASSIGNMENT_RE.match(word)
+    )
 
 
 def element_words(words: list[str]) -> int:
@@ -1420,14 +1422,7 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
     out = list(argv)
     chdirs: list[str] = []
     wrappers: list[tuple[str, list[str]]] = []
-    while out and (
-        ASSIGNMENT_RE.match(out[0])
-        or env_assignment(out[0], wrappers)
-        or element_words(out)
-        or wrapper_name(out[0]) in WRAPPERS
-        or out[0] in RESERVED
-        or out[0] == "function"
-    ):
+    while out:
         if env_assignment(out[0], wrappers):  # env sets any NAME=VALUE (`A#=1`)
             wrappers.append(("=", [out.pop(0)]))
             continue
@@ -1436,6 +1431,13 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
             wrappers.append(("=", [" ".join(out[:n])]))
             del out[:n]
             continue
+        if not (
+            ASSIGNMENT_RE.match(out[0])
+            or wrapper_name(out[0]) in WRAPPERS
+            or out[0] in RESERVED
+            or out[0] == "function"
+        ):
+            break
         word = out.pop(0)
         if ASSIGNMENT_RE.match(word):
             wrappers.append(("=", [word]))
@@ -1485,10 +1487,10 @@ def unwrap_wrappers(argv: list[str]) -> tuple[list[str], list[str], list[tuple[s
             # (`-S '-C dir gh ...'`), so they come back behind an `env` of their own.
             texts = [t for f, t in pflag_options(took, value_flags | chdir_flags) if f in SPLIT]
             for text in reversed([t for t in texts if t]):
+                # Text env_split cannot read may hold what bash expands first (`"... $B"`):
+                # split on blanks, so the words it may run are still read.
                 words = env_split(text)
-                if words is None:
-                    out[:] = []  # env refuses the text and runs nothing
-                    break
+                words = text.split() if words is None else words
                 if words:
                     out[0:0] = ["env", *words]
     return out, chdirs, wrappers
@@ -1665,6 +1667,7 @@ def resolve_dir(cwd: Path, target: str, env: dict[str, str]) -> Path:
 UNKNOWN_DIR = Path("/\0unknown")
 # child_env's value for a name `export NAME` marked while unset: exported once assigned.
 MARKED = "\0marked"
+MAYBE_MARKED = "\0maybe-marked"  # marked by an export bash may have skipped
 SET_A_RE = LazyPattern(r"^-[A-Za-z]*a")
 # `cd` targets that name the clone's own top folder, which has the same remotes as cwd.
 TOPLEVEL_TARGETS = {"$(git rev-parse --show-toplevel)", "`git rev-parse --show-toplevel`"}
@@ -1851,8 +1854,9 @@ def status_entries(cmd: Command, pathspecs: list[str] | None = None) -> list[tup
 class Command:
     """One git or gh invocation with the directory it runs in."""
 
-    def __init__(self, cwd: Path):
+    def __init__(self, cwd: Path, env: Mapping[str, str | None] | None = None):
         self.cwd = cwd
+        self.env = env  # what gh's git calls get beyond the hook's own environment
         self.repo_args: list[str] = []
         self.sub = ""
         self.args: list[str] = []
@@ -2195,9 +2199,9 @@ REMOTE_KEYS = ("remote.", "url.", "include.", "includeif.")
 def remote_change(argv: list[str]) -> str:
     """The words of ARGV when it changes the clone's remotes or the repo `gh repo set-default`
     marks (`git remote add|rename|remove|set-url`, `git config` writing a remote.*, url.*,
-    include.* or includeIf.* key or `--edit`, any git or gh clone (a cd may enter its folder),
-    `gh repo set-default NAME|--unset`, `gh repo fork`, `gh repo rename`, `gh repo create` with
-    a source, a remote or a clone); else ""."""
+    include.* or includeIf.* key or `--edit`, `gh repo set-default NAME|--unset`, `gh repo
+    fork`, `gh repo rename`, `gh repo create` with a source or remote); else "". A clone makes
+    a folder of its own: clone_dest."""
     name = Path(argv[0]).name if argv else ""
     words = argv[1:]
     if name == "git":
@@ -2212,20 +2216,54 @@ def remote_change(argv: list[str]) -> str:
             reads = CONFIG_READS & set(args) or bare[:1] == ["get"]
             if not reads and any(a.lower().startswith(REMOTE_KEYS) for a in bare):
                 return "git config remote.*"
-        if sub == "clone":
-            return "git clone"  # its folder's remotes, which a cd may enter, are not there yet
     elif name == "gh" and words[:1] == ["repo"]:
         bare = [a for a in words[1:] if not a.startswith("-")]
         if bare[:1] in (["fork"], ["rename"]):
             return f"gh repo {bare[0]}"
-        if bare[:1] == ["clone"]:
-            return "gh repo clone"  # a fork's clone gets an `upstream` remote too
         given = {a.partition("=")[0] if a.startswith("--") else a[:2] for a in words[2:]}
-        if bare[:1] == ["create"] and {"-s", "--source", "-r", "--remote", "-c", "--clone"} & given:
+        if bare[:1] == ["create"] and {"-s", "--source", "-r", "--remote"} & given:
             return "gh repo create --source"
         if bare[:1] == ["set-default"] and not {"-v", "--view"} & given:
             return "gh repo set-default"
     return ""
+
+
+# git clone's options that take a value (git's own parse-options, like pflag's here).
+GIT_CLONE_VALUES = {
+    "-o", "--origin", "-b", "--branch", "-u", "--upload-pack", "--reference", "-c", "--config",
+    "--reference-if-able", "--separate-git-dir", "--depth", "--shallow-since", "-j", "--jobs",
+    "--shallow-exclude", "--server-option", "--template", "--filter", "--bundle-uri",
+    "--ref-format",
+}  # fmt: skip
+
+
+def clone_dest(argv: list[str]) -> str | None:
+    """The folder a clone ARGV makes (`git clone URL [DIR]`, `gh repo clone REPO [DIR]`, `gh
+    repo create NAME --clone`), as written or named after the repo; "" for no clone; None for
+    a clone whose folder this check cannot read."""
+    name = Path(argv[0]).name if argv else ""
+    if name == "git":
+        cmd = parse_git(argv, Path(), {})
+        if not cmd or cmd.sub != "clone":
+            return ""
+        bare = [v for f, v in pflag_options(cmd.args, GIT_CLONE_VALUES) if f is None]
+    elif name == "gh" and argv[1:3] == ["repo", "clone"]:
+        rest = argv[3:]
+        rest = rest[: rest.index("--")] if "--" in rest else rest
+        bare = [v for f, v in pflag_options(rest, {"-u", "--upstream-remote-name"}) if f is None]
+    elif name == "gh" and argv[1:3] == ["repo", "create"]:
+        options = list(pflag_options(argv[3:], {"-t", "--team", "-d", "--description", "-h"}))
+        if not any(f in ("-c", "--clone") and pflag_true(v) for f, v in options):
+            return ""
+        names = [v for f, v in options if f is None]
+        bare = [names[0].rstrip("/").rpartition("/")[2]] * 2 if names else []
+    else:
+        return ""
+    if not bare:
+        return None
+    dest = bare[1] if len(bare) > 1 else re.split(r"[/:]", bare[0].rstrip("/"))[-1]
+    dest = dest[:-4] if len(bare) == 1 and dest.endswith(".git") else dest
+    return None if not dest or "$" in dest or "`" in dest else dest
 
 
 def implicit_repo(
@@ -2474,14 +2512,14 @@ class Guards:
         self.writer_text = ""
         self.errors: list[str] = []
         self.verdict = Verdict()
-        self._repo_off: dict[tuple[str, tuple[str, ...]], set[str]] = {}
+        self._repo_off: dict[tuple, set[str]] = {}
         # implicit_repo's answer per folder and git environment, for a command of several gh.
         self._implicit: dict[tuple, tuple[str | None, str, str]] = {}
-        self._opt_out: dict[tuple, bool] = {}  # opted_out's answer per folder and git env
         # Each command on the line that changes the remotes or the set-default mark, by its
         # index (remote_change), and the index of the command being checked.
         self.remote_changes: dict[int, str] = {}
         self.unnamed = ""  # a command word from a variable or substitution (run)
+        self.clone_dirs: set[Path] = set()  # the folders clones on the line make (run)
         self.at = 0
 
     def enabled(self, key: str, cmd: Command, local: bool = True) -> bool:
@@ -2505,15 +2543,17 @@ class Guards:
             elif why not in self.errors:
                 self.errors.append(why)
             return False
-        cache_key = (str(cmd.cwd), tuple(cmd.repo_args))
+        env = cmd.env or {}
+        cache_key = (str(cmd.cwd), tuple(cmd.repo_args), tuple(sorted(env.items())))
         if cache_key not in self._repo_off:
-            listing = run_git(cmd.cwd, cmd.repo_args, "config", "--get-regexp", r"^phylax\.") or ""
-            off = set()
-            for line in listing.splitlines():
+            listing = run_git(
+                cmd.cwd, cmd.repo_args, "config", "--get-regexp", r"^phylax\.", env=env
+            )
+            last: dict[str, str] = {}  # git reads a key's last value, the repo's over global
+            for line in (listing or "").splitlines():
                 name, _, value = line.partition(" ")
-                if value.strip().lower() in FALSE_VALUES:
-                    off.add(name.lower())
-            self._repo_off[cache_key] = off
+                last[name.lower()] = value.strip().lower()
+            self._repo_off[cache_key] = {n for n, v in last.items() if v in FALSE_VALUES}
         return repo_key(key).lower() not in self._repo_off[cache_key]
 
     def check_attribution(
@@ -2985,7 +3025,9 @@ class Guards:
                         if name in self.child_env
                         else name in os.environ
                     )
-                    if body[0] == "export" or held_export:
+                    if self.child_env.get(name) is MAYBE_MARKED:
+                        self.child_env[name] = UNKNOWN  # exported only if the mark ran
+                    elif body[0] == "export" or held_export:
                         self.child_env[name] = written
                     refs = {m.group(1) or m.group(2) for m in VAR_RE.finditer(value)}
                     self.settle(name, cond, chain, bool(refs & self.doubtful) or depth > 0)
@@ -3003,6 +3045,16 @@ class Guards:
                     self.alt_cwds.add(UNKNOWN_DIR)
                 run_cwd = resolve_dir(run_cwd, target, env)
                 self.alt_cwds = move_alts(self.alt_cwds, target, env)
+            dest = clone_dest(argv) if name in ("git", "gh") else ""
+            if dest is None or (dest and not cd_target_known(dest, env)):
+                self.clone_dirs.add(UNKNOWN_DIR)
+            elif dest:
+                git = parse_git(argv, run_cwd, env) if name == "git" else None
+                for base in {git.cwd if git else run_cwd, *self.alt_cwds}:
+                    if base == UNKNOWN_DIR:
+                        self.clone_dirs.add(UNKNOWN_DIR)
+                    else:
+                        self.clone_dirs.add(resolve_dir(base, dest, env))
             if name == "unset" or name in DECLARERS:
                 # `export NAME` exports a variable set earlier; `export -n NAME` and `unset
                 # NAME` take NAME from what this command runs, and unset from the shell too.
@@ -3028,12 +3080,12 @@ class Guards:
                     if eq or name not in ("export", "unset"):
                         self.doubt({var.rstrip("+")})
                         if not eq and any("x" in o for o in opts) and var not in raw:
-                            self.child_env[var] = MARKED  # `declare -x NAME`
+                            self.mark(var, cond, depth)  # `declare -x NAME`
                         continue
                     if not drop and var not in raw and name == "export":
                         # `export NAME` on an unset name marks it: a later value reaches gh
                         if var not in os.environ:
-                            self.child_env[var] = MARKED
+                            self.mark(var, cond, depth)
                         continue
                     if not (drop or var in raw):
                         continue
@@ -3582,7 +3634,7 @@ class Guards:
             return UNKNOWN
         if name in self.child_env:
             value = self.child_env[name]
-            return None if value is MARKED else value
+            return None if value in (MARKED, MAYBE_MARKED) else value
         return os.environ.get(name)
 
     def names_repo(
@@ -3668,15 +3720,12 @@ class Guards:
         git_env = self.git_env(env)
         if not where.is_dir() or git_env is None:
             return False  # a GIT_* value this check cannot know may name any repo
-        key = (str(where), tuple(sorted(git_env.items())))
-        if key not in self._opt_out:
-            listing = run_git(where, [], "config", "--get-regexp", r"^phylax\.", env=git_env) or ""
-            self._opt_out[key] = any(
-                name.lower() == repo_key(IMPLICIT_REPO).lower()
-                and value.strip().lower() in FALSE_VALUES
-                for name, _, value in (line.partition(" ") for line in listing.splitlines())
-            )
-        return self._opt_out[key]
+        return not self.enabled(IMPLICIT_REPO, Command(where, git_env))
+
+    def mark(self, name: str, cond: str, depth: int) -> None:
+        """`export NAME` or `declare -x NAME` on an unset NAME: a later value reaches gh, or,
+        when bash may have skipped the mark (after `&&` or `||`, in a body), may."""
+        self.child_env[name] = MAYBE_MARKED if cond or depth > 0 else MARKED
 
     def check_gh_target(
         self, words: list[str], argv: list[str], at: list[int], cwd: Path, env: dict[str, str]
@@ -3709,6 +3758,18 @@ class Guards:
         runs = [cwd, *sorted(self.alt_cwds - {cwd})]
         lost = any(r == UNKNOWN_DIR for r in runs) and not os.path.isabs(rel)
         wheres = [Path(os.path.normpath(r / rel)) for r in runs if r != UNKNOWN_DIR or not lost]
+        cloned = UNKNOWN_DIR in self.clone_dirs or any(
+            w == d or d in w.parents for w in wheres for d in self.clone_dirs
+        )
+        if cloned:
+            self.verdict.deny(
+                IMPLICIT_REPO,
+                f"phylax: `gh {cmd}` names no repo and may run in a folder a clone earlier in "
+                "the same command makes, whose remotes are not there yet (a clone of a fork "
+                "also gets an `upstream` remote). Name the repo with `-R HOST/OWNER/NAME`, or "
+                "clone in its own command first.",
+            )
+            return
         if not lost and all(self.opted_out(w, env) for w in wheres):
             return  # every repo whose remotes gh may read turned the guard off
         # Before or after gh in the text (a loop or function may run gh after it), and not

@@ -102,14 +102,14 @@ The mod checks every Bash command that names `git` or `gh` anywhere, so `time gi
 
 ### How `block_gh_implicit_repo` decides
 
-<!-- budget: 530 words -->
+<!-- budget: 540 words -->
 gh run without a terminal, as Claude runs it, picks a repo when a clone's remotes name several: by remote order (`upstream`, `github`, `origin`, then the rest), by the `gh repo set-default` mark, which `gh secret`, `gh variable` and `gh project` ignore, and by the hosts it is signed in to. The guard asks for the repo to be named instead.
 
 **What it checks.** Every gh command group except those that never act on the resolved repo (`auth`, `gist`, `search`, help topics and the like), minus each group's reads (`gh pr view`, `gh secret list`, help). A group or subcommand phylax does not know is checked. `gh api` counts when it writes with an `{owner}` or `{repo}` placeholder. Which commands take `-R`, what `-h` means in each and which options take a value come from gh's own help, read into `hooks/gh_commands.json` by `scripts/gh_commands.py`.
 
 **What names a repo.** `-R`/`--repo` with OWNER/NAME, HOST/OWNER/NAME or a URL, or `GH_REPO` as gh's process gets it: exported, a prefix or the hook's own environment, read as bash hands it on (an array, an export in a subshell, or one `env -u` or `sudo` removes, does not count). A `gh pr` or `gh issue` command may also name it with a URL as its first argument, and a `gh repo` command that takes no `-R` with the repo as its argument.
 
-**How the remotes are read.** With the git variables gh's git calls get. Remotes are keyed by host and OWNER/NAME; an ssh alias is read through ssh config, as gh reads it, when the remotes otherwise disagree. A local path, a `file://` URL or a URL with no colon is skipped, as gh skips it. A command on the same line that changes the remotes or the mark (`git remote add`, `git config remote.*`, `gh repo fork`, a clone) refuses every gh write on the line that names no repo. A repo turns the guard off with `git config phylax.blockGhImplicitRepo false`, read in the folder whose remotes gh reads.
+**How the remotes are read.** With the git variables gh's git calls get. Remotes are keyed by host and OWNER/NAME; an ssh alias is read through ssh config, as gh reads it, when the remotes otherwise disagree. A local path, a `file://` URL or a URL with no colon is skipped, as gh skips it. A command on the same line that changes the remotes or the mark (`git remote add`, `git config remote.*`, `gh repo fork`, a clone into a folder gh may run in) refuses every gh write on the line that names no repo. A repo turns the guard off with `git config phylax.blockGhImplicitRepo false`, read in the folder whose remotes gh reads.
 
 **Where gh runs.** The guard reads the line as bash runs it: a `cd` bash may skip leaves the earlier folder checked, a `&` or pipe inside a compound command reaches back only to where that compound's list starts, and a folder it cannot know (a `cd` to a variable, a sourced file, `find -execdir`, a command word from a variable, unless a path with a `/`) refuses. On a line with a loop, function, `case`, `if` or `{ }` whose body changes the folder or variables, those changes count for every gh command they reach. `eval`, `bash -c` and `env -S` texts, substitutions, and gh run by `find -exec`, `xargs` or `parallel` are checked.
 

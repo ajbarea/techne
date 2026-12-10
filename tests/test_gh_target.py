@@ -383,13 +383,21 @@ def test_the_guard_off_or_switched_off_in_the_repo_passes(tmp_path):
 def test_a_gh_write_in_a_folder_a_clone_on_the_line_makes_says_so(tmp_path):
     repo = clone(tmp_path, {"origin": FORK})
     why = refusal("gh repo clone me/tool && cd tool && gh pr create -t T -b B", repo) or ""
-    assert "`gh repo clone` in the same command changes the remotes" in why
+    assert "a folder a clone earlier in the same command makes" in why
 
 
 def test_a_refusal_with_an_r_after_an_unreadable_word_says_to_move_it(tmp_path):
     repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
     why = refusal('gh pr merge "$PR" -R me/tool --squash', repo) or ""
     assert "put the -R right after `gh pr merge`" in why
+
+
+def test_the_switch_reads_its_last_value_as_git_does(tmp_path):
+    repo = clone(tmp_path, {"origin": FORK, "upstream": PARENT})
+    glob = tmp_path / "global"
+    glob.write_text("[phylax]\n\tblockGhImplicitRepo = false\n")
+    _git(repo, "config", "phylax.blockGhImplicitRepo", "true")  # the repo's own wins
+    assert refusal("gh pr create -t T -b B", repo, GIT_CONFIG_GLOBAL=str(glob))
 
 
 def test_the_switch_counts_only_where_the_git_variables_are_known(tmp_path):
@@ -2041,7 +2049,16 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("gh api repos/$O/tool/issues -f title=x", "fork", True),
         # a clone gives a folder remotes a later cd may enter
         ("gh repo clone me/tool && cd tool && gh pr create -t T -b B", "one", True),
-        ("git clone https://github.com/me/tool x && gh pr create -t T -b B", "one", True),
+        ("git clone https://github.com/me/tool x && gh pr create -t T -b B", "one", False),
+        ("git clone https://github.com/org/tool /tmp/x && gh pr create -t T -b B", "one", False),
+        ("gh repo clone me/tool sub && cd sub && gh pr create -t T -b B", "one", True),
+        (
+            "cd {fork} && gh repo clone me/tool ../x && cd ../x && gh pr create -t T -b B",
+            "one",
+            True,
+        ),
+        ("git clone u $(pwd) && gh pr create -t T -b B", "one", True),
+        ("gh repo create foo --clone=false && gh pr create -t T -b B", "one", False),
         ("gh repo create foo --public --clone && cd foo && gh pr create -t T -b B", "one", True),
         ("gh repo set-default --view=true && gh pr create -t T -b B", "one", False),
         # env reads its -S text again, options and shells too
@@ -2075,6 +2092,16 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
             "one",
             True,
         ),
+        # what bash expands in a double-quoted -S text, env never refuses
+        ('env -S "gh pr comment 5 -b $B"', "fork", True),
+        ('env -S "gh pr comment 5 -b $(date)"', "fork", True),
+        # an export bash may skip marks nothing for sure
+        ("false && export GH_REPO; GH_REPO=me/tool; gh pr create -t T -b B", "fork", True),
+        ("false && declare -x GH_REPO; GH_REPO=me/tool; gh pr create -t T -b B", "fork", True),
+        ("false && export GIT_DIR; GIT_DIR={fork}/.git; gh pr comment 5 -b hi", "one", True),
+        ("export GH_REPO; GH_REPO=me/tool; gh pr create -t T -b B", "fork", False),
+        # every NAME=VALUE among env's operands
+        ("env A=1 B#=2 gh pr create -t T -b B", "fork", True),
         # skill publish --dry-run and --fix publish nothing
         ("gh skill publish --dry-run", "fork", False),
         ("gh skill publish --fix=false", "fork", True),
@@ -2116,7 +2143,7 @@ def test_the_tokenizer_splits_commands_where_bash_does(monkeypatch, tmp_path):
         ("gh repo create new -s . -r upstream --push && gh issue create -t T -b B", "one", True),
         ("gh repo create new --public; gh pr create -t T -b B", "one", False),
         ("gh repo clone me/tool . && gh pr create -t T -b B", "one", True),
-        ("gh repo clone me/tool other && gh pr create -t T -b B", "one", True),
+        ("gh repo clone me/tool other && gh pr create -t T -b B", "one", False),
         ("git clone https://github.com/me/tool . && gh pr create -t T -b B", "one", True),
         ("gh repo rename new; gh pr create -t T -b B", "one", True),
         ("git remote add upstream https://github.com/org/tool; gh repo fork", "one", True),
