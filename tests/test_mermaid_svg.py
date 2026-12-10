@@ -10,6 +10,7 @@ from __future__ import annotations
 import atexit
 import html
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -239,14 +240,26 @@ if (process.env.FAKE_NO_START) {
   say({ error: "Chrome would not start", kind: "unavailable" });
   process.exit(3);
 }
+if (process.env.FAKE_START_NOISE) {
+  process.stdout.write("notice: starting chrome\n");
+}
 say({ ready: true });
-for await (const line of createInterface({ input: process.stdin })) {
+const rl = createInterface({ input: process.stdin });
+for await (const line of rl) {
   const { source, svgId } = JSON.parse(line);
   if (source.includes("BAD")) say({ error: "Parse error on line 1", kind: "mermaid" });
   else if (source.includes("FONT"))
     say({ error: "Failed to load stylesheet", kind: "unavailable" });
   else if (source.includes("DIE")) process.exit(1);
-  else if (source.includes("CRASH")) {
+  else if (source.includes("NOISE")) process.stdout.write("debug: renderer stdout noise\n");
+  else if (source.includes("LIST_JSON")) process.stdout.write("[1, 2, 3]\n");
+  else if (source.includes("SLOW")) {
+    const t = setTimeout(() => say({ svg: `<svg id="${svgId}">slow</svg>` }), 5000);
+    rl.once("close", () => {
+      clearTimeout(t);
+      process.exit(0);
+    });
+  } else if (source.includes("CRASH")) {
     say({ error: "Chrome stopped: Connection closed.", kind: "unavailable" });
     process.exit(4);
   }
@@ -1218,3 +1231,346 @@ def test_prune_cli_uses_env_var_and_flags(tmp_path):
     assert "kept 1, pruned 1" in flagged.stdout
     assert (cache / f"{KEY_A}.svg").is_file()
     assert not (cache / f"{KEY_C}.svg").exists()
+
+
+# ---- #531 edge cases: stdout noise, Windows queue reader, per-page ids, underscore edges ----
+
+
+@pytest.mark.parametrize(
+    ("trigger", "env_var", "detail"),
+    [
+        ("NOISE", None, "non-JSON output"),
+        ("LIST_JSON", None, "expected a JSON object"),
+        ("ok", "FAKE_START_NOISE", "non-JSON output"),
+    ],
+    ids=["draw-noise", "non-dict-json", "start-noise"],
+)
+def test_non_json_renderer_reply_falls_back_and_fails_when_required(
+    m, fake, monkeypatch, capsys, trigger, env_var, detail
+):
+    monkeypatch.setattr(m, "_renderer", fake)
+    if env_var:
+        monkeypatch.setenv(env_var, "1")
+    source = f"graph LR\n  {trigger} --> B\n"
+    out = m.fence(source, "mermaid", "mermaid", {}, None)
+    assert out == f'<pre class="mermaid mermaid-pending"><code>{html.escape(source)}</code></pre>'
+    assert "drawn in the browser instead" in capsys.readouterr().err
+    assert fake.proc is None  # a noisy or desynced renderer is closed, not reused
+
+    monkeypatch.setattr(m, "_broken", None)
+    monkeypatch.setenv("MERMAID_SVG_REQUIRED", "1")
+    with pytest.raises(m.Unavailable, match=detail):
+        m.fence(source, "mermaid", "mermaid", {}, None)
+    assert fake.proc is None
+
+
+def test_windows_queue_reader_draws_without_select_and_respects_timeout(m, fake, monkeypatch):
+    monkeypatch.setattr(m, "_USE_QUEUE", True)
+    monkeypatch.setattr(
+        m.select, "select", lambda *a, **kw: pytest.fail("select called on the queue path")
+    )
+    first = fake.draw("graph LR\n  A --> B\n", "d1")
+    second = fake.draw("graph LR\n  B --> C\n", "d2")
+    assert first.split(">")[1] == second.split(">")[1]
+    assert fake._reader is not None and fake._lines is not None
+
+    monkeypatch.setattr(m, "RENDER_TIMEOUT", 0.05)
+    with pytest.raises(m.Unavailable, match="stopped or timed out"):
+        fake.draw("SLOW", "d3")
+    assert fake.proc is None and fake._reader is None and fake._lines is None
+
+    monkeypatch.setattr(m, "RENDER_TIMEOUT", 180)
+    third = fake.draw("graph LR\n  C --> D\n", "d4")
+    assert third.startswith('<svg id="d4">')
+    with pytest.raises(m.Unavailable, match="stopped"):
+        fake.draw("DIE", "d5")
+
+
+def test_linux_select_timeout_preserves_existing_behaviour(m, fake, monkeypatch):
+    monkeypatch.setattr(m, "_USE_QUEUE", False)
+    assert fake.draw("graph LR\n  A --> B\n", "d1").startswith('<svg id="d1">')
+    monkeypatch.setattr(m, "RENDER_TIMEOUT", 0.05)
+    with pytest.raises(m.Unavailable, match="stopped or timed out"):
+        fake.draw("SLOW", "d2")
+    assert fake.proc is None
+
+
+def test_windows_queue_reader_works_with_the_real_renderer(real, monkeypatch):
+    monkeypatch.setattr(real, "_USE_QUEUE", True)
+    monkeypatch.setattr(
+        real.select, "select", lambda *a, **kw: pytest.fail("select called on the queue path")
+    )
+    svg = real.render("graph LR\n  A --> B\n")
+    assert "<svg" in svg
+    assert real._renderer._reader is not None
+
+
+def test_repeated_diagrams_are_unique_per_page_and_stable_across_rebuilds(m, monkeypatch):
+    import markdown
+
+    drawing_of(m, monkeypatch, "keryx-flowchart.svg")
+
+    page_with_two = f"# One\n\n```mermaid\n{KERYX}```\n\n```mermaid\n{KERYX}```\n"
+    page_with_one = f"# Two\n\n```mermaid\n{KERYX}```\n"
+
+    # Markdown instance reused across pages (reset or not): each convert() gets fresh page ids.
+    md = markdown.Markdown(
+        extensions=["pymdownx.superfences"],
+        extension_configs={
+            "pymdownx.superfences": {
+                "custom_fences": [
+                    {
+                        "name": "mermaid",
+                        "class": "mermaid",
+                        "format": m.fence,
+                    }
+                ]
+            }
+        },
+    )
+    html1 = md.convert(page_with_two)
+    md.reset()
+    html2 = md.convert(page_with_one)
+    html1_rebuild = md.convert(page_with_two)
+
+    ids1 = re.findall(r'<svg id="([^"]+)"', html1)
+    ids2 = re.findall(r'<svg id="([^"]+)"', html2)
+    ids1_rebuild = re.findall(r'<svg id="([^"]+)"', html1_rebuild)
+    assert len(ids1) == 4  # wide + narrow twin for each of the two diagrams on page 1
+    assert ids1[2] == f"{ids1[0]}-1"
+    assert ids1[3] == f"{ids1[1]}-1"
+    assert ids2 == ids1[:2]  # page 2 starts at the base id, not -2
+    assert ids1_rebuild == ids1  # rebuilding page 1 keeps the exact same ids
+
+
+def test_zensical_build_gives_two_pages_the_same_base_id_and_stable_rebuilds(tmp_path):
+    """Real Zensical render pipeline across pages and repeated page rebuilds."""
+    pytest.importorskip("zensical")
+
+    site = tmp_path / "site"
+    (site / "docs").mkdir(parents=True)
+    hooks = site / "docs_hooks"
+    hooks.mkdir()
+    (hooks / "__init__.py").write_text("")
+    names = ("mermaid_svg.py", "mermaid.css", "render.mjs", "package.json", "package-lock.json")
+    for name in names:
+        shutil.copy(HOOKS / name, hooks / name)
+    if CLI_DIR:
+        (hooks / "node_modules").symlink_to(Path(CLI_DIR).resolve() / "node_modules")
+
+    config_toml = (
+        '[project]\nsite_name = "repeat-test"\n'
+        "[project.theme]\nfont = false\n"
+        "[project.markdown_extensions.pymdownx.superfences]\n"
+        'custom_fences = [{ name = "mermaid", class = "mermaid", '
+        'format = "docs_hooks.mermaid_svg.fence" }]\n'
+    )
+    (site / "zensical.toml").write_text(config_toml)
+
+    # Check whether Node, the Mermaid CLI, and Chrome are available before running real renders.
+    mod = load(hooks)
+    try:
+        need_real_renderer(mod)
+    finally:
+        atexit.unregister(mod._finish)
+        mod._renderer.close()
+
+    diagram = "flowchart TB\n  A[Start] --> B[End]\n"
+    p1 = f"# Page 1\n\n```mermaid\n{diagram}```\n\n```mermaid\n{diagram}```\n"
+    p2 = f"# Page 2\n\n```mermaid\n{diagram}```\n"
+    (site / "docs" / "p1.md").write_text(p1)
+    (site / "docs" / "p2.md").write_text(p2)
+
+    # Run inside a subprocess so zensical's global config/module import stays isolated.
+    # _install is disabled just like in the real fixture: node_modules links to the shared CLI_DIR.
+    probe = (
+        "import json, re\n"
+        "import docs_hooks.mermaid_svg as ms\n"
+        "from zensical.config import parse_config\n"
+        "from zensical.markdown.render import render\n"
+        "ms._install = lambda: None\n"
+        "parse_config('zensical.toml')\n"
+        "p1 = open('docs/p1.md').read()\n"
+        "p2 = open('docs/p2.md').read()\n"
+        "r1 = render(p1, 'p1.md', 'p1/')\n"
+        "r2 = render(p2, 'p2.md', 'p2/')\n"
+        "r1b = render(p1, 'p1.md', 'p1/')\n"
+        'ids = lambda h: re.findall(r\'<svg id="([^"]+)"\', h)\n'
+        "print(json.dumps([ids(r1['content']), ids(r2['content']), ids(r1b['content'])]))\n"
+    )
+    env = {
+        **os.environ,
+        "MERMAID_SVG_CACHE": str(tmp_path / "cache"),
+        "MERMAID_SVG_REQUIRED": "1",
+        "PYTHONPATH": str(site),
+    }
+    res = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=site,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=180,
+    )
+    assert res.returncode == 0, res.stderr
+    ids_p1, ids_p2, ids_p1_rebuild = json.loads(res.stdout.strip().splitlines()[-1])
+    assert len(ids_p1) == 2
+    assert ids_p1[1] == f"{ids_p1[0]}-1"
+    assert ids_p2 == [ids_p1[0]]
+    assert ids_p1_rebuild == ids_p1
+
+
+def test_underscore_link_ids_pick_the_edge_present_in_source(m):
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" id="m">'
+        '<g class="node default" id="m-flowchart-a-0"><text>Alpha</text></g>'
+        '<g class="node default" id="m-flowchart-b_c-1"><text>Bravo Charlie</text></g>'
+        '<g class="node default" id="m-flowchart-a_b-2"><text>Alpha Bravo</text></g>'
+        '<g class="node default" id="m-flowchart-c-3"><text>Charlie</text></g>'
+        '<path data-id="L_a_b_c_0" d="M0,0 L10,10"/>'
+        "</svg>"
+    )
+    root = ET.fromstring(svg)
+    nodes = m._nodes(root, "m")
+
+    src_ab_c = "flowchart LR\n  a\n  b_c\n  a_b --> c\n"
+    assert m._edges(root, nodes, src_ab_c) == [("L_a_b_c_0", "a_b", "c", "")]
+    desc = text_of(ET.fromstring(m.accessible(svg, "m", source=src_ab_c)), "desc")
+    assert desc == "Alpha Bravo to Charlie."
+
+    src_a_bc = "flowchart LR\n  a --> b_c\n  a_b\n  c\n"
+    assert m._edges(root, nodes, src_a_bc) == [("L_a_b_c_0", "a", "b_c", "")]
+    desc2 = text_of(ET.fromstring(m.accessible(svg, "m", source=src_a_bc)), "desc")
+    assert desc2 == "Alpha to Bravo Charlie."
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        (
+            'flowchart LR\n  %% a --> b_c\n  x["a --> b_c"] --> a\n'
+            "  y[a --> b_c] --> b_c\n  a_b --> c\n"
+        ),
+        "flowchart LR\n  a --> x\n  y --> b_c\n  a_b:::device -->|go| c:::data\n",
+        "flowchart LR\n  a --> x\n  y --> b_c\n  a_b -- go --> c\n",
+        "flowchart LR\n  a --> x\n  y --> b_c\n  a_b -. go .-> c\n",
+        "flowchart LR\n  a --> x\n  y --> b_c\n  a_b == go ==> c\n",
+        "flowchart LR\n  a --> x\n  y --> b_c\n  x & a_b --> c & y\n",
+        "flowchart LR\n  a --> x\n  y --> b_c\n  a_b@{ shape: rect } --> c\n",
+    ],
+    ids=[
+        "comments-and-labels",
+        "roles-and-pipe",
+        "inline-dash",
+        "dotted",
+        "thick",
+        "ampersand",
+        "shape-attr",
+    ],
+)
+def test_underscore_link_ids_handle_mermaid_edge_variants(m, source):
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" id="m">'
+        '<g class="node default" id="m-flowchart-a-0"><text>A</text></g>'
+        '<g class="node default" id="m-flowchart-b_c-1"><text>BC</text></g>'
+        '<g class="node default" id="m-flowchart-a_b-2"><text>AB</text></g>'
+        '<g class="node default" id="m-flowchart-c-3"><text>C</text></g>'
+        '<g class="node default" id="m-flowchart-x-4"><text>X</text></g>'
+        '<g class="node default" id="m-flowchart-y-5"><text>Y</text></g>'
+        '<path data-id="L_a_b_c_0" d="M0,0 L10,10"/>'
+        "</svg>"
+    )
+    edges = m._edges(ET.fromstring(svg), m._nodes(ET.fromstring(svg), "m"), source)
+    assert edges == [("L_a_b_c_0", "a_b", "c", "")]
+
+
+def test_underscore_link_ids_end_to_end_description_and_pulse_with_real_renderer(real):
+    # a --> a_b --> c beside b_c --> d: L_a_b_c_0 is a_b --> c (step 1), not a --> b_c (step 0).
+    source = (
+        "flowchart TB\n"
+        '  a["Alpha"] --> a_b["Alpha Bravo"] --> c["Charlie"]\n'
+        '  b_c["Bravo Charlie"] --> d["Delta"]\n'
+    )
+    out = real.figure(source)
+    desc = found(r"<desc[^>]*>([^<]*)</desc>", out)
+    assert "Alpha Bravo to Charlie" in desc
+    assert "Alpha to Bravo Charlie" not in desc
+
+    svg = real.render(source)
+    root = ET.fromstring(svg)
+    svg_id = svg_id_of(svg)
+    edges = real._edges(root, real._nodes(root, svg_id), source)
+    at = real.steps(source, edges, real.members(root, svg_id))
+    assert at["L_a_a_b_0"] == 0
+    assert at["L_a_b_c_0"] == 1
+    assert at["L_b_c_d_0"] == 0
+
+
+# Link syntaxes with the (from, to) pair real Mermaid 11 links them by (its L_<from>_<to>_<n>
+# ids, read from a render of each line); the differential test below re-asks Mermaid itself.
+LINK_SYNTAX = {
+    "A --> B": {("A", "B")},
+    "A ---> B": {("A", "B")},
+    "A ----> B": {("A", "B")},
+    "A ===> B": {("A", "B")},
+    "A ====> B": {("A", "B")},
+    "A --- B": {("A", "B")},
+    "A -.-> B": {("A", "B")},
+    "A --o B": {("A", "B")},
+    "A o--o B": {("A", "B")},
+    "A <--> B": {("A", "B")},
+    "A --text--> B": {("A", "B")},
+    "A-- text -->B": {("A", "B")},
+    "A ==text==> B": {("A", "B")},
+    "A -.text.-> B": {("A", "B")},
+    "A -- t --- B": {("A", "B")},
+    "box-->bee": {("box", "bee")},
+    "A>flag] --> B": {("A", "B")},
+    "A --> B --> C": {("A", "B"), ("B", "C")},
+    "A --- B --> C": {("A", "B"), ("B", "C")},
+    "A & B --> C & D": {("A", "C"), ("A", "D"), ("B", "C"), ("B", "D")},
+    "A -->|a b| B -->|c| C": {("A", "B"), ("B", "C")},
+}
+
+
+@pytest.mark.parametrize("line", list(LINK_SYNTAX))
+def test_source_edges_read_each_link_syntax_as_mermaid_does(m, line):
+    assert m._source_edges(f"flowchart LR\n  {line}\n") == LINK_SYNTAX[line]
+
+
+def test_source_edges_agree_with_the_link_ids_real_mermaid_emits(real):
+    for line, pairs in LINK_SYNTAX.items():
+        svg = real.render(f"flowchart LR\n  {line}\n")
+        emitted = {tuple(e.split("_")[1:3]) for e in re.findall(r'data-id="(L_[^"]+)"', svg)}
+        assert emitted == pairs, line
+
+
+def test_close_leaves_a_pipe_that_a_live_reader_still_blocks_on(m):
+    """A reader thread stuck in readline() holds the stream's lock; close() must not wait on it."""
+    import threading
+
+    read_fd, write_fd = os.pipe()
+    stdout = open(read_fd, encoding="utf-8")
+    lines, reader = m._start_reader(stdout)
+
+    class Dead:
+        stdin = None
+
+        def __init__(self):
+            self.stdout = stdout
+
+        def poll(self):
+            return 0
+
+    r = m._Renderer()
+    r.proc, r._lines, r._reader = Dead(), lines, reader
+    done = threading.Event()
+    threading.Thread(target=lambda: (r.close(), done.set()), daemon=True).start()
+    try:
+        assert done.wait(5), "close() hung on a stream its reader thread still holds"
+        assert r.proc is None and r._reader is None and r._lines is None
+    finally:
+        os.close(write_fd)  # EOF: the reader ends and the stream can be closed
+        reader.join(5)
+        stdout.close()
