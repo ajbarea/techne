@@ -631,7 +631,8 @@ def ansi_c_escape(text: str, i: int) -> tuple[str, int]:
     if c in ANSI_C:
         return ANSI_C[c], 1
     if c in "01234567":
-        digits = re.match(r"[0-7]{1,3}", text[i:]).group(0)  # ty: ignore[possibly-missing-attribute]
+        octal = text[i : i + 3]
+        digits = octal[: next((k for k, d in enumerate(octal) if d not in "01234567"), 3)]
         return chr(int(digits, 8) & 0xFF), len(digits)
     for letter, base, most in ANSI_C_NUMBER:
         if c == letter:
