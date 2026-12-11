@@ -2,15 +2,10 @@
    Techne Base Styles — Typography, Resets, Global
    ===================================================================== */
 
-/* Ensure consistent typography across the site, keeping shared.css's metric-matched fallbacks. */
+/* Fonts come from Zensical's own rules (body and code read --md-text-font-family and
+   --md-code-font-family), which keep shared.css's metric-matched fallbacks. */
 body {
-  font-family: var(--md-text-font-family, var(--md-text-font, "Inter"), sans-serif);
   color: var(--body-text-color);
-}
-
-code,
-pre {
-  font-family: var(--md-code-font-family, var(--md-code-font, "JetBrains Mono"), monospace);
 }
 
 /* Ensure links use bronze color */

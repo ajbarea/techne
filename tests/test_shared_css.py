@@ -271,3 +271,54 @@ def test_font_fallbacks_parse_and_scale_in_browser() -> None:
             )
         finally:
             browser.close()
+
+
+def test_font_fallbacks_check_refuses_overrides_it_cannot_see(tmp_path: pathlib.Path) -> None:
+    """A second face for one family and weight, a later body rule with another stack, or a
+    lookalike selector ("tbody {") standing in for body all fail --check."""
+    mod = _load_font_fallbacks()
+    css = (SHARED / "stylesheets/shared.css").read_text()
+    face = css[css.index("@font-face {") : css.index("}", css.index("@font-face {")) + 1]
+    body = css[css.rindex("body {") :]
+    cases = {
+        "duplicate": css + "\n" + face.replace("107.1194%", "100%") + "\n",
+        "later body": css + "\nbody {\n  --md-text-font-family: Arial, sans-serif;\n}\n",
+        "tbody": css.replace(body, "t" + body),
+    }
+    for label, text in cases.items():
+        path = tmp_path / f"{label.replace(' ', '_')}.css"
+        path.write_text(text)
+        assert mod.check_css(path), label
+    # The well-formed file still passes, and a body rule setting other properties is fine.
+    path = tmp_path / "ok.css"
+    path.write_text(css + "\nbody {\n  color: red;\n}\n")
+    assert mod.check_css(path) == []
+
+
+def test_font_fallbacks_measure_skips_a_font_fc_match_substitutes(monkeypatch, capsys) -> None:
+    """fc-match answers a missing font with another one; --measure reports it as not measured
+    (exit 2) rather than measuring the substitute as drift."""
+    import types
+
+    mod = _load_font_fallbacks()
+    monkeypatch.setitem(sys.modules, "brotli", types.ModuleType("brotli"))
+    monkeypatch.setattr(mod, "_fetch_google_font_urls", lambda: {})
+    monkeypatch.setattr(
+        mod.subprocess, "check_output", lambda *a, **k: b"Some Other Sans|/nonexistent.ttf"
+    )
+    assert mod.measure_live() == 2
+    out = capsys.readouterr().out
+    assert out.count("SKIPPED") == 10 and "Some Other Sans" in out
+
+
+def test_techne_css_reads_the_font_stacks_with_their_fallbacks() -> None:
+    """techne's own stylesheets take fonts from --md-text-font-family / --md-code-font-family;
+    a rule naming --md-text-font or --md-code-font alone skips shared.css's fallback faces."""
+    import re
+
+    for path in sorted((ROOT / "docs/stylesheets").rglob("*.css")):
+        if path.name == "shared.css":
+            continue
+        for line in path.read_text().splitlines():
+            if "font-family" in line:
+                assert not re.search(r"--md-(text|code)-font\b(?!-)", line), (path, line)

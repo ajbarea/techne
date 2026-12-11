@@ -76,7 +76,9 @@ These files are the same on every sister docs site, and techne holds the canonic
   with edge shadows, the layout widens to 1440px on wide screens, metric-matched fallback
   `@font-face` rules for Inter and JetBrains Mono (placed in `--md-text-font-family` and
   `--md-code-font-family` before the system fonts; regenerate and verify with
-  `scripts/font_fallbacks.py`), and the side panels toggle's styles. It loads before the site's
+  `scripts/font_fallbacks.py`; they fit only those two fonts, so `sync_shared.py --check`
+  reports a site whose `theme.font` is anything else, `font = false` included), and the side
+  panels toggle's styles. It loads before the site's
   own CSS, so a site can override it, except the
   table-code wrapping rules, which are `!important` so one site rule cannot split
   identifiers again; delete a site's own table-code wrapping rule as redundant.

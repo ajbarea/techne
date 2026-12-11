@@ -12,7 +12,8 @@ and script (figures.css, figures.js) go only to a site whose docs/ has a ```merm
 whose zensical.toml already names the renderer; --check also reports such a site whose
 zensical.toml does not point the mermaid fence at it or does not load the figure files, and
 one whose ruff config would lint docs_hooks/ under the site's own rules (techne lints the
-canonical copy).
+canonical copy). It also reports a site whose theme fonts are not Inter and JetBrains Mono,
+the fonts shared.css's metric-matched fallback faces are computed for.
 
 Every shared file names techne as its canonical home, and a sync only replaces a file that
 does: a site's own hand-written version is refused unless --force is given, so its
@@ -112,6 +113,28 @@ def unloaded_figures(repo: Path) -> list[str]:
     return missing
 
 
+# shared.css carries fallback faces metric-matched to these web fonts (font_fallbacks.py).
+# On a site with other fonts they would be wrong, and with font = false they would replace
+# the system fonts for good, so --check reports such a site.
+FONTS = {"text": "Inter", "code": "JetBrains Mono"}
+
+
+def font_mismatch(repo: Path) -> str | None:
+    """How the site's theme font differs from the one shared.css's fallbacks match, or None."""
+    if tomllib is None:
+        return None
+    try:
+        project = tomllib.loads((repo / "zensical.toml").read_text(errors="replace"))
+    except tomllib.TOMLDecodeError:
+        return "zensical.toml does not parse"
+    font = project.get("project", {}).get("theme", {}).get("font")
+    if font is False:
+        return "font = false"
+    font = font if isinstance(font, dict) else {}
+    wrong = [f"font.{k} = {font.get(k)!r}" for k, want in FONTS.items() if font.get(k) != want]
+    return ", ".join(wrong) or None
+
+
 def destination(repo: Path, rel: Path) -> Path | None:
     """Where a shared file goes in this repo, or None when it does not apply."""
     if rel.parts[0] == HOOKS.name or rel in FIGURES:
@@ -189,6 +212,14 @@ def main() -> int:
         for missing in unloaded_figures(repo) if uses_mermaid(repo) else []:
             drift += 1
             print(f"{repo.name}: zensical.toml does not list {missing}")
+        mismatch = font_mismatch(repo)
+        if mismatch:
+            drift += 1
+            print(
+                f"{repo.name}: zensical.toml theme has {mismatch}, but shared.css's fallback "
+                'faces match font.text = "Inter" and font.code = "JetBrains Mono" '
+                "(see the docs-site skill, shared files)"
+            )
         config = lints_hooks(repo) if uses_mermaid(repo) else None
         if config:
             drift += 1

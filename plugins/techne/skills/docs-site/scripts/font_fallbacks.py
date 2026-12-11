@@ -2,7 +2,9 @@
 
     python3 font_fallbacks.py             # print generated CSS block
     python3 font_fallbacks.py --check     # verify shared.css matches, exit 1 on drift
-    python3 font_fallbacks.py --measure   # recompute metrics from Google Fonts + local fonts
+    uv run --with 'fonttools[woff]' python3 font_fallbacks.py --measure
+        # recompute metrics from Google Fonts + local fonts; woff2 needs brotli, local
+        # fonts need fc-match; exit 1 on drift, 2 when a probe could not be measured
 
 Implements the Chrome / Fontaine metric-override method:
 - Chrome, "Improved font fallbacks": https://developer.chrome.com/blog/font-fallbacks
@@ -394,14 +396,23 @@ def check_css(css_path: Path = SHARED_CSS) -> list[str]:
             errors.append(
                 f'missing or drifted @font-face "{spec.family}" (font-weight: {spec.font_weight})'
             )
+        # A second face for the same family and weights would win over the matched one.
+        family, weight = f'font-family: "{spec.family}";', f"font-weight: {spec.font_weight};"
+        if sum(family in block and weight in block for block in face_blocks) > 1:
+            errors.append(f'duplicate @font-face "{spec.family}" (font-weight: {spec.font_weight})')
 
-    body_blocks = [_normalize_ws(m.group(0)) for m in re.finditer(r"body\s*\{[^}]*\}", stripped)]
+    # Anchored so "tbody {" or ".body {" never stands in for the body rule.
+    body_blocks = [
+        _normalize_ws(m.group(0)) for m in re.finditer(r"(?<![\w.#-])body\s*\{[^}]*\}", stripped)
+    ]
     for prop, stack in (
         ("--md-text-font-family", TEXT_FALLBACK_STACK),
         ("--md-code-font-family", CODE_FALLBACK_STACK),
     ):
         want = _normalize_ws(f"{prop}: {stack};")
-        if not any(want in block for block in body_blocks):
+        declaring = [block for block in body_blocks if f"{prop}:" in block]
+        # Every body rule that sets the stack must set this one, or a later rule overrides it.
+        if not declaring or any(want not in block for block in declaring):
             errors.append(f"missing or drifted {prop} declaration on body")
 
     return errors
@@ -433,8 +444,21 @@ def _fetch_google_font_urls() -> dict[str, str]:
 
 def measure_live() -> int:
     """Re-measure Google Fonts and local fonts via fontTools against recorded tables."""
+    try:
+        import brotli  # noqa: F401  # ty: ignore[import-not-found]
+    except ImportError:
+        try:
+            import brotlicffi  # noqa: F401  # ty: ignore[import-not-found]
+        except ImportError:
+            print(
+                "--measure reads woff2 files, which needs brotli: "
+                "uv run --with 'fonttools[woff]' python3 font_fallbacks.py --measure",
+                file=sys.stderr,
+            )
+            return 2
     urls = _fetch_google_font_urls()
     mismatches = 0
+    skipped = 0
     for key_prefix, url in urls.items():
         raw = urllib.request.urlopen(url, timeout=20).read()
         with tempfile.NamedTemporaryFile(suffix=".woff2") as tmp:
@@ -462,16 +486,21 @@ def measure_live() -> int:
         "dejavu-mono-700": "DejaVu Sans Mono:bold",
     }
     for key, pattern in local_probes.items():
-        path = Path(
-            subprocess.check_output(["fc-match", "-f", "%{file}", pattern]).decode().strip()
-        )
+        matched = subprocess.check_output(["fc-match", "-f", "%{family[0]}|%{file}", pattern])
+        family, _, file = matched.decode().strip().partition("|")
+        path = Path(file)
+        # fc-match substitutes another font for a missing one; measuring that is no evidence.
+        if family != pattern.split(":")[0]:
+            skipped += 1
+            print(f"{key:22s} SKIPPED (not installed; fc-match gave {family})")
+            continue
         measured = extract_metrics(path)
         recorded = FALLBACK_METRICS[key]
         status = "ok" if measured == recorded else "DIFFERS"
         if measured != recorded:
             mismatches += 1
         print(f"{key:22s} {status} ({path.name}) measured={measured} recorded={recorded}")
-    return 1 if mismatches else 0
+    return 1 if mismatches else 2 if skipped else 0
 
 
 def main() -> int:
