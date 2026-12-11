@@ -37,8 +37,10 @@ for attempt in 1 2; do
 
 	printf 'WARN: apt-get attempt %d failed or timed out (exit %d); repairing state and retrying once\n' \
 		"$attempt" "$rc" >&2
-	sudo dpkg --configure -a || true
-	sudo rm -rf /var/lib/apt/lists/*
-	# apt-get keeps fetched .debs in /var/cache/apt/archives, so the retry can reuse them.
+	# Finish any install the timeout cut off, bounded so the step's own cap never fires first.
+	sudo timeout -k 10 60 dpkg --configure -a ||
+		printf 'WARN: dpkg --configure -a exited %d; retrying anyway\n' "$?" >&2
+	# The package lists stay: apt promotes a list only once it verifies, and keeps fetched
+	# .debs in /var/cache/apt/archives, so the retry resumes rather than restarts.
 	sleep "$RETRY_SLEEP"
 done

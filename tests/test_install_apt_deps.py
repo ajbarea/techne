@@ -6,6 +6,7 @@ is cut off at APT_TIMEOUT_SEC.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -14,14 +15,19 @@ from conftest import ROOT
 
 SCRIPT = ROOT / "scripts" / "install_apt_deps.sh"
 
+# GNU timeout, as on the ubuntu runner; macOS has it only as Homebrew's gtimeout.
+pytestmark = pytest.mark.skipif(
+    shutil.which("timeout", path="/usr/bin:/bin") is None,
+    reason="no GNU timeout in /usr/bin or /bin",
+)
+
 STUBS = {
     # The real sudo resets PATH; the stub keeps it so the apt-get stub is found. It swallows
-    # the config write and the lists wipe so the test never touches /etc or /var.
+    # the config write (into $STUB_CONF) so the test never touches /etc.
     "sudo": """#!/bin/bash
 echo "sudo $*" >>"$STUB_LOG"
 case "$1" in
-tee) cat >/dev/null ;;
-rm) ;;
+tee) cat >"$STUB_CONF" ;;
 *) exec "$@" ;;
 esac
 """,
@@ -44,8 +50,9 @@ echo "dpkg $*" >>"$STUB_LOG"
 
 
 def run(
-    tmp_path: Path, plan: str, *pkgs: str
+    tmp_path: Path, plan: str, *pkgs: str, bound: int = 60
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run the script; bound is APT_TIMEOUT_SEC, short only where an attempt must hang."""
     stubs = tmp_path / "bin"
     stubs.mkdir()
     for name, body in STUBS.items():
@@ -57,7 +64,8 @@ def run(
         "PATH": f"{stubs}:/usr/bin:/bin",
         "STUB_LOG": str(log),
         "STUB_PLAN": plan,
-        "APT_TIMEOUT_SEC": "1",
+        "STUB_CONF": str(tmp_path / "apt.conf"),
+        "APT_TIMEOUT_SEC": str(bound),
         "APT_RETRY_SLEEP": "0",
     }
     result = subprocess.run(
@@ -75,6 +83,9 @@ def test_first_attempt_ok_installs_once(tmp_path: Path):
     assert result.returncode == 0, result.stderr
     assert apt_calls(log) == ["apt-get update", "apt-get install"]
     assert not any(line.startswith("dpkg") for line in log)
+    conf = (tmp_path / "apt.conf").read_text()
+    for key in ('Acquire::http::Timeout "20";', 'Acquire::https::Timeout "20";'):
+        assert key in conf
 
 
 def test_failed_attempt_repairs_and_retries_once(tmp_path: Path):
@@ -82,11 +93,12 @@ def test_failed_attempt_repairs_and_retries_once(tmp_path: Path):
     assert result.returncode == 0, result.stderr
     assert apt_calls(log) == ["apt-get update", "apt-get install"] * 2
     assert "dpkg --configure -a" in log
+    assert not any(" rm " in f" {line} " for line in log)
     assert "WARN: apt-get attempt 1 failed" in result.stderr
 
 
 def test_hung_update_is_cut_off_and_second_failure_fails(tmp_path: Path):
-    result, log = run(tmp_path, "hang,hang", "ffmpeg")
+    result, log = run(tmp_path, "hang,hang", "ffmpeg", bound=2)
     assert result.returncode == 124
     assert apt_calls(log) == ["apt-get update", "apt-get update"]
     assert "FAIL: apt-get install failed after 2 attempts (exit 124)" in result.stderr
@@ -94,7 +106,7 @@ def test_hung_update_is_cut_off_and_second_failure_fails(tmp_path: Path):
 
 @pytest.mark.parametrize("plan", ["fail,fail", "hang,fail"])
 def test_never_a_third_attempt(tmp_path: Path, plan: str):
-    result, log = run(tmp_path, plan, "ffmpeg")
+    result, log = run(tmp_path, plan, "ffmpeg", bound=2)
     assert result.returncode != 0
     assert apt_calls(log).count("apt-get update") == 2
 

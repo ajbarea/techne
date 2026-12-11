@@ -51,11 +51,12 @@ jobs:
       # graphe:slides compares its editable .pptx export with the browser through LibreOffice;
       # graphe:vids composites and mixes its test videos with ffmpeg.
       # The script bounds each attempt at 400 s (the slowest green run took 349 s on a slow
-      # mirror; #382's stalls ran 9 to 24 min) and retries once; 14 min covers both attempts
-      # and leaves the rest of the job its ~15 min under the 30-minute cap (#541). It runs
-      # before Chromium so Playwright's own apt calls get the same socket timeouts.
+      # mirror; #382's stalls ran 9 to 24 min) and retries once; 15 min covers both attempts
+      # and the repair, leaving the rest of the job its ~15 min under the 30-minute cap (#541).
+      # It runs before Chromium so Playwright's own apt calls get its 20 s socket timeouts
+      # (not the per-attempt bound or the retry).
       - name: Install poppler, LibreOffice Impress and ffmpeg for the document and video tests
-        timeout-minutes: 14
+        timeout-minutes: 15
         run: bash scripts/install_apt_deps.sh poppler-utils libreoffice-impress ffmpeg
 
       # graphe:slides checks and renders web decks in Chromium, at the Playwright pin
