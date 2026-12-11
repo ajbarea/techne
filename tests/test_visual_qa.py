@@ -435,3 +435,51 @@ def test_a_figure_moved_into_view_without_a_scroll_plays():
         after = page.evaluate(STATE)
         browser.close()
     assert (before, after) == ("idle", "started")
+
+
+@needs_browser
+@pytest.mark.parametrize("trigger", ["details", "tab"])
+def test_a_wide_drawing_moved_into_view_without_a_scroll_plays(trigger):
+    """A 3000 px wide drawing moves from 50% to 67% of its height in view when a details or tab
+    above it closes: its visible area stays between 20% and 30%, so IntersectionObserver does
+    not fire, and toggle / ResizeObserver must re-run the height check."""
+    from playwright.sync_api import sync_playwright  # ty: ignore[import-not-found]
+
+    css = (TEMPLATE / "stylesheets/figures.css").read_text()
+    js = (TEMPLATE / "javascripts/figures.js").read_text()
+    above = (
+        "<details open><summary style='height:20px;line-height:20px'>More</summary>"
+        "<div style='height:50px'></div></details>"
+        if trigger == "details"
+        else "<div style='height:20px'></div><div class='tab' style='height:50px'></div>"
+    )
+    body = (
+        "<style>body{margin:0}</style>"
+        "<div class='md-typeset'><div style='height:680px'></div>"
+        f"{above}"
+        "<figure class='mermaid-svg' data-motion='pulse' "
+        "style='--fig-step: 0.3s; margin: 0; overflow-x: auto'>"
+        "<svg viewBox='0 0 3000 300' width='3000' height='300' "
+        "style='display: block; min-width: 3000px'>"
+        "<path class='fig-pulse' d='M10 60H200' pathLength='1' style='--fig-i:0'/></svg>"
+        "</figure><div style='height:3000px'></div></div>"
+    )
+    action = (
+        "document.querySelector('details').open = false"
+        if trigger == "details"
+        else "document.querySelector('.tab').style.display = 'none'"
+    )
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        page.set_content(PAGE.format(f"<style>{css}</style><script>{js}</script>", body))
+        page.wait_for_timeout(600)
+        assert page.evaluate("document.querySelector('svg').getBoundingClientRect().width") >= 3000
+        before = page.evaluate(STATE)
+        page.evaluate(action)
+        page.wait_for_timeout(800)
+        after = page.evaluate(STATE)
+        scrolled = page.evaluate("window.scrollY")
+        browser.close()
+    assert scrolled == 0
+    assert (before, after) == ("idle", "started")

@@ -8,11 +8,14 @@
 (function () {
   "use strict";
   var observer = null;
-  // Drawings on screen that have not played yet, measured on each scroll or resize frame.
+  var resize = null;
+  var sizes = new Map();
+  // Drawings on screen that have not played yet, measured on each scroll, resize or layout frame.
   var watching = new Set();
   var queued = false;
-  // The observer also calls back at every 10% of a drawing's visible area, so a layout
-  // change with no scroll (a details or tab above closing, a font arriving) is measured too.
+  // The observer also calls back at every 10% of a drawing's visible area; a wide drawing's
+  // visible area changes by less than 10% as its height comes into view, so toggle and
+  // ResizeObserver also schedule a check when layout moves with no scroll.
   var STEPS = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1];
 
   // The pulse animations of one drawing (a figure holds one, or a wide one and its twin
@@ -79,7 +82,10 @@
   // drawing that is not shown (display:none, a closed details or tab) never intersects.
   function init() {
     if (observer) observer.disconnect();
+    if (resize) resize.disconnect();
     observer = null;
+    resize = null;
+    sizes.clear();
     watching.clear();
     var still = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (still || !("IntersectionObserver" in window)) return;
@@ -97,14 +103,38 @@
       }
       schedule();
     }, { threshold: STEPS });
+    var targets = new Set();
+    if (document.body) targets.add(document.body);
     for (var i = 0; i < figures.length; i++) {
+      var box = figures[i].closest(".md-typeset");
+      if (box) targets.add(box);
       var drawings = figures[i].querySelectorAll(":scope > svg");
       for (var j = 0; j < drawings.length; j++) observer.observe(drawings[j]);
+    }
+    if ("ResizeObserver" in window) {
+      resize = new ResizeObserver(function (entries) {
+        var changed = false;
+        for (var i = 0; i < entries.length; i++) {
+          var e = entries[i];
+          var rect = e.contentRect;
+          var prev = sizes.get(e.target);
+          if (!prev || prev.w !== rect.width || prev.h !== rect.height) {
+            sizes.set(e.target, { w: rect.width, h: rect.height });
+            if (prev) changed = true;
+          }
+        }
+        if (changed) schedule();
+      });
+      targets.forEach(function (el) {
+        resize.observe(el);
+      });
     }
   }
 
   window.addEventListener("scroll", schedule, { passive: true });
   window.addEventListener("resize", schedule, { passive: true });
+  // toggle on <details> does not bubble, so listen in the capture phase.
+  document.addEventListener("toggle", schedule, { capture: true, passive: true });
 
   // Zensical's instant navigation swaps the page without a reload; document$ fires for each.
   if (window.document$ && typeof window.document$.subscribe === "function") {
