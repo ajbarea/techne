@@ -127,11 +127,19 @@ def font_mismatch(repo: Path) -> str | None:
         project = tomllib.loads((repo / "zensical.toml").read_text(errors="replace"))
     except tomllib.TOMLDecodeError:
         return "zensical.toml does not parse"
-    font = project.get("project", {}).get("theme", {}).get("font")
+    theme = project.get("project", {}).get("theme", {})
+    font = theme.get("font", {})
     if font is False:
         return "font = false"
     font = font if isinstance(font, dict) else {}
-    wrong = [f"font.{k} = {font.get(k)!r}" for k, want in FONTS.items() if font.get(k) != want]
+    # Zensical fills each unset key from the variant: modern (its default) gives Inter and
+    # JetBrains Mono, classic gives Roboto and Roboto Mono (zensical config.py).
+    variant = theme.get("variant", "modern")
+    default = FONTS if variant == "modern" else {"text": "Roboto", "code": "Roboto Mono"}
+    used = {k: font.get(k, default[k]) for k in FONTS}
+    wrong = [f"font.{k} = {used[k]!r}" for k, want in FONTS.items() if used[k] != want]
+    if wrong and variant != "modern":
+        wrong.append(f"variant = {variant!r}")
     return ", ".join(wrong) or None
 
 

@@ -466,14 +466,16 @@ def test_check_reports_a_site_whose_fonts_the_fallback_faces_do_not_match(
     tmp_path: Path,
 ) -> None:
     """shared.css's fallback faces are sized for Inter and JetBrains Mono, so a site whose
-    theme sets other fonts, none (Zensical's Roboto default) or font = false is reported."""
+    theme sets other fonts, font = false, or the classic variant's Roboto default is
+    reported; an unset font on the modern variant (Zensical's default) is Inter already."""
     repo = site(tmp_path)
     run(repo)
     assert run("--check", repo).returncode == 0
     toml = repo / "zensical.toml"
     good = toml.read_text()
     for theme, shown in (
-        ("", "font.text = None"),
+        ('theme.variant = "classic"\n', "font.text = 'Roboto'"),
+        ('theme.variant = "classic"\n' + FONT_LINES.split("\n")[0] + "\n", "font.code"),
         ("theme.font = false\n", "font = false"),
         (
             'theme.font.text = "Roboto"\ntheme.font.code = "JetBrains Mono"\n',
@@ -485,6 +487,10 @@ def test_check_reports_a_site_whose_fonts_the_fallback_faces_do_not_match(
         result = run("--check", repo)
         assert result.returncode == 1, (theme, result.stdout)
         assert shown in result.stdout and "fallback faces" in result.stdout
+    # Unset keys take the modern variant's defaults, which are the matched fonts.
+    for theme in ("", 'theme.variant = "modern"\n', FONT_LINES.split("\n")[0] + "\n"):
+        toml.write_text(good.replace(FONT_LINES, theme))
+        assert run("--check", repo).returncode == 0, theme
     # The table form techne's own zensical.toml uses passes like the dotted keys.
     toml.write_text(
         good.replace(FONT_LINES, "")
