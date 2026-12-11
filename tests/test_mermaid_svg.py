@@ -970,6 +970,27 @@ def test_a_hand_drawn_flowchart_is_left_as_drawn_with_a_warning(real, capsys):
     assert "look: handDrawn keeps its own drawing" in capsys.readouterr().err
 
 
+def test_a_hand_drawn_state_diagram_gets_no_flowchart_warning(m, monkeypatch, capsys):
+    svg, drawn_id = fixture("keryx-flowchart.svg")
+    rough_state = svg.replace(
+        'aria-roledescription="flowchart-v2"', 'aria-roledescription="stateDiagram"'
+    ).replace('class="node default"', 'class="rough-node default"')
+    monkeypatch.setattr(m, "_draw", lambda source, svg_id: rough_state.replace(drawn_id, svg_id))
+    out = m.figure("---\nconfig:\n  look: handDrawn\n---\nstateDiagram-v2\n  [*] --> Busy\n")
+    assert "data-motion" not in out and "fig-legend" not in out
+    assert "look: handDrawn" not in capsys.readouterr().err
+
+
+def test_a_hand_drawn_state_diagram_gets_no_flowchart_warning_real(real, capsys):
+    source = (
+        "---\nconfig:\n  look: handDrawn\n---\n"
+        "stateDiagram-v2\n  [*] --> Active\n  Active --> Done\n"
+    )
+    out = real.figure(source)
+    assert "<svg" in out and "data-motion" not in out
+    assert "look: handDrawn" not in capsys.readouterr().err
+
+
 def test_an_inline_classdef_is_the_authors_own(m):
     nodes = {"A": ("x", {"node", "data"})}
     assert m.roles_of(nodes, "graph LR; classDef data fill:#f00; A:::data --> B") == {}
@@ -997,6 +1018,17 @@ def test_slim_splits_selector_lists_only_at_top_level_commas(m):
     )
     out = m.slim(svg)
     assert "#i :is(.a,.b) rect{fill:red}" in out and ".gone" not in out
+
+
+def test_needs_ignores_dots_inside_attribute_values(m):
+    assert m._needs('a[href$=".svg"]') == set()
+    assert m._needs('#i a[href$=".svg"].node') == {"node"}
+    svg = (
+        '<svg id="i"><style>#i a[href$=".svg"]{fill:red}#i .gone{fill:blue}</style>'
+        '<a href="diagram.svg"/></svg>'
+    )
+    out = m.slim(svg)
+    assert '#i a[href$=".svg"]{fill:red}' in out and ".gone" not in out
 
 
 def test_a_wide_hand_drawn_flowchart_warns_once(m, monkeypatch, capsys):
