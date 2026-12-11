@@ -49,17 +49,31 @@ jobs:
 
       # graphe:slides checks and renders web decks in Chromium, at the Playwright pin
       # slides.py names.
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: "${{ runner.os }}-playwright==1.63.0"
+
       - name: Install Chromium for the web deck tests
-        run: uv run --no-project --with playwright==1.63.0 playwright install --with-deps chromium
+        env:
+          CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+        run: |
+          if [ "$CACHE_HIT" = "true" ]; then
+            uv run --no-project --with playwright==1.63.0 playwright install-deps chromium
+          else
+            uv run --no-project --with playwright==1.63.0 playwright install --with-deps chromium
+          fi
 
       # graphe:slides and graphe:pdf read their PDFs back with poppler (pdftotext, pdfinfo), and
       # graphe:slides compares its editable .pptx export with the browser through LibreOffice;
       # graphe:vids composites and mixes its test videos with ffmpeg.
-      # GitHub's runner docs: run apt-get update before every install.
+      # Bound each attempt so a slow mirror fails fast and retries once instead of eating
+      # the job's 30-minute cap (#541).
       - name: Install poppler, LibreOffice Impress and ffmpeg for the document and video tests
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends poppler-utils libreoffice-impress ffmpeg
+        timeout-minutes: 7
+        run: bash scripts/install_apt_deps.sh poppler-utils libreoffice-impress ffmpeg
 
       # phylax's block_secrets guard runs gitleaks; its tests fail rather than skip on CI.
       - name: Install gitleaks for the secret guard tests
