@@ -1043,7 +1043,9 @@ def _identifier_findings(key: str, body: str) -> list[str]:
     eprint = fields.get("eprint")
     if eprint is not None:
         if _is_openreview_eprint(fields):
-            if openreview_forum_id(fields) is None:
+            # The eprint alone: a valid forum link in `url` does not make a bad eprint good.
+            eprint_only = {k: v for k, v in fields.items() if k not in ("url", "howpublished")}
+            if openreview_forum_id(eprint_only) is None:
                 found.append(f"malformed eprint: {key} = {eprint!r}")
         elif not ARXIV_ID.match(eprint.strip()):
             found.append(f"malformed eprint: {key} = {eprint!r}")
@@ -1754,7 +1756,7 @@ def _openreview_venues_match(claimed: str, venue: str, venueid: str) -> bool:
     claimed_norm = normalise(claimed)
     source_text = f"{venue} {venueid}".strip()
     source_norm = normalise(source_text)
-    if not claimed_norm or not source_norm or claimed_norm == "openreview":
+    if not claimed_norm or not source_norm or claimed_norm in ("openreview", "openreview net"):
         return True
     claimed_years = {int(y) for y in _YEAR.findall(claimed)}
     source_years = {int(y) for y in _YEAR.findall(source_text)}
@@ -1794,12 +1796,12 @@ def _openreview_record(
     body, reason = _get(_openreview_url(title))
     if not body:
         return {"failed": reason or "empty response"}
-    if "ChallengeRequiredError" in body or "openreview.net/challenge" in body:
-        return {"failed": "challenge required"}
+    # The challenge test reads the parsed error, not a substring: a real note whose abstract
+    # mentions an openreview.net/challenge URL is a record, not a refusal.
     try:
         data = json.loads(body)
     except Exception:
-        if "<html" in body.lower() and "challenge" in body.lower():
+        if "challenge" in body.lower():
             return {"failed": "challenge required"}
         return _unparseable()
     if not isinstance(data, dict):
@@ -2211,6 +2213,11 @@ def verify(cfg: Config, use_cache: bool = True) -> int:
             # minute into the next fortnight of runs.
             if record is not None and _cacheable(record):
                 store[ident] = _cache_entry(record, now)
+        if record is None and or_only and not forum_id:
+            # A venue-only entry the title search cannot find has nothing a rerun would
+            # resolve; "unresolved, rerun later" would hide it from the human check it needs.
+            unverifiable.append(f"{ref.label} (no OpenReview record by title)")
+            continue
         if record is None or record.get("title") is None:
             unresolved.append(ref.label)
             reason = (record or {}).get("failed") or "no matching record"

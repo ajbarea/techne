@@ -3528,8 +3528,8 @@ def test_openreview_title_search_never_picks_a_different_paper(dk, tmp_path, mon
     )
     assert dk.verify(dk.load_config(tmp_path), use_cache=False) == 0
     out = capsys.readouterr().out
-    assert "verified 0, exempt 0, unresolved 1" in out
-    assert "no matching record x1" in out
+    assert "verified 0, exempt 0, unresolved 0, unverifiable 1, drift 0" in out
+    assert "nguyen2026fisherrao (no OpenReview record by title)" in out
 
 
 def test_dblp_corr_import_never_stands_in_for_an_anonymous_pending_submission(
@@ -3557,3 +3557,36 @@ def test_dblp_corr_import_never_stands_in_for_an_anonymous_pending_submission(
     assert "-- accepted:" not in captured.out
     assert "status drift: k" in captured.err
     assert not json.loads((tmp_path / ".dokimasia-cache.json").read_text())
+
+
+def test_openreview_review_round_three_cases(dk, tmp_path, monkeypatch, capsys):
+    venue_only = ICLR_BIB.replace(
+        "  url       = {https://openreview.net/forum?id=GEtOzC4MIi}\n", ""
+    )
+    # A venue-only entry the search cannot find is unverifiable, not "rerun later".
+    (tmp_path / "references.bib").write_text(venue_only)
+    monkeypatch.setattr(polite_http, "_open", lambda *a, **k: _Response('{"notes": []}'))
+    assert dk.verify(dk.load_config(tmp_path), use_cache=False) == 0
+    out = capsys.readouterr().out
+    assert "unresolved 0, unverifiable 1" in out
+    assert "nguyen2026fisherrao (no OpenReview record by title)" in out
+
+    # A note that merely mentions the challenge URL is a record, not a refusal.
+    payload = json.loads(_or_fixture("openreview_iclr2026_poster.json"))
+    payload["notes"][0]["content"]["abstract"] = {"value": "see openreview.net/challenge"}
+    monkeypatch.setattr(polite_http, "_open", lambda *a, **k: _Response(json.dumps(payload)))
+    assert dk.verify(dk.load_config(tmp_path), use_cache=False) == 0
+    assert "verified 1, exempt 0, unresolved 0" in capsys.readouterr().out
+
+    # `journal = {OpenReview.net}` names the host, not a venue: no venue drift.
+    assert dk._openreview_venues_match(
+        "OpenReview.net", "ICLR 2026 Poster", "ICLR.cc/2026/Conference"
+    )
+
+    # Lint judges an OpenReview eprint by itself, whatever `url` holds.
+    bad = ICLR_BIB.replace(
+        "  url       = {https://openreview.net/forum?id=GEtOzC4MIi}",
+        "  eprinttype = {openreview},\n  eprint = {not an id!},\n"
+        "  url = {https://openreview.net/forum?id=GEtOzC4MIi}",
+    )
+    assert any("malformed eprint" in f for f in dk._identifier_findings("k", bad))
