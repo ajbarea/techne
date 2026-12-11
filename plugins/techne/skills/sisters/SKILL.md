@@ -25,7 +25,7 @@ If `~/.claude/techne.toml` is missing or yields zero active sisters, stop and te
 
 ## What to check
 
-Run every check, in order, using the commands in [references/checks.md](references/checks.md). Check 15's script is `<skill-dir>/scripts/agents_md.py`; check 16's is `<plugin-root>/skills/logging/scripts/logcheck.py`; check 17's is `<skill-dir>/scripts/security_floor.py`; check 18's is `<skill-dir>/scripts/citation.py`; check 19's is `<plugin-root>/_shared/cleanup.py`.
+Run every check, in order, using the commands in [references/checks.md](references/checks.md). Check 8's script is `<skill-dir>/scripts/branch_protection.py`; check 15's is `<skill-dir>/scripts/agents_md.py`; check 16's is `<plugin-root>/skills/logging/scripts/logcheck.py`; check 17's is `<skill-dir>/scripts/security_floor.py`; check 18's is `<skill-dir>/scripts/citation.py`; check 19's is `<plugin-root>/_shared/cleanup.py`.
 Each check reports per repo; one broken repo never aborts the others.
 
 | # | Check | Drift means | Recommend |
@@ -37,7 +37,7 @@ Each check reports per repo; one broken repo never aborts the others.
 | 5 | Branch and worktree hygiene | A branch, worktree or stash left behind: judged by its PR's state, not by ahead counts, which squash merges make meaningless | Offer [clean mode](#clean-mode) for the safe-to-remove items; for a worktree marked not resumable, say its branch needs an `IMPL.md` before a restart; for a stale-index worktree whose branch ref moved elsewhere, warn against `git add -A` and pass on the report's `git stash push -u` step, which keeps every local change |
 | 6 | Local `main` sync | Local `main` ahead of or behind `origin/main` | Pull, or investigate unpushed commits |
 | 7 | Toolchain pins | `requires-python`, ruff `target-version`, or ruff/ty/pytest specifiers differ | Newest for tools; ask the user for Python envelopes |
-| 8 | Branch protection | `main` unprotected, no required check, force-push or deletion allowed | Protect it |
+| 8 | Branch protection | Default branch has no required checks (classic protection or rulesets), or allows force-push or deletion | Protect it using the suggested `gh api` command (naming its PR CI checks) |
 | 9 | Codecov config | `codecov-action` in CI without `codecov.yml` carrying `comment: false` | Add it |
 | 10 | Log retention | `logs/` without a 30-day age-based prune in `make clean` | Add the prune |
 | 11 | Dependabot coverage | A shipped manifest with no matching ecosystem and no documented deferral | Add the ecosystem |
@@ -96,8 +96,9 @@ A single block, no preamble (concrete repo names below are illustrative — subs
 - repo-c: hero asset present but header off-convention → align (or confirm intentional)
 
 ### Branch protection
-- All sisters: protected with required checks, no force-push, no deletions ✓
-  (or list drift: "repo-c: main NOT protected → enable protection")
+- repo-a (main): covered (3 required checks via classic; auto-merge on) ✓
+- repo-b (main): covered (5 required checks via ruleset; auto-merge on) ✓
+- repo-c (main): not covered: no required checks (auto-merge off; unprotected) → `printf '%s' '...' | gh api -X PUT repos/$GITHUB_USER/repo-c/branches/main/protection --input -`
 
 ### Codecov config
 - repo-a: codecov-action + codecov.yml with comment: false ✓

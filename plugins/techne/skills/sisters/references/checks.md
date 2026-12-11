@@ -12,7 +12,7 @@ Run from the shell after the config preamble in `SKILL.md`, which sets `$SISTERS
 - [5. Branch and worktree hygiene](#5-branch-and-worktree-hygiene)
 - [6. Local `main` divergence from `origin/main`](#6-local-main-divergence-from-originmain)
 - [7. Toolchain pin drift in `pyproject.toml`](#7-toolchain-pin-drift-in-pyprojecttoml)
-- [8. Branch protection on `main`](#8-branch-protection-on-main)
+- [8. Branch protection on default branch](#8-branch-protection-on-default-branch)
 - [9. Codecov config presence + bot-comment silencing](#9-codecov-config-presence--bot-comment-silencing)
 - [10. `make clean` log-retention policy](#10-make-clean-log-retention-policy)
 - [11. Dependabot config coverage](#11-dependabot-config-coverage)
@@ -158,34 +158,15 @@ Unlike action pins, the newest pin is **not** automatically the target. `require
 - **Tooling pins (ruff / ty / pytest)** → the newest pin is the default recommendation; these have no support-contract cost.
 - **`requires-python` / `target-version`** → surface the drift but do not recommend; ask the user which envelope they want to converge on.
 
-## 8. Branch protection on `main`
+## 8. Branch protection on default branch
 
-Every sister should have branch protection on `main` with at least one required status check, no force-pushes, and no branch deletions. Don't require a specific number of contexts; that varies by repo's CI shape; just check that at least one is wired and that force-push/deletion are blocked.
+Every sister's default branch should require at least one status check (from classic branch protection or a repository ruleset `required_status_checks` rule), block force-pushes, and block branch deletions. Don't require a specific number of contexts; that varies by repo's CI shape; just check that at least one is wired from either source and that force-push/deletion are blocked. Without required status checks, `gh pr merge --auto` merges at once without waiting for CI, even when `allow_auto_merge` is off.
 
 ```
-for repo in $SISTERS; do
-  raw=$(gh api "repos/$GITHUB_USER/$repo/branches/main/protection" 2>&1)
-  if echo "$raw" | grep -q '"Branch not protected"'; then
-    echo "$repo: main NOT protected -> enable protection with required CI checks"
-    continue
-  fi
-  printf '%s' "$raw" | python3 -c '
-import json, sys
-d = json.load(sys.stdin)
-ctx = (d.get("required_status_checks") or {}).get("contexts") or []
-fp = (d.get("allow_force_pushes") or {}).get("enabled", False)
-ad = (d.get("allow_deletions") or {}).get("enabled", False)
-issues = []
-if not ctx: issues.append("no required checks")
-if fp: issues.append("force-pushes allowed")
-if ad: issues.append("deletions allowed")
-status = "drift: " + ", ".join(issues) if issues else f"protected, {len(ctx)} required check(s) ✓"
-print(f"'"$repo"': {status}")
-'
-done
+python3 <branch_protection script> "$WORKSPACE" $SISTERS   # the branch_protection.py path SKILL.md names
 ```
 
-Report any sister whose `main` is unprotected, has zero required checks, or has `allow_force_pushes` / `allow_deletions` set. `enforce_admins` stays optional; leaving admin override on lets audit fixes ship in the same session, so treat it as a deliberate choice rather than drift unless the repo says otherwise.
+Add `--table` for a Markdown table view or `--json` for JSON. The script prints one line per sister (`covered`, `not covered`, or `unknown`), reads `default_branch` and `allow_auto_merge` from `GET /repos/{owner}/{repo}`, checks both `GET /repos/{owner}/{repo}/branches/{branch}/protection` and `GET /repos/{owner}/{repo}/rules/branches/{branch}`, and exits 0 on repo checks. An API error or missing admin permission on an otherwise unprotected branch is reported as `unknown`, never `covered`. When a branch is `not covered`, it inspects recent PR check runs (`GET /repos/{owner}/{repo}/commits/{sha}/check-runs`) and prints the suggested `gh api` command (never run by the audit) to add required checks naming the CI checks the repo already runs on PRs. `enforce_admins` stays optional; leaving admin override on lets audit fixes ship in the same session, so treat it as a deliberate choice rather than drift unless the repo says otherwise.
 
 ## 9. Codecov config presence + bot-comment silencing
 
