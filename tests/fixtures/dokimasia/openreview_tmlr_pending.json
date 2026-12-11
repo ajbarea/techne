@@ -1,0 +1,218 @@
+{
+  "notes": [
+    {
+      "content": {
+        "submission_length": {
+          "value": "Regular submission (no more than 12 pages of main content)"
+        },
+        "venue": {
+          "value": "Decision pending for TMLR"
+        },
+        "abstract": {
+          "value": "The randomized power method has gained significant interest due to its simplicity and efficient handling of large-scale spectral analysis and recommendation tasks. However, its application to large datasets containing personal user information (e.g., web interactions, search history, personal tastes) raises critical privacy problems. This paper addresses these issues by proposing enhanced privacy-preserving variants of the method. First, we propose a variant that reduces the variance of the noise required in current techniques to achieve Differential Privacy (DP). More precisely, we modify the algorithm and privacy analysis so that the Gaussian noise variance no longer grows linearly with the target rank, achieving the same $(\\varepsilon,\\delta)$\u2011DP guarantees with lower noise variance. Second, we adapt our method to a federated framework in which data is distributed among multiple user devices, strengthening privacy guarantees with no accuracy penalty and a low computational and communication overhead. Our results also include the provision of tighter convergence bounds for both the centralized and federated versions, and an empirical comparison with previous work using real recommendation datasets."
+        },
+        "_bibtex": {
+          "value": "@article{\nanonymous2025differentially,\ntitle={Differentially private and decentralized randomized power method},\nauthor={Anonymous},\njournal={Submitted to Transactions on Machine Learning Research},\nyear={2025},\nurl={https://openreview.net/forum?id=TkzhY8RB2K},\nnote={Under review}\n}"
+        },
+        "title": {
+          "value": "Differentially private and federated randomized power method"
+        },
+        "pdf": {
+          "value": "/pdf/c95b34df4d8a53fbd2d2a4a7c79863460b7ca284.pdf"
+        },
+        "venueid": {
+          "value": "TMLR/Decision_Pending"
+        },
+        "assigned_action_editor": {
+          "value": "~Sinead_Williamson1"
+        }
+      },
+      "tmdate": 1796954389672,
+      "tcdate": 1760966480208,
+      "writers": [
+        "TMLR",
+        "TMLR/Paper6260/Authors"
+      ],
+      "signatures": [
+        "TMLR/Paper6260/Authors"
+      ],
+      "forum": "TkzhY8RB2K",
+      "license": "CC BY 4.0",
+      "number": 6260,
+      "cdate": 1760966480208,
+      "readers": [
+        "everyone"
+      ],
+      "invitations": [
+        "TMLR/-/Submission",
+        "TMLR/-/Edit",
+        "TMLR/-/Under_Review",
+        "TMLR/Paper6260/-/Camera_Ready_Revision"
+      ],
+      "mdate": 1796954389672,
+      "odate": 1762302408704,
+      "domain": "TMLR",
+      "id": "TkzhY8RB2K",
+      "version": 2
+    },
+    {
+      "content": {
+        "venue": {
+          "value": "CoRR 2024"
+        },
+        "pdf": {
+          "value": "http://arxiv.org/pdf/2411.01931v2"
+        },
+        "venueid": {
+          "value": "dblp.org/journals/CORR/2024"
+        },
+        "paperhash": {
+          "value": "nicolas|differentially_private_and_decentralized_randomized_power_method"
+        },
+        "authorids": {
+          "value": [
+            "https://dblp.org/search/pid/api?q=author:Julien_Nicolas:",
+            "https://dblp.org/search/pid/api?q=author:C\u00e9sar_Sabater:",
+            "~Mohamed_Maouche1",
+            "~Sonia_Ben_Mokhtar1",
+            "~Mark_Coates1"
+          ]
+        },
+        "html": {
+          "value": "https://doi.org/10.48550/arXiv.2411.01931"
+        },
+        "_bibtex": {
+          "value": "@article{DBLP:journals/corr/abs-2411-01931,\n  publtype={informal},\n  author={Julien Nicolas and C\u00e9sar Sabater and Mohamed Maouche and Sonia Ben Mokhtar and Mark Coates},\n  title={Differentially private and decentralized randomized power method},\n  year={2024},\n  cdate={1704067200000},\n  journal={CoRR},\n  volume={abs/2411.01931},\n  url={https://doi.org/10.48550/arXiv.2411.01931}\n}\n"
+        },
+        "abstract": {
+          "value": "The randomized power method has gained significant interest due to its simplicity and efficient handling of large-scale spectral analysis and recommendation tasks. As modern datasets contain sensitive private information, we need to give formal guarantees on the possible privacy leaks caused by this method. This paper focuses on enhancing privacy preserving variants of the method. We propose a strategy to reduce the variance of the noise introduced to achieve Differential Privacy (DP). We also adapt the method to a decentralized framework with a low computational and communication overhead, while preserving the accuracy. We leverage Secure Aggregation (a form of Multi-Party Computation) to allow the algorithm to perform computations using data distributed among multiple users or devices, without revealing individual data. We show that it is possible to use a noise scale in the decentralized setting that is similar to the one in the centralized setting. We improve upon existing convergence bounds for both the centralized and decentralized versions. The proposed method is especially relevant for decentralized applications such as distributed recommender systems, where privacy concerns are paramount."
+        },
+        "title": {
+          "value": "Differentially private and decentralized randomized power method"
+        },
+        "authors": {
+          "value": [
+            "Julien Nicolas",
+            "C\u00e9sar Sabater",
+            "Mohamed Maouche",
+            "Sonia Ben Mokhtar",
+            "Mark Coates"
+          ]
+        }
+      },
+      "tmdate": 1784251034428,
+      "pdate": 1704067200000,
+      "tcdate": 1738077386938,
+      "writers": [
+        "~"
+      ],
+      "signatures": [
+        "~Sonia_Ben_Mokhtar1"
+      ],
+      "forum": "wgPpuQvsgQ",
+      "license": "CC BY-SA 4.0",
+      "number": 285684,
+      "cdate": 1704067200000,
+      "readers": [
+        "everyone"
+      ],
+      "invitations": [
+        "DBLP.org/-/Record",
+        "DBLP.org/-/Edit",
+        "DBLP.org/-/Author_Coreference"
+      ],
+      "mdate": 1784251034428,
+      "domain": "DBLP.org",
+      "id": "wgPpuQvsgQ",
+      "version": 2
+    },
+    {
+      "content": {
+        "venue": {
+          "value": "NeurIPS 2026 poster"
+        },
+        "_bibtex": {
+          "value": "@inproceedings{\nnguyen2026adaptive,\ntitle={Adaptive Power Iteration Method for Differentially Private {PCA}},\nauthor={Ta Duy Nguyen and Alina Ene and Huy Nguyen},\nbooktitle={The Fortieth Annual Conference on Neural Information Processing Systems},\nyear={2026},\nurl={https://openreview.net/forum?id=YuZcmpevYA}\n}"
+        },
+        "title": {
+          "value": "Adaptive Power Iteration Method for Differentially Private PCA"
+        },
+        "secondary_area": {
+          "value": [
+            "theory"
+          ]
+        },
+        "paperhash": {
+          "value": "nguyen|adaptive_power_iteration_method_for_differentially_private_pca"
+        },
+        "TLDR": {
+          "value": "We give a differentially private power iteration method for finding the top singular vector of a matrix in the model where neighboring inputs differ by a single row"
+        },
+        "primary_area": {
+          "value": [
+            "sociotechnical_ai"
+          ]
+        },
+        "contribution_type": {
+          "value": "theory"
+        },
+        "abstract": {
+          "value": "We study $\\left(\\epsilon,\\delta\\right)$-differentially private algorithms for the problem of approximately computing the top singular vector of a matrix $A\\in\\mathbb{R}^{n\\times d}$ where each row of $A$ is a datapoint in $\\mathbb{R}^{d}$. Following Dwork-Talwar-Thakurta-Zhang (STOC 2014), we consider the privacy model where neighboring inputs differ by one single row. We give a novel algorithm that achieves beyond-worst-case guarantees for input matrices with low coherence, which is a structural property of matrices in many applications, including but not limited to i.i.d. data. Our algorithm contributes to the extensive literature on private power iteration methods, where we introduce a new filtering technique which adapts to this coherence parameter. Our work departs from and complements the work by Hardt-Roth (STOC 2013) which achieves beyond-worst-case guarantees for the more restrictive privacy model where neighboring inputs differ in one single entry by at most 1."
+        },
+        "pdf": {
+          "value": "/pdf/7203d381a16e2a3508a602bf77c52f485787df18.pdf"
+        },
+        "lay_summary": {
+          "value": "Data can reveal information about individuals. We developed a method that finds the strongest pattern in the data while protecting each person's contribution. The method builds up its estimate step by step. At each step, it temporarily sets aside records that would have an unusually large influence on the estimate and adds enough random noise to protect everyone's data. It adjusts how much noise it adds as it goes. We show that when the strongest pattern is spread across many people\u2019s records, this approach can recover it more accurately than methods designed for the worst case."
+        },
+        "venueid": {
+          "value": "NeurIPS.cc/2026/Conference"
+        },
+        "authorids": {
+          "value": [
+            "~Ta_Duy_Nguyen1",
+            "~Alina_Ene1",
+            "~Huy_Nguyen1"
+          ]
+        },
+        "authors": {
+          "value": [
+            "Ta Duy Nguyen",
+            "Alina Ene",
+            "Huy Nguyen"
+          ]
+        }
+      },
+      "tmdate": 1794990592047,
+      "pdate": 1790274101991,
+      "tcdate": 1777930162238,
+      "writers": [
+        "NeurIPS.cc/2026/Conference",
+        "NeurIPS.cc/2026/Conference/Submission27993/Authors"
+      ],
+      "signatures": [
+        "NeurIPS.cc/2026/Conference/Submission27993/Authors"
+      ],
+      "forum": "YuZcmpevYA",
+      "license": "CC BY 4.0",
+      "number": 27993,
+      "cdate": 1777930162238,
+      "readers": [
+        "everyone"
+      ],
+      "invitations": [
+        "NeurIPS.cc/2026/Conference/-/Submission",
+        "NeurIPS.cc/2026/Conference/-/Post_Submission",
+        "NeurIPS.cc/2026/Conference/Submission27993/-/Full_Submission",
+        "NeurIPS.cc/2026/Conference/-/Edit",
+        "NeurIPS.cc/2026/Conference/Submission27993/-/Camera_Ready_Revision"
+      ],
+      "mdate": 1794990592047,
+      "odate": 1794990592008,
+      "domain": "NeurIPS.cc/2026/Conference",
+      "id": "YuZcmpevYA",
+      "version": 2
+    }
+  ],
+  "count": 10000
+}

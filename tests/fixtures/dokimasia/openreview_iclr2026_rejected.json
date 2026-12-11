@@ -1,0 +1,175 @@
+{
+  "notes": [
+    {
+      "content": {
+        "TLDR": {
+          "value": "We propose ICLR, a control-theoretic framework that optimizes in-context learning rules for information extraction, achieving up to 10% gains without training."
+        },
+        "venue": {
+          "value": "Submitted to ICLR 2026"
+        },
+        "keywords": {
+          "value": [
+            "In-Context Learning",
+            "Named Entity Recognition",
+            "Rule Optimization",
+            "Iterative Filtering",
+            "Large Language Models"
+          ]
+        },
+        "primary_area": {
+          "value": "applications to computer vision, audio, language, and other modalities"
+        },
+        "abstract": {
+          "value": "Existing information extraction (IE) tasks, such as named entity recognition (NER) and relation extraction (RE), typically rely on fine-tuning or few-shot learning methods. In few-shot learning, large language models (LLMs) demonstrate excellent performance through in-context learning (ICL), which involves guiding the model by providing a few examples or rules in the prompt. However, a major challenge with this approach is the selection and optimization of contextual information for diverse IE tasks. In this work, we introduce ICLR (Iterative Context Learning Rule), a control-theoretic framework that models rule optimization as an adaptive filtering problem for comprehensive information extraction. We treat rules as controllable state variables and design an observer system to monitor and control LLM behavior indirectly, without modifying model parameters. Our method iteratively estimates and updates the optimal rule combinations using performance feedback, thereby reformulating the traditionally complex problem of LLM control into a well-defined state-space optimization that generalizes across multiple IE tasks. We evaluate ICLR on both NER datasets (CoNLL03, ACE05, GENIA) and RE datasets (NYT, CoNLL04), demonstrating rapid convergence and superior performance with minimal training data requirements. Our approach achieves up to 10\\% performance improvement over state-of-the-art ICL methods while requiring no additional model training and ICLR provides the first control-theoretic foundation for understanding and optimizing in-context learning behavior in information extraction."
+        },
+        "_bibtex": {
+          "value": "@misc{\nliu2026iclr,\ntitle={{ICLR}: Iterative Optimization for Information Extraction on In-Context Learning via Rule Filtering},\nauthor={Haoliang Liu and Chengkun Cai and Xu Zhao and Han Zhu and Shizhou Huang and Xinglin Zhang and Tao Chen and Jenq-Neng Hwang and Lei Li},\nyear={2026},\nurl={https://openreview.net/forum?id=3bfseFWNUH}\n}"
+        },
+        "title": {
+          "value": "ICLR: Iterative Optimization for Information Extraction on In-Context Learning via Rule Filtering"
+        },
+        "pdf": {
+          "value": "/pdf/938a50a12fb21700c4a0b83b8238a3c7047f2ab9.pdf"
+        },
+        "venueid": {
+          "value": "ICLR.cc/2026/Conference/Rejected_Submission"
+        },
+        "paperhash": {
+          "value": "liu|iclr_iterative_optimization_for_information_extraction_on_incontext_learning_via_rule_filtering"
+        },
+        "authorids": {
+          "value": [
+            "~Haoliang_Liu3",
+            "~Chengkun_Cai1",
+            "~Xu_Zhao10",
+            "~Han_Zhu7",
+            "~Shizhou_Huang2",
+            "~Xinglin_Zhang3",
+            "~Tao_Chen23",
+            "~Jenq-Neng_Hwang1",
+            "~Lei_Li29"
+          ]
+        },
+        "authors": {
+          "value": [
+            "Haoliang Liu",
+            "Chengkun Cai",
+            "Xu Zhao",
+            "Han Zhu",
+            "Shizhou Huang",
+            "Xinglin Zhang",
+            "Tao Chen",
+            "Jenq-Neng Hwang",
+            "Lei Li"
+          ]
+        }
+      },
+      "tmdate": 1770804942362,
+      "tcdate": 1758164699393,
+      "writers": [
+        "ICLR.cc/2026/Conference",
+        "ICLR.cc/2026/Conference/Submission10231/Authors"
+      ],
+      "signatures": [
+        "ICLR.cc/2026/Conference/Submission10231/Authors"
+      ],
+      "forum": "3bfseFWNUH",
+      "license": "CC BY 4.0",
+      "number": 10231,
+      "cdate": 1758164699393,
+      "readers": [
+        "everyone"
+      ],
+      "invitations": [
+        "ICLR.cc/2026/Conference/-/Submission",
+        "ICLR.cc/2026/Conference/-/Post_Submission",
+        "ICLR.cc/2026/Conference/Submission10231/-/Full_Submission",
+        "ICLR.cc/2026/Conference/-/Edit"
+      ],
+      "mdate": 1770804942362,
+      "odate": 1759896705795,
+      "domain": "ICLR.cc/2026/Conference",
+      "id": "3bfseFWNUH",
+      "version": 2
+    },
+    {
+      "content": {
+        "venue": {
+          "value": "Submitted to ICLR 2026"
+        },
+        "keywords": {
+          "value": [
+            "Conference Policy",
+            "Submission Limit",
+            "Desk Rejection",
+            "Author Welfare"
+          ]
+        },
+        "primary_area": {
+          "value": "other topics in machine learning (i.e., none of the above)"
+        },
+        "abstract": {
+          "value": "The explosive growth of AI research has driven paper submissions at flagship AI conferences to unprecedented levels, necessitating many venues in 2025 (e.g., CVPR, ICCV, KDD, AAAI, IJCAI, WSDM) to enforce strict per-author submission limits and to desk-reject any excess papers by simple ID order. While this policy helps reduce reviewer workload, it may unintentionally discard valuable papers and penalize authors\u2019 efforts. In this paper, we ask an essential research question on whether it is possible to follow submission limits while minimizing needless rejections. We first formalize the current desk-rejection policies as an optimization problem, and then develop a practical algorithm based on linear programming relaxation and a rounding scheme. \nUnder extensive evaluation on 11 years of real-world ICLR (International Conference on Learning Representations) data, our method preserves up to 19.23% more papers without violating any author limits. Moreover, our algorithm is highly efficient in practice, with all results on ICLR data computed within at most 53.64 seconds. Our work provides a simple and practical desk-rejection strategy that significantly reduces unnecessary rejections, demonstrating strong potential to improve current CS conference submission policies."
+        },
+        "_bibtex": {
+          "value": "@misc{\nli2026accept,\ntitle={Accept More, Reject Less: Reducing up to 19\\% Unnecessary Desk-Rejections over 11 Years of {ICLR} Data},\nauthor={Xiaoyu Li and Zhao Song and Jiahao Zhang},\nyear={2026},\nurl={https://openreview.net/forum?id=TBsTStMK41}\n}"
+        },
+        "title": {
+          "value": "Accept More, Reject Less: Reducing up to 19% Unnecessary Desk-Rejections over 11 Years of ICLR Data"
+        },
+        "pdf": {
+          "value": "/pdf/93dcbe29d119b89ce59796ae38f793cbbce787dd.pdf"
+        },
+        "venueid": {
+          "value": "ICLR.cc/2026/Conference/Rejected_Submission"
+        },
+        "paperhash": {
+          "value": "li|accept_more_reject_less_reducing_up_to_19_unnecessary_deskrejections_over_11_years_of_iclr_data"
+        },
+        "authorids": {
+          "value": [
+            "~Xiaoyu_Li12",
+            "~Zhao_Song3",
+            "~Jiahao_Zhang1"
+          ]
+        },
+        "authors": {
+          "value": [
+            "Xiaoyu Li",
+            "Zhao Song",
+            "Jiahao Zhang"
+          ]
+        }
+      },
+      "tmdate": 1770804835186,
+      "tcdate": 1757402495565,
+      "writers": [
+        "ICLR.cc/2026/Conference",
+        "ICLR.cc/2026/Conference/Submission3327/Authors"
+      ],
+      "signatures": [
+        "ICLR.cc/2026/Conference/Submission3327/Authors"
+      ],
+      "forum": "TBsTStMK41",
+      "license": "CC BY 4.0",
+      "number": 3327,
+      "cdate": 1757402495565,
+      "readers": [
+        "everyone"
+      ],
+      "invitations": [
+        "ICLR.cc/2026/Conference/-/Submission",
+        "ICLR.cc/2026/Conference/-/Post_Submission",
+        "ICLR.cc/2026/Conference/Submission3327/-/Full_Submission",
+        "ICLR.cc/2026/Conference/-/Edit"
+      ],
+      "mdate": 1770804835186,
+      "odate": 1759896705795,
+      "domain": "ICLR.cc/2026/Conference",
+      "id": "TBsTStMK41",
+      "version": 2
+    }
+  ],
+  "count": 8345
+}

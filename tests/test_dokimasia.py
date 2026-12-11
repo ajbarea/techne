@@ -3141,3 +3141,334 @@ def test_a_url_encoded_doi_in_a_bib_field_is_decoded(dk, tmp_path):
     (tmp_path / "references.bib").write_text(entry % encoded)
     (ref,) = dk._references(dk.load_config(tmp_path))
     assert ref.doi == SICI_DOI
+
+
+# --- OpenReview verification -------------------------------------------------------------
+
+OPENREVIEW_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "dokimasia"
+
+
+def _or_fixture(name: str) -> str:
+    return (OPENREVIEW_FIXTURES / name).read_text(encoding="utf-8")
+
+
+ICLR_BIB = """\
+@inproceedings{nguyen2026fisherrao,
+  title     = {Fisher-Rao Sensitivity for Out-of-Distribution Detection in Deep Neural Networks},
+  author    = {Nguyen, Anthony and Bertrand, Antonin},
+  booktitle = {The Fourteenth International Conference on Learning Representations},
+  year      = {2026},
+  url       = {https://openreview.net/forum?id=GEtOzC4MIi}
+}
+"""
+
+TMLR_PENDING_BIB = """\
+@article{pending2025tmlr,
+  title   = {Differentially private and federated randomized power method},
+  author  = {Smith, Alice},
+  journal = {Transactions on Machine Learning Research},
+  year    = {2025},
+  url     = {https://openreview.net/forum?id=0xAz4cvIiY}
+}
+"""
+
+
+def test_iclr_2026_poster_resolves_through_notes_search_to_its_venue(
+    dk, tmp_path, monkeypatch, capsys
+):
+    (tmp_path / "references.bib").write_text(ICLR_BIB)
+    seen: list[str] = []
+
+    def open_mock(request, timeout=0):
+        seen.append(request.full_url)
+        return _Response(_or_fixture("openreview_iclr2026_poster.json"))
+
+    monkeypatch.setattr(polite_http, "_open", open_mock)
+    assert dk.verify(dk.load_config(tmp_path)) == 0
+    out = capsys.readouterr().out
+    assert len(seen) == 1
+    assert "api2.openreview.net/notes/search?" in seen[0]
+    assert "notes?id=" not in seen[0]
+    assert "ICLR 2026 Poster" in out
+    assert "ICLR.cc/2026/Conference" in out
+    assert "accepted:" in out
+    assert "verified 1, exempt 0, unresolved 0, unverifiable 0, drift 0" in out
+
+
+@pytest.mark.parametrize(
+    "bib_text",
+    [
+        ICLR_BIB.replace(
+            "  url       = {https://openreview.net/forum?id=GEtOzC4MIi}",
+            r"  howpublished = {\url{https://openreview.net/forum?id=GEtOzC4MIi}}",
+        ),
+        ICLR_BIB.replace(
+            "  url       = {https://openreview.net/forum?id=GEtOzC4MIi}",
+            "  eprint    = {https://openreview.net/forum?id=GEtOzC4MIi}",
+        ),
+        ICLR_BIB.replace(
+            "  url       = {https://openreview.net/forum?id=GEtOzC4MIi}",
+            "  archivePrefix = {OpenReview},\n  eprint    = {GEtOzC4MIi}",
+        ),
+        ICLR_BIB.replace("  url       = {https://openreview.net/forum?id=GEtOzC4MIi}\n", ""),
+    ],
+)
+def test_openreview_only_variants_resolve_and_verify(dk, tmp_path, monkeypatch, capsys, bib_text):
+    (tmp_path / "references.bib").write_text(bib_text)
+    (tmp_path / "paper.tex").write_text(r"\cite{nguyen2026fisherrao}")
+    monkeypatch.setattr(
+        polite_http,
+        "_open",
+        lambda *a, **k: _Response(_or_fixture("openreview_iclr2026_poster.json")),
+    )
+    if "openreview.net" in bib_text or "OpenReview" in bib_text:
+        assert dk.lint(dk.load_config(tmp_path)) == 0
+    assert dk.verify(dk.load_config(tmp_path)) == 0
+    assert "verified 1, exempt 0, unresolved 0, unverifiable 0, drift 0" in capsys.readouterr().out
+
+
+def test_pending_tmlr_record_0xAz4cvIiY_is_flagged_pending_and_never_passes_accepted(
+    dk, tmp_path, monkeypatch, capsys
+):
+    payload = json.loads(_or_fixture("openreview_tmlr_pending.json"))
+    payload["notes"][0]["id"] = "0xAz4cvIiY"
+    payload["notes"][0]["forum"] = "0xAz4cvIiY"
+    (tmp_path / "references.bib").write_text(TMLR_PENDING_BIB)
+    monkeypatch.setattr(polite_http, "_open", lambda *a, **k: _Response(json.dumps(payload)))
+    rc = dk.verify(dk.load_config(tmp_path))
+    captured = capsys.readouterr()
+    assert rc >= 1
+    assert "pending" in captured.out
+    assert "TMLR/Decision_Pending" in captured.out
+    assert "-- accepted:" not in captured.out
+    assert "status drift: pending2025tmlr" in captured.err
+    assert "Decision pending for TMLR" in captured.err
+    assert not json.loads((tmp_path / ".dokimasia-cache.json").read_text())
+
+
+def test_anonymous_record_with_accepted_venueid_never_passes_as_accepted(
+    dk, tmp_path, monkeypatch, capsys
+):
+    payload = json.loads(_or_fixture("openreview_iclr2026_poster.json"))
+    payload["notes"][0]["content"].pop("authors", None)
+    (tmp_path / "references.bib").write_text(ICLR_BIB)
+    monkeypatch.setattr(polite_http, "_open", lambda *a, **k: _Response(json.dumps(payload)))
+    rc = dk.verify(dk.load_config(tmp_path))
+    captured = capsys.readouterr()
+    assert rc >= 1
+    assert "-- accepted:" not in captured.out
+    assert "anonymous" in captured.err
+    assert not json.loads((tmp_path / ".dokimasia-cache.json").read_text())
+
+
+def test_withdrawn_and_rejected_openreview_records_fail(dk, tmp_path, monkeypatch, capsys):
+    withdrawn_bib = (
+        "@article{mendu2025safer,\n"
+        "  title   = {[Re] Towards Safer Pretraining: Analyzing and Filtering Harmful Content "
+        "in Web-Scale Datasets for Responsible LLMs},\n"
+        "  author  = {Smith, Alice},\n"
+        "  journal = {Transactions on Machine Learning Research},\n"
+        "  year    = {2025},\n"
+        "  url     = {https://openreview.net/forum?id=QqMlGswuJw}\n"
+        "}\n"
+    )
+    (tmp_path / "references.bib").write_text(withdrawn_bib)
+    monkeypatch.setattr(
+        polite_http,
+        "_open",
+        lambda *a, **k: _Response(_or_fixture("openreview_tmlr_withdrawn.json")),
+    )
+    assert dk.verify(dk.load_config(tmp_path)) >= 1
+    captured = capsys.readouterr()
+    assert "withdrawn" in captured.out
+    assert "TMLR/Withdrawn_Submission" in captured.err
+
+    rejected_bib = (
+        "@inproceedings{liu2026iclr,\n"
+        "  title     = {ICLR: Iterative Optimization for Information Extraction "
+        "on In-Context Learning via Rule Filtering},\n"
+        "  author    = {Liu, Haoliang},\n"
+        "  booktitle = {ICLR},\n"
+        "  year      = {2026},\n"
+        "  url       = {https://openreview.net/forum?id=3bfseFWNUH}\n"
+        "}\n"
+    )
+    (tmp_path / "references.bib").write_text(rejected_bib)
+    monkeypatch.setattr(
+        polite_http,
+        "_open",
+        lambda *a, **k: _Response(_or_fixture("openreview_iclr2026_rejected.json")),
+    )
+    assert dk.verify(dk.load_config(tmp_path)) >= 1
+    captured = capsys.readouterr()
+    assert "rejected" in captured.out
+    assert "ICLR.cc/2026/Conference/Rejected_Submission" in captured.err
+
+
+def test_openreview_403_is_unresolved_never_retried_and_stops_host(
+    dk, tmp_path, monkeypatch, capsys
+):
+    (tmp_path / "references.bib").write_text(ICLR_BIB)
+    calls: list[str] = []
+
+    def refuse_403(request, timeout=0):
+        calls.append(request.full_url)
+        raise urllib.error.HTTPError(
+            request.full_url, 403, "Forbidden", email.message.Message(), None
+        )
+
+    monkeypatch.setattr(polite_http, "_open", refuse_403)
+    assert dk.verify(dk.load_config(tmp_path)) == 0
+    out = capsys.readouterr().out
+    assert len(calls) == 1
+    assert "verified 0, exempt 0, unresolved 1" in out
+    assert "HTTP 403 x1" in out
+    assert not json.loads((tmp_path / ".dokimasia-cache.json").read_text())
+
+    # Second run within 24h hits HostStopped without touching the network.
+    assert dk.verify(dk.load_config(tmp_path)) == 0
+    out2 = capsys.readouterr().out
+    assert len(calls) == 1
+    assert "verified 0, exempt 0, unresolved 1" in out2
+    assert "api2.openreview.net refused until" in out2
+
+
+def test_openreview_challenge_body_empty_search_and_timeout_are_unresolved(
+    dk, tmp_path, monkeypatch, capsys
+):
+    (tmp_path / "references.bib").write_text(ICLR_BIB)
+
+    # A 200 carrying OpenReview's ChallengeRequiredError body is unreachable, not verified.
+    monkeypatch.setattr(
+        polite_http,
+        "_open",
+        lambda *a, **k: _Response(_or_fixture("openreview_challenge_403.json")),
+    )
+    assert dk.verify(dk.load_config(tmp_path)) == 0
+    out = capsys.readouterr().out
+    assert "verified 0, exempt 0, unresolved 1" in out
+    assert "challenge required x1" in out
+    assert not json.loads((tmp_path / ".dokimasia-cache.json").read_text())
+
+    # Empty search result is unresolved ("no matching record"), never verified.
+    monkeypatch.setattr(
+        polite_http, "_open", lambda *a, **k: _Response('{"notes": [], "count": 0}')
+    )
+    assert dk.verify(dk.load_config(tmp_path)) == 0
+    out = capsys.readouterr().out
+    assert "verified 0, exempt 0, unresolved 1" in out
+    assert "no matching record x1" in out
+
+    # Timeout is unreachable, never verified.
+    def timeout(request, timeout=0):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(polite_http, "_open", timeout)
+    assert dk.verify(dk.load_config(tmp_path)) == 0
+    out = capsys.readouterr().out
+    assert "verified 0, exempt 0, unresolved 1" in out
+    assert "unreachable: api2.openreview.net x1" in out
+
+
+def test_openreview_title_author_and_venue_mismatches_fail(dk, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(
+        polite_http,
+        "_open",
+        lambda *a, **k: _Response(_or_fixture("openreview_iclr2026_poster.json")),
+    )
+    bad_title = ICLR_BIB.replace(
+        "Fisher-Rao Sensitivity for Out-of-Distribution Detection in Deep Neural Networks",
+        "Fisher-Rao Sensitivity for Out-of-Distribution Detection in Shallow Models",
+    )
+    (tmp_path / "references.bib").write_text(bad_title)
+    assert dk.verify(dk.load_config(tmp_path), use_cache=False) == 1
+    assert "title drift: nguyen2026fisherrao" in capsys.readouterr().err
+
+    bad_author = ICLR_BIB.replace("Nguyen, Anthony", "Doe, Jane")
+    (tmp_path / "references.bib").write_text(bad_author)
+    assert dk.verify(dk.load_config(tmp_path), use_cache=False) == 1
+    assert "first author drift: nguyen2026fisherrao" in capsys.readouterr().err
+
+    bad_venue = ICLR_BIB.replace(
+        "The Fourteenth International Conference on Learning Representations",
+        "Advances in Neural Information Processing Systems",
+    )
+    (tmp_path / "references.bib").write_text(bad_venue)
+    assert dk.verify(dk.load_config(tmp_path), use_cache=False) == 1
+    assert "venue drift: nguyen2026fisherrao" in capsys.readouterr().err
+
+    bad_forum = ICLR_BIB.replace("GEtOzC4MIi", "WrongForumId")
+    (tmp_path / "references.bib").write_text(bad_forum)
+    assert dk.verify(dk.load_config(tmp_path), use_cache=False) == 0
+    assert "no matching record x1" in capsys.readouterr().out
+
+
+def test_entry_with_doi_or_arxiv_still_resolves_via_crossref_or_arxiv(
+    dk, tmp_path, monkeypatch, capsys
+):
+    bib = ICLR_BIB.replace(
+        "  url       = {https://openreview.net/forum?id=GEtOzC4MIi}",
+        "  doi       = {10.1000/test},\n  url       = {https://openreview.net/forum?id=GEtOzC4MIi}",
+    )
+    (tmp_path / "references.bib").write_text(bib)
+    seen: list[str] = []
+
+    def get(url, *a, **k):
+        seen.append(url)
+        return (
+            json.dumps(
+                {
+                    "message": {
+                        "title": [
+                            "Fisher-Rao Sensitivity for Out-of-Distribution Detection "
+                            "in Deep Neural Networks"
+                        ],
+                        "author": [{"given": "Anthony", "family": "Nguyen"}],
+                        "issued": {"date-parts": [[2026]]},
+                    }
+                }
+            ),
+            "",
+        )
+
+    monkeypatch.setattr(dk, "_get", get)
+    assert dk.verify(dk.load_config(tmp_path), use_cache=False) == 0
+    assert len(seen) == 1 and "api.crossref.org" in seen[0]
+    assert "verified 1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("claimed", "venue", "venueid", "expected"),
+    [
+        (
+            "The Fourteenth International Conference on Learning Representations",
+            "ICLR 2026 Poster",
+            "ICLR.cc/2026/Conference",
+            True,
+        ),
+        ("Transactions on Machine Learning Research", "Accepted by TMLR", "TMLR", True),
+        ("ICLR 2025", "ICLR 2026 Poster", "ICLR.cc/2026/Conference", False),
+        (
+            "ICLR 2026",
+            "ICLR 2026 Workshop on Agents",
+            "ICLR.cc/2026/Conference/Workshop/Agents",
+            False,
+        ),
+        (
+            "ICLR 2026 Workshop on Agents",
+            "ICLR 2026 Workshop on Agents",
+            "ICLR.cc/2026/Conference/Workshop/Agents",
+            True,
+        ),
+        ("NeurIPS 2026", "ICLR 2026 Poster", "ICLR.cc/2026/Conference", False),
+    ],
+)
+def test_openreview_venue_matching(dk, claimed, venue, venueid, expected):
+    assert dk._openreview_venues_match(claimed, venue, venueid) is expected
+
+
+def test_openreview_bib_findings_handles_missing_optional_fields(dk, tmp_path):
+    cfg = dk.Config(root=tmp_path)
+    fields = {"title": "A Title", "author": "Nguyen, Anthony", "year": "2026"}
+    minimal = {"title": "A Title", "authors": ["Anthony Nguyen"], "source": "openreview"}
+    assert dk._bib_findings(cfg, "k", fields, minimal) == []

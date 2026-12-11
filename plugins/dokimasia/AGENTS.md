@@ -5,7 +5,7 @@ This is the guide for an agent running dokimasia, the bibliography checker, for 
 ## Rules
 
 - Run `lint` and `rendered` freely. They read the project and never touch the network.
-- Run `verify` when the user asks, or on a schedule, not on every push. It calls arXiv and Crossref and waits 3 seconds between arXiv lookups. It writes a cache file into the project root; add `--no-cache` when the project must stay unchanged.
+- Run `verify` when the user asks, or on a schedule, not on every push. It calls arXiv, Crossref and OpenReview (`api2.openreview.net/notes/search`) and waits 3 seconds between arXiv or OpenReview lookups. It writes a cache file into the project root; add `--no-cache` when the project must stay unchanged.
 - Report only what the script printed. Every summary and finding line starts with `dokimasia:`; findings go to stderr and the summary to stdout.
 - A failed lookup is not a finding about the entry. Say the lookup failed and rerun later; never say the entry is wrong.
 
@@ -22,7 +22,7 @@ uv run --no-project --quiet python <plugin root>/skills/check/scripts/dokimasia.
 | Mode | Network | Use it to |
 | --- | --- | --- |
 | `lint` | no | Find missing or malformed identifiers, duplicate keys, dangling citations and orphan entries. |
-| `verify` | yes, `export.arxiv.org` and `api.crossref.org` | Compare each entry's title, first author and year with its arXiv or Crossref record. |
+| `verify` | yes, `export.arxiv.org`, `api.crossref.org` and `api2.openreview.net` | Compare each entry's title, first author and year with its arXiv, Crossref or OpenReview record (plus venue and status for OpenReview-only entries). |
 | `rendered` | no | Confirm every cited key is in the built `.bbl`, or has a `\bibitem`. |
 
 Exit codes: `0` nothing failed, `1` findings, `2` usage or configuration error (an unknown config key is one). For `verify`, only drift exits 1: unresolved, unverifiable and uncompared entries are listed on stdout and the run still exits 0, so read the summary line (`verified N, exempt N, unresolved N, ...`) before calling a bibliography verified. With `--require-built`, a document with no `.bbl` is a finding.
@@ -36,7 +36,7 @@ Exit codes: `0` nothing failed, `1` findings, `2` usage or configuration error (
 | `unverifiable` | The entry has no `eprint` or `doi`. The user adds an identifier, or a human checks it. |
 | `uncompared` | A hand-written item that does not quote its title. Check it by hand. |
 | `exempt` | Listed in the config with a reason. Nothing to do. |
-| `could not reach`, timeouts | Check that the machine reaches `export.arxiv.org` and `api.crossref.org`. |
+| `could not reach`, timeouts | Check that the machine reaches `export.arxiv.org`, `api.crossref.org` and `api2.openreview.net`. |
 
 ## 4. Configuration
 

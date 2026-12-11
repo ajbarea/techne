@@ -74,6 +74,8 @@ CREDENTIAL_HEADERS = frozenset({"x-api-key", "authorization", "cookie", "proxy-a
 #   2025 REST API rate limit changes).
 # GitHub search: 10 per minute unauthenticated, 30 with a token (docs.github.com rate limits).
 # Hacker News Algolia and EPO OPS state no per-second limit; EPO's fair-use page caps volume.
+# research(2026-12): OpenReview API v2 /notes/search returns ratelimit-policy: 20;w=60
+#   (one request per 3 s); api2.openreview.net/docs/api.yml documents /notes/search.
 INTERVALS: dict[str, float] = {
     "export.arxiv.org": 3.0,
     "oaipmh.arxiv.org": 3.0,
@@ -84,6 +86,7 @@ INTERVALS: dict[str, float] = {
     "api.github.com": 6.0,
     "hn.algolia.com": 1.0,
     "ops.epo.org": 1.0,
+    "api2.openreview.net": 3.0,
 }
 CROSSREF_POLITE_INTERVAL = 0.34
 GITHUB_TOKEN_INTERVAL = 2.0
@@ -98,6 +101,7 @@ API_ENDPOINTS: dict[str, tuple[str, ...]] = {
     "api.github.com": ("/",),
     "hn.algolia.com": ("/api/",),
     "ops.epo.org": ("/3.2/",),
+    "api2.openreview.net": ("/notes/search",),
 }
 # Where a contact address is sent as `mailto=`.
 MAILTO_HOSTS = frozenset({"api.crossref.org", "api.openalex.org"})
