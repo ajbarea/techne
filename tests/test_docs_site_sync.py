@@ -20,13 +20,15 @@ def run(*args: object) -> subprocess.CompletedProcess[str]:
 FIGURE_LINES = (
     'extra_css = ["stylesheets/figures.css"]\nextra_javascript = ["javascripts/figures.js"]\n'
 )
+# The theme fonts shared.css's fallback faces are matched to, as [project] dotted keys.
+FONT_LINES = 'theme.font.text = "Inter"\ntheme.font.code = "JetBrains Mono"\n'
 
 
 def site(tmp_path: Path, *, unit: bool = True, pytest: bool = True, prune: bool = False) -> Path:
     repo = tmp_path / "site"
     (repo / "docs").mkdir(parents=True)
     nav = '[project]\nnav = [{ "Home" = "index.md" }]\n'
-    (repo / "zensical.toml").write_text(nav + FIGURE_LINES)
+    (repo / "zensical.toml").write_text(nav + FIGURE_LINES + FONT_LINES)
     (repo / "tests" / "unit" if unit else repo / "tests").mkdir(parents=True)
     (repo / "pyproject.toml").write_text(
         '[dependency-groups]\ndev = ["pytest"]\n' if pytest else ""
@@ -240,7 +242,7 @@ def test_check_reports_a_mermaid_site_that_does_not_load_the_figure_files(tmp_pa
     repo = site(tmp_path)
     (repo / "docs" / "flow.md").write_text("```mermaid\ngraph LR\n  A --> B\n```\n")
     (repo / "zensical.toml").write_text(
-        '[project]\nextra_css = ["stylesheets/extra.css"]\n' + FORMAT_LINE
+        '[project]\nextra_css = ["stylesheets/extra.css"]\n' + FONT_LINES + FORMAT_LINE
     )
     run(repo)
     result = run("--check", repo)
@@ -249,14 +251,14 @@ def test_check_reports_a_mermaid_site_that_does_not_load_the_figure_files(tmp_pa
     assert 'does not list extra_javascript entry "javascripts/figures.js"' in result.stdout
     (repo / "zensical.toml").write_text(
         '[project]\nextra_css = ["stylesheets/extra.css", "stylesheets/figures.css"]\n'
-        'extra_javascript = ["javascripts/figures.js"]\n' + FORMAT_LINE
+        'extra_javascript = ["javascripts/figures.js"]\n' + FONT_LINES + FORMAT_LINE
     )
     assert run("--check", repo).returncode == 0
 
 
 def test_a_site_without_a_diagram_gets_no_figure_files(tmp_path: Path) -> None:
     repo = site(tmp_path)
-    (repo / "zensical.toml").write_text("[project]\nnav = []\n")
+    (repo / "zensical.toml").write_text("[project]\nnav = []\n" + FONT_LINES)
     assert run(repo).returncode == 0
     assert not (repo / "docs" / "stylesheets" / "figures.css").exists()
     assert not (repo / "docs" / "javascripts" / "figures.js").exists()
@@ -278,7 +280,9 @@ def test_a_tilde_fence_counts_as_a_diagram(tmp_path: Path) -> None:
 
 def test_an_older_synced_lockfile_is_updated_but_a_sites_own_is_refused(tmp_path: Path) -> None:
     repo = site(tmp_path)
-    (repo / "zensical.toml").write_text("[project]\nnav = []\n" + FIGURE_LINES + FORMAT_LINE)
+    (repo / "zensical.toml").write_text(
+        "[project]\nnav = []\n" + FIGURE_LINES + FONT_LINES + FORMAT_LINE
+    )
     run(repo)
     lock = repo / "docs_hooks" / "package-lock.json"
     lock.write_text('{"name": "docs-hooks", "lockfileVersion": 3}\n')
@@ -456,3 +460,40 @@ def test_a_figure_entry_written_as_a_table_counts_as_listed(tmp_path: Path) -> N
     )
     run(repo)
     assert "does not list" not in run("--check", repo).stdout
+
+
+def test_check_reports_a_site_whose_fonts_the_fallback_faces_do_not_match(
+    tmp_path: Path,
+) -> None:
+    """shared.css's fallback faces are sized for Inter and JetBrains Mono, so a site whose
+    theme sets other fonts, font = false, or the classic variant's Roboto default is
+    reported; an unset font on the modern variant (Zensical's default) is Inter already."""
+    repo = site(tmp_path)
+    run(repo)
+    assert run("--check", repo).returncode == 0
+    toml = repo / "zensical.toml"
+    good = toml.read_text()
+    for theme, shown in (
+        ('theme.variant = "classic"\n', "font.text = 'Roboto'"),
+        ('theme.variant = "classic"\n' + FONT_LINES.split("\n")[0] + "\n", "font.code"),
+        ("theme.font = false\n", "font = false"),
+        (
+            'theme.font.text = "Roboto"\ntheme.font.code = "JetBrains Mono"\n',
+            "font.text = 'Roboto'",
+        ),
+        ('theme.font.text = "Inter"\ntheme.font.code = "Fira Code"\n', "font.code = 'Fira Code'"),
+    ):
+        toml.write_text(good.replace(FONT_LINES, theme))
+        result = run("--check", repo)
+        assert result.returncode == 1, (theme, result.stdout)
+        assert shown in result.stdout and "fallback faces" in result.stdout
+    # Unset keys take the modern variant's defaults, which are the matched fonts.
+    for theme in ("", 'theme.variant = "modern"\n', FONT_LINES.split("\n")[0] + "\n"):
+        toml.write_text(good.replace(FONT_LINES, theme))
+        assert run("--check", repo).returncode == 0, theme
+    # The table form techne's own zensical.toml uses passes like the dotted keys.
+    toml.write_text(
+        good.replace(FONT_LINES, "")
+        + '[project.theme]\nfont.text = "Inter"\nfont.code = "JetBrains Mono"\n'
+    )
+    assert run("--check", repo).returncode == 0
