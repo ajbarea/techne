@@ -133,7 +133,7 @@ def test_classic_protection_with_checks_is_covered(tmp_path):
         {
             "repos/aj/demo": (200, fixture("repo_admin.json")),
             "repos/aj/demo/branches/main/protection": (200, fixture("classic_protection.json")),
-            "repos/aj/demo/rules/branches/main": (200, []),
+            "repos/aj/demo/rules/branches/main?per_page=100": (200, []),
         },
     )
     assert out == "demo (main): covered (1 required check via classic; auto-merge on) ✓"
@@ -151,7 +151,10 @@ def test_ruleset_with_required_status_checks_is_covered(tmp_path):
                 404,
                 {"message": "Branch not protected", "status": "404"},
             ),
-            "repos/aj/demo/rules/branches/main": (200, fixture("ruleset_protection.json")),
+            "repos/aj/demo/rules/branches/main?per_page=100": (
+                200,
+                fixture("ruleset_protection.json"),
+            ),
         },
     )
     assert out == "demo (main): covered (2 required checks via ruleset; auto-merge on) ✓"
@@ -170,7 +173,7 @@ def test_404_on_both_is_not_covered_and_suggests_pr_checks(tmp_path):
                 404,
                 {"message": "Branch not protected", "status": "404"},
             ),
-            "repos/aj/talks/rules/branches/main": (404, {"message": "Not Found", "status": "404"}),
+            "repos/aj/talks/rules/branches/main?per_page=100": (200, []),
             "repos/aj/talks/pulls?state=all&sort=updated&direction=desc&per_page=10": (
                 200,
                 _pulls("main", "deadbeef"),
@@ -181,7 +184,7 @@ def test_404_on_both_is_not_covered_and_suggests_pr_checks(tmp_path):
             ),
         },
     )
-    assert "talks (main): not covered — no required checks" in out
+    assert "talks (main): not covered: no required checks" in out
     assert "auto-merge off; unprotected" in out
     assert "gh api -X PUT repos/aj/talks/branches/main/protection --input -" in out
     assert '{"context":"check"}' in out
@@ -199,7 +202,7 @@ def test_protection_present_with_zero_contexts_is_not_covered(tmp_path):
         {
             "repos/aj/demo": (200, fixture("repo_admin.json")),
             "repos/aj/demo/branches/main/protection": (200, prot),
-            "repos/aj/demo/rules/branches/main": (200, []),
+            "repos/aj/demo/rules/branches/main?per_page=100": (200, []),
             "repos/aj/demo/pulls?state=all&sort=updated&direction=desc&per_page=10": (
                 200,
                 _pulls(),
@@ -210,7 +213,7 @@ def test_protection_present_with_zero_contexts_is_not_covered(tmp_path):
             ),
         },
     )
-    assert "demo (main): not covered — no required checks" in out
+    assert "demo (main): not covered: no required checks" in out
     assert "protection present, 0 required checks" in out
     assert (
         "gh api -X PATCH repos/aj/demo/branches/main/protection/required_status_checks --input -"
@@ -230,12 +233,12 @@ def test_protection_with_null_required_status_checks_is_not_covered(tmp_path):
         {
             "repos/aj/demo": (200, fixture("repo_admin.json")),
             "repos/aj/demo/branches/main/protection": (200, prot),
-            "repos/aj/demo/rules/branches/main": (200, []),
+            "repos/aj/demo/rules/branches/main?per_page=100": (200, []),
             "repos/aj/demo/pulls?state=all&sort=updated&direction=desc&per_page=10": (200, []),
         },
     )
     assert "demo (main): not covered" in out
-    assert "no PRs found" in out
+    assert "no recent PRs into main" in out
     assert "gh api -X PUT repos/aj/demo/branches/main/protection --input -" in out
     assert '"enforce_admins":true' in out
     assert "<CI_CHECK_NAME>" in out
@@ -250,7 +253,7 @@ def test_api_error_is_unknown_never_covered(tmp_path, code):
         {
             "repos/aj/demo": (200, fixture("repo_admin.json")),
             "repos/aj/demo/branches/main/protection": (code, {"message": "API failure"}),
-            "repos/aj/demo/rules/branches/main": (200, []),
+            "repos/aj/demo/rules/branches/main?per_page=100": (200, []),
         },
     )
     assert out.startswith("demo (main): unknown (")
@@ -269,7 +272,10 @@ def test_ruleset_api_error_without_classic_is_unknown(tmp_path, code):
                 404,
                 {"message": "Branch not protected", "status": "404"},
             ),
-            "repos/aj/demo/rules/branches/main": (code, {"message": "Ruleset failure"}),
+            "repos/aj/demo/rules/branches/main?per_page=100": (
+                code,
+                {"message": "Ruleset failure"},
+            ),
         },
     )
     assert out.startswith("demo (main): unknown (")
@@ -297,7 +303,7 @@ def test_non_admin_404_on_classic_with_empty_rules_is_unknown(tmp_path):
         {
             "repos/aj/demo": (200, meta),
             "repos/aj/demo/branches/main/protection": (404, {"message": "Not Found"}),
-            "repos/aj/demo/rules/branches/main": (200, []),
+            "repos/aj/demo/rules/branches/main?per_page=100": (200, []),
         },
     )
     assert "demo (main): unknown (classic protection not read (needs admin access)" in out
@@ -313,7 +319,10 @@ def test_non_admin_still_reports_covered_when_ruleset_requires_checks(tmp_path):
         {
             "repos/aj/demo": (200, meta),
             "repos/aj/demo/branches/main/protection": (404, {"message": "Not Found"}),
-            "repos/aj/demo/rules/branches/main": (200, fixture("ruleset_protection.json")),
+            "repos/aj/demo/rules/branches/main?per_page=100": (
+                200,
+                fixture("ruleset_protection.json"),
+            ),
         },
     )
     assert "demo (main): covered (2 required checks via ruleset; auto-merge on;" in out
@@ -331,7 +340,7 @@ def test_non_main_default_branch_with_slash_is_url_encoded(tmp_path):
                 200,
                 fixture("classic_protection.json"),
             ),
-            "repos/aj/demo/rules/branches/release%2Fv1": (200, []),
+            "repos/aj/demo/rules/branches/release%2Fv1?per_page=100": (200, []),
         },
     )
     assert out == "demo (release/v1): covered (1 required check via classic; auto-merge on) ✓"
@@ -348,7 +357,7 @@ def test_force_push_and_deletion_allowed_reported_as_drift(tmp_path):
         {
             "repos/aj/demo": (200, fixture("repo_admin.json")),
             "repos/aj/demo/branches/main/protection": (200, prot),
-            "repos/aj/demo/rules/branches/main": (200, []),
+            "repos/aj/demo/rules/branches/main?per_page=100": (200, []),
         },
     )
     assert (
@@ -373,14 +382,14 @@ def test_ruleset_with_empty_required_checks_is_not_covered(tmp_path):
                 404,
                 {"message": "Branch not protected", "status": "404"},
             ),
-            "repos/aj/demo/rules/branches/main": (200, rules),
+            "repos/aj/demo/rules/branches/main?per_page=100": (200, rules),
             "repos/aj/demo/pulls?state=all&sort=updated&direction=desc&per_page=10": (
                 500,
                 {"message": "Server Error"},
             ),
         },
     )
-    assert "demo (main): not covered — no required checks" in out
+    assert "demo (main): not covered: no required checks" in out
     assert "recent PRs not read" in out
     assert "<CI_CHECK_NAME>" in out
 
@@ -392,7 +401,7 @@ def test_table_and_json_formats_and_broken_repo_isolation(tmp_path):
     routes = {
         "repos/aj/good": (200, fixture("repo_admin.json")),
         "repos/aj/good/branches/main/protection": (200, fixture("classic_protection.json")),
-        "repos/aj/good/rules/branches/main": (200, []),
+        "repos/aj/good/rules/branches/main?per_page=100": (200, []),
     }
     table_out, _ = run_check(tmp_path, [good, missing], routes, "--table")
     assert "| Repo | Branch | Status |" in table_out
@@ -428,7 +437,7 @@ def test_missing_permissions_with_404_not_found_is_unknown(tmp_path):
         {
             "repos/aj/demo": (200, meta),
             "repos/aj/demo/branches/main/protection": (404, {"message": "Not Found"}),
-            "repos/aj/demo/rules/branches/main": (200, []),
+            "repos/aj/demo/rules/branches/main?per_page=100": (200, []),
         },
     )
     assert "demo (main): unknown (classic protection not read (HTTP 404: Not Found)" in out
@@ -445,7 +454,10 @@ def test_classic_contexts_only_and_combined_sources(tmp_path):
         {
             "repos/aj/demo": (200, fixture("repo_admin.json")),
             "repos/aj/demo/branches/main/protection": (200, prot),
-            "repos/aj/demo/rules/branches/main": (200, fixture("ruleset_protection.json")),
+            "repos/aj/demo/rules/branches/main?per_page=100": (
+                200,
+                fixture("ruleset_protection.json"),
+            ),
         },
     )
     assert out == "demo (main): covered (3 required checks via classic+ruleset; auto-merge on) ✓"
@@ -467,7 +479,7 @@ def test_empty_default_branch_and_invalid_json_are_unknown(tmp_path):
                 "HTTP/2.0 502 Bad Gateway\r\n\r\n<html>bad gateway</html>",
                 "raw",
             ),
-            "repos/aj/demo/rules/branches/main": (200, "not-a-list"),
+            "repos/aj/demo/rules/branches/main?per_page=100": (200, "not-a-list"),
         },
     )
     assert out2.startswith("demo (main): unknown (")
@@ -484,8 +496,135 @@ def test_non_http_stderr_fallback_is_unknown(tmp_path):
         {
             "repos/aj/demo": (200, fixture("repo_admin.json")),
             "repos/aj/demo/branches/main/protection": (500, "", "raw"),
-            "repos/aj/demo/rules/branches/main": (200, []),
+            "repos/aj/demo/rules/branches/main?per_page=100": (200, []),
         },
     )
     assert out.startswith("demo (main): unknown (classic protection not read (")
     assert "covered" not in out
+
+
+PULLS10 = "repos/aj/demo/pulls?state=all&sort=updated&direction=desc&per_page=10"
+UNPROTECTED = (404, {"message": "Branch not protected", "status": "404"})
+
+
+def _runs(*names: str) -> dict:
+    return {
+        "check_runs": [
+            {"name": n, "conclusion": "success", "app": {"slug": "github-actions"}} for n in names
+        ]
+    }
+
+
+def test_rules_404_is_unknown_not_no_rules(tmp_path):
+    # GET rules/branches returns 200 [] when no rule applies (the branch need not exist),
+    # so a 404 means the rules could not be read: a ruleset may still require checks.
+    repo = make_repo(tmp_path, "demo")
+    out, calls = run_check(
+        tmp_path,
+        [repo],
+        {
+            "repos/aj/demo": (200, fixture("repo_admin.json")),
+            "repos/aj/demo/branches/main/protection": UNPROTECTED,
+            "repos/aj/demo/rules/branches/main?per_page=100": (404, {"message": "Not Found"}),
+        },
+    )
+    assert out.startswith("demo (main): unknown (")
+    assert "branch rules not read" in out
+    assert "gh api -X" not in out
+    assert not any("pulls" in c[-1] for c in calls)
+
+
+def test_put_fix_keeps_every_existing_classic_setting(tmp_path):
+    # PUT resets each optional field it is not sent, so the printed fix must carry them.
+    repo = make_repo(tmp_path, "demo")
+    prot = fixture_dict("classic_protection.json")
+    prot["required_status_checks"] = None
+    prot["required_linear_history"] = {"enabled": True}
+    prot["required_conversation_resolution"] = {"enabled": True}
+    prot["lock_branch"] = {"enabled": False}
+    prot["required_pull_request_reviews"] = {
+        "required_approving_review_count": 1,
+        "dismissal_restrictions": {"users": [{"login": "ben"}], "teams": [], "apps": []},
+        "bypass_pull_request_allowances": {"users": [], "teams": [{"slug": "core"}], "apps": []},
+    }
+    out, _ = run_check(
+        tmp_path,
+        [repo],
+        {
+            "repos/aj/demo": (200, fixture("repo_admin.json")),
+            "repos/aj/demo/branches/main/protection": (200, prot),
+            "repos/aj/demo/rules/branches/main?per_page=100": (200, []),
+            PULLS10: (200, _pulls()),
+            "repos/aj/demo/commits/abc1234/check-runs?per_page=100": (200, _runs("ci")),
+        },
+        "--json",
+    )
+    cmd = json.loads(out)[0]["fix_command"]
+    body = json.loads(cmd.split("'")[3])
+    assert body["required_linear_history"] is True
+    assert body["required_conversation_resolution"] is True
+    assert body["lock_branch"] is False
+    reviews = body["required_pull_request_reviews"]
+    assert reviews["dismissal_restrictions"] == {"users": ["ben"], "teams": [], "apps": []}
+    assert reviews["bypass_pull_request_allowances"]["teams"] == ["core"]
+    assert body["required_status_checks"]["checks"] == [{"context": "ci"}]
+
+
+def test_patch_fix_keeps_strict(tmp_path):
+    repo = make_repo(tmp_path, "demo")
+    prot = fixture_dict("classic_protection.json")
+    prot["required_status_checks"] = {"strict": True, "contexts": [], "checks": []}
+    out, _ = run_check(
+        tmp_path,
+        [repo],
+        {
+            "repos/aj/demo": (200, fixture("repo_admin.json")),
+            "repos/aj/demo/branches/main/protection": (200, prot),
+            "repos/aj/demo/rules/branches/main?per_page=100": (200, []),
+            PULLS10: (200, _pulls()),
+            "repos/aj/demo/commits/abc1234/check-runs?per_page=100": (200, _runs("ci")),
+        },
+    )
+    assert '{"strict":true,"checks":[{"context":"ci"}]}' in out
+
+
+def test_prs_into_other_branches_are_never_suggested(tmp_path):
+    repo = make_repo(tmp_path, "demo")
+    out, calls = run_check(
+        tmp_path,
+        [repo],
+        {
+            "repos/aj/demo": (200, fixture("repo_admin.json")),
+            "repos/aj/demo/branches/main/protection": UNPROTECTED,
+            "repos/aj/demo/rules/branches/main?per_page=100": (200, []),
+            PULLS10: (200, _pulls("release", "rel1")),
+        },
+    )
+    assert "not covered" in out
+    assert "no recent PRs into main" in out
+    assert "<CI_CHECK_NAME>" in out
+    assert not any("check-runs" in c[-1] for c in calls)
+
+
+def test_one_off_jobs_are_not_suggested(tmp_path):
+    # Only checks every recent PR ran: a Dependabot-only auto-merge job would block others.
+    repo = make_repo(tmp_path, "demo")
+    pulls = [*_pulls("main", "aaa"), *_pulls("main", "bbb")]
+    out, _ = run_check(
+        tmp_path,
+        [repo],
+        {
+            "repos/aj/demo": (200, fixture("repo_admin.json")),
+            "repos/aj/demo/branches/main/protection": UNPROTECTED,
+            "repos/aj/demo/rules/branches/main?per_page=100": (200, []),
+            PULLS10: (200, pulls),
+            "repos/aj/demo/commits/aaa/check-runs?per_page=100": (
+                200,
+                _runs("lint", "auto-merge", "test"),
+            ),
+            "repos/aj/demo/commits/bbb/check-runs?per_page=100": (200, _runs("test", "lint")),
+        },
+        "--json",
+    )
+    report = json.loads(out)[0]
+    assert report["suggested_checks"] == ["lint", "test"]

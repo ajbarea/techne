@@ -100,9 +100,7 @@ def gh_api_get(endpoint: str) -> ApiResult:
     split = _split_http(stdout)
     if split is not None:
         head, body = split
-        while _split_http(body.lstrip("\r\n")) is not None:
-            nested = _split_http(body.lstrip("\r\n"))
-            assert nested is not None
+        while (nested := _split_http(body.lstrip("\r\n"))) is not None:
             head, body = nested
         first_line = head.splitlines()[0] if head.splitlines() else ""
         m = HTTP_STATUS_LINE.match(first_line)
@@ -224,16 +222,18 @@ def recent_pr_checks(repo_slug: str, default_branch: str) -> tuple[list[str], st
         base = pr.get("base")
         return base.get("ref") if isinstance(base, dict) else None
 
-    targeted = [pr for pr in pulls_res.data if _base_ref(pr) == default_branch]
-    candidates = (targeted or [pr for pr in pulls_res.data if isinstance(pr, dict)])[:5]
+    # Only PRs into the default branch: another branch's checks may never run here.
+    candidates = [pr for pr in pulls_res.data if _base_ref(pr) == default_branch][:5]
     if not candidates:
-        return [], "no PRs found"
+        return [], f"no recent PRs into {default_branch}"
 
+    # Keep only checks every read PR ran, so a one-off job (a Dependabot-only step,
+    # a path-filtered workflow, a push-only run on the head SHA) is never suggested:
+    # requiring a check that some PRs never report blocks them for good.
+    per_pr: list[list[str]] = []
     last_err: str | None = None
     for pr in candidates:
-        if not isinstance(pr, dict):
-            continue
-        head = pr.get("head")
+        head = pr.get("head") if isinstance(pr, dict) else None
         sha = head.get("sha") if isinstance(head, dict) else None
         if not isinstance(sha, str) or not sha:
             continue
@@ -251,16 +251,45 @@ def recent_pr_checks(repo_slug: str, default_branch: str) -> tuple[list[str], st
             if run.get("conclusion") in {"skipped", "neutral"}:
                 continue
             app = run.get("app")
+            # Third-party apps (GitGuardian, Codecov) are left out: requiring one makes
+            # every merge depend on that service staying up.
             if isinstance(app, dict) and app.get("slug") not in (None, "github-actions"):
                 continue
             name = run.get("name")
             if isinstance(name, str) and name:
                 names.append(name)
-        deduped = _dedupe(names)
-        if deduped:
-            return deduped, None
+        if names:
+            per_pr.append(_dedupe(names))
 
+    if per_pr:
+        common = set.intersection(*(set(n) for n in per_pr))
+        kept = [n for n in per_pr[0] if n in common]
+        if kept:
+            return kept, None
+        return [], "no CI check ran on every recent PR"
     return [], last_err or "no recent PR CI check runs found"
+
+
+PUT_OPTIONAL_FLAGS = (
+    "required_linear_history",
+    "block_creations",
+    "required_conversation_resolution",
+    "lock_branch",
+    "allow_fork_syncing",
+)
+
+
+def _actors(raw: object) -> dict[str, list[str]] | None:
+    """Turn a GET actor block (users/teams/apps objects) into the PUT shape (logins/slugs)."""
+    if not isinstance(raw, dict):
+        return None
+    return {
+        "users": [
+            u["login"] for u in raw.get("users") or [] if isinstance(u, dict) and "login" in u
+        ],
+        "teams": [t["slug"] for t in raw.get("teams") or [] if isinstance(t, dict) and "slug" in t],
+        "apps": [a["slug"] for a in raw.get("apps") or [] if isinstance(a, dict) and "slug" in a],
+    }
 
 
 def _put_protection_base(prot: dict[str, object]) -> dict[str, object]:
@@ -283,32 +312,26 @@ def _put_protection_base(prot: dict[str, object]) -> dict[str, object]:
             if k in raw_reviews
         }
 
-    restrictions: dict[str, list[str]] | None = None
-    raw_rest = prot.get("restrictions")
-    if isinstance(raw_rest, dict):
-        restrictions = {
-            "users": [
-                u["login"]
-                for u in raw_rest.get("users") or []
-                if isinstance(u, dict) and "login" in u
-            ],
-            "teams": [
-                t["slug"]
-                for t in raw_rest.get("teams") or []
-                if isinstance(t, dict) and "slug" in t
-            ],
-            "apps": [
-                a["slug"] for a in raw_rest.get("apps") or [] if isinstance(a, dict) and "slug" in a
-            ],
-        }
+        # PUT resets every field it is not given, so the actor lists carry over too.
+        for key in ("dismissal_restrictions", "bypass_pull_request_allowances"):
+            actors = _actors(raw_reviews.get(key))
+            if actors is not None:
+                reviews[key] = actors
 
-    return {
+    base: dict[str, object] = {
         "enforce_admins": bool(ea.get("enabled", False)) if isinstance(ea, dict) else False,
         "required_pull_request_reviews": reviews,
-        "restrictions": restrictions,
+        "restrictions": _actors(prot.get("restrictions")),
         "allow_force_pushes": bool(fp.get("enabled", False)) if isinstance(fp, dict) else False,
         "allow_deletions": bool(ad.get("enabled", False)) if isinstance(ad, dict) else False,
     }
+    # The optional PUT fields default to false when left out, which would switch off
+    # protections the branch already has; copy each one as it stands.
+    for key in PUT_OPTIONAL_FLAGS:
+        raw = prot.get(key)
+        if isinstance(raw, dict) and "enabled" in raw:
+            base[key] = bool(raw["enabled"])
+    return base
 
 
 def build_fix_command(
@@ -316,6 +339,7 @@ def build_fix_command(
     branch: str,
     *,
     classic_has_rsc: bool,
+    classic_strict: bool = False,
     classic_base: dict[str, object] | None,
     ci_checks: list[str],
 ) -> str:
@@ -324,7 +348,7 @@ def build_fix_command(
     check_names = ci_checks or ["<CI_CHECK_NAME>"]
     checks_payload = [{"context": name} for name in check_names]
     if classic_has_rsc:
-        payload: dict[str, object] = {"strict": False, "checks": checks_payload}
+        payload: dict[str, object] = {"strict": classic_strict, "checks": checks_payload}
         body = json.dumps(payload, separators=(",", ":"))
         return (
             f"printf '%s' {shlex.quote(body)} "
@@ -410,12 +434,16 @@ def inspect_repo(workspace: Path, repo_name: str) -> RepoReport:
 
     encoded_branch = urllib.parse.quote(branch, safe="")
     prot_res = gh_api_get(f"repos/{repo_slug}/branches/{encoded_branch}/protection")
-    rules_res = gh_api_get(f"repos/{repo_slug}/rules/branches/{encoded_branch}")
+    # Only active rules come back: rulesets in "evaluate" or "disabled" enforcement are
+    # left out by GitHub, so a dry-run ruleset never counts as coverage. 100 is the page
+    # maximum; the default 30 could hide a rule on page 2.
+    rules_res = gh_api_get(f"repos/{repo_slug}/rules/branches/{encoded_branch}?per_page=100")
 
     notes: list[str] = []
     classic_checks: list[str] = []
     classic_state = "unreadable"
     classic_has_rsc = False
+    classic_strict = False
     classic_base: dict[str, object] | None = None
     classic_fp_allowed = False
     classic_del_allowed = False
@@ -423,7 +451,9 @@ def inspect_repo(workspace: Path, repo_name: str) -> RepoReport:
     if prot_res.status == 200:
         if isinstance(prot_res.data, dict):
             classic_state = "protected"
-            classic_has_rsc = isinstance(prot_res.data.get("required_status_checks"), dict)
+            rsc = prot_res.data.get("required_status_checks")
+            classic_has_rsc = isinstance(rsc, dict)
+            classic_strict = isinstance(rsc, dict) and rsc.get("strict") is True
             classic_base = _put_protection_base(prot_res.data)
             classic_checks = _classic_checks(prot_res.data)
             fp = prot_res.data.get("allow_force_pushes")
@@ -459,9 +489,9 @@ def inspect_repo(workspace: Path, repo_name: str) -> RepoReport:
             ruleset_checks, ruleset_blocks_fp, ruleset_blocks_del = _ruleset_info(rules_res.data)
         else:
             notes.append("branch rules returned non-list JSON")
-    elif rules_res.status == 404:
-        ruleset_state = "ok"
     else:
+        # A branch with no rules returns 200 []; the branch need not even exist. A 404
+        # therefore means the rules could not be read, never that there are none.
         notes.append(f"branch rules not read ({rules_res.error or f'HTTP {rules_res.status}'})")
 
     required_checks = _dedupe([*classic_checks, *ruleset_checks])
@@ -524,6 +554,7 @@ def inspect_repo(workspace: Path, repo_name: str) -> RepoReport:
         repo_slug,
         branch,
         classic_has_rsc=classic_has_rsc,
+        classic_strict=classic_strict,
         classic_base=classic_base,
         ci_checks=suggested_checks,
     )
@@ -588,7 +619,7 @@ def format_line(report: RepoReport) -> str:
     if report.status == "not covered":
         meta = [am, *report.notes, *report.drift]
         fix = f" → `{report.fix_command}`" if report.fix_command else ""
-        return f"{target}: not covered — no required checks ({'; '.join(meta)}){fix}"
+        return f"{target}: not covered: no required checks ({'; '.join(meta)}){fix}"
     meta = [*report.notes, *(report.drift if report.drift else [])]
     if report.allow_auto_merge is not None:
         meta.append(am)

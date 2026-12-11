@@ -98,7 +98,7 @@ A single block, no preamble (concrete repo names below are illustrative — subs
 ### Branch protection
 - repo-a (main): covered (3 required checks via classic; auto-merge on) ✓
 - repo-b (main): covered (5 required checks via ruleset; auto-merge on) ✓
-- repo-c (main): not covered — no required checks (auto-merge off; unprotected) → `printf '%s' '...' | gh api -X PUT repos/$GITHUB_USER/repo-c/branches/main/protection --input -`
+- repo-c (main): not covered: no required checks (auto-merge off; unprotected) → `printf '%s' '...' | gh api -X PUT repos/$GITHUB_USER/repo-c/branches/main/protection --input -`
 
 ### Codecov config
 - repo-a: codecov-action + codecov.yml with comment: false ✓
