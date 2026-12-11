@@ -1577,6 +1577,8 @@ _VENUE_STOPWORDS = frozenset(
         "sixteenth",
     }
 )
+#: Journals whose accepted papers carry the bare journal id as venueid.
+_OPENREVIEW_JOURNALS = frozenset({"TMLR", "DMLR"})
 _ANONYMOUS_AUTHOR = re.compile(r"^anonymous(?:\s+authors?)?$", re.I)
 
 
@@ -1678,17 +1680,18 @@ def _openreview_accepted_venueid(venueid: str) -> bool:
     `.../Datasets_and_Benchmarks_Track`) and every other state under a child group
     (`/Submission`, `/Rejected_Submission`, `/Decision_Pending`, `/Retracted_Acceptance`).
     Anything not shaped like a venue group is `unknown`, so a status string this code has
-    never seen fails the check rather than passing it. A `dblp.org/` venueid is a published
-    record dblp imported; the venue comparison still catches a CoRR preprint.
+    never seen fails the check rather than passing it. A `dblp.org/` venueid is a record
+    dblp imported, accepted unless it is CoRR: an arXiv preprint is not a publication, and
+    taking one as accepted would let it stand in for an anonymous pending submission.
     """
     vid = venueid.strip()
     if not vid:
         return False
     if vid.lower().startswith("dblp.org/"):
-        return True
+        return "/corr/" not in f"{vid.lower()}/"
     parts = vid.split("/")
     if len(parts) == 1:
-        return bool(re.fullmatch(r"[A-Z][A-Za-z]*", vid))
+        return vid in _OPENREVIEW_JOURNALS
     last = parts[-1]
     if last in ("Conference", "Journal") or last.endswith("Track"):
         return True
@@ -2148,6 +2151,9 @@ def verify(cfg: Config, use_cache: bool = True) -> int:
     whether the entry is right. A hand-written entry is resolved only through an arXiv id
     or DOI printed in it, never by searching for its title: a search hit is weaker evidence
     than a resolved identifier, and counting it as verified would blur what verified means.
+    The one title search is for a `.bib` entry that lives only on OpenReview (no DOI or arXiv
+    id to resolve): it uses the forum id when the entry has one, and the record it returns
+    must still be an accepted, non-anonymous paper whose title, author and venue agree.
     """
     note_unmatched_excludes(cfg)
     drift = checked = exempted = cached = 0

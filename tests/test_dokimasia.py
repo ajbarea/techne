@@ -3496,6 +3496,8 @@ def test_openreview_bib_findings_handles_missing_optional_fields(dk, tmp_path):
         ("CoRR 2025", "OpenReview.net/Public_Article", "unknown"),
         ("ICLR 2026", "", "unknown"),
         ("", "", "unknown"),
+        ("Retracted", "Retracted", "unknown"),
+        ("CoRR 2025", "dblp.org/journals/CORR/2025", "unknown"),
     ],
 )
 def test_openreview_status_accepts_only_venue_groups(dk, venue, venueid, expected):
@@ -3528,3 +3530,30 @@ def test_openreview_title_search_never_picks_a_different_paper(dk, tmp_path, mon
     out = capsys.readouterr().out
     assert "verified 0, exempt 0, unresolved 1" in out
     assert "no matching record x1" in out
+
+
+def test_dblp_corr_import_never_stands_in_for_an_anonymous_pending_submission(
+    dk, tmp_path, monkeypatch, capsys
+):
+    # The bib claims no venue, so the venue check cannot separate the two. The anonymous
+    # pending note and its authors' dblp CoRR import both match the title; neither passes.
+    payload = json.loads(_or_fixture("openreview_tmlr_pending.json"))
+    corr = next(n for n in payload["notes"] if n["id"] == "wgPpuQvsgQ")
+    pending = payload["notes"][0]
+    corr["content"]["title"]["value"] = pending["content"]["title"]["value"]
+    payload["notes"] = [pending, corr]
+    bib = (
+        "@misc{k,\n"
+        "  title  = {Differentially private and federated randomized power method},\n"
+        "  author = {Nicolas, Julien},\n"
+        "  year   = {2024},\n"
+        "  url    = {https://openreview.net/group?id=TMLR}\n"
+        "}\n"
+    )
+    (tmp_path / "references.bib").write_text(bib)
+    monkeypatch.setattr(polite_http, "_open", lambda *a, **k: _Response(json.dumps(payload)))
+    assert dk.verify(dk.load_config(tmp_path)) >= 1
+    captured = capsys.readouterr()
+    assert "-- accepted:" not in captured.out
+    assert "status drift: k" in captured.err
+    assert not json.loads((tmp_path / ".dokimasia-cache.json").read_text())
