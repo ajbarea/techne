@@ -47,19 +47,23 @@ jobs:
       - name: Hooks module tests (claude plugin test)
         run: make plugin-test
 
-      # graphe:slides checks and renders web decks in Chromium, at the Playwright pin
-      # slides.py names.
-      - name: Install Chromium for the web deck tests
-        run: uv run --no-project --with playwright==1.63.0 playwright install --with-deps chromium
-
       # graphe:slides and graphe:pdf read their PDFs back with poppler (pdftotext, pdfinfo), and
       # graphe:slides compares its editable .pptx export with the browser through LibreOffice;
       # graphe:vids composites and mixes its test videos with ffmpeg.
-      # GitHub's runner docs: run apt-get update before every install.
+      # The script bounds each attempt at 400 s (the slowest green run took 349 s on a slow
+      # mirror; #382's stalls ran 9 to 24 min) and retries once; 15 min covers both attempts
+      # and the repair, leaving the rest of the job its ~15 min under the 30-minute cap (#541).
+      # It runs before Chromium so Playwright's own apt calls get its 20 s socket timeouts
+      # (not the per-attempt bound or the retry).
       - name: Install poppler, LibreOffice Impress and ffmpeg for the document and video tests
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends poppler-utils libreoffice-impress ffmpeg
+        timeout-minutes: 15
+        run: bash scripts/install_apt_deps.sh poppler-utils libreoffice-impress ffmpeg
+
+      # graphe:slides checks and renders web decks in Chromium, at the Playwright pin
+      # slides.py names. Not cached: a cache hit still runs install-deps through apt and
+      # saved about 2 s per run on #572.
+      - name: Install Chromium for the web deck tests
+        run: uv run --no-project --with playwright==1.63.0 playwright install --with-deps chromium
 
       # phylax's block_secrets guard runs gitleaks; its tests fail rather than skip on CI.
       - name: Install gitleaks for the secret guard tests
