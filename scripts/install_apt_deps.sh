@@ -8,7 +8,9 @@ if [[ $# -eq 0 ]]; then
 	exit 2
 fi
 
-TIMEOUT_SEC="${APT_TIMEOUT_SEC:-180}"
+# 400 s per attempt: the slowest green run fetched 159 MB at 480 kB/s in 349 s (#541).
+TIMEOUT_SEC="${APT_TIMEOUT_SEC:-400}"
+RETRY_SLEEP="${APT_RETRY_SLEEP:-5}"
 
 # Bound apt's per-socket wait (default 120s) so stalled mirror connections abort promptly.
 sudo tee /etc/apt/apt.conf.d/99-ci-timeouts >/dev/null <<'EOF'
@@ -37,5 +39,6 @@ for attempt in 1 2; do
 		"$attempt" "$rc" >&2
 	sudo dpkg --configure -a || true
 	sudo rm -rf /var/lib/apt/lists/*
-	sleep 5
+	# apt-get keeps fetched .debs in /var/cache/apt/archives, so the retry can reuse them.
+	sleep "$RETRY_SLEEP"
 done
