@@ -59,6 +59,7 @@ Configuration is per project: `dokimasia.toml`, or a `[tool.dokimasia]` table in
 from __future__ import annotations
 
 import argparse
+import datetime
 import html
 import json
 import os
@@ -86,6 +87,21 @@ _NEW_ARXIV = r"\d{4}\.\d{4,5}"
 _OLD_ARXIV = r"[a-z][a-z-]*(?:\.[A-Za-z]{2})?/\d{7}"
 ARXIV_ID = re.compile(rf"^(?:{_NEW_ARXIV}|{_OLD_ARXIV})(v\d+)?$")
 _PROSE_ARXIV = re.compile(rf"arxiv[:\s]*(?:{_NEW_ARXIV}|{_OLD_ARXIV})", re.I)
+_OPENREVIEW_URL = re.compile(
+    r"https?://(?:[\w.-]+\.)?openreview\.net/"
+    r"(?:forum|pdf|attachment|note|notes|revisions)\b[^}\s\"']*?[?&]id=([A-Za-z0-9_-]+)",
+    re.I,
+)
+_OPENREVIEW_ID = re.compile(r"^[A-Za-z0-9_-]+$")
+#: Venues whose papers live natively on OpenReview (no DOI or arXiv id required).
+_OPENREVIEW_VENUE = re.compile(
+    r"\b(?:ICLR|TMLR|COLM|RLC)\b"
+    r"|international\s+conference\s+on\s+learning\s+representations"
+    r"|transactions\s+on\s+machine\s+learning\s+research"
+    r"|conference\s+on\s+language\s+modeling"
+    r"|reinforcement\s+learning\s+conference",
+    re.I,
+)
 
 CONFIG_NAME = "dokimasia.toml"
 MAILTO_ENV = "DOKIMASIA_MAILTO"
@@ -99,7 +115,7 @@ CACHE_TTL = 14 * 86400
 #: shape is a miss, so the new field is fetched rather than read as absent. Without this,
 #: adding `print_year` left every cached record reporting no print year, and the drift it
 #: was written to remove survived in exactly the entries the cache was covering.
-RECORD_SCHEMA = 2
+RECORD_SCHEMA = 3
 
 
 # --- configuration ---------------------------------------------------------------------
@@ -1025,8 +1041,14 @@ def _identifier_findings(key: str, body: str) -> list[str]:
         ]
     found = []
     eprint = fields.get("eprint")
-    if eprint is not None and not ARXIV_ID.match(eprint.strip()):
-        found.append(f"malformed eprint: {key} = {eprint!r}")
+    if eprint is not None:
+        if _is_openreview_eprint(fields):
+            # The eprint alone: a valid forum link in `url` does not make a bad eprint good.
+            eprint_only = {k: v for k, v in fields.items() if k not in ("url", "howpublished")}
+            if openreview_forum_id(eprint_only) is None:
+                found.append(f"malformed eprint: {key} = {eprint!r}")
+        elif not ARXIV_ID.match(eprint.strip()):
+            found.append(f"malformed eprint: {key} = {eprint!r}")
     doi = fields.get("doi")
     if doi is not None and not doi.strip().startswith("10."):
         found.append(f"malformed doi: {key} = {doi!r}")
@@ -1480,10 +1502,361 @@ def _crossref_year(message: dict, field: str) -> int | None:
     return parts[0][0] if parts and parts[0] else None
 
 
+_VENUE_ALIASES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "iclr",
+        re.compile(r"\bICLR\b|international\s+conference\s+on\s+learning\s+representations", re.I),
+    ),
+    (
+        "tmlr",
+        re.compile(r"\bTMLR\b|transactions\s+on\s+machine\s+learning\s+research", re.I),
+    ),
+    (
+        "neurips",
+        re.compile(
+            r"\bNeurIPS\b|\bNIPS\b|(?:advances\s+in\s+)?neural\s+information\s+processing\s+systems",
+            re.I,
+        ),
+    ),
+    (
+        "icml",
+        re.compile(r"\bICML\b|international\s+conference\s+on\s+machine\s+learning", re.I),
+    ),
+    (
+        "colm",
+        re.compile(r"\bCOLM\b|conference\s+on\s+language\s+modeling", re.I),
+    ),
+    (
+        "rlc",
+        re.compile(r"\bRLC\b|reinforcement\s+learning\s+conference", re.I),
+    ),
+    (
+        "corl",
+        re.compile(r"\bCoRL\b|conference\s+on\s+robot\s+learning", re.I),
+    ),
+    (
+        "corr",
+        re.compile(r"\bCoRR\b|\barxiv\b", re.I),
+    ),
+)
+_VENUE_STOPWORDS = frozenset(
+    {
+        "proceedings",
+        "of",
+        "the",
+        "in",
+        "on",
+        "and",
+        "for",
+        "accepted",
+        "by",
+        "conference",
+        "symposium",
+        "workshop",
+        "journal",
+        "international",
+        "annual",
+        "poster",
+        "oral",
+        "spotlight",
+        "submitted",
+        "to",
+        "first",
+        "second",
+        "third",
+        "fourth",
+        "fifth",
+        "sixth",
+        "seventh",
+        "eighth",
+        "ninth",
+        "tenth",
+        "eleventh",
+        "twelfth",
+        "thirteenth",
+        "fourteenth",
+        "fifteenth",
+        "sixteenth",
+    }
+)
+#: Journals whose accepted papers carry the bare journal id as venueid.
+_OPENREVIEW_JOURNALS = frozenset({"TMLR", "DMLR"})
+_ANONYMOUS_AUTHOR = re.compile(r"^anonymous(?:\s+authors?)?$", re.I)
+
+
+def _is_openreview_eprint(fields: dict[str, str]) -> bool:
+    eprint = (fields.get("eprint") or "").strip()
+    if not eprint:
+        return False
+    kind = (fields.get("eprinttype") or fields.get("archiveprefix") or "").strip().lower()
+    if kind == "openreview":
+        return True
+    return bool(_OPENREVIEW_URL.search(eprint) or eprint.lower().startswith("openreview:"))
+
+
+def openreview_forum_id(fields: dict[str, str]) -> str | None:
+    """OpenReview forum id extracted from `eprint`, `url` or `howpublished`, else None."""
+    for name in ("eprint", "url", "howpublished"):
+        raw = (fields.get(name) or "").strip()
+        if not raw:
+            continue
+        match = _OPENREVIEW_URL.search(raw)
+        if match:
+            return match.group(1)
+    eprint = (fields.get("eprint") or "").strip()
+    if eprint.lower().startswith("openreview:"):
+        candidate = eprint.split(":", 1)[1].strip()
+        return candidate if _OPENREVIEW_ID.fullmatch(candidate) else None
+    kind = (fields.get("eprinttype") or fields.get("archiveprefix") or "").strip().lower()
+    if kind == "openreview" and _OPENREVIEW_ID.fullmatch(eprint):
+        return eprint
+    return None
+
+
+def _claimed_venue(fields: dict[str, str]) -> str:
+    for name in ("booktitle", "journal", "venue", "series"):
+        value = (fields.get(name) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def is_openreview_only(fields: dict[str, str] | None) -> bool:
+    """True for an openreview.net entry or an OpenReview venue without DOI/arXiv."""
+    if not fields:
+        return False
+    eprint = (fields.get("eprint") or "").strip()
+    has_arxiv = bool(eprint) and not _is_openreview_eprint(fields)
+    has_doi = bool((fields.get("doi") or "").strip())
+    if has_arxiv or has_doi:
+        return False
+    if openreview_forum_id(fields) is not None:
+        return True
+    for name in ("url", "howpublished", "eprint"):
+        if "openreview.net" in (fields.get(name) or "").lower():
+            return True
+    venue_text = " ".join(
+        (fields.get(k) or "") for k in ("booktitle", "journal", "venue", "series", "note")
+    )
+    return bool(_OPENREVIEW_VENUE.search(normalise(venue_text)))
+
+
+def _or_value(content: dict, key: str):
+    raw = content.get(key)
+    return raw.get("value") if isinstance(raw, dict) else raw
+
+
+def _ms_year(value: object) -> int | None:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        return datetime.datetime.fromtimestamp(value / 1000.0, tz=datetime.UTC).year
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def openreview_status(venue: str, venueid: str) -> str:
+    """Classify OpenReview venue/venueid as accepted, pending, withdrawn, rejected or unknown."""
+    vid = venueid.lower()
+    v = venue.lower()
+    if "withdrawn" in vid or "withdrawn" in v:
+        return "withdrawn"
+    if "rejected" in vid or "rejected" in v:
+        return "rejected"
+    if (
+        "pending" in vid
+        or "pending" in v
+        or "under_review" in vid
+        or "under review" in v
+        or vid.endswith("/submission")
+        or "/submission/" in vid
+        or v.startswith("submitted to ")
+    ):
+        return "pending"
+    return "accepted" if _openreview_accepted_venueid(venueid) else "unknown"
+
+
+def _openreview_accepted_venueid(venueid: str) -> bool:
+    """Allow-list for an accepted venueid. OpenReview files an accepted paper under the venue
+    group itself (`ICLR.cc/2026/Conference`, `TMLR`, `.../Workshop/<name>`,
+    `.../Datasets_and_Benchmarks_Track`) and every other state under a child group
+    (`/Submission`, `/Rejected_Submission`, `/Decision_Pending`, `/Retracted_Acceptance`).
+    Anything not shaped like a venue group is `unknown`, so a status string this code has
+    never seen fails the check rather than passing it. A `dblp.org/` venueid is a record
+    dblp imported, accepted unless it is CoRR: an arXiv preprint is not a publication, and
+    taking one as accepted would let it stand in for an anonymous pending submission.
+    """
+    vid = venueid.strip()
+    if not vid:
+        return False
+    if vid.lower().startswith("dblp.org/"):
+        return "/corr/" not in f"{vid.lower()}/"
+    parts = vid.split("/")
+    if len(parts) == 1:
+        return vid in _OPENREVIEW_JOURNALS
+    last = parts[-1]
+    if last in ("Conference", "Journal") or last.endswith("Track"):
+        return True
+    return len(parts) >= 3 and parts[-2] in ("Workshop", "Track")
+
+
+def openreview_fields(note: dict) -> dict:
+    """Comparable fields of one OpenReview API v2 note. Separate from fetch for testing."""
+    raw_content = note.get("content")
+    content: dict = raw_content if isinstance(raw_content, dict) else {}
+    raw_title = _or_value(content, "title")
+    title = str(raw_title).strip() if raw_title is not None else None
+    raw_authors = _or_value(content, "authors")
+    # Authors are name strings, but imported records carry `{"fullname", "username"}`
+    # objects; `str()` of one would compare a dict repr against the claimed surname.
+    authors = []
+    for author in raw_authors if isinstance(raw_authors, list) else []:
+        name = author.get("fullname") if isinstance(author, dict) else author
+        if isinstance(name, str) and name.strip():
+            authors.append(name.strip())
+    anonymous = not authors or all(_ANONYMOUS_AUTHOR.fullmatch(a) for a in authors)
+    venue = str(_or_value(content, "venue") or "").strip()
+    venueid = str(_or_value(content, "venueid") or "").strip()
+    status = openreview_status(venue, venueid)
+    bibtex = str(_or_value(content, "_bibtex") or "")
+    venue_year_m = _YEAR.search(f"{venue} {venueid}")
+    bibtex_year_m = re.search(r"\byear\s*=\s*\{?((?:19|20)\d{2})\}?", bibtex)
+    pdate_year = _ms_year(note.get("pdate"))
+    year = (
+        int(venue_year_m.group(1))
+        if venue_year_m
+        else int(bibtex_year_m.group(1))
+        if bibtex_year_m
+        else pdate_year or _ms_year(note.get("odate")) or _ms_year(note.get("cdate"))
+    )
+    print_year = pdate_year if pdate_year and pdate_year != year else None
+    return {
+        "title": title,
+        "authors": [] if anonymous else authors,
+        "anonymous": anonymous,
+        "venue": venue,
+        "venueid": venueid,
+        "status": status,
+        "forum": str(note.get("forum") or note.get("id") or "").strip(),
+        "year": year,
+        "print_year": print_year,
+        "source": "openreview",
+    }
+
+
+def _canonical_venue(text: str) -> str | None:
+    norm = normalise(text)
+    for slug, pattern in _VENUE_ALIASES:
+        if pattern.search(norm):
+            return slug
+    return None
+
+
+def _openreview_venues_match(claimed: str, venue: str, venueid: str) -> bool:
+    claimed_norm = normalise(claimed)
+    source_text = f"{venue} {venueid}".strip()
+    source_norm = normalise(source_text)
+    if not claimed_norm or not source_norm or claimed_norm in ("openreview", "openreview net"):
+        return True
+    claimed_years = {int(y) for y in _YEAR.findall(claimed)}
+    source_years = {int(y) for y in _YEAR.findall(source_text)}
+    if claimed_years and source_years and not (claimed_years & source_years):
+        return False
+    if ("workshop" in claimed_norm) != ("workshop" in source_norm):
+        return False
+    c_slug = _canonical_venue(claimed)
+    s_slug = _canonical_venue(venue) or _canonical_venue(venueid)
+    if c_slug or s_slug:
+        return c_slug == s_slug
+    c_toks = {t for t in claimed_norm.split() if t not in _VENUE_STOPWORDS and not t.isdigit()}
+    s_toks = {t for t in normalise(venue).split() if t not in _VENUE_STOPWORDS and not t.isdigit()}
+    if c_toks and s_toks:
+        return c_toks <= s_toks or s_toks <= c_toks
+    return titles_match(claimed, venue)
+
+
+def _openreview_url(title: str) -> str:
+    terms = normalise(title) or _loose(title)
+    query = urllib.parse.urlencode(
+        {"term": terms, "content": "title", "source": "forum", "limit": 20}
+    )
+    return f"https://api2.openreview.net/notes/search?{query}"
+
+
+def _openreview_record(
+    title: str,
+    *,
+    forum_id: str | None = None,
+    claimed_venue: str = "",
+    claimed_author: str = "",
+) -> dict | None:
+    """Resolve an OpenReview paper via `api2.openreview.net/notes/search`."""
+    if not (normalise(title) or _loose(title)):
+        return {"failed": "missing title"}
+    body, reason = _get(_openreview_url(title))
+    if not body:
+        return {"failed": reason or "empty response"}
+    # The challenge test reads the parsed error, not a substring: a real note whose abstract
+    # mentions an openreview.net/challenge URL is a record, not a refusal.
+    try:
+        data = json.loads(body)
+    except Exception:
+        if "challenge" in body.lower():
+            return {"failed": "challenge required"}
+        return _unparseable()
+    if not isinstance(data, dict):
+        return _unparseable()
+    if data.get("name") == "ChallengeRequiredError" or data.get("status") == 403:
+        return {"failed": "challenge required"}
+    notes = data.get("notes")
+    if not isinstance(notes, list):
+        return _unparseable()
+    if not notes:
+        return None
+    if forum_id:
+        for note in notes:
+            if not isinstance(note, dict):
+                continue
+            if note.get("forum") == forum_id or note.get("id") == forum_id:
+                return openreview_fields(note)
+        return None
+    candidates = [
+        openreview_fields(note)
+        for note in notes
+        if isinstance(note, dict) and isinstance(note.get("content"), dict)
+    ]
+    matching = [r for r in candidates if r.get("title") and titles_match(title, r["title"])]
+    if not matching:
+        return None
+
+    def score(item: tuple[int, dict]) -> tuple[int, int, int, int, int, int, int]:
+        idx, rec = item
+        exact = int(normalise(rec.get("title")) == normalise(title))
+        venue_ok = int(
+            bool(claimed_venue)
+            and _openreview_venues_match(claimed_venue, rec["venue"], rec["venueid"])
+        )
+        author_ok = int(
+            not rec["anonymous"]
+            and bool(claimed_author)
+            and _matches_author(claimed_author, rec["authors"])
+        )
+        non_corr = int("corr" not in rec["venueid"].lower())
+        native = int(not rec["venueid"].lower().startswith("dblp.org/"))
+        accepted = int(rec["status"] == "accepted")
+        return (exact, venue_ok, author_ok, non_corr, native, accepted, -idx)
+
+    return max(enumerate(matching), key=score)[1]
+
+
 def _cacheable(record: dict | None) -> bool:
-    """Whether a resolution result is worth keeping. A failed lookup is not a record, and
-    caching one would freeze a throttled minute into the next fortnight of runs."""
-    return isinstance(record, dict) and not record.get("failed")
+    """Whether a resolution result is worth keeping. Failed, pending or anonymous lookups are
+    re-checked on the next run rather than frozen for a fortnight."""
+    if not isinstance(record, dict) or record.get("failed"):
+        return False
+    if record.get("source") == "openreview":
+        return record.get("status") not in ("pending", "unknown") and not record.get("anonymous")
+    return True
 
 
 def _cache_entry(record: dict, now: float) -> dict:
@@ -1558,18 +1931,42 @@ def _bib_findings(
     if key not in cfg.title_exempt:
         if not titles_match(claimed, record["title"]):
             findings.append(("title", str(claimed), record["title"]))
-    if key not in cfg.record_exempt:
+    is_openreview = record.get("source") == "openreview"
+    status = (record.get("status") or "unknown") if is_openreview else None
+    venue = record.get("venue") or ""
+    venueid = record.get("venueid") or ""
+    # A missing status is not acceptance: fail closed.
+    if is_openreview and status != "accepted":
+        detail = f"{venue} ({venueid})" if venue and venueid else (venue or venueid or "no venue")
+        findings.append(
+            ("status", _claimed_venue(fields) or "(cited entry)", f"{status}: {detail}")
+        )
+    if is_openreview and record.get("anonymous"):
+        findings.append(("first author", str(fields.get("author") or "(none)"), "anonymous"))
+    elif key not in cfg.record_exempt:
         authors = fields.get("author")
         source_authors = record.get("authors") or []
         if not _matches_author(authors, source_authors):
             findings.append(("first author", str(authors), source_authors[0]))
+    if key not in cfg.record_exempt:
         claimed_year = fields.get("year", "").strip()
         journal = fields.get("journal", "").lower()
         # Only where the two dates mean the same thing. See the module docstring.
-        comparable = record.get("source") == "crossref" or "arxiv preprint" in journal
+        comparable = (
+            record.get("source") in ("crossref", "openreview") or "arxiv preprint" in journal
+        )
         accepted = _accepted_years(record)
         if comparable and claimed_year.isdigit() and accepted and int(claimed_year) not in accepted:
             findings.append(("year", claimed_year, "/".join(str(y) for y in sorted(accepted))))
+        claimed_venue = _claimed_venue(fields)
+        if (
+            is_openreview
+            and status == "accepted"
+            and claimed_venue
+            and not _openreview_venues_match(claimed_venue, venue, venueid)
+        ):
+            shown_venue = f"{venue} ({venueid})" if venueid else venue
+            findings.append(("venue", claimed_venue, shown_venue))
     return findings
 
 
@@ -1756,6 +2153,9 @@ def verify(cfg: Config, use_cache: bool = True) -> int:
     whether the entry is right. A hand-written entry is resolved only through an arXiv id
     or DOI printed in it, never by searching for its title: a search hit is weaker evidence
     than a resolved identifier, and counting it as verified would blur what verified means.
+    The one title search is for a `.bib` entry that lives only on OpenReview (no DOI or arXiv
+    id to resolve): it uses the forum id when the entry has one, and the record it returns
+    must still be an accepted, non-anonymous paper whose title, author and venue agree.
     """
     note_unmatched_excludes(cfg)
     drift = checked = exempted = cached = 0
@@ -1771,7 +2171,23 @@ def verify(cfg: Config, use_cache: bool = True) -> int:
     any_printed = any(ref.item is not None for ref in refs)
     for ref in refs:
         key, eprint, doi = ref.key, ref.eprint, ref.doi
-        ident = (eprint or doi or "").strip()
+        fields = ref.fields or {}
+        arxiv_eprint = None if _is_openreview_eprint(fields) else eprint
+        or_only = ref.item is None and not arxiv_eprint and not doi and is_openreview_only(fields)
+        forum_id = openreview_forum_id(fields) if or_only else None
+        if arxiv_eprint or doi:
+            ident = (arxiv_eprint or doi or "").strip()
+        elif or_only:
+            ident = (
+                f"openreview:id:{forum_id}"
+                if forum_id
+                else (
+                    f"openreview:title:{normalise(fields.get('title'))}"
+                    f"|{normalise(_claimed_venue(fields))}"
+                )
+            )
+        else:
+            ident = ""
         if not ident:
             # `url` and `howpublished` satisfy lint but there is nothing here to
             # resolve, so no run of verify will ever check this entry. Named below.
@@ -1782,19 +2198,47 @@ def verify(cfg: Config, use_cache: bool = True) -> int:
         if isinstance(hit, dict) and _cache_hit(hit, now):
             record, cached = hit["record"], cached + 1
         else:
-            if eprint:
-                record = _arxiv_record(eprint.strip())
+            if arxiv_eprint:
+                record = _arxiv_record(arxiv_eprint.strip())
             if record is None and doi:
                 record = _crossref_record(doi.strip())
+            if record is None and or_only:
+                record = _openreview_record(
+                    fields.get("title") or "",
+                    forum_id=forum_id,
+                    claimed_venue=_claimed_venue(fields),
+                    claimed_author=fields.get("author") or "",
+                )
             # A lookup that failed is not a record. Caching it would freeze a throttled
             # minute into the next fortnight of runs.
             if record is not None and _cacheable(record):
                 store[ident] = _cache_entry(record, now)
+        if record is None and or_only and not forum_id:
+            # A venue-only entry the title search cannot find has nothing a rerun would
+            # resolve; "unresolved, rerun later" would hide it from the human check it needs.
+            unverifiable.append(f"{ref.label} (no OpenReview record by title)")
+            continue
         if record is None or record.get("title") is None:
             unresolved.append(ref.label)
             reason = (record or {}).get("failed") or "no matching record"
             why[reason] = why.get(reason, 0) + 1
             continue
+        if record.get("source") == "openreview":
+            or_status = record.get("status") or "unknown"
+            or_venue = record.get("venue") or ""
+            or_venueid = record.get("venueid") or ""
+            or_detail = (
+                f"{or_venue} ({or_venueid})"
+                if or_venue and or_venueid
+                else (or_venue or or_venueid or "no venue")
+            )
+            if record.get("anonymous"):
+                shown_status = (
+                    "anonymous" if or_status == "accepted" else f"{or_status} (anonymous)"
+                )
+            else:
+                shown_status = or_status
+            print(f"dokimasia: openreview: {ref.label} -- {shown_status}: {or_detail}")
         if ref.item is not None:
             compared = _printed_findings(cfg, key, ref.item.text, record)
             if compared is None:
@@ -1804,7 +2248,7 @@ def verify(cfg: Config, use_cache: bool = True) -> int:
                 continue
             findings = compared
         else:
-            findings = _bib_findings(cfg, key, ref.fields or {}, record)
+            findings = _bib_findings(cfg, key, fields, record)
         checked += 1
 
         reasons = [r for r in (cfg.title_exempt.get(key), cfg.record_exempt.get(key)) if r]

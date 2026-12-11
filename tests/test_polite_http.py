@@ -707,6 +707,19 @@ def test_api_urls_skip_robots(monkeypatch):
     assert [r.full_url for r in seen] == [OPENALEX]
 
 
+def test_openreview_search_is_paced_as_an_api(monkeypatch, slept):
+    url = "https://api2.openreview.net/notes/search?term=test"
+    seen = site(
+        monkeypatch, {"https://api2.openreview.net/robots.txt": "User-agent: *\nDisallow: /\n"}
+    )
+    assert ph.is_api(url)
+    assert ph.interval("api2.openreview.net") == 3.0
+    ph.fetch(url, tool="t")
+    ph.fetch(url, tool="t")
+    assert [r.full_url for r in seen] == [url, url]
+    assert slept == [pytest.approx(3.0)]
+
+
 # --- no browser identity anywhere ---------------------------------------------------------
 
 
