@@ -3471,4 +3471,41 @@ def test_openreview_bib_findings_handles_missing_optional_fields(dk, tmp_path):
     cfg = dk.Config(root=tmp_path)
     fields = {"title": "A Title", "author": "Nguyen, Anthony", "year": "2026"}
     minimal = {"title": "A Title", "authors": ["Anthony Nguyen"], "source": "openreview"}
-    assert dk._bib_findings(cfg, "k", fields, minimal) == []
+    # No status is not acceptance: the record fails closed.
+    assert [f[0] for f in dk._bib_findings(cfg, "k", fields, minimal)] == ["status"]
+    assert dk._bib_findings(cfg, "k", fields, {**minimal, "status": "accepted"}) == []
+
+
+@pytest.mark.parametrize(
+    ("venue", "venueid", "expected"),
+    [
+        ("ICLR 2026 Poster", "ICLR.cc/2026/Conference", "accepted"),
+        ("Accepted by TMLR", "TMLR", "accepted"),
+        ("NeurIPS 2026 poster", "NeurIPS.cc/2026/Conference", "accepted"),
+        ("NeurIPS 2024 D&B", "NeurIPS.cc/2024/Datasets_and_Benchmarks_Track", "accepted"),
+        ("ICLR 2026 Workshop", "ICLR.cc/2026/Workshop/Agents", "accepted"),
+        ("IJCAI 2025", "dblp.org/conf/IJCAI/2025", "accepted"),
+        ("Submitted to ICLR 2026", "ICLR.cc/2026/Conference/Submission", "pending"),
+        ("Decision pending for TMLR", "TMLR/Decision_Pending", "pending"),
+        ("Under review for TMLR", "TMLR/Under_Review", "pending"),
+        ("Submitted to ICLR 2026", "ICLR.cc/2026/Conference/Rejected_Submission", "rejected"),
+        ("Desk Rejected", "ICLR.cc/2026/Conference/Desk_Rejected_Submission", "rejected"),
+        ("Withdrawn by Authors", "TMLR/Withdrawn_Submission", "withdrawn"),
+        # States this code has never seen fail as unknown rather than pass as accepted.
+        ("Retracted by TMLR", "TMLR/Retracted_Acceptance", "unknown"),
+        ("CoRR 2025", "OpenReview.net/Public_Article", "unknown"),
+        ("ICLR 2026", "", "unknown"),
+        ("", "", "unknown"),
+    ],
+)
+def test_openreview_status_accepts_only_venue_groups(dk, venue, venueid, expected):
+    assert dk.openreview_status(venue, venueid) == expected
+
+
+def test_openreview_dict_authors_read_as_names(dk):
+    payload = json.loads(_or_fixture("openreview_tmlr_withdrawn.json"))
+    note = next(n for n in payload["notes"] if n["id"] == "oAEJBoY9WL")
+    record = dk.openreview_fields(note)
+    assert record["authors"][:2] == ["Sai Krishna Mendu", "Harish Yenala"]
+    assert not record["anonymous"]
+    assert dk._matches_author("Mendu, Sai Krishna", record["authors"])

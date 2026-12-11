@@ -1669,9 +1669,30 @@ def openreview_status(venue: str, venueid: str) -> str:
         or v.startswith("submitted to ")
     ):
         return "pending"
-    if vid or v:
-        return "accepted"
-    return "unknown"
+    return "accepted" if _openreview_accepted_venueid(venueid) else "unknown"
+
+
+def _openreview_accepted_venueid(venueid: str) -> bool:
+    """Allow-list for an accepted venueid. OpenReview files an accepted paper under the venue
+    group itself (`ICLR.cc/2026/Conference`, `TMLR`, `.../Workshop/<name>`,
+    `.../Datasets_and_Benchmarks_Track`) and every other state under a child group
+    (`/Submission`, `/Rejected_Submission`, `/Decision_Pending`, `/Retracted_Acceptance`).
+    Anything not shaped like a venue group is `unknown`, so a status string this code has
+    never seen fails the check rather than passing it. A `dblp.org/` venueid is a published
+    record dblp imported; the venue comparison still catches a CoRR preprint.
+    """
+    vid = venueid.strip()
+    if not vid:
+        return False
+    if vid.lower().startswith("dblp.org/"):
+        return True
+    parts = vid.split("/")
+    if len(parts) == 1:
+        return bool(re.fullmatch(r"[A-Z][A-Za-z]*", vid))
+    last = parts[-1]
+    if last in ("Conference", "Journal") or last.endswith("Track"):
+        return True
+    return len(parts) >= 3 and parts[-2] in ("Workshop", "Track")
 
 
 def openreview_fields(note: dict) -> dict:
@@ -1681,11 +1702,13 @@ def openreview_fields(note: dict) -> dict:
     raw_title = _or_value(content, "title")
     title = str(raw_title).strip() if raw_title is not None else None
     raw_authors = _or_value(content, "authors")
-    authors = (
-        [str(a).strip() for a in raw_authors if str(a).strip()]
-        if isinstance(raw_authors, list)
-        else []
-    )
+    # Authors are name strings, but imported records carry `{"fullname", "username"}`
+    # objects; `str()` of one would compare a dict repr against the claimed surname.
+    authors = []
+    for author in raw_authors if isinstance(raw_authors, list) else []:
+        name = author.get("fullname") if isinstance(author, dict) else author
+        if isinstance(name, str) and name.strip():
+            authors.append(name.strip())
     anonymous = not authors or all(_ANONYMOUS_AUTHOR.fullmatch(a) for a in authors)
     venue = str(_or_value(content, "venue") or "").strip()
     venueid = str(_or_value(content, "venueid") or "").strip()
@@ -1904,10 +1927,11 @@ def _bib_findings(
         if not titles_match(claimed, record["title"]):
             findings.append(("title", str(claimed), record["title"]))
     is_openreview = record.get("source") == "openreview"
-    status = record.get("status") if is_openreview else None
+    status = (record.get("status") or "unknown") if is_openreview else None
     venue = record.get("venue") or ""
     venueid = record.get("venueid") or ""
-    if is_openreview and status and status != "accepted":
+    # A missing status is not acceptance: fail closed.
+    if is_openreview and status != "accepted":
         detail = f"{venue} ({venueid})" if venue and venueid else (venue or venueid or "no venue")
         findings.append(
             ("status", _claimed_venue(fields) or "(cited entry)", f"{status}: {detail}")
