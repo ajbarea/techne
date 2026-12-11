@@ -73,10 +73,20 @@ These files are the same on every sister docs site, and techne holds the canonic
 - `docs/stylesheets/shared.css`: inline code in a table never wraps (Zensical's
   `word-break: break-word` on code lets a table squeeze a column until identifiers split, and
   `word-break: normal` still breaks at a hyphen), an overflowing table scrolls inside its box
-  with edge shadows, the layout widens to 1440px on wide screens, and the side panels toggle's
-  styles. It loads before the site's own CSS, so a site can override it, except the
+  with edge shadows, the layout widens to 1440px on wide screens, metric-matched fallback
+  `@font-face` rules for Inter and JetBrains Mono (placed in `--md-text-font-family` and
+  `--md-code-font-family` before the system fonts; regenerate and verify with
+  `scripts/font_fallbacks.py`), and the side panels toggle's styles. It loads before the site's
+  own CSS, so a site can override it, except the
   table-code wrapping rules, which are `!important` so one site rule cannot split
   identifiers again; delete a site's own table-code wrapping rule as redundant.
+
+  research(2026-12): metric-matched local fallback `@font-face` rules (`size-adjust`,
+  `ascent-override`, `descent-override`, `line-gap-override`) computed from Google Fonts woff2
+  and local system font metrics via `fontTools` keep line boxes aligned until the web font swaps
+  in ([Chrome font fallbacks](https://developer.chrome.com/blog/font-fallbacks),
+  [Framework tools](https://developer.chrome.com/blog/framework-tools-font-fallback),
+  [Fontaine](https://github.com/unjs/fontaine)).
 - `docs/javascripts/shared.js`: the header button that hides the navigation and table of
   contents (remembered per reader), and an overflowing table box becomes a labelled,
   keyboard-focusable region.

@@ -2,15 +2,15 @@
    Techne Base Styles — Typography, Resets, Global
    ===================================================================== */
 
-/* Ensure consistent typography across the site */
+/* Ensure consistent typography across the site, keeping shared.css's metric-matched fallbacks. */
 body {
-  font-family: var(--md-text-font, "Inter"), sans-serif;
+  font-family: var(--md-text-font-family, var(--md-text-font, "Inter"), sans-serif);
   color: var(--body-text-color);
 }
 
 code,
 pre {
-  font-family: var(--md-code-font, "JetBrains Mono"), monospace;
+  font-family: var(--md-code-font-family, var(--md-code-font, "JetBrains Mono"), monospace);
 }
 
 /* Ensure links use bronze color */
