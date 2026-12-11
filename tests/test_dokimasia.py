@@ -3509,3 +3509,22 @@ def test_openreview_dict_authors_read_as_names(dk):
     assert record["authors"][:2] == ["Sai Krishna Mendu", "Harish Yenala"]
     assert not record["anonymous"]
     assert dk._matches_author("Mendu, Sai Krishna", record["authors"])
+
+
+def test_openreview_title_search_never_picks_a_different_paper(dk, tmp_path, monkeypatch, capsys):
+    # No forum id: the search returns papers with nearby titles, none of them this one. The
+    # entry is unresolved; it is never matched to a neighbour (verified or drifted).
+    bib = ICLR_BIB.replace(
+        "Fisher-Rao Sensitivity for Out-of-Distribution Detection in Deep Neural Networks",
+        "Out-of-Distribution Detection in Deep Neural Networks",
+    ).replace("  url       = {https://openreview.net/forum?id=GEtOzC4MIi}\n", "")
+    (tmp_path / "references.bib").write_text(bib)
+    monkeypatch.setattr(
+        polite_http,
+        "_open",
+        lambda *a, **k: _Response(_or_fixture("openreview_iclr2026_poster.json")),
+    )
+    assert dk.verify(dk.load_config(tmp_path), use_cache=False) == 0
+    out = capsys.readouterr().out
+    assert "verified 0, exempt 0, unresolved 1" in out
+    assert "no matching record x1" in out
