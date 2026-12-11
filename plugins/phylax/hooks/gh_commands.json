@@ -1,0 +1,2297 @@
+{
+ "gh": "2.106.1",
+ "groups": [
+  "agent",
+  "agent-task",
+  "agent-tasks",
+  "agents",
+  "cache",
+  "discussion",
+  "issue",
+  "issue artifact",
+  "label",
+  "pr",
+  "project",
+  "release",
+  "repo",
+  "repo autolink",
+  "repo deploy-key",
+  "repo gitignore",
+  "repo license",
+  "run",
+  "secret",
+  "skill",
+  "skills",
+  "variable",
+  "workflow"
+ ],
+ "commands": {
+  "agent create": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--base",
+    "--custom-agent",
+    "--from-file",
+    "-F",
+    "-a",
+    "-b"
+   ],
+   "is": "agent-task create"
+  },
+  "agent list": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--limit",
+    "--template",
+    "-L",
+    "-q",
+    "-t"
+   ],
+   "is": "agent-task list"
+  },
+  "agent view": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "-q",
+    "-t"
+   ],
+   "is": "agent-task view"
+  },
+  "agent-task create": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--base",
+    "--custom-agent",
+    "--from-file",
+    "-F",
+    "-a",
+    "-b"
+   ]
+  },
+  "agent-task list": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--limit",
+    "--template",
+    "-L",
+    "-q",
+    "-t"
+   ]
+  },
+  "agent-task view": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "agent-tasks create": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--base",
+    "--custom-agent",
+    "--from-file",
+    "-F",
+    "-a",
+    "-b"
+   ],
+   "is": "agent-task create"
+  },
+  "agent-tasks list": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--limit",
+    "--template",
+    "-L",
+    "-q",
+    "-t"
+   ],
+   "is": "agent-task list"
+  },
+  "agent-tasks view": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "-q",
+    "-t"
+   ],
+   "is": "agent-task view"
+  },
+  "agents create": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--base",
+    "--custom-agent",
+    "--from-file",
+    "-F",
+    "-a",
+    "-b"
+   ],
+   "is": "agent-task create"
+  },
+  "agents list": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--limit",
+    "--template",
+    "-L",
+    "-q",
+    "-t"
+   ],
+   "is": "agent-task list"
+  },
+  "agents view": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "-q",
+    "-t"
+   ],
+   "is": "agent-task view"
+  },
+  "api": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--cache",
+    "--field",
+    "--header",
+    "--hostname",
+    "--input",
+    "--jq",
+    "--method",
+    "--preview",
+    "--raw-field",
+    "--template",
+    "-F",
+    "-H",
+    "-X",
+    "-f",
+    "-p",
+    "-q",
+    "-t"
+   ]
+  },
+  "cache delete": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--ref",
+    "-r"
+   ]
+  },
+  "cache list": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--key",
+    "--limit",
+    "--order",
+    "--ref",
+    "--sort",
+    "--template",
+    "-L",
+    "-O",
+    "-S",
+    "-k",
+    "-q",
+    "-r",
+    "-t"
+   ]
+  },
+  "cache ls": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--key",
+    "--limit",
+    "--order",
+    "--ref",
+    "--sort",
+    "--template",
+    "-L",
+    "-O",
+    "-S",
+    "-k",
+    "-q",
+    "-r",
+    "-t"
+   ],
+   "is": "cache list"
+  },
+  "discussion comment": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--body",
+    "--body-file",
+    "-F",
+    "-b"
+   ]
+  },
+  "discussion create": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--body",
+    "--body-file",
+    "--category",
+    "--label",
+    "--title",
+    "-F",
+    "-b",
+    "-c",
+    "-l",
+    "-t"
+   ]
+  },
+  "discussion edit": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--add-label",
+    "--body",
+    "--body-file",
+    "--category",
+    "--remove-label",
+    "--title",
+    "-F",
+    "-b",
+    "-c",
+    "-t"
+   ]
+  },
+  "discussion list": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--after",
+    "--author",
+    "--category",
+    "--jq",
+    "--json",
+    "--label",
+    "--limit",
+    "--order",
+    "--search",
+    "--sort",
+    "--state",
+    "--template",
+    "-A",
+    "-L",
+    "-S",
+    "-c",
+    "-l",
+    "-q",
+    "-s",
+    "-t"
+   ]
+  },
+  "discussion ls": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--after",
+    "--author",
+    "--category",
+    "--jq",
+    "--json",
+    "--label",
+    "--limit",
+    "--order",
+    "--search",
+    "--sort",
+    "--state",
+    "--template",
+    "-A",
+    "-L",
+    "-S",
+    "-c",
+    "-l",
+    "-q",
+    "-s",
+    "-t"
+   ],
+   "is": "discussion list"
+  },
+  "discussion view": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--after",
+    "--jq",
+    "--json",
+    "--limit",
+    "--order",
+    "--template",
+    "-L",
+    "-q",
+    "-t"
+   ]
+  },
+  "issue artifact create": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--attach",
+    "--body",
+    "--body-file",
+    "--name",
+    "--type",
+    "-F",
+    "-b"
+   ]
+  },
+  "issue artifact delete": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "issue artifact download": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--dir",
+    "--output",
+    "--version",
+    "-D",
+    "-O"
+   ]
+  },
+  "issue artifact edit": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--attach",
+    "--body",
+    "--body-file",
+    "--name",
+    "--restore-version",
+    "-F",
+    "-b"
+   ]
+  },
+  "issue artifact list": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--limit",
+    "--template",
+    "--type",
+    "-L",
+    "-q",
+    "-t"
+   ]
+  },
+  "issue artifact ls": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--limit",
+    "--template",
+    "--type",
+    "-L",
+    "-q",
+    "-t"
+   ],
+   "is": "issue artifact list"
+  },
+  "issue artifact new": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--attach",
+    "--body",
+    "--body-file",
+    "--name",
+    "--type",
+    "-F",
+    "-b"
+   ],
+   "is": "issue artifact create"
+  },
+  "issue artifact view": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "--version",
+    "-q",
+    "-t"
+   ]
+  },
+  "issue close": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--comment",
+    "--duplicate-of",
+    "--reason",
+    "-c",
+    "-r"
+   ]
+  },
+  "issue comment": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--attach",
+    "--body",
+    "--body-file",
+    "-F",
+    "-b"
+   ]
+  },
+  "issue create": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--assignee",
+    "--attach",
+    "--blocked-by",
+    "--blocking",
+    "--body",
+    "--body-file",
+    "--label",
+    "--milestone",
+    "--parent",
+    "--project",
+    "--recover",
+    "--template",
+    "--title",
+    "--type",
+    "-F",
+    "-T",
+    "-a",
+    "-b",
+    "-l",
+    "-m",
+    "-p",
+    "-t"
+   ]
+  },
+  "issue delete": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "issue develop": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--base",
+    "--branch-repo",
+    "--issue-repo",
+    "--name",
+    "--worktree",
+    "-b",
+    "-n"
+   ]
+  },
+  "issue edit": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--add-assignee",
+    "--add-blocked-by",
+    "--add-blocking",
+    "--add-label",
+    "--add-project",
+    "--add-sub-issue",
+    "--attach",
+    "--body",
+    "--body-file",
+    "--milestone",
+    "--parent",
+    "--remove-assignee",
+    "--remove-blocked-by",
+    "--remove-blocking",
+    "--remove-label",
+    "--remove-project",
+    "--remove-sub-issue",
+    "--title",
+    "--type",
+    "-F",
+    "-b",
+    "-m",
+    "-t"
+   ]
+  },
+  "issue list": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--app",
+    "--assignee",
+    "--author",
+    "--jq",
+    "--json",
+    "--label",
+    "--limit",
+    "--mention",
+    "--milestone",
+    "--search",
+    "--state",
+    "--template",
+    "--type",
+    "-A",
+    "-L",
+    "-S",
+    "-a",
+    "-l",
+    "-m",
+    "-q",
+    "-s",
+    "-t"
+   ]
+  },
+  "issue lock": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--reason",
+    "-r"
+   ]
+  },
+  "issue ls": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--app",
+    "--assignee",
+    "--author",
+    "--jq",
+    "--json",
+    "--label",
+    "--limit",
+    "--mention",
+    "--milestone",
+    "--search",
+    "--state",
+    "--template",
+    "--type",
+    "-A",
+    "-L",
+    "-S",
+    "-a",
+    "-l",
+    "-m",
+    "-q",
+    "-s",
+    "-t"
+   ],
+   "is": "issue list"
+  },
+  "issue new": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--assignee",
+    "--attach",
+    "--blocked-by",
+    "--blocking",
+    "--body",
+    "--body-file",
+    "--label",
+    "--milestone",
+    "--parent",
+    "--project",
+    "--recover",
+    "--template",
+    "--title",
+    "--type",
+    "-F",
+    "-T",
+    "-a",
+    "-b",
+    "-l",
+    "-m",
+    "-p",
+    "-t"
+   ],
+   "is": "issue create"
+  },
+  "issue pin": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "issue reopen": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--comment",
+    "-c"
+   ]
+  },
+  "issue status": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "issue transfer": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "issue unlock": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "issue unpin": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "issue view": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "label clone": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "label create": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--color",
+    "--description",
+    "-c",
+    "-d"
+   ]
+  },
+  "label delete": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "label edit": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--color",
+    "--description",
+    "--name",
+    "-c",
+    "-d",
+    "-n"
+   ]
+  },
+  "label list": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--limit",
+    "--order",
+    "--search",
+    "--sort",
+    "--template",
+    "-L",
+    "-S",
+    "-q",
+    "-t"
+   ]
+  },
+  "label ls": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--limit",
+    "--order",
+    "--search",
+    "--sort",
+    "--template",
+    "-L",
+    "-S",
+    "-q",
+    "-t"
+   ],
+   "is": "label list"
+  },
+  "pr checkout": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--branch",
+    "--worktree",
+    "-b"
+   ]
+  },
+  "pr checks": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--interval",
+    "--jq",
+    "--json",
+    "--template",
+    "-i",
+    "-q",
+    "-t"
+   ]
+  },
+  "pr close": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--comment",
+    "-c"
+   ]
+  },
+  "pr co": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--branch",
+    "--worktree",
+    "-b"
+   ],
+   "is": "pr checkout"
+  },
+  "pr comment": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--attach",
+    "--body",
+    "--body-file",
+    "-F",
+    "-b"
+   ]
+  },
+  "pr create": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--assignee",
+    "--attach",
+    "--base",
+    "--body",
+    "--body-file",
+    "--head",
+    "--label",
+    "--milestone",
+    "--project",
+    "--recover",
+    "--reviewer",
+    "--template",
+    "--title",
+    "-B",
+    "-F",
+    "-H",
+    "-T",
+    "-a",
+    "-b",
+    "-l",
+    "-m",
+    "-p",
+    "-r",
+    "-t"
+   ]
+  },
+  "pr diff": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--color",
+    "--exclude",
+    "-e"
+   ]
+  },
+  "pr edit": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--add-assignee",
+    "--add-label",
+    "--add-project",
+    "--add-reviewer",
+    "--attach",
+    "--base",
+    "--body",
+    "--body-file",
+    "--milestone",
+    "--remove-assignee",
+    "--remove-label",
+    "--remove-project",
+    "--remove-reviewer",
+    "--title",
+    "-B",
+    "-F",
+    "-b",
+    "-m",
+    "-t"
+   ]
+  },
+  "pr list": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--app",
+    "--assignee",
+    "--author",
+    "--base",
+    "--head",
+    "--jq",
+    "--json",
+    "--label",
+    "--limit",
+    "--search",
+    "--state",
+    "--template",
+    "-A",
+    "-B",
+    "-H",
+    "-L",
+    "-S",
+    "-a",
+    "-l",
+    "-q",
+    "-s",
+    "-t"
+   ]
+  },
+  "pr lock": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--reason",
+    "-r"
+   ]
+  },
+  "pr ls": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--app",
+    "--assignee",
+    "--author",
+    "--base",
+    "--head",
+    "--jq",
+    "--json",
+    "--label",
+    "--limit",
+    "--search",
+    "--state",
+    "--template",
+    "-A",
+    "-B",
+    "-H",
+    "-L",
+    "-S",
+    "-a",
+    "-l",
+    "-q",
+    "-s",
+    "-t"
+   ],
+   "is": "pr list"
+  },
+  "pr merge": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--author-email",
+    "--body",
+    "--body-file",
+    "--match-head-commit",
+    "--subject",
+    "-A",
+    "-F",
+    "-b",
+    "-t"
+   ]
+  },
+  "pr new": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--assignee",
+    "--attach",
+    "--base",
+    "--body",
+    "--body-file",
+    "--head",
+    "--label",
+    "--milestone",
+    "--project",
+    "--recover",
+    "--reviewer",
+    "--template",
+    "--title",
+    "-B",
+    "-F",
+    "-H",
+    "-T",
+    "-a",
+    "-b",
+    "-l",
+    "-m",
+    "-p",
+    "-r",
+    "-t"
+   ],
+   "is": "pr create"
+  },
+  "pr ready": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "pr reopen": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--comment",
+    "-c"
+   ]
+  },
+  "pr revert": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--body",
+    "--body-file",
+    "--title",
+    "-F",
+    "-b",
+    "-t"
+   ]
+  },
+  "pr review": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--body",
+    "--body-file",
+    "-F",
+    "-b"
+   ]
+  },
+  "pr status": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "pr unlock": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "pr update-branch": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "pr view": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "project close": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--format",
+    "--jq",
+    "--owner",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "project copy": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--format",
+    "--jq",
+    "--source-owner",
+    "--target-owner",
+    "--template",
+    "--title",
+    "-q",
+    "-t"
+   ]
+  },
+  "project create": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--format",
+    "--jq",
+    "--owner",
+    "--template",
+    "--title",
+    "-q",
+    "-t"
+   ]
+  },
+  "project delete": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--format",
+    "--jq",
+    "--owner",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "project edit": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--description",
+    "--format",
+    "--jq",
+    "--owner",
+    "--readme",
+    "--template",
+    "--title",
+    "--visibility",
+    "-d",
+    "-q",
+    "-t"
+   ]
+  },
+  "project field-create": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--data-type",
+    "--format",
+    "--jq",
+    "--name",
+    "--owner",
+    "--single-select-options",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "project field-delete": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--format",
+    "--id",
+    "--jq",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "project field-list": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--format",
+    "--jq",
+    "--limit",
+    "--owner",
+    "--template",
+    "-L",
+    "-q",
+    "-t"
+   ]
+  },
+  "project item-add": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--format",
+    "--jq",
+    "--owner",
+    "--template",
+    "--url",
+    "-q",
+    "-t"
+   ]
+  },
+  "project item-archive": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--format",
+    "--id",
+    "--jq",
+    "--owner",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "project item-create": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--body",
+    "--format",
+    "--jq",
+    "--owner",
+    "--template",
+    "--title",
+    "-q",
+    "-t"
+   ]
+  },
+  "project item-delete": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--format",
+    "--id",
+    "--jq",
+    "--owner",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "project item-edit": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--body",
+    "--date",
+    "--field",
+    "--field-id",
+    "--format",
+    "--id",
+    "--iteration-id",
+    "--jq",
+    "--number",
+    "--owner",
+    "--project-id",
+    "--single-select-option-id",
+    "--template",
+    "--text",
+    "--title",
+    "--url",
+    "--value",
+    "-q",
+    "-t"
+   ]
+  },
+  "project item-list": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--field",
+    "--field-id",
+    "--format",
+    "--jq",
+    "--limit",
+    "--owner",
+    "--query",
+    "--template",
+    "-L",
+    "-q",
+    "-t"
+   ]
+  },
+  "project link": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--owner",
+    "--team",
+    "-T"
+   ]
+  },
+  "project list": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--format",
+    "--jq",
+    "--limit",
+    "--owner",
+    "--template",
+    "-L",
+    "-q",
+    "-t"
+   ]
+  },
+  "project ls": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--format",
+    "--jq",
+    "--limit",
+    "--owner",
+    "--template",
+    "-L",
+    "-q",
+    "-t"
+   ],
+   "is": "project list"
+  },
+  "project mark-template": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--format",
+    "--jq",
+    "--owner",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "project unlink": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--owner",
+    "--team",
+    "-T"
+   ]
+  },
+  "project view": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--format",
+    "--jq",
+    "--owner",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "release create": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--discussion-category",
+    "--notes",
+    "--notes-file",
+    "--notes-start-tag",
+    "--target",
+    "--title",
+    "-F",
+    "-n",
+    "-t"
+   ]
+  },
+  "release delete": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "release delete-asset": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "release download": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--archive",
+    "--dir",
+    "--output",
+    "--pattern",
+    "-A",
+    "-D",
+    "-O",
+    "-p"
+   ]
+  },
+  "release edit": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--discussion-category",
+    "--notes",
+    "--notes-file",
+    "--tag",
+    "--target",
+    "--title",
+    "-F",
+    "-n",
+    "-t"
+   ]
+  },
+  "release list": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--limit",
+    "--order",
+    "--template",
+    "-L",
+    "-O",
+    "-q",
+    "-t"
+   ]
+  },
+  "release ls": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--limit",
+    "--order",
+    "--template",
+    "-L",
+    "-O",
+    "-q",
+    "-t"
+   ],
+   "is": "release list"
+  },
+  "release new": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--discussion-category",
+    "--notes",
+    "--notes-file",
+    "--notes-start-tag",
+    "--target",
+    "--title",
+    "-F",
+    "-n",
+    "-t"
+   ],
+   "is": "release create"
+  },
+  "release upload": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "release verify": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--format",
+    "--jq",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "release verify-asset": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--format",
+    "--jq",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "release view": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "repo archive": {
+   "R": false,
+   "h": true,
+   "values": []
+  },
+  "repo autolink create": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "repo autolink delete": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "repo autolink list": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "repo autolink ls": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "-q",
+    "-t"
+   ],
+   "is": "repo autolink list"
+  },
+  "repo autolink new": {
+   "R": true,
+   "h": true,
+   "values": [],
+   "is": "repo autolink create"
+  },
+  "repo autolink view": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "repo clone": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--upstream-remote-name",
+    "-u"
+   ]
+  },
+  "repo create": {
+   "R": false,
+   "h": false,
+   "values": [
+    "--description",
+    "--gitignore",
+    "--homepage",
+    "--license",
+    "--remote",
+    "--source",
+    "--team",
+    "--template",
+    "-d",
+    "-g",
+    "-h",
+    "-l",
+    "-p",
+    "-r",
+    "-s",
+    "-t"
+   ]
+  },
+  "repo delete": {
+   "R": false,
+   "h": true,
+   "values": []
+  },
+  "repo deploy-key add": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--title",
+    "-t"
+   ]
+  },
+  "repo deploy-key delete": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "repo deploy-key list": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "repo deploy-key ls": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--template",
+    "-q",
+    "-t"
+   ],
+   "is": "repo deploy-key list"
+  },
+  "repo edit": {
+   "R": false,
+   "h": false,
+   "values": [
+    "--add-topic",
+    "--default-branch",
+    "--description",
+    "--homepage",
+    "--remove-topic",
+    "--squash-merge-commit-message",
+    "--visibility",
+    "-d",
+    "-h"
+   ]
+  },
+  "repo fork": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--fork-name",
+    "--org",
+    "--remote-name"
+   ]
+  },
+  "repo gitignore list": {
+   "R": false,
+   "h": true,
+   "values": []
+  },
+  "repo gitignore ls": {
+   "R": false,
+   "h": true,
+   "values": [],
+   "is": "repo gitignore list"
+  },
+  "repo gitignore view": {
+   "R": false,
+   "h": true,
+   "values": []
+  },
+  "repo license list": {
+   "R": false,
+   "h": true,
+   "values": []
+  },
+  "repo license ls": {
+   "R": false,
+   "h": true,
+   "values": [],
+   "is": "repo license list"
+  },
+  "repo license view": {
+   "R": false,
+   "h": true,
+   "values": []
+  },
+  "repo list": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--language",
+    "--limit",
+    "--template",
+    "--topic",
+    "--visibility",
+    "-L",
+    "-l",
+    "-q",
+    "-t"
+   ]
+  },
+  "repo ls": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--language",
+    "--limit",
+    "--template",
+    "--topic",
+    "--visibility",
+    "-L",
+    "-l",
+    "-q",
+    "-t"
+   ],
+   "is": "repo list"
+  },
+  "repo new": {
+   "R": false,
+   "h": false,
+   "values": [
+    "--description",
+    "--gitignore",
+    "--homepage",
+    "--license",
+    "--remote",
+    "--source",
+    "--team",
+    "--template",
+    "-d",
+    "-g",
+    "-h",
+    "-l",
+    "-p",
+    "-r",
+    "-s",
+    "-t"
+   ],
+   "is": "repo create"
+  },
+  "repo read-dir": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--ref",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "repo read-file": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--output",
+    "--ref",
+    "--template",
+    "-o",
+    "-q",
+    "-t"
+   ]
+  },
+  "repo rename": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "repo set-default": {
+   "R": false,
+   "h": true,
+   "values": []
+  },
+  "repo sync": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--branch",
+    "--source",
+    "-b",
+    "-s"
+   ]
+  },
+  "repo unarchive": {
+   "R": false,
+   "h": true,
+   "values": []
+  },
+  "repo view": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--branch",
+    "--jq",
+    "--json",
+    "--template",
+    "-b",
+    "-q",
+    "-t"
+   ]
+  },
+  "run cancel": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "run delete": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "run download": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--dir",
+    "--name",
+    "--pattern",
+    "-D",
+    "-n",
+    "-p"
+   ]
+  },
+  "run list": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--branch",
+    "--commit",
+    "--created",
+    "--event",
+    "--jq",
+    "--json",
+    "--limit",
+    "--status",
+    "--template",
+    "--user",
+    "--workflow",
+    "-L",
+    "-b",
+    "-c",
+    "-e",
+    "-q",
+    "-s",
+    "-t",
+    "-u",
+    "-w"
+   ]
+  },
+  "run ls": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--branch",
+    "--commit",
+    "--created",
+    "--event",
+    "--jq",
+    "--json",
+    "--limit",
+    "--status",
+    "--template",
+    "--user",
+    "--workflow",
+    "-L",
+    "-b",
+    "-c",
+    "-e",
+    "-q",
+    "-s",
+    "-t",
+    "-u",
+    "-w"
+   ],
+   "is": "run list"
+  },
+  "run rerun": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--job",
+    "-j"
+   ]
+  },
+  "run view": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--attempt",
+    "--job",
+    "--jq",
+    "--json",
+    "--template",
+    "-a",
+    "-j",
+    "-q",
+    "-t"
+   ]
+  },
+  "run watch": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--interval",
+    "-i"
+   ]
+  },
+  "secret delete": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--app",
+    "--env",
+    "--org",
+    "-a",
+    "-e",
+    "-o"
+   ]
+  },
+  "secret list": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--app",
+    "--env",
+    "--jq",
+    "--json",
+    "--org",
+    "--template",
+    "-a",
+    "-e",
+    "-o",
+    "-q",
+    "-t"
+   ]
+  },
+  "secret ls": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--app",
+    "--env",
+    "--jq",
+    "--json",
+    "--org",
+    "--template",
+    "-a",
+    "-e",
+    "-o",
+    "-q",
+    "-t"
+   ],
+   "is": "secret list"
+  },
+  "secret remove": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--app",
+    "--env",
+    "--org",
+    "-a",
+    "-e",
+    "-o"
+   ],
+   "is": "secret delete"
+  },
+  "secret set": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--app",
+    "--body",
+    "--env",
+    "--env-file",
+    "--org",
+    "--repos",
+    "--visibility",
+    "-a",
+    "-b",
+    "-e",
+    "-f",
+    "-o",
+    "-r",
+    "-v"
+   ]
+  },
+  "skill add": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--agent",
+    "--dir",
+    "--pin",
+    "--scope"
+   ],
+   "is": "skill install"
+  },
+  "skill install": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--agent",
+    "--dir",
+    "--pin",
+    "--scope"
+   ]
+  },
+  "skill list": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--agent",
+    "--dir",
+    "--jq",
+    "--json",
+    "--scope",
+    "--template",
+    "-q",
+    "-t"
+   ]
+  },
+  "skill ls": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--agent",
+    "--dir",
+    "--jq",
+    "--json",
+    "--scope",
+    "--template",
+    "-q",
+    "-t"
+   ],
+   "is": "skill list"
+  },
+  "skill preview": {
+   "R": false,
+   "h": true,
+   "values": []
+  },
+  "skill publish": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--tag"
+   ]
+  },
+  "skill search": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--limit",
+    "--owner",
+    "--page",
+    "--template",
+    "-L",
+    "-q",
+    "-t"
+   ]
+  },
+  "skill show": {
+   "R": false,
+   "h": true,
+   "values": [],
+   "is": "skill preview"
+  },
+  "skill update": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--dir"
+   ]
+  },
+  "skills add": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--agent",
+    "--dir",
+    "--pin",
+    "--scope"
+   ],
+   "is": "skill install"
+  },
+  "skills install": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--agent",
+    "--dir",
+    "--pin",
+    "--scope"
+   ],
+   "is": "skill install"
+  },
+  "skills list": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--agent",
+    "--dir",
+    "--jq",
+    "--json",
+    "--scope",
+    "--template",
+    "-q",
+    "-t"
+   ],
+   "is": "skill list"
+  },
+  "skills ls": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--agent",
+    "--dir",
+    "--jq",
+    "--json",
+    "--scope",
+    "--template",
+    "-q",
+    "-t"
+   ],
+   "is": "skill list"
+  },
+  "skills preview": {
+   "R": false,
+   "h": true,
+   "values": [],
+   "is": "skill preview"
+  },
+  "skills publish": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--tag"
+   ],
+   "is": "skill publish"
+  },
+  "skills search": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--limit",
+    "--owner",
+    "--page",
+    "--template",
+    "-L",
+    "-q",
+    "-t"
+   ],
+   "is": "skill search"
+  },
+  "skills show": {
+   "R": false,
+   "h": true,
+   "values": [],
+   "is": "skill preview"
+  },
+  "skills update": {
+   "R": false,
+   "h": true,
+   "values": [
+    "--dir"
+   ],
+   "is": "skill update"
+  },
+  "variable delete": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--env",
+    "--org",
+    "-e",
+    "-o"
+   ]
+  },
+  "variable get": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--env",
+    "--jq",
+    "--json",
+    "--org",
+    "--template",
+    "-e",
+    "-o",
+    "-q",
+    "-t"
+   ]
+  },
+  "variable list": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--env",
+    "--jq",
+    "--json",
+    "--org",
+    "--template",
+    "-e",
+    "-o",
+    "-q",
+    "-t"
+   ]
+  },
+  "variable ls": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--env",
+    "--jq",
+    "--json",
+    "--org",
+    "--template",
+    "-e",
+    "-o",
+    "-q",
+    "-t"
+   ],
+   "is": "variable list"
+  },
+  "variable remove": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--env",
+    "--org",
+    "-e",
+    "-o"
+   ],
+   "is": "variable delete"
+  },
+  "variable set": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--body",
+    "--env",
+    "--env-file",
+    "--org",
+    "--repos",
+    "--visibility",
+    "-b",
+    "-e",
+    "-f",
+    "-o",
+    "-r",
+    "-v"
+   ]
+  },
+  "workflow disable": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "workflow enable": {
+   "R": true,
+   "h": true,
+   "values": []
+  },
+  "workflow list": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--limit",
+    "--template",
+    "-L",
+    "-q",
+    "-t"
+   ]
+  },
+  "workflow ls": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--jq",
+    "--json",
+    "--limit",
+    "--template",
+    "-L",
+    "-q",
+    "-t"
+   ],
+   "is": "workflow list"
+  },
+  "workflow run": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--field",
+    "--raw-field",
+    "--ref",
+    "-F",
+    "-f",
+    "-r"
+   ]
+  },
+  "workflow view": {
+   "R": true,
+   "h": true,
+   "values": [
+    "--ref",
+    "-r"
+   ]
+  }
+ }
+}

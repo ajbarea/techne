@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import sys
 
@@ -55,18 +56,30 @@ def judge(
     return [("wall", wall_growth, wall_growth > wall_threshold)]
 
 
+def annotation(message: str) -> str:
+    """A GitHub Actions `::error` line for MESSAGE, escaped as workflow commands require."""
+    data = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return f"::error title=Bench regression::{data}"
+
+
 def compare(
     baseline: dict,
     new: dict,
     threshold: float = THRESHOLD,
     wall_threshold: float = WALL_THRESHOLD,
+    notes: list[str] | None = None,
 ) -> tuple[int, list[str]]:
-    """The exit code and the report lines for NEW against BASELINE."""
+    """The exit code and the report lines for NEW against BASELINE. NOTES, when given, gets
+    a GitHub Actions `::error` line for each case that failed (or for a run it cannot
+    compare), so the run's summary says it."""
     if minor(baseline["python"]) != minor(new["python"]):
-        return 2, [
+        why = (
             f"cannot compare: the baseline ran on python3 {baseline['python']} and this run on "
             f"{new['python']}; record a baseline on {minor(new['python'])}"
-        ]
+        )
+        if notes is not None:
+            notes.append(annotation(why))
+        return 2, [why]
     lines = []
     if baseline.get("label") != new.get("label"):
         lines.append(
@@ -79,10 +92,12 @@ def compare(
         )
     lines.append(f"{'case':30} {'baseline':>9} {'now':>7}  change")
     code = 0
+    errors = []
     for case_id, base in baseline["cases"].items():
         row = new["cases"].get(case_id)
         if row is None:
             lines.append(f"{case_id:30} {base['ratio']:8.2f}x {'-':>7} not measured")
+            errors.append(f"{case_id} was not measured")
             code = 1
             continue
         checked = judge(base, row, threshold, wall_threshold)
@@ -92,8 +107,16 @@ def compare(
         )
         lines.append(f"{case_id:30} {base['ratio']:8.2f}x {row['ratio']:6.2f}x  {change}")
         code = code or int(any(past for _, _, past in checked))
+        errors += [
+            f"{case_id} grew {growth - 1:+.1%} {metric}, past the "
+            f"{threshold if metric == 'instructions' else wall_threshold:g}x limit"
+            for metric, growth, past in checked
+            if past
+        ]
     for case_id in sorted(new["cases"].keys() - baseline["cases"].keys()):
         lines.append(f"{case_id:30} {'-':>9} {new['cases'][case_id]['ratio']:6.2f}x no baseline")
+    if notes is not None:
+        notes += [annotation(e) for e in errors]
     if code:
         lines.append(
             "FAIL: a case was not measured, or grew past its limit (instructions "
@@ -111,13 +134,17 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if not all(x >= 1 for x in (args.threshold, args.wall_threshold)):  # NaN too
         ap.error("a threshold is a growth factor, 1 or more")
+    notes: list[str] | None = [] if os.environ.get("GITHUB_ACTIONS") == "true" else None
     code, lines = compare(
         json.loads(args.baseline.read_text()),
         json.loads(args.new.read_text()),
         args.threshold,
         args.wall_threshold,
+        notes=notes,
     )
     print("\n".join(lines), file=sys.stderr if code == 2 else sys.stdout)
+    if notes:  # the runner reads workflow commands from stdout
+        print("\n".join(notes))
     return code
 
 

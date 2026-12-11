@@ -407,3 +407,30 @@ def test_an_unusable_instruction_ratio_falls_back_to_wall(value):
     assert compare.judge(base, row, compare.THRESHOLD, compare.WALL_THRESHOLD) == [
         ("wall", pytest.approx(1.2), True)
     ]
+
+
+def test_compare_names_each_failing_case_for_github_actions():
+    base = summary(a=2.0, b=1.0, c=1.0)
+    new = summary(a=2.6, b=1.0)
+    notes: list[str] = []
+    code, lines = compare.compare(base, new, notes=notes)
+    assert code == 1
+    assert notes == [
+        "::error title=Bench regression::a grew +30.0%25 wall, past the 1.15x limit",
+        "::error title=Bench regression::c was not measured",
+    ]
+    assert not [line for line in lines if line.startswith("::")]
+
+
+def test_an_annotation_is_escaped_and_a_python_mismatch_is_annotated(capsys, tmp_path, monkeypatch):
+    assert compare.annotation("50%\nx\ry") == "::error title=Bench regression::50%25%0Ax%0Dy"
+    base, new = summary(a=1.0), summary(a=1.0)
+    new["python"] = "2.7.0"
+    paths = [tmp_path / "base.json", tmp_path / "new.json"]
+    for path, data in zip(paths, (base, new), strict=True):
+        path.write_text(json.dumps(data))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert compare.main([str(p) for p in paths]) == 2
+    out, err = capsys.readouterr()
+    assert out.startswith("::error title=Bench regression::cannot compare")
+    assert err.startswith("cannot compare") and "::" not in err

@@ -32,7 +32,7 @@ When both summaries count instructions (two runs on one machine can), an instruc
 | Wall clock, AJ's PC, python3 3.12 | 1.09x |
 | Wall clock, AJ's PC, python3 3.14 | 1.71x (one run of one case; the next largest was 1.16x) |
 
-1.05x leaves room for a different CPU or C library picking other code paths. 1.15x is three times the slowest run's distance above the baseline and, a test checks, below every case's per-PR budget. A busy machine moves more: rerun a wall-only failure, or pass `--wall-threshold` to `bench/compare.py`.
+1.05x leaves room for a different CPU or C library picking other code paths. 1.15x is three times the slowest run's distance above the baseline and, a test checks, below every case's per-PR budget. A busy machine moves more: rerun a wall-only failure, or pass `--wall-threshold` to `bench/compare.py`. In GitHub Actions each failing case is also an `::error` annotation, so the run's summary names it.
 
 ## Refreshing the baseline
 

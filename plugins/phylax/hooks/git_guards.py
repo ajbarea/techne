@@ -153,7 +153,8 @@ def main() -> int:
     if mod_checks(data):
         return 0
     raw = command_of(data)
-    if not re.search(r"\b(git|gh)\b", raw):
+    # `_` parts words too: env -S reads `gh\\_pr\\_create` as `gh pr create`.
+    if not re.search(r"(?<![A-Za-z0-9])(git|gh)(?![A-Za-z0-9])", raw):
         return 0
     import git_checks
     import hook_output
