@@ -606,7 +606,7 @@ def test_search_twice_keeps_both_record_sets_and_combines_coverage(
             ("failed", 1, 0, "http 503 from ops.epo.org"),
             ("failed", 1, 0, "http 503 from ops.epo.org"),
         ),
-        # Review of #567: a skipped rerun must not hide that the source was searched.
+        # A skipped rerun must not hide that the source was searched.
         (
             ("empty", 3, 0, ""),
             ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET"),
@@ -640,7 +640,7 @@ OK = ("ok", 8, 20, "")
     [[SKIP, FAIL, OK], [FAIL, SKIP, OK], [SKIP, OK, FAIL], [OK, SKIP, FAIL], [FAIL, OK, SKIP]],
 )
 def test_search_merges_three_runs_the_same_in_any_order(tmp_path: Path, capsys, monkeypatch, runs):
-    # Review of #567: a skip reason folded into a failed line must not reach the final ok line.
+    # A skip reason folded into a failed line must not reach the final ok line.
     expected = ("ok", 9, 20, "partial: http 503 from ops.epo.org")
     _assert_searches_merge_to(tmp_path, capsys, monkeypatch, runs, expected)
 

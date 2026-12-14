@@ -209,8 +209,8 @@ def test_run_refuses_a_temporary_folder_whose_path_names_git(tmp_path, monkeypat
 def test_run_draws_another_temporary_name_when_the_random_one_says_gh(
     tmp_path, monkeypatch, capsys
 ):
-    # mkdtemp once named the sandbox tmplroghwcl, whose "gh" made the hook parse the no-git
-    # case; the random part is redrawn, so only a TMPDIR that itself names git is refused.
+    # A random mkdtemp name holding "gh" (tmplroghwcl) makes the hook parse the no-git case;
+    # the random part is redrawn, so only a TMPDIR that itself names git is refused.
     log = _fake_hyperfine(tmp_path, monkeypatch)
     run = _load("run")
     base, real, names = tmp_path / "t", tempfile.mkdtemp, []

@@ -143,8 +143,7 @@ NOT_PARAGRAPH = re.compile(r"^ {0,3}(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)|>|<)")
 LIST_ITEM = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)")
 # Lines prune will not cut across, since a Markdown reader may take them for a heading the scanner
 # misjudged: a block quote, an HTML block, an indented heading-like `#` line (list content or
-# code; `  #378)` is neither), and a
-# setext-style underline right after a non-blank line.
+# code; `  #378)` is neither), and a setext-style underline right after a non-blank line.
 UNMODELLED = re.compile(r"^(?: {0,3}(?:>|<[A-Za-z!/?])|[ \t]+#{1,6}(?:[ \t]|$))")
 # HTML blocks (CommonMark 4.6): types 1-5 end at a marker, which may sit on the first line;
 # types 6-7 end at a blank line. Block quotes are read the same way, to a blank line.

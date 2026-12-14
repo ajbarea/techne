@@ -37,8 +37,7 @@ _PDFTOTEXT_TIMEOUT = 60
 # A numbered heading is `7 References`, `VII. REFERENCES` or `## 5. References`; `3. References`
 # without `#` is a list item.
 # The titles a reference list goes by, spaced small caps and babel's \refname and \bibname
-# translations included;
-# length_budget reads them too.
+# translations included; length_budget reads them too.
 REFERENCES_TITLES = (
     r"R\s?EFERENCES|References|Bibliography|BIBLIOGRAPHY"
     r"|W\s?ORKS\s+C\s?ITED|Works\s+Cited|L\s?ITERATURE\s+C\s?ITED|Literature\s+Cited"

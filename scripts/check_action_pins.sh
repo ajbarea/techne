@@ -1,13 +1,11 @@
 #!/bin/bash
 # Guard: every remote GitHub Actions `uses:` ref in .github/workflows/ and in the
-# .github-template/ starter workflows must be pinned to a full 40-char commit SHA. Mutable tags let anyone with write access
-# repoint a tag at a malicious commit (tj-actions/changed-files, 2025-03, ~23k
-# repos). The trailing `# vX.Y.Z` comment is kept for readability and bumped by
-# Dependabot. Local (`./…`) and `docker://…` refs are exempt. Dependabot never
-# reads .github-template/, so each starter must also match the live workflow of
-# the same name exactly, or its pins would rot unseen. A workflow a skill ships under
-# plugins/*/skills/*/templates/ is checked the same way, action by action: each pin must
-# equal the one a live workflow uses for that action.
+# .github-template/ starter workflows must be pinned to a full 40-char commit SHA, since anyone
+# with write access can repoint a mutable tag at a malicious commit. The trailing `# vX.Y.Z`
+# comment is bumped by Dependabot. Local (`./…`) and `docker://…` refs are exempt. Dependabot
+# never reads .github-template/, so each starter must match the live workflow of the same name
+# exactly. A workflow a skill ships under plugins/*/skills/*/templates/ must use, action by
+# action, the pin a live workflow uses.
 # See docs/conventions.md "Pinning GitHub Actions to commit SHAs".
 
 set -euo pipefail

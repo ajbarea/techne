@@ -88,8 +88,9 @@
   }
 
   // Zensical's script wraps each table in .md-typeset__scrollwrap, the box that scrolls;
-  // a diagram drawn at build time sits in figure.mermaid-svg. A ResizeObserver on the box and its table re-checks it when either changes width:
-  // a window resize, the side panels toggling, or web fonts arriving.
+  // a diagram drawn at build time sits in figure.mermaid-svg. A ResizeObserver on the box
+  // and its table re-checks it when either changes width: a window resize, the side panels
+  // toggling, or web fonts arriving.
   var BOXES = ".md-typeset__scrollwrap, .md-typeset .mermaid-svg";
   var names = new WeakMap();
   var observer =

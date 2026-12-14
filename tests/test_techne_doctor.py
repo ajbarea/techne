@@ -197,7 +197,7 @@ def test_partial_sister_config_names_what_it_lacks(tmp_path, machine):
     assert found["techne.toml"] == ("optional", "missing github_user, [[sisters]]")
 
 
-# Review Focus 3: gh signed in to another host, or GH_HOST set.
+# gh signed in to another host, or GH_HOST set.
 def test_gh_signed_in_to_another_host(tmp_path, machine):
     home, repo = machine
     other = {"SIGNED_IN_HOST": "ghe.example.com"}
@@ -209,7 +209,7 @@ def test_gh_signed_in_to_another_host(tmp_path, machine):
     assert found["gh-auth"] == ("ok", "signed in to ghe.example.com")
 
 
-# Review Focus 5: run from a subdirectory, a linked worktree, or outside any repo.
+# Run from a subdirectory, a linked worktree, or outside any repo.
 def test_skill_context_resolves_the_toplevel(tmp_path, machine):
     home, repo = machine
     sub = repo / "a" / "b"

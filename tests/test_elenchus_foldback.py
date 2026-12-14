@@ -140,7 +140,7 @@ def test_a_second_run_waits_for_the_first(world):
     with lock.open("w") as fh:
         held = subprocess.Popen(["flock", "-x", str(lock), "sleep", "5"])
         try:
-            # Wait until flock holds the lock, not a fixed sleep that load can outlast (#542).
+            # Wait until flock holds the lock, not a fixed sleep that load can outlast.
             deadline = time.monotonic() + 10
             while True:
                 with lock.open() as probe:

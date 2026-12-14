@@ -64,7 +64,7 @@ STEPS = ("check", "upload", "comment")
 #: The `## vids` keys, in the order of the channel's id, handle and account.
 CONTEXT_KEYS = ("youtube_channel_id", "youtube_handle", "google_account")
 SHA256 = re.compile(r"[0-9a-f]{64}")
-#: A Short is square or vertical and three minutes at most (YouTube, since 2024-10-15); the steps
+#: A Short is square or vertical and three minutes at most (YouTube's rule); the steps
 #: read the Shorts list, so anything else is uploaded by hand.
 SHORT_MAX_S = 180
 

@@ -661,7 +661,7 @@ def test_crash_in_one_check_keeps_earlier_denies(repo, monkeypatch, capsys):
     assert denied(json.loads(out.out)) and "boom" in out.err
 
 
-# --- round-two edges -----------------------------------------------------------
+# --- edges: variables, message files, pathspecs -------------------------------
 
 
 def test_cd_and_dash_c_targets_expand_variables(scratch, tmp_path, monkeypatch):
@@ -845,7 +845,7 @@ def test_input_that_is_not_json_fails_closed_only_when_it_could_name_git(payload
     assert proc.returncode == code, proc.stderr
 
 
-# --- round-three edges ---------------------------------------------------------
+# --- edges: heredoc delimiters, aliases, wrappers, subshells -------------------
 
 
 def test_backslash_quoted_heredoc_delimiter(repo):
@@ -909,7 +909,7 @@ def test_optional_value_short_flags_are_not_split(scratch):
     assert run_hook("git commit -SF00 -m x", scratch, on=[ATTRIBUTION, COMMITS_MD]) is None
 
 
-# --- round-four edges ----------------------------------------------------------
+# --- edges: shell keywords, wrapper and cd flags -------------------------------
 
 
 @pytest.mark.parametrize(
@@ -995,7 +995,7 @@ def test_staged_rename_into_commits_md(scratch):
     assert denied(run_hook("git commit -m x", scratch, on=[COMMITS_MD]))
 
 
-# --- round-five edges ----------------------------------------------------------
+# --- edges: heredocs, message variables, COMMITS.md ----------------------------
 
 
 def test_heredoc_on_a_continued_line(repo):

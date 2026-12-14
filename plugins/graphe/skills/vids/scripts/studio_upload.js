@@ -227,8 +227,8 @@ async (page) => {
       waitUntil: "domcontentloaded",
     });
     await mustBeChannel();
-    // the video's own channel, from the player data YouTube served with the page (12-08: the
-    // Short's videoDetails.channelId was its channel's id): a comment goes only on our video
+    // the video's own channel, from the player data YouTube served with the page (a Short's
+    // videoDetails.channelId is its channel's id): a comment goes only on our video
     const owner = await page.evaluate(() => {
       const details = (window.ytInitialPlayerResponse || {}).videoDetails || {};
       return { video: details.videoId || "", channel: details.channelId || "" };
@@ -291,7 +291,7 @@ async (page) => {
     if (!(await pinned())) {
       await (await mine()).thread.locator("#action-menu button").first().click();
       await page.locator("tp-yt-iron-dropdown:visible").getByText("Pin", { exact: true }).first().click();
-      // a JS element.click() on #confirm-button did nothing on 12-08; Playwright's click works
+      // a JS element.click() on #confirm-button does nothing; Playwright's click works
       await page.locator("yt-confirm-dialog-renderer:visible").getByRole("button", { name: "Pin" }).click();
       for (let i = 0; i < 50 && !(await pinned()); i++) await page.waitForTimeout(200);
     }

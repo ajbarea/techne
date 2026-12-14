@@ -598,7 +598,7 @@ def test_pptx_images_refuse_a_folder_render_did_not_make(sl, web, tmp_path):
     assert not (tmp_path / "deck.pptx").exists()
 
 
-# ------------------------------------------------- cases the first review found --
+# ------------------------------------ images, contrast levels, notes, overflow --
 
 PIXEL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=="
 
@@ -884,7 +884,7 @@ def test_render_refuses_a_folder_it_did_not_make(sl, web, tmp_path):
     assert (out / "keep.png").exists()
 
 
-# ------------------------------------------------ cases the third review found --
+# ----------------------------- see-through sections, clipped text, phone start --
 
 
 @needs_browser
@@ -923,7 +923,7 @@ def test_a_deck_that_starts_only_on_wide_screens_names_the_phone(sl, tmp_path):
     assert phone and "started on the desktop but not on a phone" in phone[0].message
 
 
-# ------------------------------------------------ cases the fourth review found --
+# ---------------------------------- script reading, spills, alt text, PDF notes --
 
 
 @needs_browser

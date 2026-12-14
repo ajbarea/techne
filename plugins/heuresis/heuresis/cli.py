@@ -177,7 +177,7 @@ def _merge_coverage(old: Coverage, new: Coverage) -> Coverage:
     notes = []
     for c in (old, new):
         if c.status == "skipped" and status != "skipped":
-            # Why it was skipped no longer describes a source that has been searched (#557), and
+            # Why it was skipped no longer describes a source that has been searched, and
             # dropping it here keeps it out of every later merge, whatever the order of runs.
             continue
         if c.status == "failed" and status == "ok":

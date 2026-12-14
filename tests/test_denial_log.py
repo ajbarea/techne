@@ -1323,7 +1323,7 @@ class CoarseClock:
 @pytest.mark.parametrize(
     ("small", "large", "linear"),
     [
-        (0.002, 0.008, True),  # under one tick at the base size: read as 0.0 before #432
+        (0.002, 0.008, True),  # under one tick at the base size: must not read as 0.0
         (0.0015, 0.024, False),  # quadratic
         (0.0005, 0.002, True),  # fast at the large size
         (0.002, 0.012, True),  # six times: linear with noise

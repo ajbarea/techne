@@ -41,8 +41,7 @@ def cs(monkeypatch):
 # A stand-in for pkill and pgrep that logs its name and arguments, and a loop probe that logs
 # whether a `timeout` process is among the ancestors of the shell running its loop (its nearest
 # shell ancestor; a `timeout` on the probe itself bounds one test, not the loop) and then ends
-# the loop (exit 1 ends a
-# `while`, 0 an `until`; `while ! probe` and `until ! probe` are not used).
+# the loop (exit 1 ends a `while`, 0 an `until`; `while ! probe` and `until ! probe` are not used).
 STUB = """#!{python}
 import os, sys
 name = os.path.basename(sys.argv[0])
@@ -628,8 +627,8 @@ def test_review_round_2_loop_shapes(cs, command, want):
 @pytest.mark.parametrize(
     "command",
     [
-        "pkill -f mutate.py",  # 11-02 and 11-09: exit 144, a mutant left in a tracked file
-        'pkill -f "http.server 8765" 2>/dev/null; python3 -m http.server 8765 &',  # 11-14
+        "pkill -f mutate.py",  # exit 144, a mutant left in a tracked file
+        'pkill -f "http.server 8765" 2>/dev/null; python3 -m http.server 8765 &',
         "kill $(pgrep -f 'scripts/mutation.py') 2>/dev/null || true",
     ],
 )
@@ -664,7 +663,7 @@ def test_a_foreground_loop_passes(cs):
 @pytest.mark.parametrize(
     ("command", "refused"),
     [
-        # `&` runs the loop in the background of a foreground call (the 11-17 failure)
+        # `&` runs the loop in the background of a foreground call
         ("nohup bash -c 'until gh pr checks 1; do sleep 30; done' >/dev/null 2>&1 &", True),
         ("while true; do sleep 1; done &", True),
         ("setsid bash -c 'while true; do sleep 1; done' &", True),

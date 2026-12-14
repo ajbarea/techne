@@ -16,7 +16,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-#: A Gemini Omni clip in Vids runs at most 15 seconds (Omni 1.2 Flash, 2026-11-05; 10 before).
+#: A Gemini Omni clip in Vids runs at most 15 seconds (Omni 1.2 Flash).
 MAX_SECONDS = 15
 #: US conversational rate, about 150 words a minute; a spoken line is timed at it.
 WORDS_PER_MINUTE = 150

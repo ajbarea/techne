@@ -163,7 +163,7 @@ def test_a_config_without_skip_loads_as_before(tmp_path):
     assert config.load(tmp_path).skip == skiplist.EMPTY
 
 
-# The sweep: the 12-08 repro printed `DUE CSCI.739.01 - ... :: Homework 5 :: ...`.
+# The sweep: a repro printed `DUE CSCI.739.01 - ... :: Homework 5 :: ...`.
 
 
 def sweep_site():

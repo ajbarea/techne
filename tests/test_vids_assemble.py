@@ -52,7 +52,7 @@ def cmd(*layers: asm.Layer, music: str | None = "song.wav") -> list[str]:
     )
 
 
-# ---------- the bound on every input (the 12-07 unbounded render) ----------
+# ---------- the bound on every input ----------
 def test_a_looped_still_gets_an_input_duration():
     argv = cmd(layer("note.png", 2.0, 5.5, still=True))
     i = argv.index("-loop")

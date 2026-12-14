@@ -266,9 +266,6 @@ def test_hooks_json_declares_the_gh_filtered_post_tool_use_hook():
     assert hook["timeout"] > 8  # the script's own budget
 
 
-# Regressions from the review of #186.
-
-
 def on_board(n: int, item_id: str = "PVTI_OLD") -> dict:
     """The membership answer for an issue or PR already on board PVT_7."""
     nodes = [{"id": item_id, "project": {"id": "PVT_7"}}]
