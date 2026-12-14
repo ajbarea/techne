@@ -263,12 +263,16 @@
       for (const s of document.querySelectorAll(".reveal .slides section")) {
         const feet = s.querySelectorAll(`:scope > :is(${FOOT})`);
         if (!feet.length) continue;
-        // Beside its slide, so every rule that reaches the slide reaches the copy.
+        // A copy of the slide (its id and classes too) beside it, so every rule that reaches the
+        // slide reaches the copy. A stack reveal.js has hidden is shown, unseen, for the read.
         const ghost = s.cloneNode(false);
-        ghost.removeAttribute("id");
-        ghost.classList.remove("present", "past", "future");
-        ghost.setAttribute("aria-hidden", "true");
         ghost.style.cssText = `display:block;position:absolute;left:-99999px;top:0;visibility:hidden;width:${width}px;height:${height}px`;
+        const stack = s.parentElement.closest("section");
+        const stackStyle = stack ? stack.style.cssText : "";
+        if (stack && getComputedStyle(stack).display === "none") {
+          stack.style.display = "block";
+          stack.style.visibility = "hidden";
+        }
         s.before(ghost);
         let tallest = 0;
         for (const f of feet) {
@@ -278,6 +282,7 @@
           }
         }
         ghost.remove();
+        if (stack) stack.style.cssText = stackStyle;
         if (tallest) s.style.setProperty("--foot-room", `${tallest + 16}px`);
       }
     }

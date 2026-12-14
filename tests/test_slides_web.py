@@ -1723,6 +1723,10 @@ MORE_SHAPES = (
     '<img class="r-stretch" alt="big" src="{pixel}">{n}</section>'
     '<section><h2>Back</h2><div class="card back-body" style="box-sizing:border-box;'
     'height:540px"><b>Tall</b></div><p class="back"><a href="#/">Back</a></p>{n}</section>'
+    # A tall body over a footnote on a stacked slide far from the opening one.
+    "<section><section><h2>Far stack</h2><p>One line.</p>{n}</section>"
+    '<section><h2>Far stack foot</h2><div class="card stack-body" style="box-sizing:border-box;'
+    'height:540px"><b>Tall</b></div><p class="footnote">Source.</p>{n}</section></section>'
     # Kept high: its margins must collapse as they do on a plain slide.
     '<section data-balance="top"><h2>Kept high</h2><p style="margin-top:30px">One line.</p>'
     "{n}</section>"
@@ -1840,7 +1844,7 @@ def test_the_balance_layout_moves_only_the_slide_body(sl, tmp_path, view):
 
 
 @needs_browser
-def test_a_tall_body_clears_a_pinned_back_link(sl, tmp_path):
+def test_a_tall_body_clears_its_pinned_foot(sl, tmp_path):
     with sl._playwright()() as pw:
         browser = sl._launch(pw)
         try:
@@ -1857,6 +1861,16 @@ def test_a_tall_body_clears_a_pinned_back_link(sl, tmp_path):
                 "document.querySelector('.present > .back').getBoundingClientRect()"
             )
             assert back["top"] >= body["bottom"], (body, back)
+            # A stacked slide, measured while reveal.js still hid its stack.
+            number = page.evaluate(
+                "__deckSlides().findIndex((s) => s.querySelector('.stack-body'))"
+            )
+            page.evaluate(sl._READ_SLIDE, number)
+            body = page.evaluate("document.querySelector('.stack-body').getBoundingClientRect()")
+            note = page.evaluate(
+                "document.querySelector('section.present > .footnote').getBoundingClientRect()"
+            )
+            assert note["top"] >= body["bottom"], (body, note)
         finally:
             browser.close()
 
