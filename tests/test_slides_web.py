@@ -1495,27 +1495,32 @@ def test_own_look_copes_with_a_percent_slide_height(sl, web):
 # ------------------------------------------------------------------------- balance --
 
 NOTE = '<aside class="notes">n</aside>'
-# Inline, so the starter's centring cannot move it down.
 HIGH = '<p style="margin-top:0">One short line.</p>'
 # Slides 4 to 9 of the starter, inserted before its first chapter slide; one more after the
 # backup divider.
+PROBE = '<section class="probe">'
 PROBES = {
-    # A ground behind the whole slide and a tall wrapper that paints nothing are not content.
-    4: "<section><h2>Probe: high</h2>"
+    # None of these is content: a ground behind the whole slide, a tall wrapper painted only
+    # with a transparent border, and screen-reader text clipped to 1px low on the slide.
+    4: f"{PROBE}<h2>Probe: high</h2>"
     '<div style="position:absolute;inset:0;z-index:-1;background:#f4f4f4"></div>'
-    f'<div style="height:470px">{HIGH}</div>{NOTE}</section>',
-    5: '<section><h2>Probe: full</h2><div class="card" style="height:470px"><b>Full</b></div>'
+    f'<div style="height:470px;border:2px solid transparent">{HIGH}</div>'
+    '<span style="position:absolute;top:560px;width:1px;height:1px;overflow:hidden;'
+    'clip:rect(0 0 0 0)">screen reader text that wraps one word to a line</span>'
     f"{NOTE}</section>",
-    6: f'<section data-balance="top"><h2>Probe: high on purpose</h2>{HIGH}{NOTE}</section>',
-    7: f'<section><h2>Probe: foot</h2>{HIGH}<p class="footnote" style="bottom:500px">Source.</p>'
+    5: f'{PROBE}<h2>Probe: full</h2><div class="card" style="height:470px"><b>Full</b></div>'
     f"{NOTE}</section>",
-    8: f'<section><h2>Probe: small</h2><p style="margin-top:220px">One short line.</p>{NOTE}'
-    "</section>",
+    6: '<section class="probe" data-balance="top">'
+    f"<h2>Probe: high on purpose</h2>{HIGH}{NOTE}</section>",
+    7: f"{PROBE}<h2>Probe: foot</h2>{HIGH}"
+    f'<p class="footnote" style="bottom:500px">Source.</p>{NOTE}</section>',
+    8: f'{PROBE}<h2>Probe: small</h2><p style="margin-top:220px">One short line.</p>'
+    f"{NOTE}</section>",
     # A footnote in the flow is content, not the foot.
-    9: f"<section><h2>Probe: footnote in flow</h2>{HIGH}"
+    9: f"{PROBE}<h2>Probe: footnote in flow</h2>{HIGH}"
     f'<p class="footnote" style="position:static;margin:0">Source.</p>{NOTE}</section>',
 }
-BACKUP_PROBE = f"<section><h2>Probe: backup high</h2>{HIGH}</section>"
+BACKUP_PROBE = f"{PROBE}<h2>Probe: backup high</h2>{HIGH}</section>"
 
 
 @pytest.fixture(scope="module")
@@ -1526,6 +1531,9 @@ def balanced(sl, tmp_path_factory):
     deck = tmp_path_factory.mktemp("balance") / "deck"
     shutil.copytree(STARTER, deck)
     index = deck / "index.html"
+    # The probes measure the checker, so the starter's centring is turned off on them.
+    css = deck / "deck.css"
+    css.write_text(css.read_text() + "\n.probe > .slide-body { margin-block: 0 !important; }\n")
     text = index.read_text()
     first = '<section data-chapter="1 · The problem">'
     text = text.replace(first, "\n".join(PROBES.values()) + "\n" + first, 1)
@@ -1579,18 +1587,58 @@ def test_small_centred_content_is_reviewed_as_sparse(balanced):
 
 
 @needs_browser
-def test_a_top_heavy_backup_slide_is_reviewed_not_blocked(sl, balanced):
-    found, by_slide = balanced
-    backup = next(f.slide for f in found if f.gate == "top-heavy" and f.slide and f.slide > 9)
-    assert _balance_gates(by_slide, backup) == {("REVIEW", "top-heavy")}
-    assert sl.verdict([f for f in found if f.slide == backup])[0] == 0
+def test_top_heavy_backup_slides_are_reviewed_in_one_line(sl, balanced):
+    found, _ = balanced
+    backups = [f for f in found if f.gate == "top-heavy" and f.slide is None]
+    assert [f.severity for f in backups] == ["REVIEW"]
+    assert re.search(r"backup slides whose content ends high .*: \d+ \(\d+%\)", backups[0].message)
+    assert sl.verdict(backups)[0] == 0
 
 
 @needs_browser
 def test_the_starter_slides_around_the_probes_are_not_top_heavy(balanced):
     found, _ = balanced
-    high = sorted(f.slide for f in found if f.gate == "top-heavy")
-    assert high[:2] == [4, 9] and len(high) == 3 and high[2] > 9, high
+    high = sorted(f.slide for f in found if f.gate == "top-heavy" and f.slide)
+    assert high == [4, 9], high
+
+
+SHAPES = (
+    "<section><section><h2>Stack top</h2><p>One line.</p>{n}</section>"
+    "<section><h2>Stack below</h2><p>One line.</p>{n}</section></section>"
+    '<section><h2>Picture</h2><img alt="a box" width="300" height="150" src="{pixel}">{n}</section>'
+    "<section><h2>Notes first</h2>{n}<p>One line.</p></section>"
+    "<section><h3>A small title</h3><p>One line.</p>{n}</section>"
+)
+
+
+@needs_browser
+def test_the_starter_centres_every_slide_shape_under_its_title(sl, web):
+    # Slides 4 to 8: two in a vertical stack, a bare image, notes before the body, an h3 title.
+    pixel = (
+        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='150'%3E"
+        "%3Crect width='300' height='150' fill='%23999'/%3E%3C/svg%3E"
+    )
+    first = '<section data-chapter="1 · The problem">'
+    path = web(first, SHAPES.format(n=NOTE, pixel=pixel) + first)
+    with sl._playwright()() as pw:
+        browser = sl._launch(pw)
+        try:
+            page, _ = sl._open(browser, path, sl.CANVAS)
+            page.add_style_tag(content=sl._STILL)
+            for i in range(3, 8):
+                page.evaluate(sl._READ_SLIDE, i)
+                m = page.evaluate(sl._BALANCE, i)
+                assert m is not None and m["title"] < 200, (i + 1, m)
+                gaps = sl.balance_gaps(m)
+                assert gaps is not None and abs(gaps["above"] - gaps["below"]) < 0.1, (i + 1, gaps)
+            page.evaluate(sl._READ_SLIDE, 5)
+            width = page.evaluate(
+                "document.querySelector('img[alt=\"a box\"]').getBoundingClientRect().width"
+                " / Reveal.getScale()"
+            )
+            assert round(width) == 300
+        finally:
+            browser.close()
 
 
 @needs_browser
@@ -1695,6 +1743,12 @@ def test_balance_skips_the_title_the_closing_slide_and_an_opt_out(sl):
 
 def test_balance_reviews_a_backup_slide_and_skips_its_sparse(sl):
     assert _balance(sl, [[0, 120, 1000, 330]], in_backup=True) == [("REVIEW", "top-heavy")]
+    found = sl.balance_findings(
+        [(3, _measured([[0, 120, 1000, 330]]), True), (4, _measured([[0, 120, 1000, 460]]), True)],
+        last_main=2,
+    )
+    assert [(f.severity, f.slide) for f in found] == [("REVIEW", None)]
+    assert "3 (62%)" in found[0].message and "4 (" not in found[0].message
     assert _balance(sl, [[0, 300, 1000, 400]], in_backup=True) == []
 
 

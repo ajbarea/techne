@@ -79,19 +79,15 @@ body,
   height: 100%;
 }
 
-/* A slide's body sits centred between its title and the slide's foot, not under the title with
-   an empty band below it. data-balance="top" keeps a slide's body high on purpose. */
-.reveal .slides > section {
+/* A slide's body (.slide-body, which deck.js wraps around everything under the title) sits
+   centred between the title and the slide's foot, not under the title with an empty band below.
+   data-balance="top" keeps a slide's body high on purpose. */
+.reveal .slides section:not(.stack) {
   flex-direction: column;
 }
 
-.reveal .slides > section:not([data-balance="top"]) > :is(h1, h2) + *,
-.reveal .slides > section:not([data-balance="top"])::after {
-  margin-top: auto;
-}
-
-.reveal .slides > section::after {
-  content: "";
+.reveal .slides section:not([data-balance="top"]) > .slide-body {
+  margin-block: auto;
 }
 
 .reveal h1,

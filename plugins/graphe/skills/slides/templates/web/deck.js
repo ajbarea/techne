@@ -229,6 +229,26 @@
     sync();
   }
 
+  // Everything under a slide's title goes in one .slide-body, which deck.css centres between the
+  // title and the foot. Notes, a pinned footnote and a back link stay where they are. The page is
+  // then marked laid out, the mark `check` waits for on a deck with .slide-body.
+  function wrapBodies() {
+    const stays = "aside.notes, .footnote, .back, script, style";
+    for (const s of document.querySelectorAll(".reveal .slides section")) {
+      const title = s.querySelector(":scope > :is(h1, h2, h3)");
+      if (!title || s.querySelector(":scope > section")) continue;
+      const parts = [];
+      for (let n = title.nextSibling; n; n = n.nextSibling) {
+        if (!(n.nodeType === 1 && n.matches(stays))) parts.push(n);
+      }
+      if (!parts.some((n) => n.nodeType === 1 || n.textContent.trim())) continue;
+      const body = html("div", { class: "slide-body" });
+      parts[0].before(body);
+      body.append(...parts);
+    }
+    document.documentElement.dataset.layout = "fit";
+  }
+
   bindValues();
   buildDots();
   document.querySelectorAll(".relmap[data-source]").forEach(buildMap);
@@ -236,6 +256,7 @@
   const chs = chapters();
   buildAgenda(chs);
   for (const k of document.querySelectorAll(".reveal .slides .kicker")) chapterInto(k, k.textContent);
+  wrapBodies();
   if (phone) {
     document.documentElement.classList.add("phone");
     // A wide figure keeps a readable size and pans sideways instead of shrinking its labels.

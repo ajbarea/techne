@@ -42,7 +42,12 @@
   body in `.slide-body` and resizes it once the fonts arrive marks the page
   `html[data-layout="fit"]` when done; `check` waits up to 5 seconds for that
   mark before reading any geometry, and reads with `getBoundingClientRect`, which
-  includes a CSS `zoom`.
+  includes a CSS `zoom`. The starter wraps its bodies before reveal.js starts and
+  sets the mark at once.
+- **A flex slide stretches what sits directly in it.** Centring a slide's children
+  with flexbox widens a bare image to the slide's width, stops margins collapsing,
+  and lays a vertical stack out as a row. The starter centres one `.slide-body`
+  wrapper instead.
 - **A 16:9 canvas shrunk to a phone is unreadable.** At 390px wide it is
   scaled to about a third, and 30px text becomes 9px. The starter switches
   phones to a portrait canvas and stacks the columns.

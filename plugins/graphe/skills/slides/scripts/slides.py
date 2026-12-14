@@ -897,10 +897,11 @@ def balance_findings(
     """Top-heavy and sparse slides, from (slide number, _BALANCE reading, in backup) per slide.
 
     The title slide and the closing slide (`last_main`) are laid out on their own terms and a
-    slide marked data-balance="top" sits high on purpose; none is judged. A backup slide is
-    reviewed, not blocked.
+    slide marked data-balance="top" sits high on purpose; none is judged. Backup slides, mostly
+    reference tables, are reviewed together in one line, not blocked.
     """
     found: list[Finding] = []
+    backup: list[str] = []
     for number, m, in_backup in measured:
         if m is None or number in (1, last_main) or m.get("balance") == "top":
             continue
@@ -911,6 +912,9 @@ def balance_findings(
         band = below > TOP_HEAVY_BAND
         corner = column > TOP_HEAVY_COLUMN and below > TOP_HEAVY_CORNER
         if (band or corner) and below > TOP_HEAVY_OVER_TOP * above:
+            if in_backup:
+                backup.append(f"{number} ({max(below, column):.0%})")
+                continue
             where = (
                 f"empty band below the content = {below:.0%} of the space under the title"
                 if band
@@ -919,7 +923,7 @@ def balance_findings(
             )
             found.append(
                 Finding(
-                    REVIEW if in_backup else BLOCK,
+                    BLOCK,
                     "top-heavy",
                     f"{where}, {above:.0%} above it; grow the figure or text, or centre the body "
                     'between the title and the foot; data-balance="top" on the <section> if it '
@@ -937,6 +941,15 @@ def balance_findings(
                     number,
                 )
             )
+    if backup:
+        found.append(
+            Finding(
+                REVIEW,
+                "top-heavy",
+                f"backup slides whose content ends high (largest empty band under the title): "
+                f"{', '.join(backup)}; fill or centre the ones you will show",
+            )
+        )
     return found
 
 
