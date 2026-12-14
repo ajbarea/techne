@@ -49,9 +49,14 @@
   and lays a vertical stack out as a row; a footnote moved into the flow lands
   under the content in the print layout, where reveal.js makes every slide a
   block. The starter centres one `.slide-body` wrapper instead, only on a slide it
-  wrapped, only on screen and only while reveal.js shows it; it keeps the
-  footnote pinned and reserves its height, and leaves a slide with a direct
-  `.r-stretch` unwrapped, since reveal.js sizes only a direct child.
+  wrapped, only on the desktop screen and only while reveal.js shows it; the
+  phone and the print layout are never wrapped. It keeps the footnote pinned and
+  reserves its height, and leaves a slide with a direct `.r-stretch` unwrapped,
+  since reveal.js sizes only a direct child.
+- **Inside `.slide-body`, the slide is no longer the parent.** On the desktop a
+  body element sized in percent of the slide shrinks to the wrapper, and a rule
+  written as `section > ul` or `h2 + p` stops matching. Size body elements in
+  pixels, and write such rules as `.slide-body > ul`.
 - **A 16:9 canvas shrunk to a phone is unreadable.** At 390px wide it is
   scaled to about a third, and 30px text becomes 9px. The starter switches
   phones to a portrait canvas and stacks the columns.

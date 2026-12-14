@@ -1743,22 +1743,36 @@ _GEOMETRY = """(s) => { const o = s.getBoundingClientRect();
                 !!e.closest('.slide-body')]; })]; }"""
 
 
-def _shapes_deck(root: pathlib.Path, balanced: bool) -> pathlib.Path:
+# Shapes that resolve against the slide itself: the desktop wrapper changes them (traps.md), so
+# they are held only on the phone and in print, which are never wrapped.
+PARENT_SHAPES = (
+    '<section><h2>Percent</h2><div style="height:50%;background:#eeeeee">Half</div>{n}</section>'
+    '<section><h2>Oversized</h2><img alt="huge" width="1800" height="1200" src="{pixel}">'
+    "{n}</section>"
+    '<section><h2>Child rule</h2><ul class="kid"><li>One</li></ul>{n}</section>'
+)
+SHAPES_CSS = (
+    "\n.reveal .slides > section > .back { position: absolute; bottom: 0; left: 8px; margin: 0; }"
+    "\n.reveal .slides section > ul.kid { margin-left: 77px; }\n"
+)
+
+
+def _shapes_deck(root: pathlib.Path, balanced: bool, parent: bool = False) -> pathlib.Path:
     deck = root / ("on" if balanced else "off")
     shutil.copytree(STARTER, deck)
     first = '<section data-chapter="1 · The problem">'
     index = deck / "index.html"
-    shapes = (SHAPES + MORE_SHAPES).format(n=NOTE, pixel=PIXEL_SVG)
+    shapes = (SHAPES + MORE_SHAPES + (PARENT_SHAPES if parent else "")).format(
+        n=NOTE, pixel=PIXEL_SVG
+    )
     index.write_text(index.read_text().replace(first, shapes + first, 1))
     css = deck / "deck.css"
-    css.write_text(
-        css.read_text() + "\n.back { position: absolute; bottom: 0; left: 8px; margin: 0; }\n"
-    )
+    css.write_text(css.read_text() + SHAPES_CSS)
     if not balanced:
         js = deck / "deck.js"
         text = js.read_text()
         for old, new in (
-            ("  wrapBodies();\n", ""),
+            ("  if (!phone && !printing) wrapBodies();\n", ""),
             (
                 "  document.fonts.ready.then(reserveFootnotes);",
                 '  document.documentElement.dataset.layout = "fit";',
@@ -1770,12 +1784,16 @@ def _shapes_deck(root: pathlib.Path, balanced: bool) -> pathlib.Path:
     return index
 
 
-def _geometry(sl, browser, index: pathlib.Path, view: str) -> list:
-    """_GEOMETRY of every slide, read on the desktop, on a phone, or in the print layout."""
+_WRAPPED = "document.querySelectorAll('.slide-body').length"
+
+
+def _geometry(sl, browser, index: pathlib.Path, view: str) -> tuple[list, int]:
+    """_GEOMETRY of every slide, read on the desktop, on a phone, or in the print layout, and
+    how many .slide-body wrappers the page holds."""
     if view == "print":
         count = sl._open(browser, index, sl.CANVAS)[0].evaluate(sl._COUNT)
         page = sl._open_print(browser, index, count)
-        return page.evaluate(f"() => __deckSlides().map({_GEOMETRY})")
+        return page.evaluate(f"() => __deckSlides().map({_GEOMETRY})"), page.evaluate(_WRAPPED)
     phone = view == "phone"
     extra = {"is_mobile": True, "has_touch": True} if phone else {}
     page, _ = sl._open(browser, index, sl.PHONE if phone else sl.CANVAS, **extra)
@@ -1784,21 +1802,25 @@ def _geometry(sl, browser, index: pathlib.Path, view: str) -> list:
     for i in range(page.evaluate(sl._COUNT)):
         page.evaluate(sl._SCROLL_TO if phone else sl._READ_SLIDE, i)
         out.append(page.evaluate(f"(i) => ({_GEOMETRY})(__deckSlides()[i])", i))
-    return out
+    return out, page.evaluate(_WRAPPED)
 
 
 @needs_browser
 @pytest.mark.parametrize("view", ["desktop", "phone", "print"])
 def test_the_balance_layout_moves_only_the_slide_body(sl, tmp_path, view):
     # The starter with every slide shape, with and without the balance layer: nothing moves but
-    # the body of a wrapped slide on the desktop, and that body moves as one block.
+    # the body of a wrapped slide on the desktop, and that body moves as one block. The phone and
+    # print views also hold shapes that resolve against the slide itself.
+    parent = view != "desktop"
     with sl._playwright()() as pw:
         browser = sl._launch(pw)
         try:
-            on = _geometry(sl, browser, _shapes_deck(tmp_path, True), view)
-            off = _geometry(sl, browser, _shapes_deck(tmp_path, False), view)
+            on, wrapped = _geometry(sl, browser, _shapes_deck(tmp_path, True, parent), view)
+            off, _ = _geometry(sl, browser, _shapes_deck(tmp_path, False, parent), view)
         finally:
             browser.close()
+    # The phone and the print layout are never wrapped.
+    assert wrapped > 0 if view == "desktop" else wrapped == 0
     assert len(on) == len(off)
     moved = 0
     for number, ((high, a), (_, b)) in enumerate(zip(on, off, strict=True), 1):

@@ -18,13 +18,13 @@ to 5s for that mark on a deck with `.slide-body`. Lesson `balanced-slides`.
 owner's must-flag 2, 6, 9, 10; must-pass 7, 8, 11, 12). Whole-body gap alone cannot separate 8
 (0.37) from 10 (0.28), so a short column (quarter strips) counts too.
 
-**Review:** PR #580. Elenchus r1 to r4 each found a starter layout side effect of centring:
-flex section (stacks, bare images), `.r-stretch`, footnote overlap and print, then unwrapped
-slides still flex. Now only a wrapped slide, on screen, while shown, is a flex column; feet
-(`.footnote, .back`) keep a measured `--foot-room`. Guard: a with/without differential over every
-slide shape on desktop, phone and print.
+**Review:** PR #580. Elenchus r1 to r5 each found a starter layout side effect of centring.
+Now: wrapper only on the desktop screen, never on phone or print; only a wrapped, shown slide is
+a flex column; feet (`.footnote, .back`) keep a measured `--foot-room`. Guard: a with/without
+differential over every slide shape (phone and print also with slide-relative shapes).
 
-**Next:** elenchus r5. Deferred (#581): print PDF not centred; footnote above the title unjudged.
+**Next:** one verify pass, then stop (round ceiling). Deferred (#581): desktop percent heights and
+`section > x` rules inside the wrapper; print PDF not centred; footnote above the title unjudged.
 
 **Verify:** `uv run --with playwright==1.63.0 --with axe-playwright-python==0.1.8 pytest -q
 tests/test_slides_web.py tests/test_lessons.py`; `make lint`.

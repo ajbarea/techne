@@ -8,6 +8,8 @@
   const SVG = "http://www.w3.org/2000/svg";
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const phone = matchMedia("(max-width: 600px)").matches;
+  // reveal.js's print layout, which the PDF export opens.
+  const printing = /print-pdf/i.test(location.search);
 
   function lookup(path) {
     const value = path.split(".").reduce((o, k) => (o == null ? undefined : o[k]), DATA);
@@ -256,17 +258,18 @@
   // is measured in a hidden copy of its own slide, so the slide's own styles apply. The page is
   // then marked laid out, the mark `check` waits for on a deck with .slide-body.
   function reserveFootnotes() {
-    if (!phone) {
+    if (!phone && !printing) {
       const { width, height } = Reveal.getConfig();
-      const room = html("div", { "aria-hidden": "true" }, document.querySelector(".reveal .slides"));
-      room.style.cssText = `position:absolute;left:-99999px;top:0;visibility:hidden;width:${width}px;height:${height}px`;
       for (const s of document.querySelectorAll(".reveal .slides section")) {
         const feet = s.querySelectorAll(`:scope > :is(${FOOT})`);
         if (!feet.length) continue;
+        // Beside its slide, so every rule that reaches the slide reaches the copy.
         const ghost = s.cloneNode(false);
         ghost.removeAttribute("id");
-        ghost.style.cssText = "display:block;position:absolute;inset:0";
-        room.append(ghost);
+        ghost.classList.remove("present", "past", "future");
+        ghost.setAttribute("aria-hidden", "true");
+        ghost.style.cssText = `display:block;position:absolute;left:-99999px;top:0;visibility:hidden;width:${width}px;height:${height}px`;
+        s.before(ghost);
         let tallest = 0;
         for (const f of feet) {
           const copy = ghost.appendChild(f.cloneNode(true));
@@ -277,7 +280,6 @@
         ghost.remove();
         if (tallest) s.style.setProperty("--foot-room", `${tallest + 16}px`);
       }
-      room.remove();
     }
     document.documentElement.dataset.layout = "fit";
   }
@@ -289,7 +291,8 @@
   const chs = chapters();
   buildAgenda(chs);
   for (const k of document.querySelectorAll(".reveal .slides .kicker")) chapterInto(k, k.textContent);
-  wrapBodies();
+  // The phone and the print layout keep reveal.js's own layout, unwrapped.
+  if (!phone && !printing) wrapBodies();
   if (phone) {
     document.documentElement.classList.add("phone");
     // A wide figure keeps a readable size and pans sideways instead of shrinking its labels.
