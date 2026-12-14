@@ -20,7 +20,7 @@ import pytest
 TESTS_DIR = pathlib.Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parent
 
-# #540 marked every bound of 2 s or less serial (0.5, 1, 2); unmarked bounds start at 5 s.
+# Every bound of 2 s or less is marked serial (0.5, 1, 2); unmarked bounds start at 5 s.
 TIGHT_BOUND_SECONDS = 2.0
 
 # Clock name -> seconds per unit.
@@ -535,7 +535,7 @@ def _test_body(body: str) -> str:
         _test_body("s = time.monotonic()\nassert True and 2.0 > time.monotonic() - s\n"),
         "import time\nBUDGET = 1.0\ndef test_x():\n    s = time.monotonic()\n"
         "    assert time.monotonic() - s < BUDGET\n",
-        # Review of #565: forms the first scanner missed.
+        # Forms an earlier scanner missed.
         _test_body("a = time.monotonic()\nb = time.monotonic()\nassert b - a < 1\n"),
         _test_body("a = time.monotonic()\ne = round(time.monotonic() - a, 2)\nassert e < 1\n"),
         _test_body("a = time.monotonic_ns()\nassert time.monotonic_ns() - a < 2_000_000_000\n"),
@@ -594,7 +594,7 @@ def test_scanner_accepts_marked_or_generous_bounds(snippet: str) -> None:
         "    subprocess.run(['tmux', 'kill-server'])\n",
         "import time\ndef test_x(p):\n    time.sleep(0.5)\n    p.kill()\n",
         "import os, time\ndef test_x(pid):\n    time.sleep(0.5)\n    os.kill(pid, 15)\n",
-        # Review of #565: forms the first scanner missed.
+        # Forms an earlier scanner missed.
         "import time\ndef test_x(p):\n    time.sleep(0.5)\n    p.wait(5)\n",
         "import time\ndef test_x(p):\n    time.sleep(0.5)\n    p.communicate(None, 5)\n",
         "import subprocess, time\ndef test_x():\n    time.sleep(0.5)\n"
@@ -605,7 +605,7 @@ def test_scanner_accepts_marked_or_generous_bounds(snippet: str) -> None:
         "    child = subprocess.Popen(['bash', '-c', 'trap \"\" TERM; sleep 60'])\n"
         "    try:\n        time.sleep(0.3)\n        run_handoff(env)\n"
         "    finally:\n        child.kill()\n",
-        # Verify pass of #565: a Popen after an earlier, unrelated sleep.
+        # A Popen after an earlier, unrelated sleep.
         "import subprocess, time\ndef test_x(env):\n    time.sleep(0.01)\n"
         "    p = subprocess.Popen(['bash'])\n    time.sleep(0.3)\n    run_handoff(env)\n",
     ],

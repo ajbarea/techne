@@ -36,11 +36,10 @@ from dataclasses import dataclass, field
 HERE = pathlib.Path(__file__).resolve().parent
 MODEL = "base.en"
 #: A failing word's span is heard again with this larger model before the word counts as lost:
-#: base.en misplaces 30 s windows, and heard Video 09's 'Anthropic' as 'and thropic' once a cut
-#: moved its window, where small.en heard it right.
+#: base.en misplaces 30 s windows and mishears a word a cut moved ('Anthropic' as 'and thropic').
 RECHECK_MODEL = "small.en"
 #: A failing run is heard with the words either side of it whole, plus this much (seconds): a
-#: span cut at a word's edge lost that word, and on Video 09's cut, the word after it.
+#: span cut at a word's edge loses that word, and can lose the word after it.
 RECHECK_PAD = 0.5
 #: Lines whisper writes over music, silence or noise that nobody said.
 STOCK_PHRASES = (

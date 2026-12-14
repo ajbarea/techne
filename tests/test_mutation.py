@@ -506,9 +506,9 @@ if __name__ == "__main__":
 
 
 def test_every_mutant_of_a_function_gets_its_own_key(tmp_path):
-    # A comment directly above a wrapped def, or a method right after its class line, once
-    # made every mutant of that function hash to the signature alone, so one equivalent.toml
-    # entry would have hidden them all.
+    # A comment directly above a wrapped def, or a method right after its class line, must not
+    # make every mutant of that function hash to the signature alone, or one equivalent.toml
+    # entry would hide them all.
     repo = _toy_repo(tmp_path, TIGHT_HOOK, TOY_TEST.replace("rm -rf /", "rm -rf /x"))
     out = tmp_path / "results.json"
     mutation.main(["--root", str(repo), "--workers", "1", "--out", str(out), "--report-only"])

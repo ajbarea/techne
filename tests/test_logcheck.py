@@ -792,7 +792,7 @@ def test_undecodable_file_is_skipped(tmp_path: Path) -> None:
     assert run(root).returncode == 0
 
 
-# --- review round 1: each case a reviewer reproduced ------------------------------------------
+# --- reproduced edge cases --------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -969,7 +969,7 @@ def test_a_symlink_to_a_file_outside_the_repo_is_not_followed(tmp_path: Path) ->
     assert run(root).returncode == 0
 
 
-# --- review round 2 ---------------------------------------------------------------------------
+# --- heredocs, symlinked configs, more secret shapes ------------------------------------------
 
 
 @pytest.mark.parametrize(

@@ -1,4 +1,3 @@
-# tests/test_heuresis_store.py
 """Idea files: ids, round-trips, validation, verdict log."""
 
 from __future__ import annotations

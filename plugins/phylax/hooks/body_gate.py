@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 
-# The maintainer's rule (10-29): at most about 150 visible words for a PR, 300
+# The maintainer's rule: at most about 150 visible words for a PR, 300
 # for an issue; a comment is held to a PR's. "About" allows a tenth more.
 BUDGET = {"PR": 150, "issue": 300, "comment": 150}
 SLACK = 1.1

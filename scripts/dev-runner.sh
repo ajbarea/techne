@@ -23,10 +23,7 @@ if [[ $# -lt 1 ]]; then
   exit 64
 fi
 
-# Portable nanosecond timestamp. Falls back gracefully:
-#   - python3 (works on macOS + Linux + WSL)
-#   - GNU date +%s%N (Linux)
-#   - Second precision via date +%s padded to ns (universal fallback)
+# Nanosecond timestamp: python3, else GNU date +%s%N, else date +%s padded to ns.
 get_ns() {
   if command -v python3 >/dev/null 2>&1; then
     python3 -c 'import time; print(time.time_ns())'

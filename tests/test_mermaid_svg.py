@@ -1233,7 +1233,7 @@ def test_prune_cli_uses_env_var_and_flags(tmp_path):
     assert not (cache / f"{KEY_C}.svg").exists()
 
 
-# ---- #531 edge cases: stdout noise, Windows queue reader, per-page ids, underscore edges ----
+# ---- Edge cases: stdout noise, Windows queue reader, per-page ids, underscore edges ----
 
 
 @pytest.mark.parametrize(

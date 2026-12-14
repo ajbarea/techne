@@ -43,8 +43,8 @@ sys.path.insert(0, str(PLUGIN))
 from heuresis import gold  # noqa: E402
 
 DEFAULT_CASES = PLUGIN / "gold" / "cases.yaml"
-# A full triage took about two minutes in the phase 1 live run; twenty minutes leaves room for
-# slow sources and retries without letting a stuck session hold the whole set.
+# A full triage takes about two minutes; twenty leaves room for slow sources and retries
+# without letting a stuck session hold the whole set.
 DEFAULT_TIMEOUT = 1200
 # Seconds a timed-out session gets to exit on SIGTERM before its process group is killed.
 TERM_GRACE = 5

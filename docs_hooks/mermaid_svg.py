@@ -77,16 +77,15 @@ CONFIG = {
     "themeVariables": {"dropShadow": "none"},
     "sequence": {"actorFontSize": "16px", "messageFontSize": "16px", "noteFontSize": "16px"},
 }
-# The figure's layout, carried in each SVG's own <style> so the renderer needs no site CSS.
-# The SVG is sized from its viewBox before first paint, so nothing moves as the page
-# loads. A wide diagram shrinks to fit only down to MIN_SCALE of its drawn size; past that
-# its figure scrolls sideways. Zensical's figure rule (centred, fit-content) would collapse a
-# 100%-wide SVG. Only a figure with a twin is a size container: containment would collapse
-# a figure in a shrink-to-fit box (a table cell, a card) to no width. The pulse paths stay
-# unfilled and unseen here even when the site has not loaded figures.css, which runs them.
 # A diagram shrinks to fit its column down to this share of its drawn size, so a 16 px
 # label stays 12 px; past that the figure scrolls sideways.
 MIN_SCALE = 0.75
+# The figure's layout, carried in each SVG's own <style> so the renderer needs no site CSS.
+# The SVG is sized from its viewBox before first paint, so nothing moves as the page
+# loads. Zensical's figure rule (centred, fit-content) would collapse a 100%-wide SVG. Only
+# a figure with a twin is a size container: containment would collapse a figure in a
+# shrink-to-fit box (a table cell, a card) to no width. The pulse paths stay unfilled and
+# unseen here even when the site has not loaded figures.css, which runs them.
 FIGURE_CSS = (
     ".md-typeset figure.mermaid-svg{display:block;width:auto;max-width:none;margin:1em 0;"
     "overflow-x:auto;line-height:normal}"

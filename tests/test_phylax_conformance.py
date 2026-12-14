@@ -177,7 +177,7 @@ def test_each_listed_guard_fires_through_hooks_json(tmp_path, option):
     assert got_off == {None}, (option, got_off)
 
 
-# --- fail closed (techne#378) ------------------------------------------------------------
+# --- fail closed --------------------------------------------------------------------------
 # Claude Code lets a tool call through when a PreToolUse command hook crashes, exits 1, cannot
 # start or times out, unless the hook sets onFailure "block" (v2.1.295+). A guard without it
 # stops nothing on its worst day.
@@ -265,7 +265,7 @@ def test_every_blocking_hook_with_its_options_off_exits_0_without_output(tmp_pat
         assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", ""), matcher
 
 
-# --- a broken guard says how to switch it off (techne#378) ----------------------------------
+# --- a broken guard says how to switch it off ---------------------------------------------
 
 HOOKS = ROOT / "plugins" / "phylax" / "hooks"
 EMAIL_TOOL = "mcp__plugin_epistole_epistole__create_draft"

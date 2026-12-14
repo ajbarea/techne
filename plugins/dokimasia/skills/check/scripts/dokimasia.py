@@ -112,9 +112,7 @@ MAILTO_ENV = "DOKIMASIA_MAILTO"
 #: fortnightly and leaves most runs hitting no network at all.
 CACHE_TTL = 14 * 86400
 #: Bumped whenever a cached record gains or loses a field. A cached entry from an older
-#: shape is a miss, so the new field is fetched rather than read as absent. Without this,
-#: adding `print_year` left every cached record reporting no print year, and the drift it
-#: was written to remove survived in exactly the entries the cache was covering.
+#: shape is a miss, so the new field is fetched rather than read as absent.
 RECORD_SCHEMA = 3
 
 
@@ -722,7 +720,7 @@ _IN_WORD = re.compile(r"(?<![A-Za-z])in(?![A-Za-z])", re.I)
 #: What separates the first author from the rest of a printed author list, read after
 #: accents are folded and ties and TeX spaces made spaces. Short conjunctions (Spanish `y`,
 #: Portuguese `e`, Catalan `i`, German `u.`, Hungarian `és`) count only in lower case and
-#: between spaces, so neither the `E.` of `E.~Hill` nor a surname `Es` splits a name.
+#: between spaces, so the `E.` of `E.~Hill` and a surname `Es` never split a name.
 _AUTHOR_BREAK = re.compile(
     r",|;|/|\\?&|\\textbullet\b|\\and\b|\\etal\b|\b(?i:and|with|et|und|en|och)\b"
     r"|(?<=\s)(?:y|e|i|u\.?|es)(?=\s)"
@@ -936,7 +934,7 @@ def read_document(doc: Path) -> Document:
         star,
         named,
         bool(cites) or uses or star or hand,
-        # A document that uses BibTeX or biblatex is a BibTeX document, as it always was here;
+        # A document that uses BibTeX or biblatex is a BibTeX document;
         # a `thebibliography` beside that is not read, whatever conditionals surround it.
         hand and not mentions,
         # A file of loose `\bibitem`s counts only as part of a hand-written list.
@@ -1487,11 +1485,8 @@ def crossref_fields(message: dict) -> dict:
             for a in message.get("author") or []
         ],
         "year": _crossref_year(message, "issued"),
-        # A journal that posts online first has two years, and both are correct to cite by.
-        # Springer gave "Ethics in the mining of software repositories" an issued date of
-        # 2021-11-02 and a print date of 2022-01, and the entry cites it as EMSE 27(1), 2022,
-        # which is what the journal's own citation says. Reporting that as drift every run is
-        # how a scheduled check teaches its reader to ignore it.
+        # A journal that posts online first has two years, and both are correct to cite by
+        # (issued 2021-11, printed 2022-01, cited as 2022): neither is drift.
         "print_year": _crossref_year(message, "published-print"),
         "source": "crossref",
     }

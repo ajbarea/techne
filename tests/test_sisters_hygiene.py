@@ -593,7 +593,7 @@ def test_a_file_created_between_survey_and_removal_stops_the_removal(fleet, hy):
     assert (wt / "notes.txt").exists()
 
 
-# ------------------------------------------------- regressions from review --
+# ------------------------------------------------------- held and removed --
 
 
 def test_a_remote_branch_with_no_pr_is_never_removed_even_inside_main(fleet):

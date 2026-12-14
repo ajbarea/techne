@@ -1021,7 +1021,7 @@ ART_MIN_SHARE = 0.25
 # The starter's placeholder colours, read from the starter so a change there moves this check.
 STARTER_CSS = pathlib.Path(__file__).resolve().parent.parent / "templates" / "web" / "deck.css"
 LOOK_TOKENS = ("--paper", "--ink", "--ours", "--risk", "--fix", "--neutral")
-# talks#92's setting: room light added at 30% of projector white.
+# Room light added at 30% of projector white (references/look.md).
 ROOM_LIGHT = 0.3
 VISIONS = (None, "protanomaly", "deuteranomaly", "tritanomaly")
 # WCAG 2.2 SC 1.4.11: a mark needs 3:1 against what is next to it, through a fill or an outline.
@@ -1219,9 +1219,9 @@ _READ_SLIDE = (
 
 # reveal.js paints slide backgrounds on a layer beside the slides, which axe reads as an
 # element overlapping the text and gives up on. For the run the layer is hidden and its
-# colour is painted on .slides, under the section. Over an image, a
-# gradient or a video (on the layer or the section) the contrast rules are skipped and the
-# slide's text is counted as unchecked.
+# colour is painted on .slides, under the section. Over an image, a gradient or a video (on
+# the layer or the section) the contrast rules are skipped and the slide's text is counted as
+# unchecked.
 # reveal.js puts an image or gradient on a child of the background element, and a video or
 # iframe inside it, so the whole subtree is searched.
 _SLIDE_PICTURE = """const pictureBehind = (s, painted) => {
@@ -2159,7 +2159,7 @@ SLIDE_EMU = (12192000, 6858000)
 _TITLE_ONLY = 5
 # reveal.js's own navigation: PowerPoint has its own, so the pictures leave it out.
 # `.web-only` marks text that only makes sense in a browser (a "hover for a summary" note);
-# the export hides it, so it is neither in the picture nor in the alt text.
+# the export hides it, so the picture and the alt text both leave it out.
 _NO_NAVIGATION = (
     ".reveal .controls, .reveal .progress, .reveal .slide-number, .web-only"
     " { display: none !important; }"

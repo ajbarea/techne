@@ -1,5 +1,4 @@
 #!/bin/bash
-##############################################################################
 # theoros: observed live dev session.
 #
 # Claude drives an interactive REPL in a named tmux session; the human
@@ -15,7 +14,6 @@
 #
 # Panes are addressed by tmux pane id (%N), never by window.pane index, so a
 # tmux.conf with base-index 1 or pane-base-index 1 does not break the layout.
-##############################################################################
 
 set -euo pipefail
 shopt -s inherit_errexit  # a failed lookup inside $( ) must abort the command

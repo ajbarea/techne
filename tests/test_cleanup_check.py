@@ -632,7 +632,7 @@ def test_outside_git_the_walk_skips_environments(tmp_path):
     assert len(got) == 1 and got[0].startswith("tests/test_a.py:1")
 
 
-# --- review round 1 regressions -----------------------------------------------------------
+# --- prune refusals: sisters and the prune key ---------------------------------------------
 
 
 def load_module():
@@ -875,7 +875,7 @@ def test_lesson_glob_with_a_wildcard_before_the_first_slash(tmp_path):
     assert any("lessons-a/x.md:1 'y'" in g for g in check(root, tmp_path))
 
 
-# --- mutation round: exact output, environment, wiring --------------------------------------
+# --- exact output, environment, wiring -------------------------------------------------------
 
 GOLDEN_FILES = {
     ".claude/skill-context.md": (
@@ -1167,7 +1167,7 @@ def test_prune_output_dry_and_applied(tmp_path):
     )
 
 
-# --- mutation round 2: every message whole, and the cells mutants survived -------------------
+# --- every message whole, and the cells mutants survived ------------------------------------
 
 
 def one(root: Path, home: Path, *extra: str) -> str:
@@ -1710,7 +1710,7 @@ def test_glob_double_star_inside_a_name():
     assert not mod.glob_regex("a**bz").match("axz")
 
 
-# --- mutation round 3: cells each guard needs to go red -----------------------------------
+# --- cells each guard needs to go red -----------------------------------------------------
 
 
 def test_a_prose_line_in_the_cleanup_section_is_an_error_and_a_comment_is_not(tmp_path):
@@ -1854,7 +1854,7 @@ def test_prune_refuses_when_the_roadmap_vanishes_mid_run(tmp_path, monkeypatch, 
     assert capsys.readouterr().out == "repo: refused: ROADMAP.md is gone\n"
 
 
-# --- review round 2 -----------------------------------------------------------------------
+# --- clone case, unclosed fences, rules globs ---------------------------------------------
 
 
 def clone_as(tmp_path: Path, folder: str, url: str) -> Path:
@@ -1940,7 +1940,7 @@ def test_a_rules_glob_reaches_into_a_skipped_folder(tmp_path):
     assert "'a' has no Since" in one(r, tmp_path)
 
 
-# --- verify round 3: shapes the scanner cannot vouch for -------------------------------------
+# --- shapes the scanner cannot vouch for ----------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -2016,7 +2016,7 @@ def test_a_dangling_break_goes_only_where_no_reader_sees_an_underline(text, expe
     assert mod.without(text, mod.done_sections(text)) == expect
 
 
-# --- review r1 of #394: CRLF config, link targets, retry keys, edges ----------------------
+# --- CRLF config, link targets, retry keys, edges ----------------------------------------
 
 
 @pytest.mark.parametrize("nl", ["\n", "\r\n"])
@@ -2225,7 +2225,7 @@ def test_check_leaves_a_registered_report_roadmap_alone(tmp_path, registered):
         assert len(got) == 2 and "keeps a log of finished work" in got[0]
 
 
-# --- review 11-30 (agy first pass): false positives a clean repo would fail CI on -----------
+# --- false positives a clean repo would fail CI on ------------------------------------------
 
 RETRY = "retr" + "y"  # built, so this file does not trip the check it tests
 
@@ -2318,7 +2318,7 @@ def test_a_registered_report_roadmap_is_left_alone_without_a_roster(
         assert len(got) == 1 and "keeps a log of finished work" in got[0], got
 
 
-# --- review 11-30 round 1: the ## cleanup section, git's own flags, command-line retries -----
+# --- the ## cleanup section, git's own flags, command-line retries ----------------------------
 
 
 def commit_all(root: Path) -> None:
@@ -2492,7 +2492,7 @@ def test_a_near_miss_setext_heading_over_two_lines_is_an_error(tmp_path):
     assert "names cleanup but is not the `## cleanup` heading" in refused(root, tmp_path)
 
 
-# --- review 11-30 round 2: anything that may be meant as the section is an error -----------
+# --- anything that may be meant as the section is an error -----------------------------------
 
 
 @pytest.mark.parametrize(
@@ -2634,7 +2634,7 @@ def test_a_runner_retry_flag_is_read_as_a_command(tmp_path, text, flagged_line):
         assert len(got) == 1 and got[0].startswith(f"{rel}:{flagged_line} "), got
 
 
-# --- review 11-30 round 3: the section is a strict whitelist ---------------------------------
+# --- the section is a strict whitelist -------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -2752,7 +2752,7 @@ def test_a_comment_closes_where_commonmark_closes_it(tmp_path, ctx):
     assert out.returncode == 0, out.stdout
 
 
-# --- review 11-30 round 4 -------------------------------------------------------------------
+# --- fences, indented code and comments in the section --------------------------------------
 
 
 @pytest.mark.parametrize(

@@ -1426,7 +1426,7 @@ def test_only_a_runs_own_sessions_may_read_back_their_saved_outputs(
     assert (str(run.session_store(cwd)) in dirs) is run_session
 
 
-# The fleet's heavy pool (klepsydra#423): tests and setup run through klepsydra's heavy.sh
+# The fleet's heavy pool: tests and setup run through klepsydra's heavy.sh
 # when it is there, so the pool's memory check, line and run log cover the harness too.
 STUB_HEAVY = """#!/usr/bin/env bash
 printf '%s\\n' "$FLEET_HEAVY_TIMEOUT" "$@" >"$(dirname "$0")/argv"

@@ -2488,7 +2488,7 @@ def test_unquoted_styles_are_uncompared(dk, printed):
 @pytest.mark.parametrize(
     "printed",
     [
-        # A comma inside an invented title used to expose the real one.
+        # A comma inside an invented title must not expose the real one.
         "A.~Vaswani, ``Rethinking, attention is all you need, and more,'' 2017.",
         "A.~Vaswani, ``Rethinking transformers: Attention is all you need,'' 2017.",
         # A chapter borrowing its volume's DOI: the quoted title is the chapter's.

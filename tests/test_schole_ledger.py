@@ -66,7 +66,7 @@ def item(lines, name, course="ISTE.476/782.01 - Visual Analytics"):
     return found[0]
 
 
-# The Power BI miss (techne#479): ISTE-782 Assignment 4, posted mid-November and due Dec 07,
+# The Power BI miss: ISTE-782 Assignment 4, posted mid-November and due Dec 07,
 # never reached a sweep, which lists only what falls due within 14 days.
 def test_assignment_4_was_invisible_to_the_sweep_on_nov_18():
     pages = recorded()
