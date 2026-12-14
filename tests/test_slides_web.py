@@ -1715,6 +1715,130 @@ def test_the_starter_keeps_its_footnotes_at_the_bottom_on_screen_and_in_print(sl
             browser.close()
 
 
+# Shapes the balance layer leaves unwrapped or high, and a tall body over a pinned back link.
+MORE_SHAPES = (
+    '<section><img alt="untitled" width="400" height="200" src="{pixel}">{n}</section>'
+    "<section><header><h2>Header title</h2></header><p>One line.</p>{n}</section>"
+    '<section><h2>Stretch pair</h2><img alt="beside" width="200" height="100" src="{pixel}">'
+    '<img class="r-stretch" alt="big" src="{pixel}">{n}</section>'
+    '<section><h2>Back</h2><div class="card back-body" style="box-sizing:border-box;'
+    'height:540px"><b>Tall</b></div><p class="back"><a href="#/">Back</a></p>{n}</section>'
+    # Kept high: its margins must collapse as they do on a plain slide.
+    '<section data-balance="top"><h2>Kept high</h2><p style="margin-top:30px">One line.</p>'
+    "{n}</section>"
+)
+PIXEL_SVG = (
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='150'%3E"
+    "%3Crect width='300' height='150' fill='%23999'/%3E%3C/svg%3E"
+)
+# Whether a slide keeps its body high (data-balance="top"), and every element in it, in document
+# order, as [x, y, w, h] from the slide's top left with whether it sits in the slide's .slide-body;
+# the wrapper itself is left out.
+_GEOMETRY = """(s) => { const o = s.getBoundingClientRect();
+  const k = Reveal.isPrintView() ? 1 : Reveal.getScale();
+  return [s.getAttribute('data-balance') === 'top',
+    [...s.querySelectorAll('*')].filter((e) => !e.matches('.slide-body'))
+      .map((e) => { const r = e.getBoundingClientRect();
+        return [[(r.left - o.left) / k, (r.top - o.top) / k, r.width / k, r.height / k],
+                !!e.closest('.slide-body')]; })]; }"""
+
+
+def _shapes_deck(root: pathlib.Path, balanced: bool) -> pathlib.Path:
+    deck = root / ("on" if balanced else "off")
+    shutil.copytree(STARTER, deck)
+    first = '<section data-chapter="1 · The problem">'
+    index = deck / "index.html"
+    shapes = (SHAPES + MORE_SHAPES).format(n=NOTE, pixel=PIXEL_SVG)
+    index.write_text(index.read_text().replace(first, shapes + first, 1))
+    css = deck / "deck.css"
+    css.write_text(
+        css.read_text() + "\n.back { position: absolute; bottom: 0; left: 8px; margin: 0; }\n"
+    )
+    if not balanced:
+        js = deck / "deck.js"
+        text = js.read_text()
+        for old, new in (
+            ("  wrapBodies();\n", ""),
+            (
+                "  document.fonts.ready.then(reserveFootnotes);",
+                '  document.documentElement.dataset.layout = "fit";',
+            ),
+        ):
+            assert old in text
+            text = text.replace(old, new, 1)
+        js.write_text(text)
+    return index
+
+
+def _geometry(sl, browser, index: pathlib.Path, view: str) -> list:
+    """_GEOMETRY of every slide, read on the desktop, on a phone, or in the print layout."""
+    if view == "print":
+        count = sl._open(browser, index, sl.CANVAS)[0].evaluate(sl._COUNT)
+        page = sl._open_print(browser, index, count)
+        return page.evaluate(f"() => __deckSlides().map({_GEOMETRY})")
+    phone = view == "phone"
+    extra = {"is_mobile": True, "has_touch": True} if phone else {}
+    page, _ = sl._open(browser, index, sl.PHONE if phone else sl.CANVAS, **extra)
+    page.add_style_tag(content=sl._ALL_FRAGMENTS if phone else sl._STILL)
+    out = []
+    for i in range(page.evaluate(sl._COUNT)):
+        page.evaluate(sl._SCROLL_TO if phone else sl._READ_SLIDE, i)
+        out.append(page.evaluate(f"(i) => ({_GEOMETRY})(__deckSlides()[i])", i))
+    return out
+
+
+@needs_browser
+@pytest.mark.parametrize("view", ["desktop", "phone", "print"])
+def test_the_balance_layout_moves_only_the_slide_body(sl, tmp_path, view):
+    # The starter with every slide shape, with and without the balance layer: nothing moves but
+    # the body of a wrapped slide on the desktop, and that body moves as one block.
+    with sl._playwright()() as pw:
+        browser = sl._launch(pw)
+        try:
+            on = _geometry(sl, browser, _shapes_deck(tmp_path, True), view)
+            off = _geometry(sl, browser, _shapes_deck(tmp_path, False), view)
+        finally:
+            browser.close()
+    assert len(on) == len(off)
+    moved = 0
+    for number, ((high, a), (_, b)) in enumerate(zip(on, off, strict=True), 1):
+        assert len(a) == len(b), number
+        shifts: list[float] = []
+        for (ra, in_body), (rb, _) in zip(a, b, strict=True):
+            d = [x - y for x, y in zip(ra, rb, strict=True)]
+            if in_body and view == "desktop" and not high:
+                assert abs(d[0]) < 0.6 and abs(d[2]) < 0.6 and abs(d[3]) < 0.6, (number, d)
+                if rb[2] or rb[3]:  # an SVG <defs> part has no box to move
+                    shifts.append(d[1])
+            else:
+                assert all(abs(v) < 0.6 for v in d), (number, ra, rb)
+        assert not shifts or max(shifts) - min(shifts) < 1, (number, min(shifts), max(shifts))
+        moved += bool(shifts) and abs(shifts[0]) >= 1
+    assert moved >= (5 if view == "desktop" else 0)
+
+
+@needs_browser
+def test_a_tall_body_clears_a_pinned_back_link(sl, tmp_path):
+    with sl._playwright()() as pw:
+        browser = sl._launch(pw)
+        try:
+            page, _ = sl._open(browser, _shapes_deck(tmp_path, True), sl.CANVAS)
+            page.add_style_tag(content=sl._STILL)
+            # reveal.js still hides a slide far from the one shown, wrapped or not.
+            assert page.evaluate("getComputedStyle(__deckSlides().at(-1)).display") == "none"
+            number = page.evaluate(
+                "__deckSlides().findIndex((s) => s.querySelector(':scope > .back'))"
+            )
+            page.evaluate(sl._READ_SLIDE, number)
+            body = page.evaluate("document.querySelector('.back-body').getBoundingClientRect()")
+            back = page.evaluate(
+                "document.querySelector('.present > .back').getBoundingClientRect()"
+            )
+            assert back["top"] >= body["bottom"], (body, back)
+        finally:
+            browser.close()
+
+
 @needs_browser
 def test_a_centred_stock_deck_is_sparse_not_top_heavy(sl, tmp_path):
     # reveal.js's center option leaves the same margin above the title and below the line.

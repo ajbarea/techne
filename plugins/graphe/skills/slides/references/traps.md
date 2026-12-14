@@ -48,9 +48,10 @@
   with flexbox widens a bare image to the slide's width, stops margins collapsing,
   and lays a vertical stack out as a row; a footnote moved into the flow lands
   under the content in the print layout, where reveal.js makes every slide a
-  block. The starter centres one `.slide-body` wrapper instead, keeps the footnote
-  pinned and reserves its height, and leaves a slide with a direct `.r-stretch` unwrapped, since
-  reveal.js sizes only an `r-stretch` that is a direct child of its slide.
+  block. The starter centres one `.slide-body` wrapper instead, only on a slide it
+  wrapped, only on screen and only while reveal.js shows it; it keeps the
+  footnote pinned and reserves its height, and leaves a slide with a direct
+  `.r-stretch` unwrapped, since reveal.js sizes only a direct child.
 - **A 16:9 canvas shrunk to a phone is unreadable.** At 390px wide it is
   scaled to about a third, and 30px text becomes 9px. The starter switches
   phones to a portrait canvas and stacks the columns.

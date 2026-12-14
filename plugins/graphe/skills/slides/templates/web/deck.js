@@ -229,10 +229,13 @@
     sync();
   }
 
+  // What sits at a slide's foot: kept out of the body, and its height kept free below it.
+  const FOOT = ".footnote, .back";
+
   // Everything under a slide's title goes in one .slide-body, which deck.css centres between the
-  // title and the foot. Notes, a pinned footnote and a back link stay where they are.
+  // title and the foot. Notes and the foot stay where they are.
   function wrapBodies() {
-    const stays = "aside.notes, .footnote, .back, script, style";
+    const stays = `aside.notes, ${FOOT}, script, style`;
     for (const s of document.querySelectorAll(".reveal .slides section")) {
       const title = s.querySelector(":scope > :is(h1, h2, h3)");
       // A stack holds slides; reveal.js sizes an r-stretch only as a direct child of its slide.
@@ -248,20 +251,31 @@
     }
   }
 
-  // A pinned footnote covers the bottom of its slide, so on the desktop its height, measured once
-  // the fonts are in, is kept free below the body (deck.css reads --foot-room). The page is then
-  // marked laid out, the mark `check` waits for on a deck with .slide-body.
+  // A pinned footnote or back link covers the bottom of its slide, so on the desktop its height,
+  // measured once the fonts are in, is kept free below the body (deck.css reads --foot-room). Each
+  // is measured in a hidden copy of its own slide, so the slide's own styles apply. The page is
+  // then marked laid out, the mark `check` waits for on a deck with .slide-body.
   function reserveFootnotes() {
     if (!phone) {
       const { width, height } = Reveal.getConfig();
-      const room = html("div", { "aria-hidden": "true" }, document.querySelector(".reveal"));
+      const room = html("div", { "aria-hidden": "true" }, document.querySelector(".reveal .slides"));
       room.style.cssText = `position:absolute;left:-99999px;top:0;visibility:hidden;width:${width}px;height:${height}px`;
-      const ruler = html("p", { class: "footnote" }, room);
       for (const s of document.querySelectorAll(".reveal .slides section")) {
-        const note = s.querySelector(":scope > .footnote");
-        if (!note) continue;
-        ruler.innerHTML = note.innerHTML;
-        s.style.setProperty("--foot-room", `${ruler.offsetHeight + 16}px`);
+        const feet = s.querySelectorAll(`:scope > :is(${FOOT})`);
+        if (!feet.length) continue;
+        const ghost = s.cloneNode(false);
+        ghost.removeAttribute("id");
+        ghost.style.cssText = "display:block;position:absolute;inset:0";
+        room.append(ghost);
+        let tallest = 0;
+        for (const f of feet) {
+          const copy = ghost.appendChild(f.cloneNode(true));
+          if (["absolute", "fixed"].includes(getComputedStyle(copy).position)) {
+            tallest = Math.max(tallest, copy.offsetHeight);
+          }
+        }
+        ghost.remove();
+        if (tallest) s.style.setProperty("--foot-room", `${tallest + 16}px`);
       }
       room.remove();
     }
@@ -303,8 +317,7 @@
     controlsTutorial: false,
     // A phone gets a portrait canvas and scroll view, and deck.css stacks the columns, so text
     // stays readable instead of a 16:9 slide shrunk to a third of its size.
-    // On the desktop each slide is a flex column, so deck.css can centre its body under the title.
-    ...(phone ? { view: "scroll" } : { display: "flex" }),
+    ...(phone ? { view: "scroll" } : {}),
     scrollActivationWidth: null,
     plugins: [RevealNotes],
   }).then(() => {

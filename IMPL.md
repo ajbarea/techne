@@ -18,13 +18,13 @@ to 5s for that mark on a deck with `.slide-body`. Lesson `balanced-slides`.
 owner's must-flag 2, 6, 9, 10; must-pass 7, 8, 11, 12). Whole-body gap alone cannot separate 8
 (0.37) from 10 (0.28), so a short column (quarter strips) counts too.
 
-**Review:** PR #580. Elenchus r1: flex section broke stacks and bare images, fixed by the
-`.slide-body` wrapper; backups folded. r2: wrapper hid `.r-stretch` (now left unwrapped); body
-could run under the pinned footnote; hidden heading. r3: an in-flow footnote broke the print
-layout, so the footnote stays pinned and deck.js reserves its measured height (`--foot-room`);
-tests pin each starter footnote to its slide's bottom on screen and in print.
+**Review:** PR #580. Elenchus r1 to r4 each found a starter layout side effect of centring:
+flex section (stacks, bare images), `.r-stretch`, footnote overlap and print, then unwrapped
+slides still flex. Now only a wrapped slide, on screen, while shown, is a flex column; feet
+(`.footnote, .back`) keep a measured `--foot-room`. Guard: a with/without differential over every
+slide shape on desktop, phone and print.
 
-**Next:** elenchus r4. Deferred: a pinned footnote above the title leaves the slide unjudged.
+**Next:** elenchus r5. Deferred (#581): print PDF not centred; footnote above the title unjudged.
 
 **Verify:** `uv run --with playwright==1.63.0 --with axe-playwright-python==0.1.8 pytest -q
 tests/test_slides_web.py tests/test_lessons.py`; `make lint`.
