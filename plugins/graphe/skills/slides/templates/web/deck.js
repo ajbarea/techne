@@ -263,7 +263,8 @@
     controlsTutorial: false,
     // A phone gets a portrait canvas and scroll view, and deck.css stacks the columns, so text
     // stays readable instead of a 16:9 slide shrunk to a third of its size.
-    ...(phone ? { view: "scroll" } : {}),
+    // On the desktop each slide is a flex column, so deck.css can centre its body under the title.
+    ...(phone ? { view: "scroll" } : { display: "flex" }),
     scrollActivationWidth: null,
     plugins: [RevealNotes],
   }).then(() => {

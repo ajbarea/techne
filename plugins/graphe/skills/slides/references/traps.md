@@ -38,6 +38,11 @@
   `window.Reveal = deck` after creating it.
 - **SVG text is not contrast-checked.** axe skips text inside a figure marked
   `role="img"`. Colour figure text with the `deck.css` tokens, which clear 7:1.
+- **A deck that fits its slides after fonts load.** One that wraps each slide's
+  body in `.slide-body` and resizes it once the fonts arrive marks the page
+  `html[data-layout="fit"]` when done; `check` waits up to 5 seconds for that
+  mark before reading any geometry, and reads with `getBoundingClientRect`, which
+  includes a CSS `zoom`.
 - **A 16:9 canvas shrunk to a phone is unreadable.** At 390px wide it is
   scaled to about a third, and 30px text becomes 9px. The starter switches
   phones to a portrait canvas and stacks the columns.

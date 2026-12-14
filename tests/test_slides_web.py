@@ -117,8 +117,12 @@ def _check(sl, path, **kw):
 
 @needs_browser
 def test_the_starter_passes_with_only_its_own_look_to_review(sl, web):
+    # Its placeholder text is short, so the centred bodies are reviewed as sparse until real
+    # content replaces them; none sits high under its title.
     found = _check(sl, web.index)
-    assert [f.gate for f in found if f.severity != "INFO"] == ["own-look", "own-look"]
+    reviewed = [f.gate for f in found if f.severity != "INFO"]
+    assert reviewed[:2] == ["own-look", "own-look"]
+    assert set(reviewed[2:]) == {"sparse"}
     assert sl.verdict(found)[0] == 0
 
 
@@ -1486,3 +1490,222 @@ def test_own_look_copes_with_a_percent_slide_height(sl, web):
     _recolour(web)
     web("height: phone ? 860 : 720,", 'height: "100%",', "deck.js")
     assert _own_look(_check(sl, web.index)) == []
+
+
+# ------------------------------------------------------------------------- balance --
+
+NOTE = '<aside class="notes">n</aside>'
+# Inline, so the starter's centring cannot move it down.
+HIGH = '<p style="margin-top:0">One short line.</p>'
+# Slides 4 to 9 of the starter, inserted before its first chapter slide; one more after the
+# backup divider.
+PROBES = {
+    # A ground behind the whole slide and a tall wrapper that paints nothing are not content.
+    4: "<section><h2>Probe: high</h2>"
+    '<div style="position:absolute;inset:0;z-index:-1;background:#f4f4f4"></div>'
+    f'<div style="height:470px">{HIGH}</div>{NOTE}</section>',
+    5: '<section><h2>Probe: full</h2><div class="card" style="height:470px"><b>Full</b></div>'
+    f"{NOTE}</section>",
+    6: f'<section data-balance="top"><h2>Probe: high on purpose</h2>{HIGH}{NOTE}</section>',
+    7: f'<section><h2>Probe: foot</h2>{HIGH}<p class="footnote" style="bottom:500px">Source.</p>'
+    f"{NOTE}</section>",
+    8: f'<section><h2>Probe: small</h2><p style="margin-top:220px">One short line.</p>{NOTE}'
+    "</section>",
+    # A footnote in the flow is content, not the foot.
+    9: f"<section><h2>Probe: footnote in flow</h2>{HIGH}"
+    f'<p class="footnote" style="position:static;margin:0">Source.</p>{NOTE}</section>',
+}
+BACKUP_PROBE = f"<section><h2>Probe: backup high</h2>{HIGH}</section>"
+
+
+@pytest.fixture(scope="module")
+def balanced(sl, tmp_path_factory):
+    """The starter with the probe slides added, checked once: findings by slide number."""
+    if not HAVE_BROWSER:
+        pytest.skip("no Chromium (declared by TECHNE_NO_BROWSER)")
+    deck = tmp_path_factory.mktemp("balance") / "deck"
+    shutil.copytree(STARTER, deck)
+    index = deck / "index.html"
+    text = index.read_text()
+    first = '<section data-chapter="1 · The problem">'
+    text = text.replace(first, "\n".join(PROBES.values()) + "\n" + first, 1)
+    text = text.replace(
+        '<section class="discussion">', BACKUP_PROBE + '\n<section class="discussion">'
+    )
+    index.write_text(text)
+    found = _check(sl, index)
+    by_slide: dict[int | None, set[tuple[str, str]]] = {}
+    for f in found:
+        by_slide.setdefault(f.slide, set()).add((f.severity, f.gate))
+    return found, by_slide
+
+
+def _balance_gates(by_slide, number):
+    return {g for g in by_slide.get(number, set()) if g[1] in ("top-heavy", "sparse")}
+
+
+@needs_browser
+def test_a_top_heavy_slide_blocks_with_its_numbers(balanced):
+    found, by_slide = balanced
+    assert _balance_gates(by_slide, 4) == {("BLOCK", "top-heavy")}
+    message = next(f.message for f in found if f.gate == "top-heavy" and f.slide == 4)
+    assert re.search(r"empty band below the content = \d+% of the space under the title", message)
+
+
+@needs_browser
+def test_a_slide_filled_to_its_foot_passes_balance(balanced):
+    assert _balance_gates(balanced[1], 5) == set()
+
+
+@needs_browser
+def test_data_balance_top_silences_top_heavy(balanced):
+    assert _balance_gates(balanced[1], 6) == set()
+
+
+@needs_browser
+def test_a_pinned_footnote_ends_the_band_for_top_heavy(balanced):
+    # The same short body blocks on slide 4; a footnote pinned just under it closes the band.
+    assert not {g for g in _balance_gates(balanced[1], 7) if g[1] == "top-heavy"}
+
+
+@needs_browser
+def test_a_footnote_in_the_flow_is_body_not_the_foot_for_top_heavy(balanced):
+    assert _balance_gates(balanced[1], 9) == {("BLOCK", "top-heavy")}
+
+
+@needs_browser
+def test_small_centred_content_is_reviewed_as_sparse(balanced):
+    assert _balance_gates(balanced[1], 8) == {("REVIEW", "sparse")}
+
+
+@needs_browser
+def test_a_top_heavy_backup_slide_is_reviewed_not_blocked(sl, balanced):
+    found, by_slide = balanced
+    backup = next(f.slide for f in found if f.gate == "top-heavy" and f.slide and f.slide > 9)
+    assert _balance_gates(by_slide, backup) == {("REVIEW", "top-heavy")}
+    assert sl.verdict([f for f in found if f.slide == backup])[0] == 0
+
+
+@needs_browser
+def test_the_starter_slides_around_the_probes_are_not_top_heavy(balanced):
+    found, _ = balanced
+    high = sorted(f.slide for f in found if f.gate == "top-heavy")
+    assert high[:2] == [4, 9] and len(high) == 3 and high[2] > 9, high
+
+
+@needs_browser
+def test_a_centred_stock_deck_is_sparse_not_top_heavy(sl, tmp_path):
+    # reveal.js's center option leaves the same margin above the title and below the line.
+    deck = _stock(
+        tmp_path,
+        OPENING + f"<section><h2>Centred</h2>{HIGH}{NOTE}</section>"
+        f"<section><h2>Thanks</h2>{NOTE}</section>",
+    )
+    found = _check(sl, deck)
+    assert {(f.severity, f.gate, f.slide) for f in found if f.gate in ("top-heavy", "sparse")} == {
+        ("REVIEW", "sparse", 2)
+    }
+
+
+@needs_browser
+def test_balance_waits_for_a_deck_that_fits_its_slides_late(sl, tmp_path):
+    # The body grows to fill the slide 3s after load, then the page marks its layout final.
+    grow = (
+        "<script>setTimeout(() => { const b = document.querySelector('.slide-body');"
+        " b.style.height = '560px'; b.style.background = '#eeeeee';"
+        " document.documentElement.dataset.layout = 'fit'; }, 3000);</script>"
+    )
+    deck = _stock(
+        tmp_path,
+        OPENING + f'<section><h2>Late</h2><div class="slide-body">{HIGH}</div>{NOTE}</section>'
+        f"<section><h2>Thanks</h2>{NOTE}</section>{grow}",
+        config="transition: 'none', center: false",
+    )
+    assert not [f for f in _check(sl, deck) if f.gate == "top-heavy"]
+
+
+def _measured(boxes, title=100, foot=700, balance=None, lift=0):
+    return {
+        "title": title,
+        "foot": foot,
+        "lift": lift,
+        "balance": balance,
+        "boxes": boxes,
+    }
+
+
+def _balance(sl, boxes, number=3, in_backup=False, **kw):
+    found = sl.balance_findings([(number, _measured(boxes, **kw), in_backup)], last_main=9)
+    return [(f.severity, f.gate) for f in found]
+
+
+def test_balance_blocks_an_empty_band_across_the_slide(sl):
+    # Below = 370/600: the whole body ends high.
+    assert _balance(sl, [[0, 120, 1000, 330]]) == [("BLOCK", "top-heavy")]
+
+
+def test_balance_at_the_band_threshold_passes(sl):
+    # Below = 240/600 = 0.40 exactly, and every column ends at the same line.
+    assert _balance(sl, [[0, 120, 1000, 460]]) == []
+
+
+def test_balance_blocks_a_short_column_beside_a_tall_one(sl):
+    # Whole body: 180/600 = 0.30 below; the right column leaves 400/600.
+    found = sl.balance_findings(
+        [(3, _measured([[0, 120, 500, 520], [500, 120, 1000, 300]]), False)], last_main=9
+    )
+    assert [(f.severity, f.gate) for f in found] == [("BLOCK", "top-heavy")]
+    assert "shortest column = 67%" in found[0].message
+    assert "below all content: 30%" in found[0].message
+
+
+def test_balance_passes_a_short_column_when_the_body_reaches_the_foot(sl):
+    # The right column leaves 400/600, but the whole body leaves only 150/600 = 0.25.
+    assert _balance(sl, [[0, 120, 500, 550], [500, 120, 1000, 300]]) == []
+
+
+def test_balance_ignores_a_box_that_only_grazes_a_column(sl):
+    # The tall box reaches 10px into the last strip (250 wide); the short box owns it.
+    assert _balance(sl, [[0, 120, 760, 540], [760, 120, 1000, 300]]) == [("BLOCK", "top-heavy")]
+
+
+def test_balance_passes_centred_content_and_reviews_it_as_sparse(sl):
+    # 200 above, 300 below: below is not twice above; the body fills 100/600.
+    assert _balance(sl, [[0, 300, 1000, 400]]) == [("REVIEW", "sparse")]
+
+
+def test_balance_at_twice_the_gap_above_passes_top_heavy(sl):
+    # 150 above, 300 below: exactly twice; fill 150/600 = 0.25, so sparse.
+    assert _balance(sl, [[0, 250, 1000, 400]]) == [("REVIEW", "sparse")]
+
+
+def test_balance_at_the_sparse_threshold_passes(sl):
+    # 0 above, 300 below at 0.5 is top-heavy, so centre it: 150 above and below, fill 0.5.
+    assert _balance(sl, [[0, 250, 1000, 550]]) == []
+
+
+def test_balance_skips_the_title_the_closing_slide_and_an_opt_out(sl):
+    high = [[0, 120, 1000, 330]]
+    assert _balance(sl, high, number=1) == []
+    assert _balance(sl, high, number=9) == []
+    assert _balance(sl, high, balance="top") == []
+    assert _balance(sl, high, balance="centre") == [("BLOCK", "top-heavy")]
+    assert sl.balance_findings([(3, None, False)], last_main=9) == []
+
+
+def test_balance_reviews_a_backup_slide_and_skips_its_sparse(sl):
+    assert _balance(sl, [[0, 120, 1000, 330]], in_backup=True) == [("REVIEW", "top-heavy")]
+    assert _balance(sl, [[0, 300, 1000, 400]], in_backup=True) == []
+
+
+def test_balance_reads_nothing_from_an_empty_band(sl):
+    assert sl.balance_gaps(_measured([[0, 120, 1000, 330]], title=700, foot=700)) is None
+    assert sl.balance_gaps(_measured([])) is None
+
+
+def test_balance_reads_fill_against_the_lifted_slide(sl):
+    # A 300px body in a 600px band fills half; with 100px lifted above and below, 300/700.
+    assert sl.balance_gaps(_measured([[0, 250, 1000, 550]]))["fill"] == 0.5
+    lifted = sl.balance_gaps(_measured([[0, 250, 1000, 550]], lift=100))
+    assert lifted["fill"] == 300 / 700
+    assert lifted["below"] == 150 / 600

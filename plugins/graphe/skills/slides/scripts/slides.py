@@ -844,6 +844,102 @@ def footnote_findings(with_footnote: list[int], talk_slides: int) -> list[Findin
     ]
 
 
+# Vertical balance, as shares of the band between the title block and the foot. Calibrated
+# 2026-12 on the talks decks against the owner's eye: slides read top-heavy at whole-body gaps of
+# 0.47 to 0.60, or 0.28 beside a column ending at 0.53, and balanced at 0.37 (column 0.40) and
+# below. The body is cut into BALANCE_STRIPS columns of its own width, so a short column beside a
+# tall one counts.
+BALANCE_STRIPS = 4
+# The whole body ends this far above the foot: an empty band across the slide.
+TOP_HEAVY_BAND = 0.40
+# Or the shortest column ends this far above it while the whole body leaves more than
+# TOP_HEAVY_CORNER: an empty corner under a short column.
+TOP_HEAVY_COLUMN = 0.45
+TOP_HEAVY_CORNER = 0.25
+# The gap below must also be this many times the gap above, or the body is centred, not high.
+TOP_HEAVY_OVER_TOP = 2
+# A body filling less than this share of the band, centred, could grow.
+SPARSE_FILL = 0.5
+
+
+def balance_gaps(m: dict) -> dict[str, float] | None:
+    """Shares of the band: above the body, below it, below its shortest column, and filled.
+
+    The fill is read against the band plus `lift`, the margin reveal.js's center option left
+    above the section and so below it too: a centred body fills only part of the whole slide.
+    """
+    band = m["foot"] - m["title"]
+    boxes = m["boxes"]
+    if band <= 0 or not boxes:
+        return None
+    top = min(b[1] for b in boxes)
+    bottom = max(b[3] for b in boxes)
+    left = min(b[0] for b in boxes)
+    width = (max(b[2] for b in boxes) - left) / BALANCE_STRIPS
+    ends = []
+    for k in range(BALANCE_STRIPS):
+        a, z = left + k * width, left + (k + 1) * width
+        # A box counts in a strip it covers a quarter of, so a border grazing it does not.
+        ys = [b[3] for b in boxes if min(b[2], z) - max(b[0], a) > width / 4]
+        if ys:
+            ends.append(max(ys))
+    return {
+        "above": (top - m["title"]) / band,
+        "below": (m["foot"] - bottom) / band,
+        "column": (m["foot"] - min(ends, default=bottom)) / band,
+        "fill": (bottom - top) / (band + m.get("lift", 0)),
+    }
+
+
+def balance_findings(
+    measured: list[tuple[int, dict | None, bool]], last_main: int
+) -> list[Finding]:
+    """Top-heavy and sparse slides, from (slide number, _BALANCE reading, in backup) per slide.
+
+    The title slide and the closing slide (`last_main`) are laid out on their own terms and a
+    slide marked data-balance="top" sits high on purpose; none is judged. A backup slide is
+    reviewed, not blocked.
+    """
+    found: list[Finding] = []
+    for number, m, in_backup in measured:
+        if m is None or number in (1, last_main) or m.get("balance") == "top":
+            continue
+        gaps = balance_gaps(m)
+        if gaps is None:
+            continue
+        above, below, column = gaps["above"], gaps["below"], gaps["column"]
+        band = below > TOP_HEAVY_BAND
+        corner = column > TOP_HEAVY_COLUMN and below > TOP_HEAVY_CORNER
+        if (band or corner) and below > TOP_HEAVY_OVER_TOP * above:
+            where = (
+                f"empty band below the content = {below:.0%} of the space under the title"
+                if band
+                else f"empty band below the shortest column = {column:.0%} of the space under "
+                f"the title (below all content: {below:.0%})"
+            )
+            found.append(
+                Finding(
+                    REVIEW if in_backup else BLOCK,
+                    "top-heavy",
+                    f"{where}, {above:.0%} above it; grow the figure or text, or centre the body "
+                    'between the title and the foot; data-balance="top" on the <section> if it '
+                    "sits high on purpose",
+                    number,
+                )
+            )
+        elif gaps["fill"] < SPARSE_FILL and not in_backup:
+            found.append(
+                Finding(
+                    REVIEW,
+                    "sparse",
+                    f"the content fills {gaps['fill']:.0%} of the space under the title; "
+                    "the figure or text could grow",
+                    number,
+                )
+            )
+    return found
+
+
 def duplicate_titles(titles: dict[str, list[int]]) -> list[Finding]:
     return [
         Finding(WARN, "duplicate-title", f"slides {numbers} share the title {title!r}")
@@ -1144,13 +1240,36 @@ _SCROLL_TO = """(i) => {
   (s.closest('.scroll-page') || s).scrollIntoView({block: 'start', behavior: 'instant'});
 }"""
 
-# Show slide i with every fragment, then read it. The frame is the slide canvas
-# (config size times scale), not the section, whose box follows its content in a stock
-# deck. A spill is an element drawn past the frame, clipped or not; only content inside a
-# container that scrolls sideways is exempt, and those containers are counted as pans.
+# The slide canvas on screen (config size times scale), not the section, whose box follows its
+# content in a stock deck; and screen-reader-only text: the element or an ancestor is a box of 1px
+# or less that hides or clips what it holds. A clip on a full-size box is a shape, not hiding.
+_FRAME = """const slideFrame = (s) => {
+  const config = Reveal.getConfig(), scale = Reveal.getScale();
+  const w = config.width * scale, h = config.height * scale;
+  if (Reveal.isScrollView()) {
+    const page = (s.closest('.scroll-page-content') || s).getBoundingClientRect();
+    return {left: page.left + (page.width - w) / 2, top: page.top + (page.height - h) / 2, w, h};
+  }
+  const slides = document.querySelector('.reveal .slides').getBoundingClientRect();
+  return {left: slides.left, top: slides.top, w, h};
+};
+const srOnly = (el, s) => {
+  for (let a = el; a && a !== s; a = a.parentElement) {
+    const st = getComputedStyle(a), r = a.getBoundingClientRect();
+    const clips = st.overflow !== 'visible' || (st.clip && st.clip !== 'auto')
+      || st.clipPath !== 'none';
+    if (r.width <= 1 && r.height <= 1 && clips) return true;
+  }
+  return false;
+};"""
+
+# Show slide i with every fragment, then read it. A spill is an element drawn past the frame,
+# clipped or not; only content inside a container that scrolls sideways is exempt, and those
+# containers are counted as pans.
 _READ_SLIDE = (
     "(i) => { "
     + _NOTE_TEXT
+    + _FRAME
     + """
   const s = __deckSlides()[i];
   const at = Reveal.getIndices(s);
@@ -1160,35 +1279,14 @@ _READ_SLIDE = (
   for (const f of s.querySelectorAll('.fragment')) f.classList.add('visible');
   const inNotes = (el) => el.closest('aside.notes');
   const heading = [...s.querySelectorAll('h1, h2, h3')].find((h) => !inNotes(h));
-  const config = Reveal.getConfig(), scale = Reveal.getScale();
-  const w = config.width * scale, h = config.height * scale;
-  let left, top;
-  if (Reveal.isScrollView()) {
-    const page = (s.closest('.scroll-page-content') || s).getBoundingClientRect();
-    left = page.left + (page.width - w) / 2;
-    top = page.top + (page.height - h) / 2;
-  } else {
-    const slides = document.querySelector('.reveal .slides').getBoundingClientRect();
-    left = slides.left;
-    top = slides.top;
-  }
+  const {left, top, w, h} = slideFrame(s);
   const pans = (el) => {
     for (let a = el.parentElement; a && a !== s; a = a.parentElement) {
       if (['auto', 'scroll'].includes(getComputedStyle(a).overflowX)) return true;
     }
     return false;
   };
-  // Screen-reader-only text: the element or an ancestor is a box of 1px or less that hides
-  // or clips what it holds. A clip on a full-size box is a shape, and its spill still counts.
-  const hidden = (el) => {
-    for (let a = el; a && a !== s; a = a.parentElement) {
-      const st = getComputedStyle(a), r = a.getBoundingClientRect();
-      const clips = st.overflow !== 'visible' || (st.clip && st.clip !== 'auto')
-        || st.clipPath !== 'none';
-      if (r.width <= 1 && r.height <= 1 && clips) return true;
-    }
-    return false;
-  };
+  const hidden = (el) => srOnly(el, s);
   const out = [];
   for (const el of s.querySelectorAll('*')) {
     if (inNotes(el) || pans(el) || hidden(el)) continue;
@@ -1214,6 +1312,72 @@ _READ_SLIDE = (
     spill,
     panned,
   };
+}"""
+)
+
+# Where slide i's content sits between its title and its foot, read after _READ_SLIDE showed it
+# with every fragment, in canvas pixels. The title block is the heading and what precedes it at
+# its level (a kicker). The foot is the top of a pinned .footnote or .back link, else the canvas
+# bottom less the section's bottom padding and any margin reveal.js's center option put above
+# the section. The body is what paints below the title: text, a picture, an SVG or canvas, a box
+# with a fill, border or shadow; a wrapper that only lays out paints nothing, so it cannot
+# stretch the body. Null when the slide has no title or nothing below it.
+_BALANCE = (
+    "(i) => { "
+    + _FRAME
+    + """
+  const s = __deckSlides()[i];
+  const inNotes = (el) => el.closest('aside.notes');
+  const heading = [...s.querySelectorAll('h1, h2, h3')].find((h) => !inNotes(h));
+  if (!heading) return null;
+  const frame = slideFrame(s), scale = Reveal.getScale();
+  const titleBlock = [heading];
+  for (let e = heading.previousElementSibling; e; e = e.previousElementSibling) titleBlock.push(e);
+  const shows = (el) => el.checkVisibility({opacityProperty: true, visibilityProperty: true});
+  const pinned = [...s.querySelectorAll('.footnote, .back')].filter((el) => !inNotes(el)
+    && ['absolute', 'fixed'].includes(getComputedStyle(el).position) && shows(el));
+  const T = Math.max(...titleBlock.filter(shows).map((el) => el.getBoundingClientRect().bottom));
+  const pad = parseFloat(getComputedStyle(s).paddingBottom) || 0;
+  const tops = pinned.map((el) => el.getBoundingClientRect().top);
+  // reveal.js's center option moves the section down; the same margin is left below it.
+  const lift = Math.max(0, s.getBoundingClientRect().top - frame.top);
+  const F = tops.length ? Math.min(...tops) : frame.top + frame.h - pad * scale - lift;
+  const skip = (el) => inNotes(el) || titleBlock.some((t) => t.contains(el))
+    || pinned.some((p) => p.contains(el)) || srOnly(el, s);
+  const clear = (c) => !c || c === 'transparent' || /rgba\\(.*,\\s*0\\)$/.test(c);
+  const media = ['IMG', 'SVG', 'CANVAS', 'VIDEO', 'IFRAME', 'OBJECT', 'EMBED', 'PICTURE'];
+  const paints = (el, st) => media.includes(el.tagName.toUpperCase())
+    || !clear(st.backgroundColor) || st.backgroundImage !== 'none' || st.boxShadow !== 'none'
+    || ['Top', 'Right', 'Bottom', 'Left'].some((side) =>
+      parseFloat(st[`border${side}Width`]) > 0 && st[`border${side}Style`] !== 'none'
+      && !clear(st[`border${side}Color`]));
+  const rects = [];
+  const range = document.createRange();
+  for (const el of s.querySelectorAll('*')) {
+    // An SVG is one picture; its parts are inside its own box.
+    if (el.parentElement && el.parentElement.closest('svg')) continue;
+    if (skip(el) || !shows(el)) continue;
+    const st = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    // A box behind the whole slide is a ground, not content.
+    if (r.width >= frame.w * 0.9 && r.height >= frame.h * 0.9) continue;
+    if (paints(el, st)) rects.push(r);
+    else {
+      for (const n of el.childNodes) {
+        if (n.nodeType !== 3 || !n.textContent.trim()) continue;
+        range.selectNodeContents(n);
+        rects.push(range.getBoundingClientRect());
+      }
+    }
+  }
+  const below = rects.filter((r) => r.width > 1 && r.height > 1 && r.bottom > T + 1
+    && r.top < F - 1 && r.right > frame.left && r.left < frame.left + frame.w);
+  if (!below.length) return null;
+  const y = (v) => (Math.min(F, Math.max(T, v)) - frame.top) / scale;
+  const x = (v) => (Math.min(frame.left + frame.w, Math.max(frame.left, v)) - frame.left) / scale;
+  return {title: (T - frame.top) / scale, foot: (F - frame.top) / scale,
+          lift: tops.length ? 0 : lift / scale, balance: s.getAttribute('data-balance'),
+          boxes: below.map((r) => [x(r.left), y(r.top), x(r.right), y(r.bottom)])};
 }"""
 )
 
@@ -1381,6 +1545,11 @@ _SMALLEST_TEXT = """([i, per]) => {
 
 # What the reader sees is the visual viewport: innerWidth grows to the content width on a
 # phone, and a page with no viewport tag is zoomed out to fit, so neither scrolls sideways.
+# A deck that wraps each slide's body in .slide-body may resize it after its fonts load, then
+# marks the page html[data-layout="fit"]; geometry is read after that mark, or after FIT_WAIT_MS.
+_FITS_LATER = "!!document.querySelector('.slide-body')"
+_FITTED = "document.documentElement.dataset.layout === 'fit'"
+FIT_WAIT_MS = 5000
 _SIDEWAYS = "document.documentElement.scrollWidth > visualViewport.width + 1"
 _VIEWPORT_META = "!!document.querySelector('meta[name=viewport]')"
 # Chromium logs this for every failed load, which the asset gate already reports by URL.
@@ -1521,6 +1690,11 @@ def _open(
             f"{_first_line(exc)})"
         ) from exc
     page.evaluate(_SLIDES)
+    if page.evaluate(_FITS_LATER):
+        try:
+            page.wait_for_function(_FITTED, timeout=FIT_WAIT_MS)
+        except Exception:  # a deck that never marks its fit is read as it stands
+            pass
     return page, watch
 
 
@@ -1658,6 +1832,7 @@ def _check_in(
     look: dict = {}
     last_main = 0
     unchecked = 0
+    balance: list[tuple[int, dict | None, bool]] = []
     in_backup = False
     for i in range(count):
         number = i + 1
@@ -1693,6 +1868,7 @@ def _check_in(
                 grounds.append((number, page.evaluate(_SLIDE_GROUND, i)))
         if number == 1:
             look = page.evaluate(_OWN_LOOK, [starter_tokens(), ART_MIN_SHARE])
+        balance.append((number, page.evaluate(_BALANCE, i), in_backup))
         found += text_gates(
             number,
             title,
@@ -1765,6 +1941,7 @@ def _check_in(
     found += contribution_findings(contribution)
     found += conclusion_findings(conclusion, last_main, in_backup or backup_from is not None)
     found += footnote_findings(footnoted, last_main - 1)
+    found += balance_findings(balance, last_main)
     found += dark_findings(grounds, last_main, allow_dark)
     found += own_look_findings(look)
     if unchecked:

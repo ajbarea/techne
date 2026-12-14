@@ -79,6 +79,21 @@ body,
   height: 100%;
 }
 
+/* A slide's body sits centred between its title and the slide's foot, not under the title with
+   an empty band below it. data-balance="top" keeps a slide's body high on purpose. */
+.reveal .slides > section {
+  flex-direction: column;
+}
+
+.reveal .slides > section:not([data-balance="top"]) > :is(h1, h2) + *,
+.reveal .slides > section:not([data-balance="top"])::after {
+  margin-top: auto;
+}
+
+.reveal .slides > section::after {
+  content: "";
+}
+
 .reveal h1,
 .reveal h2 {
   margin: 0 0 20px;

@@ -1,4 +1,4 @@
-<!-- budget: 651 words -->
+<!-- budget: 730 words -->
 # Lessons for decks
 
 Read with `common.md`. Rules already in `SKILL.md` (claim titles, no slogan slides, questions at the end, optional footnotes, a conclusion slide) stay there; these are the lessons `SKILL.md` does not carry on its own.
@@ -7,6 +7,13 @@ Read with `common.md`. Rules already in `SKILL.md` (claim titles, no slogan slid
 
 - [Checking the Checker](https://ajbarea.github.io/talks/checking-the-checker/) (talks#92) for colour under room light, plain titles, names on the figures in place of legends, and a clickable backup index. [Five Claude apps](https://ajbarea.github.io/talks/claude-tooling/), pending talks#96's merge, for a look taken from its subject: calm warm paper with orange as a small accent. Until that merge the live page shows the old look.
 - Before calling a deck done, open the reference at 1920 wide next to the new deck and name one way the new one is better and one way it is worse.
+
+### balanced-slides: Content fills the space under the title
+
+- **Rule:** Centre a slide's body between its title and its foot, or grow it until it fills the space; content that stops high leaves an empty band above the footnote, and a slide meant to sit high says so with `data-balance="top"`.
+- **Why:** A deck passed every other gate and several reviews with half its slides top-heavy, because nothing measured where the content ends.
+- **Since:** 2026-12-14
+- **Check:** gate: plugins/graphe/skills/slides/scripts/slides.py#top-heavy, test: test_a_top_heavy_slide_blocks_with_its_numbers
 
 ### own-look-per-talk: Every talk has its own look
 
