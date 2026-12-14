@@ -43,11 +43,13 @@
   `html[data-layout="fit"]` when done; `check` waits up to 5 seconds for that
   mark before reading any geometry, and reads with `getBoundingClientRect`, which
   includes a CSS `zoom`. The starter wraps its bodies before reveal.js starts and
-  sets the mark at once.
+  sets the mark once it has measured its footnotes.
 - **A flex slide stretches what sits directly in it.** Centring a slide's children
   with flexbox widens a bare image to the slide's width, stops margins collapsing,
-  and lays a vertical stack out as a row. The starter centres one `.slide-body`
-  wrapper instead, and leaves a slide with a direct `.r-stretch` unwrapped, since
+  and lays a vertical stack out as a row; a footnote moved into the flow lands
+  under the content in the print layout, where reveal.js makes every slide a
+  block. The starter centres one `.slide-body` wrapper instead, keeps the footnote
+  pinned and reserves its height, and leaves a slide with a direct `.r-stretch` unwrapped, since
   reveal.js sizes only an `r-stretch` that is a direct child of its slide.
 - **A 16:9 canvas shrunk to a phone is unreadable.** At 390px wide it is
   scaled to about a third, and 30px text becomes 9px. The starter switches

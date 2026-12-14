@@ -1496,7 +1496,7 @@ def test_own_look_copes_with_a_percent_slide_height(sl, web):
 
 NOTE = '<aside class="notes">n</aside>'
 HIGH = '<p style="margin-top:0">One short line.</p>'
-# Slides 4 to 10 of the starter, inserted before its first chapter slide; one more after the
+# Slides 4 to 11 of the starter, inserted before its first chapter slide; one more after the
 # backup divider.
 PROBE = '<section class="probe">'
 PROBES = {
@@ -1521,6 +1521,9 @@ PROBES = {
     f'<p class="footnote" style="position:static;margin:0">Source.</p>{NOTE}</section>',
     # A title no one can see gives no band to measure.
     10: f'{PROBE}<h2 style="visibility:hidden">Probe: hidden title</h2>{HIGH}{NOTE}</section>',
+    # A footnote laid out in the flow at the bottom is the foot, as a pinned one is.
+    11: f"{PROBE}<h2>Probe: footnote at the foot</h2>{HIGH}"
+    f'<p class="footnote" style="position:static;margin:auto 0 0">Source.</p>{NOTE}</section>',
 }
 BACKUP_PROBE = f"{PROBE}<h2>Probe: backup high</h2>{HIGH}</section>"
 
@@ -1584,6 +1587,11 @@ def test_a_footnote_in_the_flow_is_body_not_the_foot_for_top_heavy(balanced):
 
 
 @needs_browser
+def test_a_footnote_in_the_flow_at_the_foot_ends_the_band_for_top_heavy(balanced):
+    assert _balance_gates(balanced[1], 11) == {("BLOCK", "top-heavy")}
+
+
+@needs_browser
 def test_a_slide_with_no_visible_title_is_not_judged_for_balance(balanced):
     assert _balance_gates(balanced[1], 10) == set()
 
@@ -1606,7 +1614,7 @@ def test_top_heavy_backup_slides_are_reviewed_in_one_line(sl, balanced):
 def test_the_starter_slides_around_the_probes_are_not_top_heavy(balanced):
     found, _ = balanced
     high = sorted(f.slide for f in found if f.gate == "top-heavy" and f.slide)
-    assert high == [4, 9], high
+    assert high == [4, 9, 11], high
 
 
 SHAPES = (
@@ -1616,7 +1624,7 @@ SHAPES = (
     "<section><h2>Notes first</h2>{n}<p>One line.</p></section>"
     "<section><h3>A small title</h3><p>One line.</p>{n}</section>"
     '<section><h2>Short</h2><p>One line.</p><p class="footnote">Source.</p>{n}</section>'
-    '<section><h2>Tall</h2><div class="card tall" style="box-sizing:border-box;height:555px">'
+    '<section><h2>Tall</h2><div class="card tall" style="box-sizing:border-box;height:540px">'
     "<b>Tall</b></div>"
     '<p class="footnote">Source.</p>{n}</section>'
     '<section><h2>Stretch</h2><p>One line.</p><img class="r-stretch" alt="stretched" src="{pixel}">'
@@ -1654,7 +1662,7 @@ def test_the_starter_centres_every_slide_shape_under_its_title(sl, web):
                 m = page.evaluate(sl._BALANCE, i)
                 assert m is not None and m["title"] < 200, (i + 1, m)
                 gaps = sl.balance_gaps(m)
-                assert gaps is not None and abs(gaps["above"] - gaps["below"]) < 0.1, (i + 1, gaps)
+                assert gaps is not None and abs(gaps["above"] - gaps["below"]) < 0.05, (i + 1, gaps)
             page.evaluate(sl._READ_SLIDE, 5)
             left, _, right, _ = page.evaluate(box, 'img[alt="a box"]')
             assert round(right - left) == 300
@@ -1673,6 +1681,36 @@ def test_the_starter_centres_every_slide_shape_under_its_title(sl, web):
             mid = lambda r: ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)  # noqa: E731
             assert all(abs(a - b) < 1 for a, b in zip(mid(s1), mid(s2), strict=True))
             assert d[0] >= c[2] and abs(c[1] - d[1]) < 1
+        finally:
+            browser.close()
+
+
+# Each pinned footnote's bottom less its slide's bottom, on screen and in the print layout.
+_FOOT_GAPS = """(print) => [...document.querySelectorAll('.reveal .slides section')]
+  .filter((s) => s.querySelector(':scope > .footnote')
+    && (print || s.classList.contains('present')))
+  .map((s) => s.querySelector(':scope > .footnote').getBoundingClientRect().bottom
+    - (print ? s.getBoundingClientRect().bottom
+       : document.querySelector('.reveal .slides').getBoundingClientRect().top
+         + Reveal.getConfig().height * Reveal.getScale()))"""
+
+
+@needs_browser
+def test_the_starter_keeps_its_footnotes_at_the_bottom_on_screen_and_in_print(sl, web):
+    with sl._playwright()() as pw:
+        browser = sl._launch(pw)
+        try:
+            page, _ = sl._open(browser, web.index, sl.CANVAS)
+            count = page.evaluate(sl._COUNT)
+            noted = 0
+            for i in range(count):
+                page.evaluate(sl._READ_SLIDE, i)
+                gaps = page.evaluate(_FOOT_GAPS, False)
+                assert all(abs(g) < 1 for g in gaps), (i + 1, gaps)
+                noted += len(gaps)
+            assert noted >= 4
+            printed = sl._open_print(browser, web.index, count).evaluate(_FOOT_GAPS, True)
+            assert len(printed) == noted and all(abs(g) < 1 for g in printed), printed
         finally:
             browser.close()
 

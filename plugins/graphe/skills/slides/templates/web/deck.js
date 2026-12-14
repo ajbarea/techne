@@ -230,8 +230,7 @@
   }
 
   // Everything under a slide's title goes in one .slide-body, which deck.css centres between the
-  // title and the foot. Notes, a pinned footnote and a back link stay where they are. The page is
-  // then marked laid out, the mark `check` waits for on a deck with .slide-body.
+  // title and the foot. Notes, a pinned footnote and a back link stay where they are.
   function wrapBodies() {
     const stays = "aside.notes, .footnote, .back, script, style";
     for (const s of document.querySelectorAll(".reveal .slides section")) {
@@ -246,6 +245,25 @@
       const body = html("div", { class: "slide-body" });
       parts[0].before(body);
       body.append(...parts);
+    }
+  }
+
+  // A pinned footnote covers the bottom of its slide, so on the desktop its height, measured once
+  // the fonts are in, is kept free below the body (deck.css reads --foot-room). The page is then
+  // marked laid out, the mark `check` waits for on a deck with .slide-body.
+  function reserveFootnotes() {
+    if (!phone) {
+      const { width, height } = Reveal.getConfig();
+      const room = html("div", { "aria-hidden": "true" }, document.querySelector(".reveal"));
+      room.style.cssText = `position:absolute;left:-99999px;top:0;visibility:hidden;width:${width}px;height:${height}px`;
+      const ruler = html("p", { class: "footnote" }, room);
+      for (const s of document.querySelectorAll(".reveal .slides section")) {
+        const note = s.querySelector(":scope > .footnote");
+        if (!note) continue;
+        ruler.innerHTML = note.innerHTML;
+        s.style.setProperty("--foot-room", `${ruler.offsetHeight + 16}px`);
+      }
+      room.remove();
     }
     document.documentElement.dataset.layout = "fit";
   }
@@ -292,4 +310,5 @@
   }).then(() => {
     if (!phone) buildRail(chs);
   });
+  document.fonts.ready.then(reserveFootnotes);
 })();
