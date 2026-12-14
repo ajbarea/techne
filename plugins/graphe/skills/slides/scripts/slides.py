@@ -1329,32 +1329,36 @@ _READ_SLIDE = (
 )
 
 # Where slide i's content sits between its title and its foot, read after _READ_SLIDE showed it
-# with every fragment, in canvas pixels. The title block is the heading and what precedes it at
-# its level (a kicker). The foot is the top of a pinned .footnote or .back link, else the canvas
-# bottom less the section's bottom padding and any margin reveal.js's center option put above
-# the section. The body is what paints below the title: text, a picture, an SVG or canvas, a box
-# with a fill, border or shadow; a wrapper that only lays out paints nothing, so it cannot
-# stretch the body. Null when the slide has no title or nothing below it.
+# with every fragment, in canvas pixels. The title block is the first visible heading and what
+# precedes it at its level (a kicker). The foot is the top of a .footnote or .back link that is
+# pinned or laid out at the bottom, else the canvas bottom less the section's bottom padding and
+# any margin reveal.js's center option put above the section. The body is what paints below the
+# title: text, a picture, an SVG or canvas, a box with a fill, border or shadow; a wrapper that
+# only lays out paints nothing, so it cannot stretch the body. Null when the slide has no visible
+# title or nothing below it.
 _BALANCE = (
     "(i) => { "
     + _FRAME
     + """
   const s = __deckSlides()[i];
   const inNotes = (el) => el.closest('aside.notes');
-  const heading = [...s.querySelectorAll('h1, h2, h3')].find((h) => !inNotes(h));
+  const shows = (el) => el.checkVisibility({opacityProperty: true, visibilityProperty: true});
+  const heading = [...s.querySelectorAll('h1, h2, h3')].find((h) => !inNotes(h) && shows(h));
   if (!heading) return null;
   const frame = slideFrame(s), scale = Reveal.getScale();
   const titleBlock = [heading];
   for (let e = heading.previousElementSibling; e; e = e.previousElementSibling) titleBlock.push(e);
-  const shows = (el) => el.checkVisibility({opacityProperty: true, visibilityProperty: true});
-  const pinned = [...s.querySelectorAll('.footnote, .back')].filter((el) => !inNotes(el)
-    && ['absolute', 'fixed'].includes(getComputedStyle(el).position) && shows(el));
   const T = Math.max(...titleBlock.filter(shows).map((el) => el.getBoundingClientRect().bottom));
   const pad = parseFloat(getComputedStyle(s).paddingBottom) || 0;
-  const tops = pinned.map((el) => el.getBoundingClientRect().top);
   // reveal.js's center option moves the section down; the same margin is left below it.
   const lift = Math.max(0, s.getBoundingClientRect().top - frame.top);
-  const F = tops.length ? Math.min(...tops) : frame.top + frame.h - pad * scale - lift;
+  const bottom = frame.top + frame.h - pad * scale - lift;
+  // A footnote or back link is the foot when it is pinned, or laid out in the flow at the bottom.
+  const pinned = [...s.querySelectorAll('.footnote, .back')].filter((el) => !inNotes(el)
+    && shows(el) && (['absolute', 'fixed'].includes(getComputedStyle(el).position)
+      || el.getBoundingClientRect().bottom >= bottom - 2));
+  const tops = pinned.map((el) => el.getBoundingClientRect().top);
+  const F = tops.length ? Math.min(...tops) : bottom;
   const skip = (el) => inNotes(el) || titleBlock.some((t) => t.contains(el))
     || pinned.some((p) => p.contains(el)) || srOnly(el, s);
   const clear = (c) => !c || c === 'transparent' || /rgba\\(.*,\\s*0\\)$/.test(c);
@@ -1706,8 +1710,9 @@ def _open(
     if page.evaluate(_FITS_LATER):
         try:
             page.wait_for_function(_FITTED, timeout=FIT_WAIT_MS)
-        except Exception:  # a deck that never marks its fit is read as it stands
-            pass
+        except Exception as exc:  # a deck that never marks its fit is read as it stands
+            if type(exc).__name__ != "TimeoutError":
+                raise
     return page, watch
 
 

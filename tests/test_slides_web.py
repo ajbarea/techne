@@ -490,7 +490,7 @@ def test_a_conclusion_titled_conclusion_warns(sl, web):
 @needs_browser
 def test_a_conclusion_slide_in_the_backup_blocks(sl, web):
     path = web(CONCLUSION, "<section>")
-    path = web('<section class="discussion">', '<section data-conclusion class="discussion">')
+    path = web('<section class="discussion"', '<section data-conclusion class="discussion"')
     found = _conclusion(_check(sl, path))
     assert len(found) == 1 and found[0].severity == "BLOCK" and found[0].slide == 14
 
@@ -760,17 +760,17 @@ OPENING = '<section><h2>Opening</h2><aside class="notes">Hi.</aside></section>'
 def test_a_section_with_its_own_background_is_measured_against_it(sl, web, gates):
     # The starter's ink passes on its own ground; on a section painted near-black it must fail,
     # which it can only do if the section's own background is what it is measured against.
-    plain = '<section class="discussion">'
-    white = '<section class="discussion" style="background:#ffffff">'
+    plain = '<section class="discussion"'
+    white = '<section class="discussion" style="background:#ffffff"'
     assert ("BLOCK", "contrast") not in gates(_check(sl, web(plain, white)))
-    black = web(white, '<section class="discussion" style="background:#14181f">')
+    black = web(white, '<section class="discussion" style="background:#14181f"')
     assert ("BLOCK", "contrast") in gates(_check(sl, black))
 
 
 @needs_browser
 def test_a_gradient_on_the_section_itself_is_unchecked(sl, web, gates):
-    plain = '<section class="discussion">'
-    painted = '<section class="discussion" style="background:linear-gradient(#000,#14181f)">'
+    plain = '<section class="discussion"'
+    painted = '<section class="discussion" style="background:linear-gradient(#000,#14181f)"'
     assert ("BLOCK", "contrast") not in gates(_check(sl, web(plain, painted)))
 
 
@@ -1496,7 +1496,7 @@ def test_own_look_copes_with_a_percent_slide_height(sl, web):
 
 NOTE = '<aside class="notes">n</aside>'
 HIGH = '<p style="margin-top:0">One short line.</p>'
-# Slides 4 to 9 of the starter, inserted before its first chapter slide; one more after the
+# Slides 4 to 10 of the starter, inserted before its first chapter slide; one more after the
 # backup divider.
 PROBE = '<section class="probe">'
 PROBES = {
@@ -1513,12 +1513,14 @@ PROBES = {
     6: '<section class="probe" data-balance="top">'
     f"<h2>Probe: high on purpose</h2>{HIGH}{NOTE}</section>",
     7: f"{PROBE}<h2>Probe: foot</h2>{HIGH}"
-    f'<p class="footnote" style="bottom:500px">Source.</p>{NOTE}</section>',
+    f'<p class="footnote" style="position:absolute;bottom:500px">Source.</p>{NOTE}</section>',
     8: f'{PROBE}<h2>Probe: small</h2><p style="margin-top:220px">One short line.</p>'
     f"{NOTE}</section>",
     # A footnote in the flow is content, not the foot.
     9: f"{PROBE}<h2>Probe: footnote in flow</h2>{HIGH}"
     f'<p class="footnote" style="position:static;margin:0">Source.</p>{NOTE}</section>',
+    # A title no one can see gives no band to measure.
+    10: f'{PROBE}<h2 style="visibility:hidden">Probe: hidden title</h2>{HIGH}{NOTE}</section>',
 }
 BACKUP_PROBE = f"{PROBE}<h2>Probe: backup high</h2>{HIGH}</section>"
 
@@ -1537,9 +1539,9 @@ def balanced(sl, tmp_path_factory):
     text = index.read_text()
     first = '<section data-chapter="1 · The problem">'
     text = text.replace(first, "\n".join(PROBES.values()) + "\n" + first, 1)
-    text = text.replace(
-        '<section class="discussion">', BACKUP_PROBE + '\n<section class="discussion">'
-    )
+    discussion = '<section class="discussion"'
+    assert discussion in text
+    text = text.replace(discussion, BACKUP_PROBE + "\n" + discussion, 1)
     index.write_text(text)
     found = _check(sl, index)
     by_slide: dict[int | None, set[tuple[str, str]]] = {}
@@ -1582,6 +1584,11 @@ def test_a_footnote_in_the_flow_is_body_not_the_foot_for_top_heavy(balanced):
 
 
 @needs_browser
+def test_a_slide_with_no_visible_title_is_not_judged_for_balance(balanced):
+    assert _balance_gates(balanced[1], 10) == set()
+
+
+@needs_browser
 def test_small_centred_content_is_reviewed_as_sparse(balanced):
     assert _balance_gates(balanced[1], 8) == {("REVIEW", "sparse")}
 
@@ -1608,35 +1615,64 @@ SHAPES = (
     '<section><h2>Picture</h2><img alt="a box" width="300" height="150" src="{pixel}">{n}</section>'
     "<section><h2>Notes first</h2>{n}<p>One line.</p></section>"
     "<section><h3>A small title</h3><p>One line.</p>{n}</section>"
+    '<section><h2>Short</h2><p>One line.</p><p class="footnote">Source.</p>{n}</section>'
+    '<section><h2>Tall</h2><div class="card tall" style="box-sizing:border-box;height:555px">'
+    "<b>Tall</b></div>"
+    '<p class="footnote">Source.</p>{n}</section>'
+    '<section><h2>Stretch</h2><p>One line.</p><img class="r-stretch" alt="stretched" src="{pixel}">'
+    "{n}</section>"
+    '<section><h2>Helpers</h2><div class="r-stack"><p class="s1">A</p><p class="s2">B</p></div>'
+    '<div class="r-hstack"><p class="hs1">C</p><p class="hs2">D</p></div>{n}</section>'
 )
 
 
 @needs_browser
 def test_the_starter_centres_every_slide_shape_under_its_title(sl, web):
-    # Slides 4 to 8: two in a vertical stack, a bare image, notes before the body, an h3 title.
+    # Slides 4 to 10 sit centred: two in a vertical stack, a bare image, notes before the body, an
+    # h3 title, a short body over a footnote, and a body tall enough to overlap a footnote pinned
+    # over it; reveal.js's layout helpers keep working.
     pixel = (
         "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='150'%3E"
         "%3Crect width='300' height='150' fill='%23999'/%3E%3C/svg%3E"
     )
     first = '<section data-chapter="1 · The problem">'
     path = web(first, SHAPES.format(n=NOTE, pixel=pixel) + first)
+    box = (
+        "(q) => { const r = document.querySelector(q).getBoundingClientRect();"
+        " const k = Reveal.getScale();"
+        " const f = document.querySelector('.reveal .slides').getBoundingClientRect();"
+        " return [(r.left - f.left) / k, (r.top - f.top) / k, (r.right - f.left) / k,"
+        " (r.bottom - f.top) / k]; }"
+    )
     with sl._playwright()() as pw:
         browser = sl._launch(pw)
         try:
             page, _ = sl._open(browser, path, sl.CANVAS)
             page.add_style_tag(content=sl._STILL)
-            for i in range(3, 8):
+            for i in range(3, 10):
                 page.evaluate(sl._READ_SLIDE, i)
                 m = page.evaluate(sl._BALANCE, i)
                 assert m is not None and m["title"] < 200, (i + 1, m)
                 gaps = sl.balance_gaps(m)
                 assert gaps is not None and abs(gaps["above"] - gaps["below"]) < 0.1, (i + 1, gaps)
             page.evaluate(sl._READ_SLIDE, 5)
-            width = page.evaluate(
-                "document.querySelector('img[alt=\"a box\"]').getBoundingClientRect().width"
-                " / Reveal.getScale()"
-            )
-            assert round(width) == 300
+            left, _, right, _ = page.evaluate(box, 'img[alt="a box"]')
+            assert round(right - left) == 300
+            page.evaluate(sl._READ_SLIDE, 9)
+            tall = page.evaluate(box, ".card.tall")
+            note = page.evaluate(box, "section.present .footnote")
+            assert note[1] >= tall[3] and note[3] <= 721, (tall, note)
+            assert abs(page.evaluate(sl._BALANCE, 9)["foot"] - note[1]) < 1
+            page.evaluate(sl._READ_SLIDE, 10)
+            _, top, _, bottom = page.evaluate(box, 'img[alt="stretched"]')
+            assert bottom - top > 400
+            page.evaluate(sl._READ_SLIDE, 11)
+            s1, s2 = page.evaluate(box, ".s1"), page.evaluate(box, ".s2")
+            c, d = page.evaluate(box, ".hs1"), page.evaluate(box, ".hs2")
+            # r-stack lays its children over one another; r-hstack puts them side by side.
+            mid = lambda r: ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)  # noqa: E731
+            assert all(abs(a - b) < 1 for a, b in zip(mid(s1), mid(s2), strict=True))
+            assert d[0] >= c[2] and abs(c[1] - d[1]) < 1
         finally:
             browser.close()
 

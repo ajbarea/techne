@@ -18,11 +18,12 @@ to 5s for that mark on a deck with `.slide-body`. Lesson `balanced-slides`.
 owner's must-flag 2, 6, 9, 10; must-pass 7, 8, 11, 12). Whole-body gap alone cannot separate 8
 (0.37) from 10 (0.28), so a short column (quarter strips) counts too.
 
-**Review:** PR #580. Elenchus r1 (light, Opus): two starter regressions from a flex section
-(vertical stack laid out as a row, bare image stretched) fixed by the `.slide-body` wrapper with a
-shape test; backups folded; srOnly and transparent-border paths now tested.
+**Review:** PR #580. Elenchus r1: flex section broke stacks and bare images, fixed by the
+`.slide-body` wrapper; backups folded. r2: wrapper hid `.r-stretch` (now left unwrapped), body
+could run under the pinned footnote (footnote now in the flow at the bottom on the desktop; the
+gate counts a footnote at the foot however it is placed); hidden heading leaves a slide unjudged.
 
-**Next:** elenchus r2; deferred: a pinned footnote above the title leaves the slide unjudged.
+**Next:** elenchus r3. Deferred: a pinned footnote above the title leaves the slide unjudged.
 
 **Verify:** `uv run --with playwright==1.63.0 --with axe-playwright-python==0.1.8 pytest -q
 tests/test_slides_web.py tests/test_lessons.py`; `make lint`.

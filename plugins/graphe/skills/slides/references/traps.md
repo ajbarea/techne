@@ -47,7 +47,8 @@
 - **A flex slide stretches what sits directly in it.** Centring a slide's children
   with flexbox widens a bare image to the slide's width, stops margins collapsing,
   and lays a vertical stack out as a row. The starter centres one `.slide-body`
-  wrapper instead.
+  wrapper instead, and leaves a slide with a direct `.r-stretch` unwrapped, since
+  reveal.js sizes only an `r-stretch` that is a direct child of its slide.
 - **A 16:9 canvas shrunk to a phone is unreadable.** At 390px wide it is
   scaled to about a third, and 30px text becomes 9px. The starter switches
   phones to a portrait canvas and stacks the columns.

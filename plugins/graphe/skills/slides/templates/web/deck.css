@@ -80,14 +80,25 @@ body,
 }
 
 /* A slide's body (.slide-body, which deck.js wraps around everything under the title) sits
-   centred between the title and the slide's foot, not under the title with an empty band below.
-   data-balance="top" keeps a slide's body high on purpose. */
+   centred between the title and the footnote, or the slide's bottom, not under the title with an
+   empty band below. On the desktop the footnote is in the flow at the bottom, so a tall body
+   pushes it down instead of running under it. data-balance="top" keeps a body high on purpose. */
 .reveal .slides section:not(.stack) {
   flex-direction: column;
 }
 
 .reveal .slides section:not([data-balance="top"]) > .slide-body {
   margin-block: auto;
+}
+
+html:not(.phone) .reveal .slides section:not(.stack) > .footnote {
+  position: static;
+  margin-top: auto;
+  margin-right: 88px;
+}
+
+html:not(.phone) .reveal .slides section:not([data-balance="top"]) > .slide-body ~ .footnote {
+  margin-top: 0;
 }
 
 .reveal h1,

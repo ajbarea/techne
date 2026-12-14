@@ -236,7 +236,8 @@
     const stays = "aside.notes, .footnote, .back, script, style";
     for (const s of document.querySelectorAll(".reveal .slides section")) {
       const title = s.querySelector(":scope > :is(h1, h2, h3)");
-      if (!title || s.querySelector(":scope > section")) continue;
+      // A stack holds slides; reveal.js sizes an r-stretch only as a direct child of its slide.
+      if (!title || s.querySelector(":scope > :is(section, .r-stretch, .stretch)")) continue;
       const parts = [];
       for (let n = title.nextSibling; n; n = n.nextSibling) {
         if (!(n.nodeType === 1 && n.matches(stays))) parts.push(n);
