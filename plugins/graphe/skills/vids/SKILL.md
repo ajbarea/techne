@@ -6,7 +6,9 @@ description: "Make a short video in Google Vids with the user's own AI avatar (V
 <!-- budget: 1200 words -->
 # Google Vids video maker
 
-`<skill-dir>` is the directory holding this SKILL.md.
+`<skill-dir>` is the directory holding this SKILL.md, and `<plugin-root>` is the plugin's root directory, two levels above it.
+
+Before writing a script or placing an overlay, read `<plugin-root>/_shared/lessons/common.md` and `<plugin-root>/_shared/lessons/vids.md`: they hold what past videos taught and name the Short to beat.
 
 Make the video in this order, and stop at the user's approval before anything is generated. Click-level steps: [references/playwright.md](references/playwright.md); script rules: [references/vids-rules.md](references/vids-rules.md); what each Vids menu offers: [references/features.md](references/features.md). To animate a still image into a seamless idle loop instead, follow [references/idle-loop.md](references/idle-loop.md); the same stop applies, with the user approving the still and the prompt.
 

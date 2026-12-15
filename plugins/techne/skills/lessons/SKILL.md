@@ -1,13 +1,13 @@
 ---
 name: lessons
-description: Read, add or retire a decided quality lesson so a correction carries forward to the next deck, paper, docs site or app. Use before building or restyling a web app or a project's user-facing surface, when the owner corrects how something looks or reads ("from now on", "that was wrong", "make sure we remember this"), or when asked which lessons apply. Slides, papers and docs sites load their own lessons at the start of the work; this is the way in for an app's UI and the way to record a new lesson.
+description: Read, add or retire a decided quality lesson so a correction carries forward to the next deck, paper, video, docs site or app. Use before building or restyling a web app or a project's user-facing surface, when the owner corrects how something looks or reads ("from now on", "that was wrong", "make sure we remember this"), or when asked which lessons apply. Slides, papers, docs sites and videos load their own lessons at the start of the work; this is the way in for an app's UI and the way to record a new lesson.
 ---
 
 # Lessons
 
 `<plugin-root>` is the plugin's root directory, two levels above the directory holding this SKILL.md.
 
-A lesson is a decision that made the work better, kept so the next piece starts ahead. Lessons live in `_shared/lessons/`, one file per surface, and each skill loads only its own: `common.md` for all, then `slides.md` or `paper.md` (graphe), `docs-site.md` or `project.md` (techne).
+A lesson is a decision that made the work better, kept so the next piece starts ahead. Lessons live in `_shared/lessons/`, one file per surface, and each skill loads only its own: `common.md` for all, then `slides.md`, `paper.md` or `vids.md` (graphe), `docs-site.md` or `project.md` (techne).
 
 ## Read them
 
