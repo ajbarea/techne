@@ -1014,15 +1014,26 @@ _AT_THE_END = re.compile(
 
 
 _CLAUSE_END = re.compile(r"[,;:\u2013\u2014]|\s-\s")
+_PUNCT = re.compile(r"[\s,;:\u2013\u2014-]{0,4}")
+
+
+def _sends_to_end(part: str, at: int) -> bool:
+    """Whether the end is named right after `at` (past punctuation) or in the rest of its clause."""
+    skip = _PUNCT.match(part, at)
+    if _AT_THE_END.match(part, skip.end() if skip else at):
+        return True
+    stop = _CLAUSE_END.search(part, at)
+    return bool(_AT_THE_END.search(part, at, stop.start() if stop else len(part)))
 
 
 def _invites_interruption(text: str) -> bool:
-    """An invitation counts unless its own clause goes on to send questions to the end."""
+    """An invitation counts unless the sentence opens with the end ("After the talk, ask me
+    any time") or the invitation goes on to name it ("Ask me any time, after the talk")."""
     for part in (p.strip() for p in _SENTENCE_END.split(text)):
+        if _sends_to_end(part, 0) and not _INTERRUPT_INVITE.match(part):
+            continue
         for match in _INTERRUPT_INVITE.finditer(part):
-            rest = part[match.end() :]
-            clause = rest[: m.start()] if (m := _CLAUSE_END.search(rest)) else rest
-            if not _AT_THE_END.search(clause):
+            if not _sends_to_end(part, match.end()):
                 return True
     return False
 
