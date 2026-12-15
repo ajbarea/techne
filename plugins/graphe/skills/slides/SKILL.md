@@ -96,6 +96,7 @@ pass is reported on its own, beside the desktop findings.
 | BLOCK | `contrast` | Text below 7:1 (4.5:1 for large text). `--level AA` drops to 4.5:1 / 3:1. Web decks are measured by axe-core against each slide's own background colour; text inside an SVG figure, or on a slide whose background is an image or gradient, is counted as unchecked. |
 | BLOCK | `alt-text` | An image, or an SVG with `role="img"`, with no text alternative. |
 | BLOCK | `em-dash` | An em-dash in slide text. |
+| BLOCK | `interrupt-invite` | A script line or slide text that invites the room to interrupt (an agenda bullet such as "Stop me any time a term isn't clear" counts): an imperative such as "stop me any time" or "jump in", or a welcoming phrase such as "feel free to ask" or "questions are welcome throughout". Narration ("the pipeline can stop us at any point") and audience polls ("raise your hand if") pass. Read from web and .pptx decks; not checked on a PDF, Typst or Beamer deck. |
 | BLOCK | `asset` | A file the deck asks for and cannot load: a renamed figure, a missing script. |
 | BLOCK | `script` | A console error, including a `data-value` with no data behind it. |
 | WARN | `dark-slides` | A web deck whose talk slides are mostly dark, naming them (title, closing and backup slides do not count; a slide over a picture counts as a talk slide but never as dark). It warns rather than blocks because a child or a picture can change what the room sees. `--allow-dark` is for a deck the presenter asked to be dark. Not checked on a .pptx or PDF. |
@@ -223,7 +224,7 @@ guidance below is what a deck adds to it. To check a script, run
   filled) is a figure too: it traces to the same source a typed number would.
 - **Questions at the end, never a stop mid-talk.** Take questions after the
   closing slide. The script never invites interruptions ("stop me any time",
-  "ask as we go"); the gate blocks such a line. Put no questions-only or
+  "ask as we go"), and neither does a slide; the gate blocks such a line in web and .pptx decks. Put no questions-only or
   discussion slide inside the talk:
   a stop just before the part the room will ask about earns only "I'm about
   to get to that". Holding questions for the end suits a talk that builds

@@ -278,10 +278,26 @@ def test_missing_notes_warn(sl, deck, gates):
         "Jump in with questions.",
         "Ask questions as we go.",
         "Questions are welcome at any time.",
+        "Feel free to interrupt.",
+        "Don't hesitate to ask questions.",
+        "Don\u2019t hesitate to stop me.",
+        "I'm happy to take questions along the way.",
+        "Raise your hand any time.",
+        "Interrupt me if anything is unclear.",
+        "Stop me if something doesn't make sense.",
+        "Stop me at any moment.",
+        "Questions are welcome throughout.",
+        "If a term is new, stop me.",
+        "So, please, jump in.",
     ],
 )
 def test_interrupt_invite_blocks_a_script_that_asks_for_interruptions(sl, deck, gates, line):
     found = sl.check(deck([title("T"), textbox("x")], notes_text=f"Hi, I'm AJ. {line}"))
+    assert (BLOCK, "interrupt-invite") in gates(found)
+
+
+def test_interrupt_invite_blocks_an_invite_on_the_slide(sl, deck, gates):
+    found = sl.check(deck([title("Agenda"), textbox("Stop me any time a term isn't clear")]))
     assert (BLOCK, "interrupt-invite") in gates(found)
 
 
@@ -293,6 +309,16 @@ def test_interrupt_invite_blocks_a_script_that_asks_for_interruptions(sl, deck, 
         "We stop the run at the first failure.",
         "Any time the checker fails, it says why.",
         "Two questions drive the study.",
+        "Research questions shift any time the data changes.",
+        "The pipeline can stop us at any point.",
+        "The checker will stop me any time I paste an em-dash.",
+        "Users cut in with questions the model cannot answer.",
+        "Raise your hand if you've used a chatbot.",
+        "Feel free to ask questions after the talk.",
+        "Stop the run at the first failure.",
+        "Cut in half, the model still fits.",
+        "Questions are welcome at the end.",
+        "The model asks for help any time it is unsure.\nStop.",
     ],
 )
 def test_interrupt_invite_passes_ordinary_script_lines(sl, deck, gates, line):
