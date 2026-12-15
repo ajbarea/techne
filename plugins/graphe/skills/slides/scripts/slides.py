@@ -466,6 +466,7 @@ def check(
     titles: dict[str, list[int]] = {}
     fonts: dict[str, set[int]] = {}
     no_notes: list[int] = []
+    spoken: list[tuple[int, str]] = []
     unchecked = 0
     in_backup = False
 
@@ -539,6 +540,7 @@ def check(
         visible = " ".join([s.title, *s.body_text])
         if not s.notes and not in_backup:
             no_notes.append(number)
+        spoken.append((number, s.notes))
         found += text_gates(
             number,
             s.title,
@@ -553,6 +555,7 @@ def check(
         )
 
     found += duplicate_titles(titles)
+    found += interrupt_invites(spoken)
     odd = {f: sorted(n) for f, n in fonts.items() if f.casefold() not in PORTABLE_FONTS}
     for font, numbers in odd.items():
         found.append(
@@ -958,6 +961,31 @@ def duplicate_titles(titles: dict[str, list[int]]) -> list[Finding]:
         Finding(WARN, "duplicate-title", f"slides {numbers} share the title {title!r}")
         for title, numbers in titles.items()
         if len(numbers) > 1
+    ]
+
+
+# A spoken invitation to interrupt: "stop me any time", "ask questions as we go".
+_INTERRUPT_INVITE = re.compile(
+    r"\b(?:stop|interrupt)\s+(?:me|us)\b[^.?!]{0,40}?\b(?:any\s*time|at any point|whenever)\b"
+    r"|\b(?:jump|chime|cut)\s+in\b[^.?!]{0,30}?\bquestions?\b"
+    r"|\bask\b[^.?!]{0,20}?\bquestions?\b[^.?!]{0,20}?\b(?:as we go|along the way)\b"
+    r"|\bquestions?\b[^.?!]{0,30}?\b(?:any\s*time|at any point)\b",
+    re.IGNORECASE,
+)
+
+
+def interrupt_invites(notes: list[tuple[int, str]]) -> list[Finding]:
+    """A script line inviting the room to interrupt; questions come after the closing slide."""
+    hits = [number for number, text in notes if _INTERRUPT_INVITE.search(text or "")]
+    if not hits:
+        return []
+    return [
+        Finding(
+            BLOCK,
+            "interrupt-invite",
+            f'the script invites interruptions on slides {hits} ("stop me any time"); '
+            "cut the line: questions come after the closing slide",
+        )
     ]
 
 
@@ -1843,6 +1871,7 @@ def _check_in(
     min_px = min_pt * 96 / 72 * wide / CANVAS["width"]
     titles: dict[str, list[int]] = {}
     no_notes: list[int] = []
+    spoken: list[tuple[int, str]] = []
     contribution: list[tuple[int, bool]] = []
     conclusion: list[tuple[int, str]] = []
     footnoted: list[int] = []
@@ -1878,6 +1907,7 @@ def _check_in(
         visible = " ".join(lines)
         if not slide["notes"] and not in_backup:
             no_notes.append(number)
+        spoken.append((number, slide["notes"]))
         if not in_backup:
             last_main = number
             if slide["footnote"] and number > 1:
@@ -1952,6 +1982,7 @@ def _check_in(
                 )
             )
     found += duplicate_titles(titles)
+    found += interrupt_invites(spoken)
     if no_notes:
         found.append(
             Finding(WARN, "no-notes", f"no script in the speaker notes on slides {no_notes}")

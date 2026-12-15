@@ -110,6 +110,7 @@ def deck(tmp_path):
         *slides: list[str],
         bg: str = "FFFFFF",
         notes: bool | list[bool] = True,
+        notes_text: str = "Say this.",
         order: list[int] | None = None,
         slide_bg: str = "",
         minor_font: str | None = None,
@@ -171,7 +172,7 @@ def deck(tmp_path):
                         f"<p:notes {_NS}><p:cSld><p:spTree><p:sp><p:nvSpPr>"
                         '<p:cNvPr id="2" name="n"/><p:cNvSpPr/>'
                         '<p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>'
-                        f"<p:txBody><a:bodyPr/><a:p>{_run('Say this.')}</a:p>"
+                        f"<p:txBody><a:bodyPr/><a:p>{_run(notes_text)}</a:p>"
                         "</p:txBody></p:sp></p:spTree></p:cSld></p:notes>",
                     )
                 z.writestr(f"ppt/slides/_rels/slide{n}.xml.rels", _rels(*rels))
@@ -266,6 +267,37 @@ def test_non_portable_font_warns(sl, deck, gates):
 
 def test_missing_notes_warn(sl, deck, gates):
     assert (WARN, "no-notes") in gates(sl.check(deck([title("T"), textbox("x")], notes=False)))
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Please stop us any time with a question.",
+        "Stop me any time a term isn't clear.",
+        "Feel free to interrupt me at any point.",
+        "Jump in with questions.",
+        "Ask questions as we go.",
+        "Questions are welcome at any time.",
+    ],
+)
+def test_interrupt_invite_blocks_a_script_that_asks_for_interruptions(sl, deck, gates, line):
+    found = sl.check(deck([title("T"), textbox("x")], notes_text=f"Hi, I'm AJ. {line}"))
+    assert (BLOCK, "interrupt-invite") in gates(found)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "I'll take questions after the last slide.",
+        "The gate stops us from shipping a broken deck.",
+        "We stop the run at the first failure.",
+        "Any time the checker fails, it says why.",
+        "Two questions drive the study.",
+    ],
+)
+def test_interrupt_invite_passes_ordinary_script_lines(sl, deck, gates, line):
+    found = sl.check(deck([title("T"), textbox("x")], notes_text=line))
+    assert (BLOCK, "interrupt-invite") not in gates(found)
 
 
 def test_backup_slides_need_no_script(sl, deck, gates):

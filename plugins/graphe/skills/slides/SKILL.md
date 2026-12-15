@@ -221,13 +221,13 @@ guidance below is what a deck adds to it. To check a script, run
   none did") and put the figures on backup slides; for a technical one, the
   figure may be the claim. A count drawn as marks (nineteen of twenty dots
   filled) is a figure too: it traces to the same source a typed number would.
-- **Questions at the end, never a stop mid-talk.** Invite interruptions on
-  the title slide ("Please stop me any time"), then take questions after the
-  closing slide. Put no questions-only or discussion slide inside the talk:
+- **Questions at the end, never a stop mid-talk.** Take questions after the
+  closing slide. The script never invites interruptions ("stop me any time",
+  "ask as we go"); the gate blocks such a line. Put no questions-only or
+  discussion slide inside the talk:
   a stop just before the part the room will ask about earns only "I'm about
   to get to that". Holding questions for the end suits a talk that builds
-  its case part by part ([Throughline](https://www.throughlinegroup.com/2013/10/03/five-times-to-take-questions-from-your-audience/)),
-  and the title slide's invitation still lets anyone interrupt.
+  its case part by part ([Throughline](https://www.throughlinegroup.com/2013/10/03/five-times-to-take-questions-from-your-audience/)).
   An optional discussion prompt lives behind the backup divider, for a quiet
   Q&A: a plain slide with one short personal question anyone can answer
   without the paper ("What's one thing you would never let an AI do for

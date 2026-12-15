@@ -292,6 +292,15 @@ def test_motion_that_ignores_reduced_motion_warns(sl, web, gates):
 
 
 @needs_browser
+def test_interrupt_invite_blocks_a_web_deck_script(sl, web, gates):
+    path = web(
+        "One sentence on why this matters to the people in this room.]",
+        "One sentence on why this matters. Please stop me any time with a question.]",
+    )
+    assert ("BLOCK", "interrupt-invite") in gates(_check(sl, path))
+
+
+@needs_browser
 def test_a_talk_slide_without_notes_warns(sl, web, gates):
     note = '<aside class="notes">[Here\'s the problem.'
     path = web(note, '<aside class="unused">[Here\'s the problem.')
