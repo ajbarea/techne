@@ -4,37 +4,27 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## Branch vids-upload-names (stacked on #552), 12-08
+## Branch feat/slides-balance-gate, 12-14
 
-**Slice:** graphe:vids upload step and the Video 09 v3 friction. `studio_upload.py` writes each
-YouTube Studio step (check, upload, comment) for the Playwright MCP's `browser_run_code_unsafe`
-(`filename`), with the channel handle checked after every navigation and refused on a mismatch;
-the channel comes from `## vids` in skill-context.md. check_script.py's `Names:` and `Known names:`
-lines: every capitalised spoken name is listed, and each coined one is explained in the YouTube
-description or an overlay. transcript_gate.py re-hears a failing span with small.en. #537: band.json
-carries a band's fps and corner to assemble.py; a crumbling meter's reach counts in the safe-line
-check; alimiter's latency option (FFmpeg 5.1) is used only where ffmpeg has it.
+**Slice:** graphe:slides `check` measures vertical balance on each web talk slide. `_BALANCE`
+(slides.py) reads the title's bottom, the foot (pinned `.footnote`/`.back`, else the canvas bottom
+less padding and any reveal.js center lift) and every painting box below the title;
+`balance_gaps`/`balance_findings` give `top-heavy` (BLOCK; backups folded into one REVIEW line)
+and `sparse` (REVIEW). Opt-out `data-balance="top"`. The starter's deck.js wraps each body in
+`.slide-body` and marks `html[data-layout="fit"]`; deck.css centres the wrapper. `_open` waits up
+to 5s for that mark on a deck with `.slide-body`. Lesson `balanced-slides`.
 
-**Done:** code, tests, mutants for every new guard; live: transcript_gate on Video 09's real
-cut.mkv fails base.en on 'Anthropic' and passes once small.en re-hears the span. Not live: the
-Studio steps ran only against stand-in pages (tests/fixtures/vids/studio_harness.js).
+**Calibration:** on talks main, makesense blocks 2, 3, 5, 6, 9, 10 and passes 7, 8, 11, 12 (the
+owner's must-flag 2, 6, 9, 10; must-pass 7, 8, 11, 12). Whole-body gap alone cannot separate 8
+(0.37) from 10 (0.28), so a short column (quarter strips) counts too.
 
-**Review:** code-review medium r1 to r3 and a verify pass (see git log). Opus review 12-08: 6
-Should-fix fixed. Elenchus loop (code-review medium + fresh Opus readers), every finding fixed
-with a test and a mutant: r1 Names gates only the upload, frozen PUBLIC copy, paged list; r2
-Short-only, --out guard; r3 post-publish errors say "do not upload again", outpath; r4 one
-protected list for every step, the script as the one source; r5 Description field only, empty
-description refused; r6 frozen names from the resolved video; r7 one version resolver for the
-lint, the gate and the upload, Names checked per cut (overlays and section of the cut uploaded);
-r8 '## YouTube (cut)' headings through the same resolver, each cut owes only the names it says;
-r9 says() reads "Heph's" as Heph, one section parser refuses repeated fields and '###' blocks;
-r10 one forms() rule for names, unindented lines under a field refused; r11 a heading names a cut
-in any form (says()), bare links under a field refused, plain zip for python 3.9.
+**Review:** PR #580. Elenchus r1 to r5 each found a starter layout side effect of centring.
+Now: wrapper only on the desktop screen, never on phone or print; only a wrapped, shown slide is
+a flex column; feet (`.footnote, .back`) keep a measured `--foot-room`. Guard: a with/without
+differential over every slide shape (phone and print also with slide-relative shapes).
 
-**Next:** merged by squash auto-merge once CI passed; a live run of the three Studio steps on
-the next upload (the selectors and the `ytInitialPlayerResponse` owner check are verified only on
-stand-in pages, the owner field once on the public Video 09 page). Deferred: a name said only at a
-clause start gets no Names check.
+**Next:** loop stopped (5 rounds + 2 verify passes, last one mergeable); AJ's merge call. Deferred (#581): desktop percent heights and
+`section > x` rules inside the wrapper; print PDF not centred; footnote above the title unjudged.
 
-**Verify:** `uv run --with pillow --with fonttools --with numpy --with playwright==1.63.0 pytest
--q tests/test_vids_*.py tests/test_skill_context_sections.py`; `make test-hooks-oldest`; `make lint`.
+**Verify:** `uv run --with playwright==1.63.0 --with axe-playwright-python==0.1.8 pytest -q
+tests/test_slides_web.py tests/test_lessons.py`; `make lint`.
