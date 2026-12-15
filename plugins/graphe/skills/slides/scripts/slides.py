@@ -987,24 +987,37 @@ _INTERRUPT_INVITE = re.compile(
     r"(?:stop|interrupt)\s+(?:me|us)\b(?!\s+from\b)"
     rf"|interrupt\b(?=\s*(?:[.!]|if\b|freely\b|{_WHEN}\s*(?:[.!]|$|you\b)))"
     rf"|(?:jump|chime)\s+in\b(?=\s*(?:[.!]|with\b|if\b|{_WHEN}))"
-    rf"|(?:cut\s+in|hands?\s+up)\s+{_WHEN}"
+    rf"|(?:cut\s+in|hands?\s+up|speak\s+up|questions?)\s+{_WHEN}"
+    rf"|let\s+me\s+know\s+{_WHEN}"
     rf"|(?:{_ASK}|raise\s+your\s+hands?\s+){_WHEN}"
     r"|shout\s+(?:out\s+)?(?:if\s+(?:anything|something)|whenever|any\s*time)\b"
     r")"
     r"|\b(?:don['\u2019]t|do not)\s+wait\s+(?:until|till|for)\s+the\s+end\b"
     rf"|\b{_HESITATE}\s+to\s+(?:interrupt|stop\s+(?:me|us)|jump\s+in|chime\s+in|cut\s+in)\b"
-    rf"|\b{_HESITATE}\s+to\s+{_ASK}{_WHEN}"
+    rf"|\b{_HESITATE}\s+to\s+(?:{_ASK}|raise\s+your\s+hands?\s+|speak\s+up\s+){_WHEN}"
     rf"|\b(?:happy|glad)\s+to\s+(?:take|answer|field)\s+questions\b[^,;]{{0,20}}?\b{_WHEN}"
-    rf"|\b(?:questions?\s+(?:are\s+|is\s+)?(?:welcome|encouraged)|welcome\s+(?:your\s+)?questions)"
+    rf"|\b(?:questions?\s+(?:are\s+|is\s+)?(?:welcome|encouraged)|(?:welcome|encourage)\s+(?:your\s+)?questions)"
     rf"\b[^,;]{{0,20}}?\b{_WHEN}"
-    rf"|\byou(?:r)?\b[^.;]{{0,40}}?\bquestions?\b[^.;]{{0,30}}?\b{_WHEN}",
+    rf"|\b(?:let\s+me\s+know|if\s+you\s+have|bring|send\s+me)\b[^.;]{{0,30}}?\bquestions?\b"
+    rf"[^.;]{{0,30}}?\b{_WHEN}",
     re.IGNORECASE,
 )
 _SENTENCE_END = re.compile(r"(?<=[.?!])\s+|\n+")
 
 
+# A sentence that sends questions to the end is not an invitation to interrupt.
+_AT_THE_END = re.compile(
+    r"\b(?:after(?:wards?)?\s+(?:the|this|my)\s+(?:talk|session|presentation|slides?)"
+    r"|at the end|afterwards?)\b",
+    re.IGNORECASE,
+)
+
+
 def _invites_interruption(text: str) -> bool:
-    return any(_INTERRUPT_INVITE.search(part.strip()) for part in _SENTENCE_END.split(text))
+    return any(
+        _INTERRUPT_INVITE.search(part) and not _AT_THE_END.search(part)
+        for part in (p.strip() for p in _SENTENCE_END.split(text))
+    )
 
 
 def interrupt_invites(notes: list[tuple[int, str]]) -> list[Finding]:

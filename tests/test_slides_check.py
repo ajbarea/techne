@@ -310,6 +310,11 @@ def test_missing_notes_warn(sl, deck, gates):
         "Interrupt freely.",
         "I welcome questions at any point.",
         "If anything is unclear, please ask right away.",
+        "Questions anytime!",
+        "Speak up any time.",
+        "Feel free to raise your hand any time.",
+        "I encourage questions throughout.",
+        "Please let me know at any time if something is unclear.",
     ],
 )
 def test_interrupt_invite_blocks_a_script_that_asks_for_interruptions(sl, deck, gates, line):
@@ -369,6 +374,15 @@ def test_interrupt_invite_blocks_an_invite_on_the_slide(sl, deck, gates):
         "Interrupt whenever the buffer fills.",
         "Shout out if you see Bob.",
         "Hands up throughout the class.",
+        "Questions? Ask me any time after the talk.",
+        "Feel free to ask me questions any time after the talk.",
+        "Happy to take questions any time after the session.",
+        "RQ1: Can you answer questions as they come up?",
+        "Survey: you answered 12 questions along the way.",
+        "How do you handle questions during the talk?",
+        "Your research questions are refined along the way.",
+        "Our tool lets you ask questions as you go through code.",
+        "The agent asks you questions as they come up.",
         "Shout out to my co-authors!",
     ],
 )
