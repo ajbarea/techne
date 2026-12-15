@@ -267,7 +267,7 @@
         // slide reaches the copy. A stack reveal.js has hidden is shown, unseen, for the read.
         const ghost = s.cloneNode(false);
         ghost.style.cssText = `display:block;position:absolute;left:-99999px;top:0;visibility:hidden;width:${width}px;height:${height}px`;
-        const stack = s.parentElement.closest("section");
+        const stack = s.parentElement.matches("section") ? s.parentElement : null;
         const stackStyle = stack ? stack.style.cssText : "";
         if (stack && getComputedStyle(stack).display === "none") {
           stack.style.display = "block";

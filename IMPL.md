@@ -23,7 +23,7 @@ Now: wrapper only on the desktop screen, never on phone or print; only a wrapped
 a flex column; feet (`.footnote, .back`) keep a measured `--foot-room`. Guard: a with/without
 differential over every slide shape (phone and print also with slide-relative shapes).
 
-**Next:** one verify pass, then stop (round ceiling). Deferred (#581): desktop percent heights and
+**Next:** loop stopped (5 rounds + 2 verify passes, last one mergeable); AJ's merge call. Deferred (#581): desktop percent heights and
 `section > x` rules inside the wrapper; print PDF not centred; footnote above the title unjudged.
 
 **Verify:** `uv run --with playwright==1.63.0 --with axe-playwright-python==0.1.8 pytest -q

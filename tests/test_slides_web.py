@@ -1871,6 +1871,11 @@ def test_a_tall_body_clears_its_pinned_foot(sl, tmp_path):
                 "document.querySelector('section.present > .footnote').getBoundingClientRect()"
             )
             assert note["top"] >= body["bottom"], (body, note)
+            room = page.evaluate(
+                "getComputedStyle(document.querySelector('.stack-body').closest('section'))"
+                ".getPropertyValue('--foot-room')"
+            )
+            assert room.strip().endswith("px") and float(room.strip()[:-2]) > 16, room
         finally:
             browser.close()
 
