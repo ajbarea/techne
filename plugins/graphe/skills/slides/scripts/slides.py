@@ -965,23 +965,38 @@ def duplicate_titles(titles: dict[str, list[int]]) -> list[Finding]:
 
 
 # An invitation to interrupt, in the script or on a slide: an imperative at the start of a
-# sentence or clause ("Stop me any time", "If it's unclear, interrupt me") or a welcoming
-# phrase ("feel free to", "questions are welcome throughout"). Narration such as "the
-# pipeline can stop us at any point" or "raise your hand if you've used it" passes.
-_WHEN = r"(?:any\s*time|at any (?:point|moment|time)|whenever|as we go|along the way|throughout)"
-_LEAD = (
-    r"(?:^|[,;:]\s*)\W*(?:(?:so|and|also|now|okay|ok|but)\b[,\s]*)*"
-    r"(?:please\b[,\s]*)?(?:do\s+)?"
+# sentence or after a comma ("Stop me any time", "If it's unclear, interrupt me", "You can
+# stop me"), a welcoming phrase ("feel free to interrupt"), or questions asked for mid-talk
+# ("questions are welcome throughout"). Narration ("the pipeline can stop us at any point"),
+# polls ("raise your hand if you've used it") and questions at the end ("Feel free to ask
+# questions.") pass.
+_WHEN = (
+    r"(?:any\s*time|at any (?:point|moment|time)|whenever|as (?:we|you) go|along the way"
+    r"|throughout|during the talk|mid-?talk|while I (?:talk|speak|present)|as they come up)"
 )
+_MIDTALK = (
+    r"(?:as (?:we|you) go|along the way|during the talk|mid-?talk"
+    r"|while I (?:talk|speak|present)|as they come up)"
+)
+_LEAD = (
+    r"(?:^|[,;]\s*)\W*(?:(?:so|also|now|okay|ok|but|just)\b[,\s]*)*"
+    r"(?:(?:and\s+)?please\b[,\s]*)?(?:do\s+|just\s+|you\s+(?:can|may)\s+(?:always\s+)?)?"
+)
+_ASK = r"ask(?:\s+(?:me|us|your|any|questions?|anything|away)){0,3}\s+"
 _INTERRUPT_INVITE = re.compile(
-    rf"{_LEAD}(?:stop|interrupt)\s+(?:me|us)\b"
-    rf"|{_LEAD}(?:jump|chime)\s+in\b"
-    rf"|{_LEAD}(?:ask|raise\s+your\s+hands?|shout\s+out)\b[^,;]{{0,40}}?\b{_WHEN}"
-    r"|\b(?:feel free|(?:don['\u2019]t|do not) hesitate)\s+to\s+"
-    r"(?:interrupt|stop\s+(?:me|us)|jump\s+in|chime\s+in|cut\s+in|raise"
-    r"|ask\b(?![^.]*\b(?:after|at the end|afterwards|later)\b))"
+    rf"{_LEAD}(?:stop|interrupt)\s+(?:me|us)\b(?!\s+from\b)"
+    rf"|{_LEAD}interrupt\s+{_WHEN}"
+    rf"|{_LEAD}(?:jump|chime)\s+in\b(?!\s*:)"
+    rf"|{_LEAD}(?:cut\s+in|hands?\s+up)\s+{_WHEN}"
+    r"|\b(?:don['\u2019]t|do not)\s+wait\s+(?:until|till|for)\s+the\s+end\b"
+    rf"|{_LEAD}(?:{_ASK}|raise\s+your\s+hands?\s+){_WHEN}"
+    rf"|{_LEAD}shout\s+(?:out\s+)?(?:if|whenever|any\s*time)\b"
+    r"|\b(?:feel free|(?:don['\u2019]t|do not) hesitate|you(?:['\u2019]re| are) welcome)\s+to\s+"
+    r"(?:interrupt|stop\s+(?:me|us)|jump\s+in|chime\s+in|cut\s+in)\b"
+    rf"|\b(?:feel free|(?:don['\u2019]t|do not) hesitate)\s+to\s+{_ASK}{_WHEN}"
     rf"|\b(?:happy|glad)\s+to\s+(?:take|answer|field)\s+questions\b[^,;]{{0,20}}?\b{_WHEN}"
-    rf"|\bquestions?\s+(?:are|is)\s+(?:welcome|encouraged)\b[^,;]{{0,20}}?\b{_WHEN}",
+    rf"|\bquestions?\s+(?:are\s+|is\s+)?(?:welcome|encouraged)\b[^,;]{{0,20}}?\b{_WHEN}"
+    rf"|\bquestions?\b[^.;]{{0,40}}?\b{_MIDTALK}",
     re.IGNORECASE,
 )
 _SENTENCE_END = re.compile(r"(?<=[.?!])\s+|\n+")
