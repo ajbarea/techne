@@ -17,6 +17,7 @@ FILES = [
     GRAPHE / "common.md",
     GRAPHE / "slides.md",
     GRAPHE / "paper.md",
+    GRAPHE / "vids.md",
     TECHNE / "common.md",
     TECHNE / "docs-site.md",
     TECHNE / "project.md",
@@ -28,6 +29,7 @@ LOADERS = {
     "plugins/graphe/skills/paper/SKILL.md": ["common.md", "paper.md"],
     "plugins/graphe/skills/latex/SKILL.md": ["common.md", "paper.md"],
     "plugins/graphe/skills/paper-review/SKILL.md": ["common.md", "paper.md"],
+    "plugins/graphe/skills/vids/SKILL.md": ["common.md", "vids.md"],
     "plugins/techne/skills/docs-site/SKILL.md": ["common.md", "docs-site.md"],
     "plugins/techne/skills/lessons/SKILL.md": ["common.md", "project.md"],
 }
@@ -117,7 +119,7 @@ def test_a_gate_exists_and_a_test_names_it(lesson):
 
 
 def test_slugs_are_unique_within_a_plugin():
-    for files in (FILES[:3], FILES[3:]):
+    for files in (FILES[:4], FILES[4:]):
         slugs = [lesson["slug"] for f in files for lesson in parse(f)[0]]
         assert len(slugs) == len(set(slugs)), sorted(s for s in slugs if slugs.count(s) > 1)
 

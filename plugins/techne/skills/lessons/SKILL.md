@@ -7,7 +7,7 @@ description: Read, add or retire a decided quality lesson so a correction carrie
 
 `<plugin-root>` is the plugin's root directory, two levels above the directory holding this SKILL.md.
 
-A lesson is a decision that made the work better, kept so the next piece starts ahead. Lessons live in `_shared/lessons/`, one file per surface, and each skill loads only its own: `common.md` for all, then `slides.md` or `paper.md` (graphe), `docs-site.md` or `project.md` (techne).
+A lesson is a decision that made the work better, kept so the next piece starts ahead. Lessons live in `_shared/lessons/`, one file per surface, and each skill loads only its own: `common.md` for all, then `slides.md`, `paper.md` or `vids.md` (graphe), `docs-site.md` or `project.md` (techne).
 
 ## Read them
 
