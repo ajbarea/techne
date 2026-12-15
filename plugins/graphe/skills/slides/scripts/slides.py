@@ -972,31 +972,32 @@ def duplicate_titles(titles: dict[str, list[int]]) -> list[Finding]:
 # questions.") pass.
 _WHEN = (
     r"(?:any\s*time|at any (?:point|moment|time)|whenever|as (?:we|you) go|along the way"
-    r"|throughout|during the talk|mid-?talk|while I (?:talk|speak|present)|as they come up)"
+    r"|throughout(?:\s+the\s+talk)?(?!\s*\w)|during the talk|mid-?talk"
+    r"|while I (?:talk|speak|present)|as they come up|right away)"
 )
-_MIDTALK = (
-    r"(?:as (?:we|you) go|along the way|during the talk|mid-?talk"
-    r"|while I (?:talk|speak|present)|as they come up)"
-)
+# Every quantifier in the lead-in is bounded, so a long run of commas cannot backtrack.
 _LEAD = (
-    r"(?:^|[,;]\s*)\W*(?:(?:so|also|now|okay|ok|but|just)\b[,\s]*)*"
-    r"(?:(?:and\s+)?please\b[,\s]*)?(?:do\s+|just\s+|you\s+(?:can|may)\s+(?:always\s+)?)?"
+    r"(?:^|[,;])[^\w,;]{0,3}(?:(?:so|also|now|okay|ok|but|just)\b[,\s]{0,3}){0,3}"
+    r"(?:(?:and\s+)?please\b[,\s]{0,3})?(?:do\s+|just\s+|you\s+(?:can|may)\s+(?:always\s+)?)?"
 )
 _ASK = r"ask(?:\s+(?:me|us|your|any|questions?|anything|away)){0,3}\s+"
+_HESITATE = r"(?:feel free|(?:don['\u2019]t|do not) hesitate|you(?:['\u2019]re| are) welcome)"
 _INTERRUPT_INVITE = re.compile(
-    rf"{_LEAD}(?:stop|interrupt)\s+(?:me|us)\b(?!\s+from\b)"
-    rf"|{_LEAD}interrupt\s+{_WHEN}"
-    rf"|{_LEAD}(?:jump|chime)\s+in\b(?!\s*:)"
-    rf"|{_LEAD}(?:cut\s+in|hands?\s+up)\s+{_WHEN}"
+    rf"{_LEAD}(?:"
+    r"(?:stop|interrupt)\s+(?:me|us)\b(?!\s+from\b)"
+    rf"|interrupt\b(?=\s*(?:[.!]|if\b|freely\b|{_WHEN}\s*(?:[.!]|$|you\b)))"
+    rf"|(?:jump|chime)\s+in\b(?=\s*(?:[.!]|with\b|if\b|{_WHEN}))"
+    rf"|(?:cut\s+in|hands?\s+up)\s+{_WHEN}"
+    rf"|(?:{_ASK}|raise\s+your\s+hands?\s+){_WHEN}"
+    r"|shout\s+(?:out\s+)?(?:if\s+(?:anything|something)|whenever|any\s*time)\b"
+    r")"
     r"|\b(?:don['\u2019]t|do not)\s+wait\s+(?:until|till|for)\s+the\s+end\b"
-    rf"|{_LEAD}(?:{_ASK}|raise\s+your\s+hands?\s+){_WHEN}"
-    rf"|{_LEAD}shout\s+(?:out\s+)?(?:if|whenever|any\s*time)\b"
-    r"|\b(?:feel free|(?:don['\u2019]t|do not) hesitate|you(?:['\u2019]re| are) welcome)\s+to\s+"
-    r"(?:interrupt|stop\s+(?:me|us)|jump\s+in|chime\s+in|cut\s+in)\b"
-    rf"|\b(?:feel free|(?:don['\u2019]t|do not) hesitate)\s+to\s+{_ASK}{_WHEN}"
+    rf"|\b{_HESITATE}\s+to\s+(?:interrupt|stop\s+(?:me|us)|jump\s+in|chime\s+in|cut\s+in)\b"
+    rf"|\b{_HESITATE}\s+to\s+{_ASK}{_WHEN}"
     rf"|\b(?:happy|glad)\s+to\s+(?:take|answer|field)\s+questions\b[^,;]{{0,20}}?\b{_WHEN}"
-    rf"|\bquestions?\s+(?:are\s+|is\s+)?(?:welcome|encouraged)\b[^,;]{{0,20}}?\b{_WHEN}"
-    rf"|\bquestions?\b[^.;]{{0,40}}?\b{_MIDTALK}",
+    rf"|\b(?:questions?\s+(?:are\s+|is\s+)?(?:welcome|encouraged)|welcome\s+(?:your\s+)?questions)"
+    rf"\b[^,;]{{0,20}}?\b{_WHEN}"
+    rf"|\byou(?:r)?\b[^.;]{{0,40}}?\bquestions?\b[^.;]{{0,30}}?\b{_WHEN}",
     re.IGNORECASE,
 )
 _SENTENCE_END = re.compile(r"(?<=[.?!])\s+|\n+")

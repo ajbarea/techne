@@ -8,6 +8,7 @@ install and no pptx library is needed.
 from __future__ import annotations
 
 import pathlib
+import time
 import zipfile
 
 import pytest
@@ -303,11 +304,24 @@ def test_missing_notes_warn(sl, deck, gates):
         "Don't wait until the end to ask.",
         "You're welcome to interrupt.",
         "Hands up any time you have a question.",
+        "Please interrupt if something is unclear.",
+        "Interrupt if anything is unclear.",
+        "So, please interrupt.",
+        "Interrupt freely.",
+        "I welcome questions at any point.",
+        "If anything is unclear, please ask right away.",
     ],
 )
 def test_interrupt_invite_blocks_a_script_that_asks_for_interruptions(sl, deck, gates, line):
     found = sl.check(deck([title("T"), textbox("x")], notes_text=f"Hi, I'm AJ. {line}"))
     assert (BLOCK, "interrupt-invite") in gates(found)
+
+
+def test_interrupt_invite_stays_fast_on_a_long_run_of_commas(sl):
+    started = time.perf_counter()
+    for note in (" ," * 20_000, "so, " * 20_000, "please, " * 10_000):
+        sl._invites_interruption(note)
+    assert time.perf_counter() - started < 2
 
 
 def test_interrupt_invite_blocks_an_invite_on_the_slide(sl, deck, gates):
@@ -343,6 +357,18 @@ def test_interrupt_invite_blocks_an_invite_on_the_slide(sl, deck, gates):
         "Testing first, and stop us from shipping a regression",
         "Jump in: the data",
         "Stop us from shipping a broken deck.",
+        "Research questions along the way",
+        "Interview protocol: ask follow-up questions as they come up",
+        "The agent can ask questions along the way.",
+        "LLMs ask questions as they come up during inference.",
+        "Questions answered along the way",
+        "Jump in",
+        "Chime in",
+        "Ask questions throughout data collection.",
+        "Interrupt at any time: a preemptive scheduler",
+        "Interrupt whenever the buffer fills.",
+        "Shout out if you see Bob.",
+        "Hands up throughout the class.",
         "Shout out to my co-authors!",
     ],
 )
