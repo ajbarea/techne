@@ -1,4 +1,4 @@
-<!-- budget: 730 words -->
+<!-- budget: 745 words -->
 # Lessons for decks
 
 Read with `common.md`. Rules already in `SKILL.md` (claim titles, no slogan slides, questions at the end, optional footnotes, a conclusion slide) stay there; these are the lessons `SKILL.md` does not carry on its own.
@@ -7,6 +7,13 @@ Read with `common.md`. Rules already in `SKILL.md` (claim titles, no slogan slid
 
 - [Checking the Checker](https://ajbarea.github.io/talks/checking-the-checker/) (talks#92) for colour under room light, plain titles, names on the figures in place of legends, and a clickable backup index. [Five Claude apps](https://ajbarea.github.io/talks/claude-tooling/), pending talks#96's merge, for a look taken from its subject: calm warm paper with orange as a small accent. Until that merge the live page shows the old look.
 - Before calling a deck done, open the reference at 1920 wide next to the new deck and name one way the new one is better and one way it is worse.
+
+### no-interrupt-invite: The script never invites interruptions
+
+- **Rule:** No "stop me any time" line in any script; questions come after the closing slide.
+- **Why:** The owner does not want it said; the skill once suggested it.
+- **Since:** 2026-12-15
+- **Check:** gate: plugins/graphe/skills/slides/scripts/slides.py#interrupt-invite, test: test_interrupt_invite_blocks_a_script_that_asks_for_interruptions
 
 ### balanced-slides: Content fills the space under the title
 

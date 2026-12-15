@@ -466,6 +466,7 @@ def check(
     titles: dict[str, list[int]] = {}
     fonts: dict[str, set[int]] = {}
     no_notes: list[int] = []
+    said: list[tuple[int, str]] = []
     unchecked = 0
     in_backup = False
 
@@ -539,6 +540,7 @@ def check(
         visible = " ".join([s.title, *s.body_text])
         if not s.notes and not in_backup:
             no_notes.append(number)
+        said.append((number, "\n".join([s.notes or "", s.title, *s.body_text])))
         found += text_gates(
             number,
             s.title,
@@ -553,6 +555,7 @@ def check(
         )
 
     found += duplicate_titles(titles)
+    found += interrupt_invites(said)
     odd = {f: sorted(n) for f, n in fonts.items() if f.casefold() not in PORTABLE_FONTS}
     for font, numbers in odd.items():
         found.append(
@@ -958,6 +961,101 @@ def duplicate_titles(titles: dict[str, list[int]]) -> list[Finding]:
         Finding(WARN, "duplicate-title", f"slides {numbers} share the title {title!r}")
         for title, numbers in titles.items()
         if len(numbers) > 1
+    ]
+
+
+# An invitation to interrupt, in the script or on a slide: an imperative at the start of a
+# sentence or after a comma ("Stop me any time", "If it's unclear, interrupt me", "You can
+# stop me"), a welcoming phrase ("feel free to interrupt"), or questions asked for mid-talk
+# ("questions are welcome throughout"). Narration ("the pipeline can stop us at any point"),
+# polls ("raise your hand if you've used it") and questions at the end ("Feel free to ask
+# questions.") pass.
+_WHEN = (
+    r"(?:any\s*time|at any (?:point|moment|time)|whenever|as (?:we|you) go|along the way"
+    r"|throughout(?:\s+the\s+talk)?(?!\s*\w)|during the talk|mid-?talk"
+    r"|while I (?:talk|speak|present)|as they come up|right away)"
+)
+# Every quantifier in the lead-in is bounded, so a long run of commas cannot backtrack.
+_LEAD = (
+    r"(?:^|[,;])[^\w,;]{0,3}(?:(?:so|also|now|okay|ok|but|just)\b[,\s]{0,3}){0,3}"
+    r"(?:(?:and\s+)?please\b[,\s]{0,3})?(?:do\s+|just\s+|you\s+(?:can|may)\s+(?:always\s+)?)?"
+)
+_ASK = r"ask(?:\s+(?:me|us|your|any|questions?|anything|away)){0,3}\s+"
+_HESITATE = r"(?:feel free|(?:don['\u2019]t|do not) hesitate|you(?:['\u2019]re| are) welcome)"
+_INTERRUPT_INVITE = re.compile(
+    rf"{_LEAD}(?:"
+    r"(?:stop|interrupt)\s+(?:me|us)\b(?!\s+from\b)"
+    rf"|interrupt\b(?=\s*(?:[.!]|if\b|freely\b|{_WHEN}\s*(?:[.!]|$|you\b)))"
+    rf"|(?:jump|chime)\s+in\b(?=\s*(?:[.!]|with\b|if\b|{_WHEN}))"
+    rf"|(?:cut\s+in|hands?\s+up|speak\s+up|questions?)\s+{_WHEN}"
+    rf"|let\s+me\s+know\s+{_WHEN}"
+    rf"|(?:{_ASK}|raise\s+your\s+hands?\s+){_WHEN}"
+    r"|shout\s+(?:out\s+)?(?:if\s+(?:anything|something)|whenever|any\s*time)\b"
+    r")"
+    r"|\b(?:don['\u2019]t|do not)\s+wait\s+(?:until|till|for)\s+the\s+end\b"
+    rf"|\b{_HESITATE}\s+to\s+(?:interrupt|stop\s+(?:me|us)|jump\s+in|chime\s+in|cut\s+in)\b"
+    rf"|\b{_HESITATE}\s+to\s+(?:{_ASK}|raise\s+your\s+hands?\s+|speak\s+up\s+){_WHEN}"
+    rf"|\b(?:happy|glad)\s+to\s+(?:take|answer|field)\s+questions\b[^,;]{{0,20}}?\b{_WHEN}"
+    rf"|\b(?:questions?\s+(?:are\s+|is\s+)?(?:welcome|encouraged)|(?:welcome|encourage)\s+(?:your\s+)?questions)"
+    rf"\b[^,;]{{0,20}}?\b{_WHEN}"
+    rf"|\b(?:let\s+me\s+know|if\s+you\s+have|bring|send\s+me)\b[^.;]{{0,30}}?\bquestions?\b"
+    rf"[^.;]{{0,30}}?\b{_WHEN}",
+    re.IGNORECASE,
+)
+_SENTENCE_END = re.compile(r"(?<=[.?!])\s+|\n+")
+
+
+# A sentence that sends questions to the end is not an invitation to interrupt.
+_AT_THE_END = re.compile(
+    r"\b(?:after(?:wards?)?\s+(?:the|this|my)\s+(?:talk|session|presentation|slides?)"
+    r"|at the end|afterwards?)\b",
+    re.IGNORECASE,
+)
+
+
+_CLAUSE_END = re.compile(r"[,;:\u2013\u2014]|\s-\s")
+# "After the talk, ask me any time": the whole sentence is about the end.
+_OPENS_WITH_END = re.compile(rf"\W{{0,3}}(?:{_AT_THE_END.pattern})\s*,", re.IGNORECASE)
+_PUNCT = re.compile(r"[\s,;:\u2013\u2014-]{0,4}")
+
+
+def _sends_to_end(part: str, at: int) -> bool:
+    """Whether the end is named right after `at` (past punctuation) or in the rest of its clause."""
+    skip = _PUNCT.match(part, at)
+    if _AT_THE_END.match(part, skip.end() if skip else at):
+        return True
+    stop = _CLAUSE_END.search(part, at)
+    return bool(_AT_THE_END.search(part, at, stop.start() if stop else len(part)))
+
+
+def _invites_interruption(text: str) -> bool:
+    """An invitation counts unless the sentence opens with the end ("After the talk, ask me
+    any time") or the invitation goes on to name it ("Ask me any time, after the talk")."""
+    for part in (p.strip() for p in _SENTENCE_END.split(text)):
+        # An opening "After the talk," covers the clause right after it, not later ones.
+        covered = 0
+        if opener := _OPENS_WITH_END.match(part):
+            stop = _CLAUSE_END.search(part, opener.end())
+            covered = stop.start() if stop else len(part)
+        for match in _INTERRUPT_INVITE.finditer(part):
+            if match.start() >= covered and not _sends_to_end(part, match.end()):
+                return True
+    return False
+
+
+def interrupt_invites(notes: list[tuple[int, str]]) -> list[Finding]:
+    """A script line or slide inviting the room to interrupt; questions come after the end."""
+    hits = [number for number, text in notes if _invites_interruption(text or "")]
+    if not hits:
+        return []
+    return [
+        Finding(
+            BLOCK,
+            "interrupt-invite",
+            f"slides {hits} invite interruptions in the script or on the slide "
+            '("stop me any time"); '
+            "cut the line: questions come after the closing slide",
+        )
     ]
 
 
@@ -1843,6 +1941,7 @@ def _check_in(
     min_px = min_pt * 96 / 72 * wide / CANVAS["width"]
     titles: dict[str, list[int]] = {}
     no_notes: list[int] = []
+    said: list[tuple[int, str]] = []
     contribution: list[tuple[int, bool]] = []
     conclusion: list[tuple[int, str]] = []
     footnoted: list[int] = []
@@ -1878,6 +1977,7 @@ def _check_in(
         visible = " ".join(lines)
         if not slide["notes"] and not in_backup:
             no_notes.append(number)
+        said.append((number, f"{slide['notes'] or ''}\n{slide['text']}"))
         if not in_backup:
             last_main = number
             if slide["footnote"] and number > 1:
@@ -1952,6 +2052,7 @@ def _check_in(
                 )
             )
     found += duplicate_titles(titles)
+    found += interrupt_invites(said)
     if no_notes:
         found.append(
             Finding(WARN, "no-notes", f"no script in the speaker notes on slides {no_notes}")

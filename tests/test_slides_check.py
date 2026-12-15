@@ -8,6 +8,7 @@ install and no pptx library is needed.
 from __future__ import annotations
 
 import pathlib
+import time
 import zipfile
 
 import pytest
@@ -110,6 +111,7 @@ def deck(tmp_path):
         *slides: list[str],
         bg: str = "FFFFFF",
         notes: bool | list[bool] = True,
+        notes_text: str = "Say this.",
         order: list[int] | None = None,
         slide_bg: str = "",
         minor_font: str | None = None,
@@ -171,7 +173,7 @@ def deck(tmp_path):
                         f"<p:notes {_NS}><p:cSld><p:spTree><p:sp><p:nvSpPr>"
                         '<p:cNvPr id="2" name="n"/><p:cNvSpPr/>'
                         '<p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>'
-                        f"<p:txBody><a:bodyPr/><a:p>{_run('Say this.')}</a:p>"
+                        f"<p:txBody><a:bodyPr/><a:p>{_run(notes_text)}</a:p>"
                         "</p:txBody></p:sp></p:spTree></p:cSld></p:notes>",
                     )
                 z.writestr(f"ppt/slides/_rels/slide{n}.xml.rels", _rels(*rels))
@@ -266,6 +268,144 @@ def test_non_portable_font_warns(sl, deck, gates):
 
 def test_missing_notes_warn(sl, deck, gates):
     assert (WARN, "no-notes") in gates(sl.check(deck([title("T"), textbox("x")], notes=False)))
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Please stop us any time with a question.",
+        "Stop me any time a term isn't clear.",
+        "Feel free to interrupt me at any point.",
+        "Jump in with questions.",
+        "Ask questions as we go.",
+        "Questions are welcome at any time.",
+        "Feel free to interrupt.",
+        "Don't hesitate to ask questions along the way.",
+        "Don\u2019t hesitate to stop me.",
+        "I'm happy to take questions along the way.",
+        "Raise your hand any time.",
+        "Interrupt me if anything is unclear.",
+        "Stop me if something doesn't make sense.",
+        "Stop me at any moment.",
+        "Questions are welcome throughout.",
+        "If a term is new, stop me.",
+        "So, please, jump in.",
+        "Ask questions as you go.",
+        "You can stop me any time.",
+        "Just interrupt me.",
+        "Interrupt whenever you like.",
+        "Questions welcome any time.",
+        "Feel free to ask questions as we go, but I'll also leave time after.",
+        "Let me know if you have questions as we go.",
+        "Shout out if anything is unclear.",
+        "Cut in any time.",
+        "Feel free to ask while I talk.",
+        "Ask your questions as they come up.",
+        "Don't wait until the end to ask.",
+        "You're welcome to interrupt.",
+        "Hands up any time you have a question.",
+        "Please interrupt if something is unclear.",
+        "Interrupt if anything is unclear.",
+        "So, please interrupt.",
+        "Interrupt freely.",
+        "I welcome questions at any point.",
+        "If anything is unclear, please ask right away.",
+        "Questions anytime!",
+        "Speak up any time.",
+        "Feel free to raise your hand any time.",
+        "I encourage questions throughout.",
+        "Please let me know at any time if something is unclear.",
+        "Stop me any time; the code is on GitHub afterwards.",
+        "Stop me any time if a term is unclear, otherwise questions at the end.",
+        "Please interrupt me; I'll also take questions afterwards.",
+        "Feel free to stop me at any point; I'll leave time at the end too.",
+        "Interrupt me whenever, there's also time at the end.",
+        "Questions at the end; stop me any time.",
+        "I'll take questions at the end, but stop me any time if lost.",
+        "There's time for questions at the end, so just stop me any time.",
+        "Afterwards we eat; stop me any time.",
+        "At the end of each part, stop me if lost.",
+        "After the talk, we eat; stop me any time.",
+        "After the talk, slides go online, but jump in with questions whenever.",
+    ],
+)
+def test_interrupt_invite_blocks_a_script_that_asks_for_interruptions(sl, deck, gates, line):
+    found = sl.check(deck([title("T"), textbox("x")], notes_text=f"Hi, I'm AJ. {line}"))
+    assert (BLOCK, "interrupt-invite") in gates(found)
+
+
+@pytest.mark.serial
+def test_interrupt_invite_stays_fast_on_a_long_run_of_commas(sl):
+    started = time.perf_counter()
+    for note in (" ," * 20_000, "so, " * 20_000, "please, " * 10_000):
+        sl._invites_interruption(note)
+    assert time.perf_counter() - started < 2
+
+
+def test_interrupt_invite_blocks_an_invite_on_the_slide(sl, deck, gates):
+    found = sl.check(deck([title("Agenda"), textbox("Stop me any time a term isn't clear")]))
+    assert (BLOCK, "interrupt-invite") in gates(found)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "I'll take questions after the last slide.",
+        "The gate stops us from shipping a broken deck.",
+        "We stop the run at the first failure.",
+        "Any time the checker fails, it says why.",
+        "Two questions drive the study.",
+        "Research questions shift any time the data changes.",
+        "The pipeline can stop us at any point.",
+        "The checker will stop me any time I paste an em-dash.",
+        "Users cut in with questions the model cannot answer.",
+        "Raise your hand if you've used a chatbot.",
+        "Feel free to ask questions after the talk.",
+        "Stop the run at the first failure.",
+        "Cut in half, the model still fits.",
+        "Questions are welcome at the end.",
+        "The model asks for help any time it is unsure.\nStop.",
+        "Thank you! Feel free to ask questions.",
+        "Don't hesitate to ask questions.",
+        "Feel free to raise an issue on GitHub.",
+        "Feel free to ask the model anything.",
+        "Ask why the loss spikes throughout training.",
+        "Ask participants to report fatigue any time it rises.",
+        "Gradient clipping: stop us from diverging",
+        "Testing first, and stop us from shipping a regression",
+        "Jump in: the data",
+        "Stop us from shipping a broken deck.",
+        "After the talk, ask me any time.",
+        "At the end, you can ask me anything any time.",
+        "Ask me any time, after the talk.",
+        "Ask me any time \u2014 after the talk.",
+        "Research questions along the way",
+        "Interview protocol: ask follow-up questions as they come up",
+        "The agent can ask questions along the way.",
+        "LLMs ask questions as they come up during inference.",
+        "Questions answered along the way",
+        "Jump in",
+        "Chime in",
+        "Ask questions throughout data collection.",
+        "Interrupt at any time: a preemptive scheduler",
+        "Interrupt whenever the buffer fills.",
+        "Shout out if you see Bob.",
+        "Hands up throughout the class.",
+        "Questions? Ask me any time after the talk.",
+        "Feel free to ask me questions any time after the talk.",
+        "Happy to take questions any time after the session.",
+        "RQ1: Can you answer questions as they come up?",
+        "Survey: you answered 12 questions along the way.",
+        "How do you handle questions during the talk?",
+        "Your research questions are refined along the way.",
+        "Our tool lets you ask questions as you go through code.",
+        "The agent asks you questions as they come up.",
+        "Shout out to my co-authors!",
+    ],
+)
+def test_interrupt_invite_passes_ordinary_script_lines(sl, deck, gates, line):
+    found = sl.check(deck([title("T"), textbox("x")], notes_text=line))
+    assert (BLOCK, "interrupt-invite") not in gates(found)
 
 
 def test_backup_slides_need_no_script(sl, deck, gates):
