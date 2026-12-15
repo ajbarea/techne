@@ -1,6 +1,6 @@
 ---
 name: lessons
-description: Read, add or retire a decided quality lesson so a correction carries forward to the next deck, paper, docs site or app. Use before building or restyling a web app or a project's user-facing surface, when the owner corrects how something looks or reads ("from now on", "that was wrong", "make sure we remember this"), or when asked which lessons apply. Slides, papers and docs sites load their own lessons at the start of the work; this is the way in for an app's UI and the way to record a new lesson.
+description: Read, add or retire a decided quality lesson so a correction carries forward to the next deck, paper, docs site or app. Use before building or restyling a web app or a project's user-facing surface, when the owner corrects how something looks or reads ("from now on", "that was wrong", "make sure we remember this"), or when asked which lessons apply. Slides, papers, docs sites and videos load their own lessons at the start of the work; this is the way in for an app's UI and the way to record a new lesson.
 ---
 
 # Lessons

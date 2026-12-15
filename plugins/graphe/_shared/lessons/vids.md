@@ -17,7 +17,7 @@ Read with `common.md`. Rules already in the vids `SKILL.md` and its references s
 
 ### shorts-overlay-height: Top overlays sit where a phone still shows them
 
-- **Rule:** In a 1080x1920 Short, keep every top overlay centred at y 192 or lower (its top edge at about y 160 or lower), the height the reference uses (its red "head: FULL" pill clears a phone's camera bar); an item placed higher sets an explicit opt-out.
-- **Why:** A Short's top labels, centred at y 90 to 135, sat under a phone's status bar while the reference's, at y 192, stayed in view.
+- **Rule:** In a 1080x1920 Short, centre every top overlay no higher than y 192, the height the reference uses (its pills' top edges sit near y 135, and its red "head: FULL" pill clears a phone's camera bar).
+- **Why:** A Short's top label centred at y 90 (its top edge near y 60) sat under a phone's status bar while the reference's, at y 192, stayed in view.
 - **Since:** 2026-12-15
 - **Check:** guidance: overlay.py checks only the bottom safe zone until its top and right checks land (techne#593); place top items by this rule and look at the first frame on a phone.

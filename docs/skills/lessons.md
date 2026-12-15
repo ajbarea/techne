@@ -10,7 +10,7 @@ Part of [techne](../plugins/techne.md): `/plugin install techne@techne`, then `/
 
 ## When to use
 
-- Before building or restyling a web app or a project's user-facing surface; decks, papers and docs sites load their lessons themselves.
+- Before building or restyling a web app or a project's user-facing surface; decks, papers, docs sites and videos load their lessons themselves.
 - The moment a result is corrected and the correction should hold next time: "from now on", "that was wrong", "remember this".
 - When a later decision supersedes a lesson.
 
