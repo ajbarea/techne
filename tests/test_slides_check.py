@@ -320,6 +320,11 @@ def test_missing_notes_warn(sl, deck, gates):
         "Please interrupt me; I'll also take questions afterwards.",
         "Feel free to stop me at any point; I'll leave time at the end too.",
         "Interrupt me whenever, there's also time at the end.",
+        "Questions at the end; stop me any time.",
+        "I'll take questions at the end, but stop me any time if lost.",
+        "There's time for questions at the end, so just stop me any time.",
+        "Afterwards we eat; stop me any time.",
+        "At the end of each part, stop me if lost.",
     ],
 )
 def test_interrupt_invite_blocks_a_script_that_asks_for_interruptions(sl, deck, gates, line):

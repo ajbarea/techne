@@ -1014,6 +1014,8 @@ _AT_THE_END = re.compile(
 
 
 _CLAUSE_END = re.compile(r"[,;:\u2013\u2014]|\s-\s")
+# "After the talk, ask me any time": the whole sentence is about the end.
+_OPENS_WITH_END = re.compile(rf"\W{{0,3}}(?:{_AT_THE_END.pattern})\s*,", re.IGNORECASE)
 _PUNCT = re.compile(r"[\s,;:\u2013\u2014-]{0,4}")
 
 
@@ -1030,7 +1032,7 @@ def _invites_interruption(text: str) -> bool:
     """An invitation counts unless the sentence opens with the end ("After the talk, ask me
     any time") or the invitation goes on to name it ("Ask me any time, after the talk")."""
     for part in (p.strip() for p in _SENTENCE_END.split(text)):
-        if _sends_to_end(part, 0) and not _INTERRUPT_INVITE.match(part):
+        if _OPENS_WITH_END.match(part):
             continue
         for match in _INTERRUPT_INVITE.finditer(part):
             if not _sends_to_end(part, match.end()):
