@@ -17,6 +17,8 @@ Options:
   --recheck-model M   on a failing word, transcribe that span again with M (default small.en;
                       'none' skips it) before calling the word lost; it reads MEDIA at the
                       stamps' times, so --words-in must share MEDIA's timeline
+  --device D          whisper device: auto (default; falls back to cpu if CUDA cannot load), cpu,
+                      or cuda
 
 Exits 0 when the transcript passes, 1 when it fails, 2 on a usage error. Whisper runs with its
 voice-activity filter on, since without it whisper writes stock lines over music and silence.
@@ -315,19 +317,71 @@ def script_in_span(runs, heard, stamped, lo: float, hi: float, this: int) -> lis
     return out
 
 
-def span_hearer(media: pathlib.Path, model_name: str):
-    """HEAR(start, stop): MODEL_NAME's words for that span of MEDIA, heard alone."""
+#: ctranslate2 raises RuntimeError with one of these patterns when CUDA libraries cannot load
+#: (either at model init or lazily on the first encode()).
+_CUDA_LOAD_RE = re.compile(
+    r"Library .*(?:cublas|cudnn|cuda|nccl).* is not found or cannot be loaded|"
+    r"CUDA (?:failed with error|driver )|cuBLAS failed",
+    re.IGNORECASE,
+)
+
+
+def _is_cuda_load_error(err: RuntimeError) -> bool:
+    return bool(_CUDA_LOAD_RE.search(str(err)))
+
+
+def _whisper_transcriber(model_name: str, device: str = "auto"):
+    """Return RUN(audio, **kw) -> list[Segment] for MODEL_NAME, falling back from device='auto'
+    to 'cpu' when CUDA library loading fails (at model init or lazily on the first transcribe)."""
     from faster_whisper import WhisperModel  # ty: ignore[import-not-found]
 
-    model = WhisperModel(model_name, compute_type="int8")
+    active = device
+
+    def load(target_device: str):
+        return WhisperModel(model_name, device=target_device, compute_type="int8")
+
+    def fallback_or_raise(err: RuntimeError):
+        nonlocal active, model
+        if active != "auto" or not _is_cuda_load_error(err):
+            raise err
+        why = " ".join(str(err).split())
+        print(f"transcript_gate.py: fell back to CPU ({why})", file=sys.stderr)
+        active = "cpu"
+        model = load("cpu")
+
+    try:
+        model = load(active)
+    except RuntimeError as err:
+        fallback_or_raise(err)
+
+    def run(audio, **kwargs) -> list:
+        def attempt() -> list:
+            segments, _ = model.transcribe(
+                audio,
+                language="en",
+                vad_filter=True,
+                condition_on_previous_text=False,
+                **kwargs,
+            )
+            return list(segments)
+
+        try:
+            return attempt()
+        except RuntimeError as err:
+            fallback_or_raise(err)
+            return attempt()
+
+    return run
+
+
+def span_hearer(media: pathlib.Path, model_name: str, device: str = "auto"):
+    """HEAR(start, stop): MODEL_NAME's words for that span of MEDIA, heard alone."""
+    run = _whisper_transcriber(model_name, device=device)
     audio = decode(media)
 
     def hear(start: float, stop: float) -> str:
         clip = audio[int(start * 16000) : int(stop * 16000)]
-        segments, _ = model.transcribe(
-            clip, language="en", vad_filter=True, condition_on_previous_text=False
-        )
-        return " ".join(s.text for s in segments)
+        return " ".join(s.text for s in run(clip))
 
     return hear
 
@@ -361,18 +415,10 @@ def decode(media: pathlib.Path):
     return np.frombuffer(raw, np.int16).astype(np.float32) / 32768
 
 
-def transcribe(media: pathlib.Path) -> list[dict]:
+def transcribe(media: pathlib.Path, device: str = "auto") -> list[dict]:
     """Word stamps [{word, start, end}] from faster-whisper, voice-activity filter on."""
-    from faster_whisper import WhisperModel  # ty: ignore[import-not-found]
-
-    model = WhisperModel(MODEL, compute_type="int8")
-    segments, _ = model.transcribe(
-        decode(media),
-        language="en",
-        word_timestamps=True,
-        vad_filter=True,
-        condition_on_previous_text=False,
-    )
+    run = _whisper_transcriber(MODEL, device=device)
+    segments = run(decode(media), word_timestamps=True)
     return [
         {"word": w.word.strip(), "start": round(w.start, 3), "end": round(w.end, 3)}
         for s in segments
@@ -440,7 +486,8 @@ def read_words(args) -> list[dict]:
         elif not media.is_file():
             raise SetupError(f"{media}: no such file")
         else:
-            words = transcribe(media)
+            kw = {} if args.device == "auto" else {"device": args.device}
+            words = transcribe(media, **kw)
         if args.words_out:
             if not args.words_in:
                 words = snapped(words, media)
@@ -495,7 +542,11 @@ def rechecked(args, media, words, expected, keys, aliases) -> list[str] | None:
     stamped = stamped_tokens(words, aliases)
     end = max((w["end"] for w in words), default=0.0) + 1.0
     try:
-        hear = span_hearer(media, args.recheck_model)
+        hear = (
+            span_hearer(media, args.recheck_model)
+            if args.device == "auto"
+            else span_hearer(media, args.recheck_model, device=args.device)
+        )
     except Exception as err:  # a model download, a missing package or ffmpeg
         print(f"{media}: {args.recheck_model} recheck could not run: {err}", file=sys.stderr)
         return None
@@ -528,6 +579,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--words-out", type=pathlib.Path)
     ap.add_argument("--words-in", type=pathlib.Path)
     ap.add_argument("--recheck-model", default=RECHECK_MODEL)
+    ap.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     args = ap.parse_args(argv)
     want = 1 if args.expect_silence else 2
     if len(args.paths) != want or not 0 <= args.max_wer <= 1:
