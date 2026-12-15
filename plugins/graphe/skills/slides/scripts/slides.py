@@ -1032,10 +1032,13 @@ def _invites_interruption(text: str) -> bool:
     """An invitation counts unless the sentence opens with the end ("After the talk, ask me
     any time") or the invitation goes on to name it ("Ask me any time, after the talk")."""
     for part in (p.strip() for p in _SENTENCE_END.split(text)):
-        if _OPENS_WITH_END.match(part):
-            continue
+        # An opening "After the talk," covers the clause right after it, not later ones.
+        covered = 0
+        if opener := _OPENS_WITH_END.match(part):
+            stop = _CLAUSE_END.search(part, opener.end())
+            covered = stop.start() if stop else len(part)
         for match in _INTERRUPT_INVITE.finditer(part):
-            if not _sends_to_end(part, match.end()):
+            if match.start() >= covered and not _sends_to_end(part, match.end()):
                 return True
     return False
 
