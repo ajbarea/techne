@@ -334,6 +334,7 @@ def test_interrupt_invite_blocks_a_script_that_asks_for_interruptions(sl, deck, 
     assert (BLOCK, "interrupt-invite") in gates(found)
 
 
+@pytest.mark.serial
 def test_interrupt_invite_stays_fast_on_a_long_run_of_commas(sl):
     started = time.perf_counter()
     for note in (" ," * 20_000, "so, " * 20_000, "please, " * 10_000):
