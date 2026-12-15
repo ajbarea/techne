@@ -1638,6 +1638,24 @@ def test_a_pinned_footnote_above_the_title_still_judges_balance(sl, web):
 
 
 @needs_browser
+def test_a_footnote_pinned_just_under_the_title_still_judges_balance(sl, web):
+    # A footnote pinned below the title yet above the body leaves no body box above it, so the
+    # slide is still measured against its bottom instead of returning null from _BALANCE.
+    css = web.index.parent / "deck.css"
+    css.write_text(css.read_text() + "\n.probe > .slide-body { margin-block: 0 !important; }\n")
+    first = '<section data-chapter="1 · The problem">'
+    slide = (
+        f"{PROBE}<h2>Probe: footnote under title</h2>{HIGH}"
+        f'<p class="footnote" style="position:absolute;top:115px;bottom:auto">Source.</p>{NOTE}'
+        "</section>\n"
+    )
+    found = _check(sl, web(first, slide + first))
+    assert any(f.gate == "top-heavy" and f.severity == "BLOCK" and f.slide == 4 for f in found), (
+        found
+    )
+
+
+@needs_browser
 def test_the_starter_slides_around_the_probes_are_not_top_heavy(balanced):
     found, _ = balanced
     high = sorted(f.slide for f in found if f.gate == "top-heavy" and f.slide)
@@ -1712,12 +1730,12 @@ def test_the_starter_centres_every_slide_shape_under_its_title(sl, web):
             browser.close()
 
 
-# Each pinned footnote's bottom less its page's (in print) or slide's bottom.
+# Each pinned footnote's bottom less its slide's bottom, on screen and in the print layout.
 _FOOT_GAPS = """(print) => [...document.querySelectorAll('.reveal .slides section')]
   .filter((s) => s.querySelector(':scope > .footnote')
     && (print || s.classList.contains('present')))
   .map((s) => s.querySelector(':scope > .footnote').getBoundingClientRect().bottom
-    - (print ? (s.closest('.pdf-page') || s).getBoundingClientRect().bottom
+    - (print ? s.getBoundingClientRect().bottom
        : document.querySelector('.reveal .slides').getBoundingClientRect().top
          + Reveal.getConfig().height * Reveal.getScale()))"""
 
@@ -1872,8 +1890,7 @@ def test_the_balance_layout_moves_only_the_slide_body(sl, tmp_path, view):
     # The starter with every slide shape, with and without the balance layer: nothing moves but
     # the body of a wrapped slide on desktop and in print, and that body moves as one block. The
     # phone view also holds shapes that resolve against the slide itself. In print, each body's
-    # offset matches the screen's within a small tolerance and every footnote sits at its page's
-    # bottom.
+    # offset matches the screen's and every footnote sits at its slide's bottom.
     parent = view == "phone"
     on_deck = _shapes_deck(tmp_path, True, parent)
     off_deck = _shapes_deck(tmp_path, False, parent)
@@ -1898,8 +1915,57 @@ def test_the_balance_layout_moves_only_the_slide_body(sl, tmp_path, view):
         for number, (p_shift, s_shift) in enumerate(zip(shifts, scr_shifts, strict=True), 1):
             assert (p_shift is None) == (s_shift is None), (number, p_shift, s_shift)
             if p_shift is not None and s_shift is not None:
-                assert abs(p_shift - s_shift) < 10, (number, p_shift, s_shift)
+                assert abs(p_shift - s_shift) < 0.6, (number, p_shift, s_shift)
     assert moved >= (5 if view != "phone" else 0)
+
+
+@needs_browser
+@needs_poppler
+def test_print_a_wrapping_title_with_a_tall_figure_stays_one_page_and_matches_screen(
+    sl, web, tmp_path
+):
+    first = '<section data-chapter="1 · The problem">'
+    wrapping = (
+        "<section>"
+        "<h2>This is a long wrapping three line title that pushes the heading height up across "
+        "three full lines before a tall figure and a footnote</h2>"
+        '<div class="figure"><div style="width:100%;height:430px;background:#e8ebef">Fig'
+        "</div></div>"
+        '<p class="footnote">First line of footnote.<br>Second line of footnote.</p>'
+        f"{NOTE}</section>\n"
+    )
+    index = web(first, wrapping + first)
+    out = tmp_path / "wrapping.pdf"
+    assert sl.pdf_html(index, out) == 0
+    count = len(sl.html_slides(index))
+    info = subprocess.run(["pdfinfo", str(out)], capture_output=True, text=True).stdout
+    assert re.search(rf"Pages:\s+{count}\b", info), info
+
+    measure = """(s) => {
+      const k = Reveal.isPrintView() ? 1 : Reveal.getScale();
+      const sr = s.getBoundingClientRect();
+      const br = s.querySelector(':scope > .slide-body').getBoundingClientRect();
+      const fr = s.querySelector(':scope > .footnote').getBoundingClientRect();
+      return {
+        secH: sr.height / k,
+        bodyCenter: ((br.top + br.bottom) / 2 - sr.top) / k,
+        footGap: (sr.bottom - fr.bottom) / k,
+      };
+    }"""
+    with sl._playwright()() as pw:
+        browser = sl._launch(pw)
+        try:
+            scr, _ = sl._open(browser, index, sl.CANVAS)
+            scr.add_style_tag(content=sl._STILL)
+            scr.evaluate(sl._READ_SLIDE, 3)
+            s_box = scr.evaluate(f"() => ({measure})(__deckSlides()[3])")
+            prt = sl._open_print(browser, index, count)
+            p_box = prt.evaluate(f"() => ({measure})(__deckSlides()[3])")
+        finally:
+            browser.close()
+    assert abs(p_box["secH"] - s_box["secH"]) < 0.6, (p_box, s_box)
+    assert abs(p_box["bodyCenter"] - s_box["bodyCenter"]) < 0.6, (p_box, s_box)
+    assert abs(p_box["footGap"]) < 1, p_box
 
 
 @needs_browser
@@ -2036,7 +2102,18 @@ def test_balance_skips_the_title_the_closing_slide_and_an_opt_out(sl):
     assert _balance(sl, high, number=9) == []
     assert _balance(sl, high, balance="top") == []
     assert _balance(sl, high, balance="centre") == [("BLOCK", "top-heavy")]
-    assert sl.balance_findings([(3, None, False)], last_main=9) == []
+
+
+def test_balance_fails_when_no_judgeable_slide_was_measured(sl):
+    found = sl.balance_findings([(3, None, False)], last_main=9)
+    assert [(f.severity, f.gate) for f in found] == [("BLOCK", "top-heavy")]
+    empty_band = sl.balance_findings(
+        [(1, None, False), (2, _measured([]), False), (3, None, False)], last_main=3
+    )
+    assert [(f.severity, f.gate) for f in empty_band] == [("BLOCK", "top-heavy")]
+    assert sl.balance_findings([(1, None, False), (2, None, False)], last_main=2) == []
+    opted_out = _measured([[0, 120, 1000, 330]], balance="top")
+    assert sl.balance_findings([(1, None, False), (2, opted_out, False), (3, None, False)], 3) == []
 
 
 def test_balance_reviews_a_backup_slide_and_skips_its_sparse(sl):

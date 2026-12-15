@@ -1157,12 +1157,18 @@ def balance_findings(
     """
     found: list[Finding] = []
     backup: list[str] = []
+    candidates = 0
+    judged = 0
     for number, m, in_backup in measured:
-        if m is None or number in (1, last_main) or m.get("balance") == "top":
+        if number in (1, last_main) or (m is not None and m.get("balance") == "top"):
+            continue
+        candidates += 1
+        if m is None:
             continue
         gaps = balance_gaps(m)
         if gaps is None:
             continue
+        judged += 1
         above, below, column = gaps["above"], gaps["below"], gaps["column"]
         band = below > TOP_HEAVY_BAND
         corner = column > TOP_HEAVY_COLUMN and below > TOP_HEAVY_CORNER
@@ -1196,6 +1202,14 @@ def balance_findings(
                     number,
                 )
             )
+    if candidates and not judged:
+        found.append(
+            Finding(
+                BLOCK,
+                "top-heavy",
+                "no slide could be measured for balance (no visible title or no body below it)",
+            )
+        )
     if backup:
         found.append(
             Finding(
@@ -1704,15 +1718,13 @@ _BALANCE = (
   const lift = Math.max(0, s.getBoundingClientRect().top - frame.top);
   const bottom = frame.top + frame.h - pad * scale - lift;
   // A footnote or back link is the foot when it sits below the title and is pinned, or laid out
-  // in the flow at the bottom.
-  const pinned = [...s.querySelectorAll('.footnote, .back')].filter((el) => !inNotes(el)
+  // in the flow at the bottom, and has body content above it.
+  const feet = [...s.querySelectorAll('.footnote, .back')].filter((el) => !inNotes(el)
     && shows(el) && el.getBoundingClientRect().top > T + 1
     && (['absolute', 'fixed'].includes(getComputedStyle(el).position)
       || el.getBoundingClientRect().bottom >= bottom - 2));
-  const tops = pinned.map((el) => el.getBoundingClientRect().top);
-  const F = tops.length ? Math.min(...tops) : bottom;
   const skip = (el) => inNotes(el) || titleBlock.some((t) => t.contains(el))
-    || pinned.some((p) => p.contains(el)) || srOnly(el, s);
+    || feet.some((p) => p.contains(el)) || srOnly(el, s);
   const clear = (c) => !c || c === 'transparent' || /rgba\\(.*,\\s*0\\)$/.test(c);
   const media = ['IMG', 'SVG', 'CANVAS', 'VIDEO', 'IFRAME', 'OBJECT', 'EMBED', 'PICTURE'];
   const paints = (el, st) => media.includes(el.tagName.toUpperCase())
@@ -1739,8 +1751,15 @@ _BALANCE = (
       }
     }
   }
-  const below = rects.filter((r) => r.width > 1 && r.height > 1 && r.bottom > T + 1
-    && r.top < F - 1 && r.right > frame.left && r.left < frame.left + frame.w);
+  const inBand = rects.filter((r) => r.width > 1 && r.height > 1 && r.bottom > T + 1
+    && r.top < bottom - 1 && r.right > frame.left && r.left < frame.left + frame.w);
+  const pinned = feet.filter((el) => {
+    const top = el.getBoundingClientRect().top;
+    return inBand.some((r) => r.top < top - 1);
+  });
+  const tops = pinned.map((el) => el.getBoundingClientRect().top);
+  const F = tops.length ? Math.min(...tops) : bottom;
+  const below = inBand.filter((r) => r.top < F - 1);
   if (!below.length) return null;
   const y = (v) => (Math.min(F, Math.max(T, v)) - frame.top) / scale;
   const x = (v) => (Math.min(frame.left + frame.w, Math.max(frame.left, v)) - frame.left) / scale;
@@ -2572,12 +2591,16 @@ _PDF_FIT = """() => {
     const id = decodeURIComponent(a.getAttribute('href').slice(2));
     if (id && document.getElementById(id)) a.setAttribute('href', `#${id}`);
   }
+  const slideH = Reveal.getConfig().height;
   for (const page of document.querySelectorAll('.pdf-page')) {
     const slide = page.querySelector(':scope > section');
     if (!slide) continue;
-    const over = slide.getBoundingClientRect().bottom - page.getBoundingClientRect().bottom;
-    const height = slide.getBoundingClientRect().height;
-    if (over > 0.5) slide.style.height = `${Math.max(0, height - over)}px`;
+    const pageRect = page.getBoundingClientRect();
+    const slideRect = slide.getBoundingClientRect();
+    const over = slideRect.bottom - pageRect.bottom;
+    let fit = slideRect.height - (over > 0.5 ? over : 0);
+    if (slideH && pageRect.height < slideH * 1.5 && fit > slideH + 0.5) fit = slideH;
+    if (fit < slideRect.height - 0.5) slide.style.height = `${Math.max(0, fit)}px`;
   }
 }"""
 _PDF_OPTIONS = {"print_background": True, "prefer_css_page_size": True}
