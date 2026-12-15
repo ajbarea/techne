@@ -690,3 +690,58 @@ def test_a_rule_or_an_indented_link_may_follow_the_description_and_a_bare_link_m
         "\n## YouTube metadata\n\n- **Title:** A title\n- **Description:** Line one.\n" + after
     )
     assert (cs.check(segment(1, "0:00 – 0:12") + youtube) == []) is ok
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "## YouTube Studio Metadata\n\n**Long version**\n\n- **Title:** L\n"
+        "**Short**\n\n- **Title:** S\n",
+        "## YouTube metadata\n\n- **Short**\n\n- **Title:** S\n",
+        "**YouTube metadata (Short)**\n\n- **Title:** S\n",
+        "### YouTube metadata (Short)\n\n- **Title:** S\n",
+        "**Short**\n\n- **Title:** S\n",
+    ],
+)
+def test_a_bold_or_non_heading_metadata_block_is_flagged(block):
+    seg = segment(1, "0:00 – 0:12")
+    text = f"## Long version\n\n{seg}## Short\n\n{seg}\n{block}"
+    out = messages(text)
+    assert any("## YouTube metadata (Short)" in m for m in out), out
+
+
+def test_unbulleted_youtube_fields_are_flagged():
+    seg = segment(1, "0:00 – 0:12")
+    text = seg + "\n## YouTube metadata\n\nTitle: T\nDescription: D\nPinned comment: C\n"
+    out = messages(text)
+    assert any("'Title:'" in m and "bullet" in m for m in out), out
+    assert any("'Description:'" in m and "bullet" in m for m in out), out
+
+
+def test_bold_text_inside_indented_description_or_transitions_is_not_flagged():
+    seg = segment(1, "0:00 – 0:12")
+    text = (
+        seg
+        + "\n## Transitions\n\n**Short**\nA quick whoosh.\n"
+        + "\n## YouTube metadata\n\n- **Title:** T\n- **Description:**\n"
+        + "  Hook line.\n\n  **Sources:**\n  Example.\n"
+    )
+    assert cs.check(text) == []
+
+
+def test_hook_limit_is_150_characters():
+    assert cs.HOOK_MAX == 150
+    seg = segment(1, "0:00 – 0:12")
+    ok_hook = "x" * 150
+    bad_hook = "x" * 151
+    ok_multi = (
+        seg
+        + "\n## YouTube metadata\n\n- **Title:** T\n"
+        + f"- **Description:**\n  {ok_hook}\n\n  {'y' * 200}\n"
+    )
+    assert cs.check(ok_multi) == []
+    bad_multi = seg + f"\n## YouTube metadata\n\n- **Title:** T\n- **Description:**\n  {bad_hook}\n"
+    out = messages(bad_multi)
+    assert any("151 characters" in m and "150" in m for m in out), out
+    bad_inline = seg + f"\n## YouTube metadata\n\n- **Title:** T\n- **Description:** {bad_hook}\n"
+    assert any("151 characters" in m and "150" in m for m in messages(bad_inline))
