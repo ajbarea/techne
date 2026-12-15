@@ -1013,11 +1013,18 @@ _AT_THE_END = re.compile(
 )
 
 
+_CLAUSE_END = re.compile(r"[,;:\u2013\u2014]|\s-\s")
+
+
 def _invites_interruption(text: str) -> bool:
-    return any(
-        _INTERRUPT_INVITE.search(part) and not _AT_THE_END.search(part)
-        for part in (p.strip() for p in _SENTENCE_END.split(text))
-    )
+    """An invitation counts unless its own clause goes on to send questions to the end."""
+    for part in (p.strip() for p in _SENTENCE_END.split(text)):
+        for match in _INTERRUPT_INVITE.finditer(part):
+            rest = part[match.end() :]
+            clause = rest[: m.start()] if (m := _CLAUSE_END.search(rest)) else rest
+            if not _AT_THE_END.search(clause):
+                return True
+    return False
 
 
 def interrupt_invites(notes: list[tuple[int, str]]) -> list[Finding]:

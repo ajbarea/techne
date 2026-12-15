@@ -315,6 +315,11 @@ def test_missing_notes_warn(sl, deck, gates):
         "Feel free to raise your hand any time.",
         "I encourage questions throughout.",
         "Please let me know at any time if something is unclear.",
+        "Stop me any time; the code is on GitHub afterwards.",
+        "Stop me any time if a term is unclear, otherwise questions at the end.",
+        "Please interrupt me; I'll also take questions afterwards.",
+        "Feel free to stop me at any point; I'll leave time at the end too.",
+        "Interrupt me whenever, there's also time at the end.",
     ],
 )
 def test_interrupt_invite_blocks_a_script_that_asks_for_interruptions(sl, deck, gates, line):
