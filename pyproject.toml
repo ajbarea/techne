@@ -11,7 +11,7 @@ dev = [
     "pytest-subprocess>=1.5",
     "ruff>=0.17.6",
     "ty>=0.0.115,<0.1",
-    "zensical>=0.1.4",
+    "zensical>=0.1.5",
     "shellcheck-py>=0.11",
     "zizmor>=1.33.1",
     "pytest-codspeed>=5.0.4,<5.1",
@@ -22,8 +22,8 @@ dev = [
 ]
 epistole = [
     "mcp>=2.3,<3",
-    "google-api-python-client>=2.202.0",
-    "google-auth>=2.63.1",
+    "google-api-python-client>=2.203.0",
+    "google-auth>=2.63.3",
     "google-auth-oauthlib>=1.2",
 ]
 heuresis = ["pyyaml>=6.0.4"]
