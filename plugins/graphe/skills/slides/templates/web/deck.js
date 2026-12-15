@@ -8,8 +8,6 @@
   const SVG = "http://www.w3.org/2000/svg";
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const phone = matchMedia("(max-width: 600px)").matches;
-  // reveal.js's print layout, which the PDF export opens.
-  const printing = /print-pdf/i.test(location.search);
 
   function lookup(path) {
     const value = path.split(".").reduce((o, k) => (o == null ? undefined : o[k]), DATA);
@@ -253,12 +251,12 @@
     }
   }
 
-  // A pinned footnote or back link covers the bottom of its slide, so on the desktop its height,
-  // measured once the fonts are in, is kept free below the body (deck.css reads --foot-room). Each
-  // is measured in a hidden copy of its own slide, so the slide's own styles apply. The page is
-  // then marked laid out, the mark `check` waits for on a deck with .slide-body.
+  // A pinned footnote or back link covers the bottom of its slide, so outside the phone view its
+  // height, measured once the fonts are in, is kept free below the body (deck.css reads
+  // --foot-room). Each is measured in a hidden copy of its own slide, so the slide's own styles
+  // apply. The page is then marked laid out, the mark `check` waits for on a deck with .slide-body.
   function reserveFootnotes() {
-    if (!phone && !printing) {
+    if (!phone) {
       const { width, height } = Reveal.getConfig();
       for (const s of document.querySelectorAll(".reveal .slides section")) {
         const feet = s.querySelectorAll(`:scope > :is(${FOOT})`);
@@ -296,8 +294,8 @@
   const chs = chapters();
   buildAgenda(chs);
   for (const k of document.querySelectorAll(".reveal .slides .kicker")) chapterInto(k, k.textContent);
-  // The phone and the print layout keep reveal.js's own layout, unwrapped.
-  if (!phone && !printing) wrapBodies();
+  // Only the phone view keeps reveal.js's own layout, unwrapped.
+  if (!phone) wrapBodies();
   if (phone) {
     document.documentElement.classList.add("phone");
     // A wide figure keeps a readable size and pans sideways instead of shrinking its labels.

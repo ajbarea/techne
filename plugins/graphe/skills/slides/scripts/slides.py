@@ -1703,9 +1703,11 @@ _BALANCE = (
   // reveal.js's center option moves the section down; the same margin is left below it.
   const lift = Math.max(0, s.getBoundingClientRect().top - frame.top);
   const bottom = frame.top + frame.h - pad * scale - lift;
-  // A footnote or back link is the foot when it is pinned, or laid out in the flow at the bottom.
+  // A footnote or back link is the foot when it sits below the title and is pinned, or laid out
+  // in the flow at the bottom.
   const pinned = [...s.querySelectorAll('.footnote, .back')].filter((el) => !inNotes(el)
-    && shows(el) && (['absolute', 'fixed'].includes(getComputedStyle(el).position)
+    && shows(el) && el.getBoundingClientRect().top > T + 1
+    && (['absolute', 'fixed'].includes(getComputedStyle(el).position)
       || el.getBoundingClientRect().bottom >= bottom - 2));
   const tops = pinned.map((el) => el.getBoundingClientRect().top);
   const F = tops.length ? Math.min(...tops) : bottom;
@@ -2555,7 +2557,13 @@ def _open_export(browser, deck: pathlib.Path, viewport: dict, **kw):
 # - the file is what goes to a reader or a submission, so the speaker notes stay out of it, even
 #   in a deck that sets reveal.js's `showNotes` (a box over each slide, or a page after it):
 #   the deck starts with it off, and any notes page left is removed.
-_PDF_START = _start_with({"showNotes": False, "pdfSeparateFragments": False})
+_PDF_START = (
+    _start_with({"showNotes": False, "pdfSeparateFragments": False})
+    + ";document.addEventListener('DOMContentLoaded', () => { "
+    "const s = document.createElement('style'); "
+    f"s.textContent = {json.dumps('.web-only { display: none !important; }')}; "
+    "document.head.appendChild(s); });"
+)
 # `#/id` is reveal.js's link to a slide by id; on paper the browser needs plain `#id` to make
 # a link of it.
 _PDF_FIT = """() => {

@@ -1620,6 +1620,24 @@ def test_top_heavy_backup_slides_are_reviewed_in_one_line(sl, balanced):
 
 
 @needs_browser
+def test_a_pinned_footnote_above_the_title_still_judges_balance(sl, web):
+    # A footnote pinned above the title leaves no band to that footnote, so the slide is still
+    # measured against the slide's bottom rather than skipped silently.
+    css = web.index.parent / "deck.css"
+    css.write_text(css.read_text() + "\n.probe > .slide-body { margin-block: 0 !important; }\n")
+    first = '<section data-chapter="1 · The problem">'
+    slide = (
+        f"{PROBE}<h2>Probe: high footnote</h2>{HIGH}"
+        f'<p class="footnote" style="position:absolute;bottom:650px">Source.</p>{NOTE}'
+        "</section>\n"
+    )
+    found = _check(sl, web(first, slide + first))
+    assert any(f.gate == "top-heavy" and f.severity == "BLOCK" and f.slide == 4 for f in found), (
+        found
+    )
+
+
+@needs_browser
 def test_the_starter_slides_around_the_probes_are_not_top_heavy(balanced):
     found, _ = balanced
     high = sorted(f.slide for f in found if f.gate == "top-heavy" and f.slide)
@@ -1694,12 +1712,12 @@ def test_the_starter_centres_every_slide_shape_under_its_title(sl, web):
             browser.close()
 
 
-# Each pinned footnote's bottom less its slide's bottom, on screen and in the print layout.
+# Each pinned footnote's bottom less its page's (in print) or slide's bottom.
 _FOOT_GAPS = """(print) => [...document.querySelectorAll('.reveal .slides section')]
   .filter((s) => s.querySelector(':scope > .footnote')
     && (print || s.classList.contains('present')))
   .map((s) => s.querySelector(':scope > .footnote').getBoundingClientRect().bottom
-    - (print ? s.getBoundingClientRect().bottom
+    - (print ? (s.closest('.pdf-page') || s).getBoundingClientRect().bottom
        : document.querySelector('.reveal .slides').getBoundingClientRect().top
          + Reveal.getConfig().height * Reveal.getScale()))"""
 
@@ -1739,6 +1757,9 @@ MORE_SHAPES = (
     # Kept high: its margins must collapse as they do on a plain slide.
     '<section data-balance="top"><h2>Kept high</h2><p style="margin-top:30px">One line.</p>'
     "{n}</section>"
+    # Kept high with a footnote: the footnote still stays pinned at the bottom.
+    '<section data-balance="top"><h2>High foot</h2><p>One line.</p>'
+    '<p class="footnote">Source.</p>{n}</section>'
 )
 PIXEL_SVG = (
     "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='150'%3E"
@@ -1756,8 +1777,8 @@ _GEOMETRY = """(s) => { const o = s.getBoundingClientRect();
                 !!e.closest('.slide-body')]; })]; }"""
 
 
-# Shapes that resolve against the slide itself: the desktop wrapper changes them (traps.md), so
-# they are held only on the phone and in print, which are never wrapped.
+# Shapes that resolve against the slide itself: the wrapper changes them (traps.md), so they are
+# held only on the phone, which is never wrapped.
 PARENT_SHAPES = (
     '<section><h2>Percent</h2><div style="height:50%;background:#eeeeee">Half</div>{n}</section>'
     '<section><h2>Oversized</h2><img alt="huge" width="1800" height="1200" src="{pixel}">'
@@ -1785,7 +1806,7 @@ def _shapes_deck(root: pathlib.Path, balanced: bool, parent: bool = False) -> pa
         js = deck / "deck.js"
         text = js.read_text()
         for old, new in (
-            ("  if (!phone && !printing) wrapBodies();\n", ""),
+            ("  if (!phone) wrapBodies();\n", ""),
             (
                 "  document.fonts.ready.then(reserveFootnotes);",
                 '  document.documentElement.dataset.layout = "fit";',
@@ -1800,13 +1821,17 @@ def _shapes_deck(root: pathlib.Path, balanced: bool, parent: bool = False) -> pa
 _WRAPPED = "document.querySelectorAll('.slide-body').length"
 
 
-def _geometry(sl, browser, index: pathlib.Path, view: str) -> tuple[list, int]:
-    """_GEOMETRY of every slide, read on the desktop, on a phone, or in the print layout, and
-    how many .slide-body wrappers the page holds."""
+def _geometry(sl, browser, index: pathlib.Path, view: str) -> tuple[list, int, list[float]]:
+    """_GEOMETRY of every slide, read on the desktop, on a phone, or in the print layout, how many
+    .slide-body wrappers the page holds, and (in print) each footnote's gap to its page bottom."""
     if view == "print":
         count = sl._open(browser, index, sl.CANVAS)[0].evaluate(sl._COUNT)
         page = sl._open_print(browser, index, count)
-        return page.evaluate(f"() => __deckSlides().map({_GEOMETRY})"), page.evaluate(_WRAPPED)
+        return (
+            page.evaluate(f"() => __deckSlides().map({_GEOMETRY})"),
+            page.evaluate(_WRAPPED),
+            page.evaluate(_FOOT_GAPS, True),
+        )
     phone = view == "phone"
     extra = {"is_mobile": True, "has_touch": True} if phone else {}
     page, _ = sl._open(browser, index, sl.PHONE if phone else sl.CANVAS, **extra)
@@ -1815,41 +1840,66 @@ def _geometry(sl, browser, index: pathlib.Path, view: str) -> tuple[list, int]:
     for i in range(page.evaluate(sl._COUNT)):
         page.evaluate(sl._SCROLL_TO if phone else sl._READ_SLIDE, i)
         out.append(page.evaluate(f"(i) => ({_GEOMETRY})(__deckSlides()[i])", i))
-    return out, page.evaluate(_WRAPPED)
+    return out, page.evaluate(_WRAPPED), []
 
 
-@needs_browser
-@pytest.mark.parametrize("view", ["desktop", "phone", "print"])
-def test_the_balance_layout_moves_only_the_slide_body(sl, tmp_path, view):
-    # The starter with every slide shape, with and without the balance layer: nothing moves but
-    # the body of a wrapped slide on the desktop, and that body moves as one block. The phone and
-    # print views also hold shapes that resolve against the slide itself.
-    parent = view != "desktop"
-    with sl._playwright()() as pw:
-        browser = sl._launch(pw)
-        try:
-            on, wrapped = _geometry(sl, browser, _shapes_deck(tmp_path, True, parent), view)
-            off, _ = _geometry(sl, browser, _shapes_deck(tmp_path, False, parent), view)
-        finally:
-            browser.close()
-    # The phone and the print layout are never wrapped.
-    assert wrapped > 0 if view == "desktop" else wrapped == 0
+def _body_shifts(on: list, off: list, active: bool) -> tuple[list[float | None], int]:
+    """Compare balanced (`on`) vs unbalanced (`off`) geometry per slide; return per-slide shifts."""
     assert len(on) == len(off)
+    per_slide: list[float | None] = []
     moved = 0
     for number, ((high, a), (_, b)) in enumerate(zip(on, off, strict=True), 1):
         assert len(a) == len(b), number
         shifts: list[float] = []
         for (ra, in_body), (rb, _) in zip(a, b, strict=True):
             d = [x - y for x, y in zip(ra, rb, strict=True)]
-            if in_body and view == "desktop" and not high:
+            if in_body and active and not high:
                 assert abs(d[0]) < 0.6 and abs(d[2]) < 0.6 and abs(d[3]) < 0.6, (number, d)
                 if rb[2] or rb[3]:  # an SVG <defs> part has no box to move
                     shifts.append(d[1])
             else:
                 assert all(abs(v) < 0.6 for v in d), (number, ra, rb)
         assert not shifts or max(shifts) - min(shifts) < 1, (number, min(shifts), max(shifts))
-        moved += bool(shifts) and abs(shifts[0]) >= 1
-    assert moved >= (5 if view == "desktop" else 0)
+        did_move = bool(shifts) and abs(shifts[0]) >= 1
+        moved += did_move
+        per_slide.append(shifts[0] if shifts else None)
+    return per_slide, moved
+
+
+@needs_browser
+@pytest.mark.parametrize("view", ["desktop", "phone", "print"])
+def test_the_balance_layout_moves_only_the_slide_body(sl, tmp_path, view):
+    # The starter with every slide shape, with and without the balance layer: nothing moves but
+    # the body of a wrapped slide on desktop and in print, and that body moves as one block. The
+    # phone view also holds shapes that resolve against the slide itself. In print, each body's
+    # offset matches the screen's within a small tolerance and every footnote sits at its page's
+    # bottom.
+    parent = view == "phone"
+    on_deck = _shapes_deck(tmp_path, True, parent)
+    off_deck = _shapes_deck(tmp_path, False, parent)
+    with sl._playwright()() as pw:
+        browser = sl._launch(pw)
+        try:
+            on, wrapped, on_feet = _geometry(sl, browser, on_deck, view)
+            off, _, off_feet = _geometry(sl, browser, off_deck, view)
+            if view == "print":
+                scr_on, _, _ = _geometry(sl, browser, on_deck, "desktop")
+                scr_off, _, _ = _geometry(sl, browser, off_deck, "desktop")
+        finally:
+            browser.close()
+    # Only the phone view is never wrapped.
+    assert wrapped > 0 if view != "phone" else wrapped == 0
+    if view == "print":
+        for label, gaps in (("on", on_feet), ("off", off_feet)):
+            assert len(gaps) >= 7 and all(abs(g) < 1 for g in gaps), (label, gaps)
+    shifts, moved = _body_shifts(on, off, active=view != "phone")
+    if view == "print":
+        scr_shifts, _ = _body_shifts(scr_on, scr_off, active=True)
+        for number, (p_shift, s_shift) in enumerate(zip(shifts, scr_shifts, strict=True), 1):
+            assert (p_shift is None) == (s_shift is None), (number, p_shift, s_shift)
+            if p_shift is not None and s_shift is not None:
+                assert abs(p_shift - s_shift) < 10, (number, p_shift, s_shift)
+    assert moved >= (5 if view != "phone" else 0)
 
 
 @needs_browser

@@ -79,19 +79,24 @@ body,
   height: 100%;
 }
 
-/* On screen, a slide's body (.slide-body, which deck.js wraps around everything under the title)
-   sits centred between the title and the foot, not under the title with an empty band below. The
-   foot is a pinned footnote or back link, whose height deck.js measures into --foot-room, else the
-   slide's bottom. Only a wrapped slide becomes a flex column, and only while reveal.js shows it (it
-   hides far slides with an inline display: none); every other slide, the phone view and the print
-   layout keep reveal.js's own block layout. data-balance="top" keeps a body high on purpose. */
-html:not(.phone):not(.reveal-print)
+/* On desktop and in print, a slide's body (.slide-body, which deck.js wraps around everything
+   under the title) sits centred between the title and the foot, not under the title with an empty
+   band below. The foot is a pinned footnote or back link, whose height deck.js measures into
+   --foot-room, else the slide's bottom. Only a wrapped slide becomes a flex column, and only while
+   reveal.js shows it (it hides far slides with an inline display: none); every other slide and
+   the phone view keep reveal.js's own block layout. data-balance="top" keeps a body high on
+   purpose. */
+html.reveal-print .reveal .slides section:not(.stack) {
+  padding: 56px 8px 0 !important;
+}
+
+html:not(.phone)
   .reveal
   .slides
   section:has(> .slide-body):not([data-balance="top"]):not([style*="display: none"]) {
   display: flex !important;
   flex-direction: column;
-  padding-bottom: var(--foot-room, 0px);
+  padding-bottom: var(--foot-room, 0px) !important;
 }
 
 .reveal .slides section:not([data-balance="top"]) > .slide-body {
