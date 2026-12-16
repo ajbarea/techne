@@ -276,6 +276,16 @@ def test_cli_login_failure_gets_a_line_until_it_reads_again(run_cli):
     assert "needs login" not in run_cli.todo.read_text()
 
 
+def test_cli_a_read_drops_a_login_line_its_state_forgot(run_cli, tmp_path):
+    # The line is in the file but not in the state (the state was reset, or a run dropped the
+    # key while the file write failed): a good read must still remove it.
+    stale = remind.login_line("needs login")
+    run_cli.todo.write_text(remind.set_line(TODO, remind.LOGIN_KEY, stale))
+    assert "schole:login" in run_cli.todo.read_text()
+    assert run_cli.run() == 0
+    assert "schole:login" not in run_cli.todo.read_text()
+
+
 def test_cli_without_a_heading_records_nothing_so_it_retries(run_cli, tmp_path):
     run_cli.todo.write_text("# Something else\n")
     assert run_cli.run() == 1

@@ -514,9 +514,15 @@ def remind_cmd(args: argparse.Namespace) -> int:
         return code
     assert cfg is not None  # a settings failure returned above
     p = remind.plan(ledgers, seen, sent, now, tz)
-    if remind.LOGIN_KEY in p.state:
+    # A good read drops the login line whether or not the state remembers writing it: the file
+    # is what the user reads, and the two drift (a reset state, a write that failed).
+    try:
+        shown = todo is not None and remind.MARK.format(remind.LOGIN_KEY) in todo.read_text()
+    except OSError:
+        shown = False
+    if remind.LOGIN_KEY in p.state or shown:
         p.lines[remind.LOGIN_KEY] = None
-        p.state.pop(remind.LOGIN_KEY)
+        p.state.pop(remind.LOGIN_KEY, None)
     for key, line in p.lines.items():
         print(f"LINE {line}" if line is not None else f"DROP {key}")
     for _, line in p.pushes:
