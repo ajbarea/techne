@@ -318,10 +318,11 @@ def script_in_span(runs, heard, stamped, lo: float, hi: float, this: int) -> lis
 
 
 #: ctranslate2 raises RuntimeError with one of these patterns when CUDA libraries cannot load
-#: (either at model init or lazily on the first encode()).
+#: (either at model init or lazily on the first encode()). Execution/OOM errors are excluded
+#: so they surface rather than silently falling back.
 _CUDA_LOAD_RE = re.compile(
     r"Library .*(?:cublas|cudnn|cuda|nccl).* is not found or cannot be loaded|"
-    r"CUDA (?:failed with error|driver )|cuBLAS failed",
+    r"CUDA driver version is insufficient",
     re.IGNORECASE,
 )
 
@@ -340,19 +341,21 @@ def _whisper_transcriber(model_name: str, device: str = "auto"):
     def load(target_device: str):
         return WhisperModel(model_name, device=target_device, compute_type="int8")
 
-    def fallback_or_raise(err: RuntimeError):
+    def fallback_or_raise(err: RuntimeError, *, loaded: bool = True):
         nonlocal active, model
         if active != "auto" or not _is_cuda_load_error(err):
             raise err
         why = " ".join(str(err).split())
         print(f"transcript_gate.py: fell back to CPU ({why})", file=sys.stderr)
         active = "cpu"
+        if loaded:
+            del model
         model = load("cpu")
 
     try:
         model = load(active)
     except RuntimeError as err:
-        fallback_or_raise(err)
+        fallback_or_raise(err, loaded=False)
 
     def run(audio, **kwargs) -> list:
         def attempt() -> list:
@@ -538,9 +541,19 @@ class RecheckUnavailable(Exception):
 def rechecked(args, media, words, expected, keys, aliases) -> list[str] | None:
     """The problems left once each failing span is heard again with --recheck-model (an empty
     list passes), or None when the model or the audio cannot be had, so the first verdict
-    stands. Only those failures are caught: an error in the recheck's own logic surfaces."""
+    stands; raises SetupError when --device cuda fails. Only those failures are caught: an
+    error in the recheck's own logic surfaces."""
     stamped = stamped_tokens(words, aliases)
     end = max((w["end"] for w in words), default=0.0) + 1.0
+
+    def unavailable(err: Exception) -> None:
+        if args.device == "cuda":
+            raise SetupError(
+                f"{media}: {args.recheck_model} recheck could not run: {type(err).__name__}: {err}"
+            ) from None
+        print(f"{media}: {args.recheck_model} recheck could not run: {err}", file=sys.stderr)
+        return None
+
     try:
         hear = (
             span_hearer(media, args.recheck_model)
@@ -548,8 +561,7 @@ def rechecked(args, media, words, expected, keys, aliases) -> list[str] | None:
             else span_hearer(media, args.recheck_model, device=args.device)
         )
     except Exception as err:  # a model download, a missing package or ffmpeg
-        print(f"{media}: {args.recheck_model} recheck could not run: {err}", file=sys.stderr)
-        return None
+        return unavailable(err)
 
     def guarded(start: float, stop: float) -> str:
         try:
@@ -560,8 +572,8 @@ def rechecked(args, media, words, expected, keys, aliases) -> list[str] | None:
     try:
         fixed, notes = recheck(expected, stamped, guarded, end, args.recheck_model, aliases)
     except RecheckUnavailable as err:
-        print(f"{media}: {args.recheck_model} recheck could not run: {err}", file=sys.stderr)
-        return None
+        cause = err.__cause__ if isinstance(err.__cause__, Exception) else err
+        return unavailable(cause)
     for note in notes:
         print(f"{media}: {note}")
     return judge(expected, " ".join(fixed), keys, {}, args.max_wer)
@@ -606,7 +618,11 @@ def main(argv: list[str]) -> int:
     if problems and args.recheck_model != "none" and not media.is_file():
         print(f"{media}: no such file; {args.recheck_model} recheck skipped", file=sys.stderr)
     elif problems and args.recheck_model != "none":
-        again = rechecked(args, media, words, expected, keys, aliases)
+        try:
+            again = rechecked(args, media, words, expected, keys, aliases)
+        except SetupError as err:
+            print(err, file=sys.stderr)
+            return 2
         problems = problems if again is None else again
     for problem in problems:
         print(f"{media}: {problem}", file=sys.stderr)

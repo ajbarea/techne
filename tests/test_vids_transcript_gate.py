@@ -936,3 +936,123 @@ def test_unrelated_runtime_error_does_not_fall_back_to_cpu(monkeypatch):
     with pytest.raises(RuntimeError, match="corrupt model weights"):
         tg.transcribe(pathlib.Path("take.mp4"))
     assert calls == [("init", "base.en", "auto"), ("transcribe", "base.en", "auto")]
+
+
+@pytest.mark.parametrize(
+    "error_text",
+    [
+        "CUDA failed with error out of memory",
+        "cuBLAS failed with status CUBLAS_STATUS_ALLOC_FAILED",
+        "cuBLAS failed with status CUBLAS_STATUS_EXECUTION_FAILED",
+        "cuBLAS failed with status CUBLAS_STATUS_NOT_SUPPORTED",
+    ],
+)
+def test_cuda_oom_and_execution_errors_do_not_fall_back_to_cpu(monkeypatch, capsys, error_text):
+    calls = install_cuda_failing_whisper(monkeypatch, fail_on="encode", error_text=error_text)
+    with pytest.raises(RuntimeError, match=error_text):
+        tg.transcribe(pathlib.Path("take.mp4"))
+    assert calls == [("init", "base.en", "auto"), ("transcribe", "base.en", "auto")]
+    assert "fell back to CPU" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "error_text",
+    [
+        "Library cublas64_12.dll is not found or cannot be loaded",
+        "CUDA failed with error CUDA driver version is insufficient for CUDA runtime version",
+    ],
+)
+def test_cuda_driver_and_windows_dll_errors_fall_back_to_cpu(monkeypatch, capsys, error_text):
+    calls = install_cuda_failing_whisper(monkeypatch, fail_on="encode", error_text=error_text)
+    words = tg.transcribe(pathlib.Path("take.mp4"))
+    assert [w["word"] for w in words] == ["hello", "world"]
+    assert calls == [
+        ("init", "base.en", "auto"),
+        ("transcribe", "base.en", "auto"),
+        ("init", "base.en", "cpu"),
+        ("transcribe", "base.en", "cpu"),
+    ]
+    assert "fell back to CPU" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("fail_on", ["init", "encode"])
+def test_recheck_device_cuda_fails_loudly(tmp_path, monkeypatch, capsys, fail_on):
+    calls = install_cuda_failing_whisper(monkeypatch, fail_on=fail_on)
+    saved = tmp_path / "words.json"
+    saved.write_text(json.dumps(misheard_anthropic()), encoding="utf-8")
+    media = tmp_path / "final.mp4"
+    media.write_bytes(b"x")
+    code = tg.main(
+        [str(V09_SCRIPT), str(media), "--words-in", str(saved), *HEPH, "--device", "cuda"]
+    )
+    assert code == 2
+    err = capsys.readouterr().err
+    assert "small.en recheck could not run" in err
+    assert "Library libcublas.so.12 is not found or cannot be loaded" in err
+    assert "fell back to CPU" not in err
+    assert ("init", "small.en", "cuda") in calls
+    assert all(dev == "cuda" for _, _, dev in calls)
+
+
+def test_recheck_passes_device_cpu_to_span_hearer(tmp_path, monkeypatch, capsys):
+    calls = install_cuda_failing_whisper(monkeypatch, fail_on="encode")
+    script = tmp_path / "script.md"
+    script.write_text(
+        "### Segment 1 (0:00 – 0:05): Opening\n"
+        "- **Environment & Lighting:** desk.\n"
+        "- **Avatar (Wardrobe & Physicality):** jacket.\n"
+        "- **Visual Overlay:** None.\n"
+        '- **Spoken Script:** "Hello world."\n'
+        "- **Vocal Direction:** steady.\n",
+        encoding="utf-8",
+    )
+    saved = tmp_path / "words.json"
+    saved.write_text(json.dumps([{"word": "hello", "start": 0.0, "end": 0.2}]), encoding="utf-8")
+    media = tmp_path / "take.mp4"
+    media.write_bytes(b"x")
+    code = tg.main([str(script), str(media), "--words-in", str(saved), "--device", "cpu"])
+    assert code == 0
+    assert calls == [("init", "small.en", "cpu"), ("transcribe", "small.en", "cpu")]
+    assert "fell back to CPU" not in capsys.readouterr().err
+
+
+def test_cuda_model_released_before_cpu_load(monkeypatch):
+    import weakref
+
+    refs: list[weakref.ref] = []
+    alive_at_cpu_init: list[bool] = []
+
+    class Word:
+        def __init__(self, word: str, start: float, end: float):
+            self.word, self.start, self.end = word, start, end
+
+    class Segment:
+        def __init__(self, text: str, words: list[Word]):
+            self.text, self.words = text, words
+
+    class Model:
+        def __init__(self, name, device="auto", compute_type="default"):
+            if device == "cpu":
+                alive_at_cpu_init.append(any(r() is not None for r in refs))
+            else:
+                refs.append(weakref.ref(self))
+            self.device = device
+
+        def transcribe(self, audio, **kw):
+            device = self.device
+
+            def generate():
+                if device != "cpu":
+                    raise RuntimeError("Library libcublas.so.12 is not found or cannot be loaded")
+                yield Segment("hello", [Word(" hello", 0.0, 0.2)])
+
+            return generate(), None
+
+    fake = type(sys)("faster_whisper")
+    fake.WhisperModel = Model  # ty: ignore[missing-attribute]
+    monkeypatch.setitem(sys.modules, "faster_whisper", fake)
+    monkeypatch.setattr(tg, "decode", lambda media: [0.0] * 16000)
+
+    words = tg.transcribe(pathlib.Path("take.mp4"))
+    assert [w["word"] for w in words] == ["hello"]
+    assert alive_at_cpu_init == [False]
