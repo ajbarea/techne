@@ -199,10 +199,10 @@ class Package:
 
     def doc_title(self) -> str:
         """The deck's Title property (File > Info), from the package's core properties."""
-        core = self.related("", "core-properties")
-        if not core or core not in self.names:
-            return ""
         try:  # a property, never a reason the deck cannot be checked
+            core = self.related("", "core-properties")
+            if not core or core not in self.names:
+                return ""
             el = self.xml(core).find("dc:title", NS)
         except (ET.ParseError, KeyError):
             return ""
@@ -282,6 +282,14 @@ _TITLE_TYPES = ("title", "ctrTitle")
 _CHROME_TYPES = ("dt", "ftr", "hdr", "sldNum")
 
 
+def _points(sz: str | None) -> float | None:
+    """A size attribute (hundredths of a point) in points; None when unset or not an integer."""
+    try:
+        return int(sz) / 100 if sz else None
+    except ValueError:
+        return None
+
+
 def inherited_size(
     pkg: Package, slide: str, ph_type: str = "title", idx: str | None = None
 ) -> float | None:
@@ -302,14 +310,14 @@ def inherited_size(
         if match is not None:
             kind_of = match[0].get("type", "body")
             rpr = match[1].find("p:txBody/a:lstStyle/a:lvl1pPr/a:defRPr", NS)
-            if rpr is not None and rpr.get("sz"):
-                return int(rpr.get("sz", "0")) / 100
+            if rpr is not None and (size := _points(rpr.get("sz"))) is not None:
+                return size
     master = pkg.related(layout, "slideMaster") if layout else None
     if master and master in pkg.names:
         style = "titleStyle" if kind_of in _TITLE_TYPES else "bodyStyle"
         rpr = pkg.xml(master).find(f"p:txStyles/p:{style}/a:lvl1pPr/a:defRPr", NS)
-        if rpr is not None and rpr.get("sz"):
-            return int(rpr.get("sz", "0")) / 100
+        if rpr is not None:
+            return _points(rpr.get("sz"))
     return None
 
 
@@ -335,7 +343,7 @@ class Run:
         self.text = "".join(t.text or "" for t in el.findall("a:t", NS))
         self.field = field
         sz = rpr.get("sz") if rpr is not None else None
-        self.size = int(sz) / 100 if sz else None
+        self.size = _points(sz)
         self.effective = self.size  # size for the contrast threshold, after inheritance
         self.bold = rpr is not None and rpr.get("b") in ("1", "true")
         self.color = solid_fill(rpr)

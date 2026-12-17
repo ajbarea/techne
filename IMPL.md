@@ -23,7 +23,9 @@ Round 3 (1 Blocking: a short head before a colon, e.g. "Pharos: ...", blocked as
 
 Round 4 (1 Blocking: a Strict-OOXML `fontScale="62.5%"` raised ValueError and stopped `check` on any deck): `_font_scale` reads both forms, a bad value means no scaling, blocks are built on slide 1 only; 3 mutations each fail a test. Lesson now says to set the Title property (without it the gate trusts the placeholder).
 
-**Next:** round 5 review (ceiling), then Heph merges. Web and PDF decks and the empty-band share are
+Round 5 (2 Blocking, both crashes main did not have): a non-integer `sz` in a layout, master or run (`_points` reads it as unset), and a truncated `_rels/.rels` (`doc_title` reads it inside its try). Every case fails a test under mutation.
+
+**Next:** one verify pass on the round 5 fix (the ceiling's last round), then Heph merges. Web and PDF decks and the empty-band share are
 noted on #604.
 
 **Verify:** `uv run pytest -q tests/test_slides_check.py tests/test_lessons.py`; `make lint`.

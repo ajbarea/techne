@@ -931,6 +931,45 @@ def test_doc_title_survives_a_broken_core_part_and_reads_an_absolute_target(sl, 
     assert (BLOCK, "title-hierarchy") in gates(sl.check(absolute))
 
 
+def _rewrite(path: pathlib.Path, part: str, old: str, new: str) -> pathlib.Path:
+    """Replace OLD with NEW in one part of the deck at PATH."""
+    with zipfile.ZipFile(path) as z:
+        parts = {n: z.read(n) for n in z.namelist()}
+    assert old.encode() in parts[part], (part, old)
+    parts[part] = parts[part].replace(old.encode(), new.encode())
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in parts.items():
+            z.writestr(name, data)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("part", "old", "layout"),
+    [
+        ("ppt/slideLayouts/slideLayout1.xml", 'sz="4400"', True),
+        ("ppt/slideMasters/slideMaster1.xml", 'sz="4400"', False),
+        ("ppt/slides/slide1.xml", 'sz="2000"', True),
+    ],
+)
+@pytest.mark.parametrize("bad", ["18.5", "x", "1e3"])
+def test_a_size_that_is_not_an_integer_is_unset_not_a_crash(
+    sl, deck, gates, part, old, layout, bad
+):
+    shapes = [title(_TALK), textbox("AJ Barea", size=20)]
+    layout_shapes = _layout_ph("title", 44) if layout else ""
+    path = deck(shapes, doc_title=_TALK, master_pt=(44, 32), layout_shapes=layout_shapes)
+    found = gates(sl.check(_rewrite(path, part, old, f'sz="{bad}"')))
+    assert (ERROR, "unreadable") not in found and (BLOCK, "title-hierarchy") not in found
+
+
+def test_doc_title_survives_a_truncated_package_rels(sl, deck, gates):
+    path = deck([title(_TALK)], doc_title=_TALK)
+    with zipfile.ZipFile(path) as z:
+        rels = z.read("_rels/.rels").decode()
+    found = gates(sl.check(_rewrite(path, "_rels/.rels", rels, "<Relationships")))
+    assert (ERROR, "unreadable") not in found and (INFO, "title-hierarchy") in found
+
+
 def test_title_hierarchy_inherits_a_placeholder_size_by_its_layout_idx(sl, deck, gates):
     """A slide placeholder that names only its idx takes its size from the layout's same idx."""
     layout_sub = (
