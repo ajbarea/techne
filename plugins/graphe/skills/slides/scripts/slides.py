@@ -70,6 +70,7 @@ NS = {
     "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
     "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
     "pr": "http://schemas.openxmlformats.org/package/2006/relationships",
+    "dc": "http://purl.org/dc/elements/1.1/",
 }
 _R_ID = f"{{{NS['r']}}}id"
 
@@ -190,6 +191,14 @@ class Package:
         order = self.xml(pres).findall("p:sldIdLst/p:sldId", NS)
         return [rels[s.get(_R_ID, "")][1] for s in order if s.get(_R_ID, "") in rels]
 
+    def doc_title(self) -> str:
+        """The deck's Title property (File > Info), from the package's core properties."""
+        core = self.related("", "core-properties")
+        if not core or core not in self.names:
+            return ""
+        el = self.xml(core).find("dc:title", NS)
+        return " ".join((el.text or "").split()) if el is not None else ""
+
     def theme_fonts(self, slide: str) -> dict[str, str]:
         """`+mj-lt` / `+mn-lt` references resolved through the slide's master theme."""
         layout = self.related(slide, "slideLayout")
@@ -257,18 +266,33 @@ def background(pkg: Package, slide: str) -> str | None:
     return None
 
 
-def title_size(pkg: Package, slide: str) -> float:
-    """Title point size from the master's title style; titles inherit it when unset.
-
-    Every stock title style is 32pt or larger, so without one a title is large text.
-    """
+def inherited_title_size(pkg: Package, slide: str) -> float | None:
+    """The point size a title run with no size of its own shows: the layout's title placeholder,
+    then the master's title style. None when neither sets one."""
     layout = pkg.related(slide, "slideLayout")
+    if layout and layout in pkg.names:
+        for sp in pkg.xml(layout).iter(f"{{{NS['p']}}}sp"):
+            ph = sp.find("p:nvSpPr/p:nvPr/p:ph", NS)
+            if ph is None or ph.get("type") not in ("title", "ctrTitle"):
+                continue
+            rpr = sp.find("p:txBody/a:lstStyle/a:lvl1pPr/a:defRPr", NS)
+            if rpr is not None and rpr.get("sz"):
+                return int(rpr.get("sz", "0")) / 100
     master = pkg.related(layout, "slideMaster") if layout else None
-    if master:
+    if master and master in pkg.names:
         rpr = pkg.xml(master).find("p:txStyles/p:titleStyle/a:lvl1pPr/a:defRPr", NS)
         if rpr is not None and rpr.get("sz"):
             return int(rpr.get("sz", "0")) / 100
-    return 18.0
+    return None
+
+
+def title_size(pkg: Package, slide: str) -> float:
+    """Title point size for the contrast threshold; titles inherit it when unset.
+
+    Every stock title style is 32pt or larger, so without one a title is large text.
+    """
+    size = inherited_title_size(pkg, slide)
+    return size if size is not None else 18.0
 
 
 class Run:
@@ -343,6 +367,9 @@ class Slide:
         self.number = number
         self.bg = background(pkg, part)
         self.title_pt = title_size(pkg, part)
+        self.title_inherits = inherited_title_size(pkg, part)
+        # (is the title placeholder, text, known point sizes) per text shape, for the title slide.
+        self.blocks: list[tuple[bool, str, list[float]]] = []
         self.fonts = pkg.theme_fonts(part)
         self.title = ""
         self.has_title = False
@@ -399,10 +426,18 @@ class Slide:
             self.title = self.title or " ".join(text.split())
             for r in found:
                 r.effective = r.size if r.size is not None else self.title_pt
+            sized = [
+                r.size if r.size is not None else self.title_inherits
+                for r in found
+                if r.text.strip()
+            ]
+            self.blocks.append((True, text, [z for z in sized if z is not None]))
         elif ph_type != "sldNum":
             text = text_of(body, fields=False)
             if text:
                 self.body_text.append(text)
+                sizes = [r.size for r in found if r.text.strip() and r.size is not None]
+                self.blocks.append((False, text, sizes))
         self.text_runs += [(r, behind) for r in found if r.text.strip()]
         rect = box(el)
         if own is not None and rect is not None and not in_group:
@@ -469,6 +504,7 @@ def check(
     said: list[tuple[int, str]] = []
     unchecked = 0
     in_backup = False
+    doc_title = pkg.doc_title()
 
     for number, part in enumerate(parts, 1):
         try:
@@ -537,6 +573,9 @@ def check(
                 )
             )
 
+        if number == 1:
+            found += title_hierarchy(s.blocks, doc_title)
+
         visible = " ".join([s.title, *s.body_text])
         if not s.notes and not in_backup:
             no_notes.append(number)
@@ -587,6 +626,77 @@ def check(
         )
     )
     return sorted(found, key=lambda f: (RANK[f.severity], f.slide or 0))
+
+
+# 2026-12, on a talk deck that passed every gate and two reviews with the presenter's name in the
+# title placeholder and the talk's title set smaller beneath it.
+def title_hierarchy(blocks: list[tuple[bool, str, list[float]]], doc_title: str) -> list[Finding]:
+    """Slide 1 sets the talk's title larger than any other text on it.
+
+    The talk's title is the text shape whose words begin with the deck's Title property (or that
+    the property begins with), the title placeholder first; with no Title property, or none on the
+    slide, it is the title placeholder. Text whose size is inherited and unknown is not compared.
+    """
+
+    def words(text: str) -> list[str]:
+        return [w.casefold() for w in _WORD.findall(text)]
+
+    want = words(doc_title)
+    order = sorted(range(len(blocks)), key=lambda i: not blocks[i][0])
+    holder = None
+    if len(want) >= 2:
+        for i in order:
+            got = words(blocks[i][1])
+            if len(got) >= 2 and (got[: len(want)] == want or want[: len(got)] == got):
+                holder = i
+                break
+    named = holder is not None
+    if holder is None:
+        holder = next((i for i in order if blocks[i][0]), None)
+    found: list[Finding] = []
+    if not doc_title:
+        found.append(
+            Finding(
+                INFO,
+                "title-hierarchy",
+                "the deck has no Title property (File > Info), so slide 1 was judged by its title "
+                "placeholder; set it to the talk's title so its name and title can be told apart",
+                1,
+            )
+        )
+    if holder is None:
+        return found
+    is_placeholder, text, sizes = blocks[holder]
+    if named and not is_placeholder:
+        found.append(
+            Finding(
+                REVIEW,
+                "title-hierarchy",
+                "the talk's title sits in a text box, not the title placeholder, which the "
+                "outline, screen readers and a PDF export read as the slide's heading",
+                1,
+            )
+        )
+    if not sizes:
+        return found
+    top = max(sizes)
+    bigger = [
+        (max(z), " ".join(t.split()))
+        for j, (_, t, z) in enumerate(blocks)
+        if j != holder and z and max(z) > top
+    ]
+    if bigger:
+        size, other = max(bigger)
+        found.append(
+            Finding(
+                BLOCK,
+                "title-hierarchy",
+                f"{other[:40]!r} at {size:g}pt is larger than the talk's title at {top:g}pt "
+                f"({' '.join(text.split())[:40]!r}); set the title largest",
+                1,
+            )
+        )
+    return found
 
 
 def text_gates(

@@ -119,6 +119,7 @@ pass is reported on its own, beside the desktop findings.
 | REVIEW | `jargon` | A `--jargon` term on a talk slide. Use the plain word on the slide; the term goes in a muted footnote only when the room will meet it again (in Q&A, or in the paper they will read). |
 | REVIEW | `footnotes` | An element with `class="footnote"` on more than half the slides after the title and up to the closing slide. Each footnote must pass the test in [Writing it for the room](#writing-it-for-the-room); a footnote on most slides is usually padding. |
 | REVIEW | `long-title` | Titles over 14 words, on every slide. |
+| BLOCK | `title-hierarchy` | On a .pptx, slide 1 setting any text larger than the talk's title: the shape that holds the deck's Title property (File > Info), or the title placeholder when the deck has none. A REVIEW when that title sits in a text box rather than the title placeholder, which the outline, screen readers and a PDF export read as the slide's heading. Not yet checked on a web deck or PDF. |
 | REVIEW | `sparse` | A web talk slide whose content sits balanced but fills under half the space under the title: the figure or text could grow. `data-balance="top"` waives it too. |
 
 What `check` cannot see: a diagram that reads wrong, a label on the wrong
@@ -182,11 +183,12 @@ guidance below is what a deck adds to it. To check a script, run
 - **A footnote only when the room would miss it.** Footnotes are optional, and
   no slide needs one. Keep a footnote only if the audience would miss it: the
   source and date behind a number someone may question, a term they need, a
-  caveat that changes how to read the figure ("Illustrative example", "Bars are
-  not to scale"). Cut a footnote that restates the slide, explains a legend
-  that is already obvious, or carries process detail (commit hashes, tool
-  versions, how the figure was built); that goes in the script or on a backup
-  slide. `check` raises a `footnotes` review when most talk slides carry one.
+  caveat that changes how to read the figure ("Bars are not to scale"). An
+  invented example that plainly is one (a code snippet, a made-up review
+  comment) needs no "Illustrative example" line. Cut a footnote that restates
+  the slide, explains a legend that is already obvious, or carries process
+  detail (commit hashes, tool versions, how the figure was built); that goes in
+  the script or on a backup slide. `check` raises a `footnotes` review when most talk slides carry one.
 - **Define a term on the slide where it first appears**, in one muted line
   ("Air-gapped: cut off from the internet."). A vocabulary slide early in the
   talk collects the few terms that keep coming back, one everyday sentence
@@ -210,9 +212,9 @@ guidance below is what a deck adds to it. To check a script, run
   or three small labelled panels. When a talk runs long, cut words from the
   script and footnotes, never a diagram that carries a slide.
 - **Self-explaining figures.** Labels sit inside the figure ("average", "one
-  split"), the caption says what each mark means ("filled: found"), and an
-  invented example or a bar with no data behind its height says so
-  ("Illustrative example", "Bars are not to scale").
+  split"), the caption says what each mark means ("filled: found"), and a
+  figure the room could take for real data says what it is not ("Bars are not
+  to scale", "Invented counts").
 - **One idea per slide, and little text.** The 7x7 rule is the right instinct:
   a slide holds phrases, and the explanation goes in the figure or the script.
   When a `dense` review fires on prose, cut and move the words rather than

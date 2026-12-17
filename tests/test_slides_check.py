@@ -115,6 +115,8 @@ def deck(tmp_path):
         order: list[int] | None = None,
         slide_bg: str = "",
         minor_font: str | None = None,
+        doc_title: str | None = None,
+        layout_title_pt: float | None = None,
     ) -> pathlib.Path:
         path = tmp_path / "deck.pptx"
         order = order or list(range(1, len(slides) + 1))
@@ -151,9 +153,32 @@ def deck(tmp_path):
                     "ppt/slideMasters/_rels/slideMaster1.xml.rels",
                     _rels(("rId1", "theme", "../theme/theme1.xml")),
                 )
+            if doc_title is not None:
+                z.writestr(
+                    "_rels/.rels",
+                    f"<Relationships {_PKG}>"
+                    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/package/2006/'
+                    'relationships/metadata/core-properties" Target="docProps/core.xml"/>'
+                    "</Relationships>",
+                )
+                z.writestr(
+                    "docProps/core.xml",
+                    '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/'
+                    'metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                    f"<dc:title>{doc_title}</dc:title></cp:coreProperties>",
+                )
+            layout_tree = (
+                '<p:sp><p:nvSpPr><p:cNvPr id="2" name="t"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/>'
+                "</p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle><a:lvl1pPr>"
+                f'<a:defRPr sz="{int(layout_title_pt * 100)}"/></a:lvl1pPr></a:lstStyle><a:p/>'
+                "</p:txBody></p:sp>"
+                if layout_title_pt
+                else ""
+            )
             z.writestr(
                 "ppt/slideLayouts/slideLayout1.xml",
-                f"<p:sldLayout {_NS}><p:cSld><p:spTree/></p:cSld></p:sldLayout>",
+                f"<p:sldLayout {_NS}><p:cSld><p:spTree>{layout_tree}</p:spTree></p:cSld>"
+                "</p:sldLayout>",
             )
             z.writestr(
                 "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
@@ -771,3 +796,55 @@ def test_grouped_numbers_are_one_figure_and_years_are_labels(sl, deck):
     )
     figures = [f for f in sl.check(path) if f.gate == "figures"]
     assert len(figures) == 1 and "5,053" in figures[0].message and "2027" not in figures[0].message
+
+
+# -------------------------------------------------------- title slide --
+
+_TALK = "Learning House Style Without Leaks"
+
+
+def _no_size(shape: str) -> str:
+    return shape.replace(' sz="3200"', "")
+
+
+def test_title_hierarchy_blocks_a_name_set_larger_than_the_talk_title(sl, deck, gates):
+    """The deck's Title sits in a 20pt text box while the name fills the title placeholder."""
+    path = deck([title("AJ Barea"), textbox(_TALK, size=20)], doc_title=_TALK)
+    found = gates(sl.check(path))
+    assert (BLOCK, "title-hierarchy") in found
+    assert (REVIEW, "title-hierarchy") in found
+
+
+def test_title_hierarchy_passes_the_talk_title_largest_in_the_title_placeholder(sl, deck, gates):
+    path = deck([title(_TALK), textbox("AJ Barea", size=22)], doc_title=f"{_TALK}: a subtitle")
+    found = gates(sl.check(path))
+    assert not {g for g in found if g[1] == "title-hierarchy"}
+
+
+def test_title_hierarchy_reads_the_title_placeholder_without_a_title_property(sl, deck, gates):
+    big_box = deck([title(_TALK), textbox("AJ Barea", size=40)])
+    assert (BLOCK, "title-hierarchy") in gates(sl.check(big_box))
+    found = gates(sl.check(deck([title(_TALK), textbox("AJ Barea", size=20)])))
+    assert (BLOCK, "title-hierarchy") not in found
+    assert (INFO, "title-hierarchy") in found
+
+
+def test_title_hierarchy_judges_slide_one_only(sl, deck, gates):
+    path = deck(
+        [title(_TALK), textbox("AJ Barea", size=20)],
+        [title("A claim"), textbox("A big number", size=60)],
+        doc_title=_TALK,
+    )
+    assert not {g for g in gates(sl.check(path)) if g[1] == "title-hierarchy"}
+
+
+def test_title_hierarchy_takes_an_inherited_title_size_from_the_layout(sl, deck, gates):
+    shapes = [_no_size(title("AJ Barea")), textbox(_TALK, size=40)]
+    found = gates(sl.check(deck(shapes, doc_title=_TALK, layout_title_pt=36)))
+    assert (BLOCK, "title-hierarchy") not in found
+    shapes = [_no_size(title(_TALK)), textbox("AJ Barea", size=40)]
+    found = gates(sl.check(deck(shapes, doc_title=_TALK, layout_title_pt=36)))
+    assert (BLOCK, "title-hierarchy") in found
+    # With no size in the layout or the master, the title's size is unknown and not compared.
+    found = gates(sl.check(deck(shapes, doc_title=_TALK)))
+    assert (BLOCK, "title-hierarchy") not in found
