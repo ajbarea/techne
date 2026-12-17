@@ -87,7 +87,7 @@ body,
    the phone view keep reveal.js's own block layout. data-balance="top" keeps a body high on
    purpose. */
 html.reveal-print .reveal .slides section:not(.stack) {
-  height: 720px;
+  height: var(--slide-h, 720px);
   padding: 56px 8px 0 !important;
 }
 

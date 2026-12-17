@@ -1719,11 +1719,10 @@ _BALANCE = (
   // reveal.js's center option moves the section down; the same margin is left below it.
   const lift = Math.max(0, s.getBoundingClientRect().top - frame.top);
   const bottom = frame.top + frame.h - pad * scale - lift;
-  // A footnote or back link is the foot when it sits below the title and is pinned, or laid out
-  // in the flow at the bottom, and has body content above it.
+  // A footnote or back link, pinned or laid out in the flow at the bottom, is never body content;
+  // it is the foot only when body content sits above it (one pinned near the title is not).
   const feet = [...s.querySelectorAll('.footnote, .back')].filter((el) => !inNotes(el)
-    && shows(el) && el.getBoundingClientRect().top > T + 1
-    && (['absolute', 'fixed'].includes(getComputedStyle(el).position)
+    && shows(el) && (['absolute', 'fixed'].includes(getComputedStyle(el).position)
       || el.getBoundingClientRect().bottom >= bottom - 2));
   const skip = (el) => inNotes(el) || titleBlock.some((t) => t.contains(el))
     || feet.some((p) => p.contains(el)) || srOnly(el, s);
@@ -2578,11 +2577,19 @@ def _open_export(browser, deck: pathlib.Path, viewport: dict, **kw):
 # - the file is what goes to a reader or a submission, so the speaker notes stay out of it, even
 #   in a deck that sets reveal.js's `showNotes` (a box over each slide, or a page after it):
 #   the deck starts with it off, and any notes page left is removed.
+# reveal.js's own navigation: PowerPoint has its own, so the pictures and the PDF leave it out;
+# the PDF hides it before reveal.js paginates, so a hidden note cannot add a page.
+# `.web-only` marks text that only makes sense in a browser (a "hover for a summary" note);
+# the export hides it, so the picture and the alt text both leave it out.
+_NO_NAVIGATION = (
+    ".reveal .controls, .reveal .progress, .reveal .slide-number, .web-only"
+    " { display: none !important; }"
+)
 _PDF_START = (
     _start_with({"showNotes": False, "pdfSeparateFragments": False})
     + ";document.addEventListener('DOMContentLoaded', () => { "
     "const s = document.createElement('style'); "
-    f"s.textContent = {json.dumps('.web-only { display: none !important; }')}; "
+    f"s.textContent = {json.dumps(_NO_NAVIGATION)}; "
     "document.head.appendChild(s); });"
 )
 # `#/id` is reveal.js's link to a slide by id; on paper the browser needs plain `#id` to make
@@ -2738,13 +2745,6 @@ def _render_in(browser, deck: pathlib.Path, out: pathlib.Path):
 SLIDE_EMU = (12192000, 6858000)
 # The "Title Only" layout of python-pptx's default template.
 _TITLE_ONLY = 5
-# reveal.js's own navigation: PowerPoint has its own, so the pictures leave it out.
-# `.web-only` marks text that only makes sense in a browser (a "hover for a summary" note);
-# the export hides it, so the picture and the alt text both leave it out.
-_NO_NAVIGATION = (
-    ".reveal .controls, .reveal .progress, .reveal .slide-number, .web-only"
-    " { display: none !important; }"
-)
 # The picture is the slide's text, so its alt text carries that text; past this many
 # characters it is cut at a word, as screen readers and PowerPoint's alt pane cope badly
 # with more.

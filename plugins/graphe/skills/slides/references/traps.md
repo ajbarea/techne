@@ -47,7 +47,7 @@
 - **A flex slide stretches what sits directly in it.** Centring a slide's children
   with flexbox widens a bare image to the slide's width, stops margins collapsing,
   and lays a vertical stack out as a row; a footnote moved into the flow lands
-  under the content in the print layout, where reveal.js makes every slide a
+  under the content in reveal.js's own print layout, which makes every slide a
   block. The starter centres one `.slide-body` wrapper instead, only on a slide it
   wrapped, on the desktop screen (while reveal.js shows it) and in the print
   layout; only the phone view is never wrapped. It keeps the footnote pinned and

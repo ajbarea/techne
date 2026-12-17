@@ -1861,6 +1861,15 @@ def _geometry(sl, browser, index: pathlib.Path, view: str) -> tuple[list, int, l
     return out, page.evaluate(_WRAPPED), []
 
 
+@needs_browser
+def test_print_keeps_one_page_per_slide_with_shapes_sized_against_the_slide(sl, tmp_path):
+    # Wrapped in print, a percent height or an oversized image resolves against the body; the
+    # PDF must still give each slide one page (pdf_html raises on a page count that differs).
+    deck = _shapes_deck(tmp_path, True, parent=True)
+    index = deck if deck.suffix == ".html" else deck / "index.html"
+    assert sl.pdf_html(index, tmp_path / "shapes.pdf") > 0
+
+
 def _body_shifts(on: list, off: list, active: bool) -> tuple[list[float | None], int]:
     """Compare balanced (`on`) vs unbalanced (`off`) geometry per slide; return per-slide shifts."""
     assert len(on) == len(off)

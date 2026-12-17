@@ -308,10 +308,13 @@
     }
   }
 
+  // The canvas size; deck.css reads its height as --slide-h, so a printed slide keeps it.
+  const canvas = { width: phone ? 480 : 1280, height: phone ? 860 : 720 };
+  document.documentElement.style.setProperty("--slide-h", `${canvas.height}px`);
+
   Reveal.initialize({
     hash: true,
-    width: phone ? 480 : 1280,
-    height: phone ? 860 : 720,
+    ...canvas,
     margin: 0.04,
     center: false,
     slideNumber: "c/t",
