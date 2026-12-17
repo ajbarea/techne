@@ -25,7 +25,9 @@ Round 4 (1 Blocking: a Strict-OOXML `fontScale="62.5%"` raised ValueError and st
 
 Round 5 (2 Blocking, both crashes main did not have): a non-integer `sz` in a layout, master or run (`_points` reads it as unset), and a truncated `_rels/.rels` (`doc_title` reads it inside its try). Every case fails a test under mutation.
 
-**Next:** one verify pass on the round 5 fix (the ceiling's last round), then Heph merges. Web and PDF decks and the empty-band share are
+Verify pass on round 5: both fixes hold; it found a 400-digit `sz` or `fontScale` raises OverflowError. Both helpers now catch it, with a test case each that fails under mutation (not re-reviewed: past the round ceiling).
+
+**Next:** Heph reviews and merges. Pre-existing on main, out of scope: `box()` int-parses coordinates. Web and PDF decks and the empty-band share are
 noted on #604.
 
 **Verify:** `uv run pytest -q tests/test_slides_check.py tests/test_lessons.py`; `make lint`.

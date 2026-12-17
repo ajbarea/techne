@@ -951,7 +951,7 @@ def _rewrite(path: pathlib.Path, part: str, old: str, new: str) -> pathlib.Path:
         ("ppt/slides/slide1.xml", 'sz="2000"', True),
     ],
 )
-@pytest.mark.parametrize("bad", ["18.5", "x", "1e3"])
+@pytest.mark.parametrize("bad", ["18.5", "x", "1e3", "1" + "0" * 400])
 def test_a_size_that_is_not_an_integer_is_unset_not_a_crash(
     sl, deck, gates, part, old, layout, bad
 ):
@@ -1064,7 +1064,15 @@ def test_title_hierarchy_applies_autofit_and_skips_wordless_lines(sl, deck):
 
 @pytest.mark.parametrize(
     ("raw", "blocks"),
-    [("50%", False), ("62.5%", False), ("50000", False), ("x", True), ("inf%", True), ("0", True)],
+    [
+        ("50%", False),
+        ("62.5%", False),
+        ("50000", False),
+        ("x", True),
+        ("inf%", True),
+        ("0", True),
+        ("1" + "0" * 400, True),
+    ],
 )
 def test_title_hierarchy_reads_both_autofit_forms_and_survives_a_bad_one(sl, deck, raw, blocks):
     """Strict OOXML writes fontScale as a percent string; a bad value means no scaling."""

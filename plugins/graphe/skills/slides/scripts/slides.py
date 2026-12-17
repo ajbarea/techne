@@ -286,7 +286,7 @@ def _points(sz: str | None) -> float | None:
     """A size attribute (hundredths of a point) in points; None when unset or not an integer."""
     try:
         return int(sz) / 100 if sz else None
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
@@ -410,7 +410,7 @@ def _font_scale(raw: str | None) -> float:
     OOXML, a percent string ("62.5%"). A missing or out-of-range value reads as no scaling."""
     try:
         value = float(raw[:-1]) / 100 if raw and raw.endswith("%") else int(raw or 100000) / 1e5
-    except ValueError:
+    except (ValueError, OverflowError):
         return 1.0
     return value if 0 < value <= 1 else 1.0
 
