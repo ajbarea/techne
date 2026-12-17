@@ -17,7 +17,9 @@ blocks ("AJ Barea" 36pt over the title at 20pt); the new build passes. 5 mutatio
 
 **Review:** PR #608. Round 1 (5 Should-fix): body/subtitle sizes now inherited (layout by type or idx, then master), quotes and dashes normalised, a shape must read the Title (whole or a line; a line of 3+ words may begin it), INFO when none does, broken core.xml ignored, absolute rels resolved, hidden shapes skipped; every guard fails a test under a mutation.
 
-**Next:** round 2 review, then Heph merges. Web and PDF decks and the empty-band share are
+Round 2 (6 Should-fix, all from shape-level matching): redesigned to judge line by line; a title line reads the Title whole or a 3+-word run of it, so an event name, a subtitle and a dash or colon split all count as title; footers and wordless lines skipped; layout inheritance by idx first; autofit scale applied; hidden groups skipped. Every guard fails a test under a mutation; redundant branches removed.
+
+**Next:** round 3 review, then Heph merges. Web and PDF decks and the empty-band share are
 noted on #604.
 
 **Verify:** `uv run pytest -q tests/test_slides_check.py tests/test_lessons.py`; `make lint`.

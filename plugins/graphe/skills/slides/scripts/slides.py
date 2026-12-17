@@ -278,31 +278,35 @@ def background(pkg: Package, slide: str) -> str | None:
 _TITLE_TYPES = ("title", "ctrTitle")
 
 
+# Placeholders whose text is chrome, never the slide's message: dates, footers, headers, numbers.
+_CHROME_TYPES = ("dt", "ftr", "hdr", "sldNum")
+
+
 def inherited_size(
     pkg: Package, slide: str, ph_type: str = "title", idx: str | None = None
 ) -> float | None:
-    """The point size a placeholder's run with no size of its own shows: the layout's matching
-    placeholder (same type, or same idx), then the master's title or body style. None when
+    """The point size a placeholder's run with no size of its own shows: the layout's placeholder
+    with the same idx (else the same type), then the master's title or body style. None when
     neither sets one."""
-
-    def kind(t: str) -> str:
-        return "title" if t in _TITLE_TYPES else t
-
     layout = pkg.related(slide, "slideLayout")
+    kind_of = ph_type
     if layout and layout in pkg.names:
-        for sp in pkg.xml(layout).iter(f"{{{NS['p']}}}sp"):
-            ph = sp.find("p:nvSpPr/p:nvPr/p:ph", NS)
-            if ph is None:
-                continue
-            same_type = kind(ph.get("type", "body")) == kind(ph_type)
-            if not same_type and not (idx is not None and ph.get("idx") == idx):
-                continue
-            rpr = sp.find("p:txBody/a:lstStyle/a:lvl1pPr/a:defRPr", NS)
+        held = [
+            (ph, sp)
+            for sp in pkg.xml(layout).iter(f"{{{NS['p']}}}sp")
+            if (ph := sp.find("p:nvSpPr/p:nvPr/p:ph", NS)) is not None
+        ]
+        match = next((h for h in held if idx is not None and h[0].get("idx") == idx), None)
+        if match is None:
+            match = next((h for h in held if h[0].get("type", "body") == ph_type), None)
+        if match is not None:
+            kind_of = match[0].get("type", "body")
+            rpr = match[1].find("p:txBody/a:lstStyle/a:lvl1pPr/a:defRPr", NS)
             if rpr is not None and rpr.get("sz"):
                 return int(rpr.get("sz", "0")) / 100
     master = pkg.related(layout, "slideMaster") if layout else None
     if master and master in pkg.names:
-        style = "titleStyle" if ph_type in _TITLE_TYPES else "bodyStyle"
+        style = "titleStyle" if kind_of in _TITLE_TYPES else "bodyStyle"
         rpr = pkg.xml(master).find(f"p:txStyles/p:{style}/a:lvl1pPr/a:defRPr", NS)
         if rpr is not None and rpr.get("sz"):
             return int(rpr.get("sz", "0")) / 100
@@ -339,6 +343,10 @@ class Run:
         self.font = latin.get("typeface") if latin is not None else None
 
 
+def _hidden(pr: ET.Element | None) -> bool:
+    return pr is not None and pr.get("hidden") in ("1", "true")
+
+
 def _local(el: ET.Element) -> str:
     return el.tag.rsplit("}", 1)[-1]
 
@@ -355,17 +363,18 @@ def text_of(body: ET.Element | None, fields: bool = True) -> str:
     """Visible text, one line per paragraph, with line breaks as spaces."""
     if body is None:
         return ""
-    lines = []
-    for para in body.findall("a:p", NS):
-        bits = []
-        for child in para:
-            tag = _local(child)
-            if tag == "r" or (tag == "fld" and fields):
-                bits.append("".join(t.text or "" for t in child.findall("a:t", NS)))
-            elif tag == "br":
-                bits.append(" ")
-        lines.append("".join(bits))
-    return "\n".join(lines).strip()
+    return "\n".join(_para_text(p, fields) for p in body.findall("a:p", NS)).strip()
+
+
+def _para_text(para: ET.Element, fields: bool = True) -> str:
+    bits = []
+    for child in para:
+        tag = _local(child)
+        if tag == "r" or (tag == "fld" and fields):
+            bits.append("".join(t.text or "" for t in child.findall("a:t", NS)))
+        elif tag == "br":
+            bits.append(" ")
+    return "".join(bits)
 
 
 def box(el: ET.Element) -> tuple[int, int, int, int] | None:
@@ -397,8 +406,9 @@ class Slide:
         self.title_pt = title_size(pkg, part)
         self.title_inherits = inherited_title_size(pkg, part)
         self._pkg, self._part = pkg, part
-        # (is the title placeholder, text, known point sizes) per text shape, for the title slide.
-        self.blocks: list[tuple[bool, str, list[float]]] = []
+        # Per visible text shape, for the title slide: (is the title placeholder, its lines as
+        # (text, known point sizes as shown)).
+        self.blocks: list[tuple[bool, list[tuple[str, list[float]]]]] = []
         self.fonts = pkg.theme_fonts(part)
         self.title = ""
         self.has_title = False
@@ -411,11 +421,13 @@ class Slide:
         notes = pkg.related(part, "notesSlide")
         self.notes = _notes_text(pkg, notes) if notes else ""
 
-    def _walk(self, container: ET.Element, filled: list[Surface], in_group: bool) -> None:
+    def _walk(
+        self, container: ET.Element, filled: list[Surface], in_group: bool, hidden: bool = False
+    ) -> None:
         for el in container:
             tag = _local(el)
             if tag == "sp":
-                self._shape(el, filled, in_group)
+                self._shape(el, filled, in_group, hidden)
             elif tag == "pic":
                 pr = el.find("p:nvPicPr/p:cNvPr", NS)
                 descr = (pr.get("descr") or "").strip() if pr is not None else ""
@@ -428,9 +440,9 @@ class Slide:
                 self._table(el, filled, in_group)
             elif tag == "grpSp":
                 # Child offsets are in the group's own coordinate space.
-                self._walk(el, filled, in_group=True)
+                self._walk(el, filled, True, hidden or _hidden(el.find("p:nvGrpSpPr/p:cNvPr", NS)))
             elif tag == "AlternateContent" and len(el):
-                self._walk(el[0], filled, in_group)
+                self._walk(el[0], filled, in_group, hidden)
 
     def _behind(self, el: ET.Element, filled: list[Surface], in_group: bool) -> str | None:
         if in_group:
@@ -442,11 +454,12 @@ class Slide:
                     return fill
         return self.bg
 
-    def _shape(self, el: ET.Element, filled: list[Surface], in_group: bool) -> None:
+    def _shape(
+        self, el: ET.Element, filled: list[Surface], in_group: bool, hidden: bool = False
+    ) -> None:
         ph = el.find("p:nvSpPr/p:nvPr/p:ph", NS)
         ph_type = ph.get("type", "body") if ph is not None else None
-        pr = el.find("p:nvSpPr/p:cNvPr", NS)
-        hidden = pr is not None and pr.get("hidden") in ("1", "true")
+        hidden = hidden or _hidden(el.find("p:nvSpPr/p:cNvPr", NS))
         body = el.find("p:txBody", NS)
         found = runs(body)
         own = fill_of(el.find("p:spPr", NS), el.find("p:style", NS))
@@ -457,29 +470,45 @@ class Slide:
             self.title = self.title or " ".join(text.split())
             for r in found:
                 r.effective = r.size if r.size is not None else self.title_pt
-            sized = [
-                r.size if r.size is not None else self.title_inherits
-                for r in found
-                if r.text.strip()
-            ]
             if not hidden:
-                self.blocks.append((True, text, [z for z in sized if z is not None]))
+                self._block(True, body, ph, ph_type, found)
         elif ph_type != "sldNum":
             text = text_of(body, fields=False)
             if text:
                 self.body_text.append(text)
-                inherit = (
-                    inherited_size(self._pkg, self._part, ph_type, ph.get("idx"))
-                    if ph is not None and ph_type and any(r.size is None for r in found)
-                    else None
-                )
-                sized = [r.size if r.size is not None else inherit for r in found if r.text.strip()]
-                if not hidden:
-                    self.blocks.append((False, text, [z for z in sized if z is not None]))
+                if not hidden and ph_type not in _CHROME_TYPES:
+                    self._block(False, body, ph, ph_type, found)
         self.text_runs += [(r, behind) for r in found if r.text.strip()]
         rect = box(el)
         if own is not None and rect is not None and not in_group:
             filled.append((rect, own))
+
+    def _block(
+        self,
+        is_title: bool,
+        body: ET.Element | None,
+        ph: ET.Element | None,
+        ph_type: str | None,
+        found: list[Run],
+    ) -> None:
+        """Record a text shape's lines with the sizes they show: inherited sizes resolved, and
+        PowerPoint's shrink-on-overflow scale applied."""
+        if body is None:
+            return
+        inherit = (
+            inherited_size(self._pkg, self._part, ph_type, ph.get("idx"))
+            if ph is not None and ph_type and any(r.size is None for r in found)
+            else None
+        )
+        fit = body.find("a:bodyPr/a:normAutofit", NS)
+        scale = int(fit.get("fontScale", "100000")) / 100000 if fit is not None else 1.0
+        lines = []
+        for para in body.findall("a:p", NS):
+            shown = [
+                r.size if r.size is not None else inherit for r in runs(para) if r.text.strip()
+            ]
+            lines.append((_para_text(para), [z * scale for z in shown if z is not None]))
+        self.blocks.append((is_title, lines))
 
     def _table(self, el: ET.Element, filled: list[Surface], in_group: bool) -> None:
         frame_bg = self._behind(el, filled, in_group)
@@ -668,41 +697,47 @@ def check(
 
 # 2026-12, on a talk deck that passed every gate and two reviews with the presenter's name in the
 # title placeholder and the talk's title set smaller beneath it.
-_QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u2013": "-", "\u2014": "-"})
+_QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'"})
 
 
 def _words(text: str) -> list[str]:
-    return [w.casefold() for w in _WORD.findall(text.translate(_QUOTES))]
+    """Casefolded words; dashes, colons and other punctuation between them are not words."""
+    found = _WORD.findall(text.translate(_QUOTES))
+    return [w.casefold() for w in found if re.search(r"\w", w)]
 
 
-def _shows_title(text: str, want: list[str]) -> bool:
-    """True when TEXT shows the deck's Title: the whole shape or one of its lines reads it, or
-    (a title split over lines) a line of three or more words begins it."""
-    lines = [_words(line) for line in text.splitlines()]
-    for got in (_words(text), *lines):
-        if got and (got == want or (len(got) >= 3 and want[: len(got)] == got)):
-            return True
-    return False
+def _reads_title(line: str, want: list[str]) -> bool:
+    """True when LINE reads the deck's Title, or a run of three or more of its words in order: a
+    title split over lines, a main title over its subtitle, an event name before the talk's."""
+    got = _words(line)
+    n = len(got)
+    if not got:
+        return False
+    return got == want or (n >= 3 and any(want[k : k + n] == got for k in range(len(want) - n + 1)))
 
 
-def title_hierarchy(blocks: list[tuple[bool, str, list[float]]], doc_title: str) -> list[Finding]:
+def title_hierarchy(
+    blocks: list[tuple[bool, list[tuple[str, list[float]]]]], doc_title: str
+) -> list[Finding]:
     """Slide 1 sets the talk's title larger than any other text on it.
 
-    The talk's title is the text shape that shows the deck's Title property, the title placeholder
-    first; when the deck has no Title, or no shape shows it, the title placeholder. Text whose size
-    is inherited and unknown, and hidden shapes, are not compared.
+    Judged line by line. The title's lines are those that read the deck's Title property, or a
+    run of three or more of its words; when the deck has no Title, or no line reads it, the title
+    placeholder's lines. Any other line set larger than the largest title line blocks. Sizes are
+    as shown (inherited from the layout or master, autofit applied); a size nothing sets, hidden
+    shapes, dates, footers, slide numbers and lines with no words are not compared.
     """
     want = _words(doc_title)
-    order = sorted(range(len(blocks)), key=lambda i: not blocks[i][0])
-    holder = next((i for i in order if want and _shows_title(blocks[i][1], want)), None)
-    named = holder is not None
-    if holder is None:
-        holder = next((i for i in order if blocks[i][0]), None)
+    lines = [(ph, text, sizes) for ph, block in blocks for text, sizes in block]
+    title = [i for i, (_, text, _) in enumerate(lines) if want and _reads_title(text, want)]
+    named = bool(title)
+    if not named:
+        title = [i for i, (ph, text, _) in enumerate(lines) if ph and text.strip()]
     found: list[Finding] = []
-    if not doc_title or not named:
+    if not named:
         why = (
             "the deck has no Title property (File > Info)"
-            if not doc_title
+            if not want
             else f"no text on slide 1 reads the deck's Title ({doc_title[:40]!r})"
         )
         found.append(
@@ -714,10 +749,7 @@ def title_hierarchy(blocks: list[tuple[bool, str, list[float]]], doc_title: str)
                 1,
             )
         )
-    if holder is None:
-        return found
-    is_placeholder, text, sizes = blocks[holder]
-    if named and not is_placeholder:
+    elif not any(lines[i][0] for i in title):
         found.append(
             Finding(
                 REVIEW,
@@ -727,19 +759,21 @@ def title_hierarchy(blocks: list[tuple[bool, str, list[float]]], doc_title: str)
                 1,
             )
         )
-    if not sizes:
+    sized = [max(lines[i][2]) for i in title if lines[i][2]]
+    if not sized:
         return found
-    top = max(sizes)
+    top = max(sized)
+    head = " ".join(lines[next(i for i in title if lines[i][2])][1].split())
     bigger = [
-        (max(z), " ".join(t.split()), placeholder)
-        for j, (placeholder, t, z) in enumerate(blocks)
-        if j != holder and z and max(z) > top
+        (max(z), " ".join(t.split()), ph)
+        for i, (ph, t, z) in enumerate(lines)
+        if i not in title and z and max(z) > top and _words(t)
     ]
     if bigger:
-        size, other, placeholder = max(bigger)
+        size, other, in_placeholder = max(bigger)
         hint = (
             "; or, if the deck's Title names something else (an event, a series), correct it"
-            if named and placeholder
+            if in_placeholder
             else ""
         )
         found.append(
@@ -747,7 +781,7 @@ def title_hierarchy(blocks: list[tuple[bool, str, list[float]]], doc_title: str)
                 BLOCK,
                 "title-hierarchy",
                 f"{other[:40]!r} at {size:g}pt is larger than the talk's title at {top:g}pt "
-                f"({' '.join(text.split())[:40]!r}); set the title largest{hint}",
+                f"({head[:40]!r}); set the title largest{hint}",
                 1,
             )
         )

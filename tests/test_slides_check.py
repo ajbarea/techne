@@ -942,3 +942,113 @@ def test_title_hierarchy_inherits_a_placeholder_size_by_its_layout_idx(sl, deck,
     shapes = [title(_TALK), by_idx]
     found = gates(sl.check(deck(shapes, doc_title=_TALK, layout_shapes=layout_sub)))
     assert (BLOCK, "title-hierarchy") in found
+
+
+def _ph(kind: str, text: str, idx: str = "", size: float | None = None, extra: str = "") -> str:
+    """A placeholder of KIND on the slide; its run inherits its size unless SIZE is given."""
+    at = f' idx="{idx}"' if idx else ""
+    return (
+        f'<p:sp><p:nvSpPr><p:cNvPr id="8" name="p"/><p:cNvSpPr/><p:nvPr><p:ph type="{kind}"{at}/>'
+        f"</p:nvPr></p:nvSpPr><p:spPr>{_xfrm(1, 5, 6, 1)}</p:spPr><p:txBody><a:bodyPr>{extra}"
+        f"</a:bodyPr><a:p>{_run(text, size=size)}</a:p></p:txBody></p:sp>"
+    )
+
+
+def _layout_ph(kind: str, size: float, idx: str = "") -> str:
+    at = f' idx="{idx}"' if idx else ""
+    return (
+        f'<p:sp><p:nvSpPr><p:cNvPr id="9" name="l"/><p:cNvSpPr/><p:nvPr><p:ph type="{kind}"{at}/>'
+        "</p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle><a:lvl1pPr>"
+        f'<a:defRPr sz="{int(size * 100)}"/></a:lvl1pPr></a:lstStyle><a:p/></p:txBody></p:sp>'
+    )
+
+
+def _hierarchy(found) -> set[str]:
+    return {f.severity for f in found if f.gate == "title-hierarchy"}
+
+
+def test_title_hierarchy_skips_footers_and_reads_a_footer_size_from_nothing(sl, deck):
+    """A footer inherits nothing from bodyStyle: the master's footer placeholder sets it."""
+    shapes = [title(_TALK), _ph("ftr", "RIT PhD Seminar")]
+    assert BLOCK not in _hierarchy(sl.check(deck(shapes, doc_title=_TALK, master_pt=(44, 60))))
+
+
+def test_title_hierarchy_inherits_by_idx_before_type(sl, deck):
+    layout = _layout_ph("body", 60, idx="13") + _layout_ph("body", 14, idx="14")
+    shapes = [title(_TALK), _ph("body", "AJ Barea", idx="14")]
+    assert BLOCK not in _hierarchy(sl.check(deck(shapes, doc_title=_TALK, layout_shapes=layout)))
+    shapes = [title(_TALK), _ph("body", "AJ Barea", idx="13")]
+    assert BLOCK in _hierarchy(sl.check(deck(shapes, doc_title=_TALK, layout_shapes=layout)))
+
+
+def test_title_hierarchy_treats_a_layout_ctrtitle_as_the_title(sl, deck):
+    """Stock PowerPoint: the Title Slide layout's ctrTitle sets 60pt over the master's 44pt."""
+    centred = _no_size(title("AJ Barea")).replace('type="title"', 'type="ctrTitle"')
+    shapes = [centred, textbox(_TALK, size=50)]
+    layout = _layout_ph("ctrTitle", 60)
+    found = sl.check(deck(shapes, doc_title=_TALK, layout_shapes=layout, master_pt=(44, 32)))
+    assert BLOCK in _hierarchy(found)
+
+
+@pytest.mark.parametrize("joint", [" \u2013 ", ": ", " - "])
+def test_title_hierarchy_reads_a_title_split_at_a_dash_or_colon(sl, deck, joint):
+    doc = f"Federated Agents{joint}Learning House Style Without Leaks"
+    two_lines = textbox("Federated Agents", size=24).replace(
+        "</a:p></p:txBody>", f"</a:p><a:p>{_run(_TALK, size=24)}</a:p></p:txBody>"
+    )
+    found = sl.check(deck([title("AJ Barea", color="111111"), two_lines], doc_title=doc))
+    assert BLOCK in _hierarchy(found)
+
+
+def test_title_hierarchy_counts_an_event_name_as_part_of_the_title(sl, deck):
+    """A kicker reading the start of the Title does not outrank the talk set below it."""
+    doc = f"AWARE-AI Midpoint Review: {_TALK}"
+    shapes = [title(_TALK), textbox("AWARE-AI Midpoint Review", size=14)]
+    assert _hierarchy(sl.check(deck(shapes, doc_title=doc))) == set()
+
+
+def test_title_hierarchy_compares_lines_within_one_shape(sl, deck):
+    one = title("AJ Barea").replace(
+        "</a:p></p:txBody>", f"</a:p><a:p>{_run(_TALK, size=24)}</a:p></p:txBody>"
+    )
+    assert BLOCK in _hierarchy(sl.check(deck([one], doc_title=_TALK)))
+
+
+def test_title_hierarchy_applies_autofit_and_skips_wordless_lines(sl, deck):
+    shrunk = _ph(
+        "subTitle", "AJ Barea", idx="1", size=40, extra='<a:normAutofit fontScale="50000"/>'
+    )
+    assert BLOCK not in _hierarchy(sl.check(deck([title(_TALK), shrunk], doc_title=_TALK)))
+    dash = textbox("\u2013", size=60)
+    assert BLOCK not in _hierarchy(sl.check(deck([title(_TALK), dash], doc_title=_TALK)))
+
+
+@pytest.mark.parametrize("flag", ["1", "true"])
+def test_title_hierarchy_skips_hidden_groups_and_shapes(sl, deck, flag):
+    big = textbox("AJ Barea", size=60)
+    group = (
+        f'<p:grpSp><p:nvGrpSpPr><p:cNvPr id="20" name="g" hidden="{flag}"/><p:cNvGrpSpPr/>'
+        f"<p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{big}</p:grpSp>"
+    )
+    assert BLOCK not in _hierarchy(sl.check(deck([title(_TALK), group], doc_title=_TALK)))
+    shape = big.replace('name="b"', f'name="b" hidden="{flag}"')
+    assert BLOCK not in _hierarchy(sl.check(deck([title(_TALK), shape], doc_title=_TALK)))
+
+
+def test_title_hierarchy_hints_at_a_wrong_title_only_when_the_placeholder_is_bigger(sl, deck):
+    name_on_top = [title("AJ Barea"), textbox(_TALK, size=20)]
+    block = next(f for f in sl.check(deck(name_on_top, doc_title=_TALK)) if f.severity == BLOCK)
+    assert "correct it" in block.message
+    big_box = [title(_TALK), textbox("AJ Barea", size=40)]
+    block = next(f for f in sl.check(deck(big_box, doc_title=_TALK)) if f.severity == BLOCK)
+    assert "correct it" not in block.message
+
+
+def test_title_hierarchy_never_compares_a_footer_even_set_large(sl, deck):
+    shapes = [title(_TALK), _ph("ftr", "RIT PhD Seminar", size=60)]
+    assert BLOCK not in _hierarchy(sl.check(deck(shapes, doc_title=_TALK)))
+
+
+def test_title_hierarchy_treats_a_punctuation_title_as_none(sl, deck):
+    found = sl.check(deck([title(_TALK), textbox("-", size=20)], doc_title="-"))
+    assert _hierarchy(found) == {INFO}
