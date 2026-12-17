@@ -18,7 +18,8 @@ Options:
                       'none' skips it) before calling the word lost; it reads MEDIA at the
                       stamps' times, so --words-in must share MEDIA's timeline
   --device D          whisper device: auto (default; falls back to cpu if CUDA cannot load), cpu,
-                      or cuda
+                      or cuda. A missing cuDNN (cudnn_ops64_9.dll, libcudnn_ops.so.9) kills
+                      the process before Python can catch it, so no fallback: pass cpu
 
 Exits 0 when the transcript passes, 1 when it fails, 2 on a usage error. Whisper runs with its
 voice-activity filter on, since without it whisper writes stock lines over music and silence.
@@ -489,8 +490,7 @@ def read_words(args) -> list[dict]:
         elif not media.is_file():
             raise SetupError(f"{media}: no such file")
         else:
-            kw = {} if args.device == "auto" else {"device": args.device}
-            words = transcribe(media, **kw)
+            words = transcribe(media, device=args.device)
         if args.words_out:
             if not args.words_in:
                 words = snapped(words, media)
@@ -555,11 +555,7 @@ def rechecked(args, media, words, expected, keys, aliases) -> list[str] | None:
         return None
 
     try:
-        hear = (
-            span_hearer(media, args.recheck_model)
-            if args.device == "auto"
-            else span_hearer(media, args.recheck_model, device=args.device)
-        )
+        hear = span_hearer(media, args.recheck_model, device=args.device)
     except Exception as err:  # a model download, a missing package or ffmpeg
         return unavailable(err)
 

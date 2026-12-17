@@ -188,7 +188,7 @@ def test_the_gate_refuses_a_script_the_lint_refuses_before_transcribing(
     script.write_text(text, encoding="utf-8")
     assert cs.check(text)
 
-    def never(media):
+    def never(media, device):
         raise AssertionError("transcribed a take for a script the lint refuses")
 
     monkeypatch.setattr(tg, "transcribe", never)
@@ -367,7 +367,7 @@ def test_unreadable_words_are_a_setup_error_not_a_failed_take(tmp_path, capsys):
 def test_a_media_file_ffmpeg_cannot_decode_is_a_setup_error(tmp_path, monkeypatch, capsys):
     import subprocess
 
-    def broken(media):
+    def broken(media, device):
         raise subprocess.CalledProcessError(1, ["ffmpeg"])
 
     monkeypatch.setattr(tg, "transcribe", broken)
@@ -521,7 +521,7 @@ def test_words_out_moves_starts_out_of_silence(tmp_path, monkeypatch):
     quiet, loud = -60.0, -15.0
     env = [loud if 160 <= i < 240 else quiet for i in range(300)]
     monkeypatch.setattr(tg.CUT, "envelope", lambda media, start, end: env)
-    monkeypatch.setattr(tg, "transcribe", lambda media: [dict(w) for w in heard])
+    monkeypatch.setattr(tg, "transcribe", lambda media, device: [dict(w) for w in heard])
     media = tmp_path / "cut.wav"
     media.touch()
     out = tmp_path / "words.json"
@@ -549,7 +549,7 @@ def run_media(tmp_path, monkeypatch, words, hear, *extra):
     media.write_bytes(b"")
     calls = []
 
-    def hearer(path, model):
+    def hearer(path, model, device):
         calls.append(model)
         return hear
 
@@ -624,7 +624,7 @@ def test_recheck_none_keeps_the_first_verdict(tmp_path, monkeypatch):
 
 
 def test_a_recheck_that_cannot_run_says_so_and_keeps_the_verdict(tmp_path, monkeypatch, capsys):
-    def broken(path, model):
+    def broken(path, model, device):
         raise OSError("no network for the model")
 
     monkeypatch.setattr(tg, "span_hearer", broken)
