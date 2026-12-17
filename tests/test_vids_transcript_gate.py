@@ -987,8 +987,7 @@ def test_recheck_device_cuda_fails_loudly(tmp_path, monkeypatch, capsys, fail_on
     )
     assert code == 2
     err = capsys.readouterr().err
-    assert "small.en recheck could not run" in err
-    assert "Library libcublas.so.12 is not found or cannot be loaded" in err
+    assert "small.en recheck could not run: RuntimeError: Library libcublas.so.12" in err
     assert "fell back to CPU" not in err
     assert ("init", "small.en", "cuda") in calls
     assert all(dev == "cuda" for _, _, dev in calls)
