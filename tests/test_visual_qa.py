@@ -437,49 +437,74 @@ def test_a_figure_moved_into_view_without_a_scroll_plays():
     assert (before, after) == ("idle", "started")
 
 
+# Content above (and for the accordion, below) a 3000 px wide drawing, and the action that
+# moves the drawing from 50% to 67% of its height in view with no scroll.
+LAYOUT_MOVES = {
+    # A details above closes.
+    "details": (
+        "<details open><summary style='height:20px'>More</summary>"
+        "<div style='height:50px'></div></details>",
+        "",
+        "document.querySelector('details').open = false",
+    ),
+    # A content tab above switches to a shorter panel, as Zensical's radio tabs do.
+    "tab": (
+        "<style>.tabs>input{display:none}.tabs>div>div{display:none}"
+        "#t1:checked~div>:nth-child(1),#t2:checked~div>:nth-child(2){display:block}</style>"
+        "<div class='tabs' style='padding-top:20px'><input type=radio name=t id=t1 checked>"
+        "<input type=radio name=t id=t2><div><div style='height:50px'></div>"
+        "<div style='height:0'></div></div></div>",
+        "",
+        "document.getElementById('t2').click()",
+    ),
+    # Opening the details below closes its exclusive partner above: the page keeps its
+    # height, so only the toggle listener sees the drawing move.
+    "accordion": (
+        "<details name=acc open><summary style='height:20px'>A</summary>"
+        "<div style='height:50px'></div></details>",
+        "<details name=acc><summary style='height:20px'>B</summary>"
+        "<div style='height:50px'></div></details>",
+        "document.querySelectorAll('details')[1].open = true",
+    ),
+}
+
+
 @needs_browser
-@pytest.mark.parametrize("trigger", ["details", "tab"])
+@pytest.mark.parametrize("trigger", list(LAYOUT_MOVES))
 def test_a_wide_drawing_moved_into_view_without_a_scroll_plays(trigger):
-    """A 3000 px wide drawing moves from 50% to 67% of its height in view when a details or tab
-    above it closes: its visible area stays between 20% and 30%, so IntersectionObserver does
-    not fire, and toggle / ResizeObserver must re-run the height check."""
+    """A 3000 px wide drawing's visible area stays between 20% and 30% as it moves from 50%
+    to 67% of its height in view, so IntersectionObserver does not call back; the
+    ResizeObserver (details, tab) or the toggle listener (accordion) must re-run the check."""
     from playwright.sync_api import sync_playwright  # ty: ignore[import-not-found]
 
-    css = (TEMPLATE / "stylesheets/figures.css").read_text()
-    js = (TEMPLATE / "javascripts/figures.js").read_text()
-    above = (
-        "<details open><summary style='height:20px;line-height:20px'>More</summary>"
-        "<div style='height:50px'></div></details>"
-        if trigger == "details"
-        else "<div style='height:20px'></div><div class='tab' style='height:50px'></div>"
-    )
+    above, below, action = LAYOUT_MOVES[trigger]
     body = (
         "<style>body{margin:0}</style>"
-        "<div class='md-typeset'><div style='height:680px'></div>"
-        f"{above}"
+        f"<div class='md-typeset'><div style='height:680px'></div>{above}"
         "<figure class='mermaid-svg' data-motion='pulse' "
         "style='--fig-step: 0.3s; margin: 0; overflow-x: auto'>"
         "<svg viewBox='0 0 3000 300' width='3000' height='300' "
         "style='display: block; min-width: 3000px'>"
         "<path class='fig-pulse' d='M10 60H200' pathLength='1' style='--fig-i:0'/></svg>"
-        "</figure><div style='height:3000px'></div></div>"
+        f"</figure>{below}<div style='height:3000px'></div></div>"
     )
-    action = (
-        "document.querySelector('details').open = false"
-        if trigger == "details"
-        else "document.querySelector('.tab').style.display = 'none'"
-    )
+    errors = []
     with sync_playwright() as p:
         browser = p.chromium.launch()
         page = browser.new_page(viewport={"width": 1280, "height": 900})
-        page.set_content(PAGE.format(f"<style>{css}</style><script>{js}</script>", body))
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("console", lambda m: m.type == "error" and errors.append(m.text))
+        page.set_content(PAGE.format(FIGURE_ASSETS, body))
         page.wait_for_timeout(600)
         assert page.evaluate("document.querySelector('svg').getBoundingClientRect().width") >= 3000
+        height = page.evaluate("document.body.scrollHeight")
         before = page.evaluate(STATE)
         page.evaluate(action)
         page.wait_for_timeout(800)
         after = page.evaluate(STATE)
-        scrolled = page.evaluate("window.scrollY")
+        moved = page.evaluate("[window.scrollY, document.body.scrollHeight]")
         browser.close()
-    assert scrolled == 0
+    assert moved[0] == 0 and errors == []
+    if trigger == "accordion":
+        assert moved[1] == height
     assert (before, after) == ("idle", "started")
