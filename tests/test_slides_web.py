@@ -2105,8 +2105,8 @@ def test_balance_skips_the_title_the_closing_slide_and_an_opt_out(sl):
 
 
 def test_balance_fails_when_no_judgeable_slide_was_measured(sl):
-    found = sl.balance_findings([(3, None, False)], last_main=9)
-    assert [(f.severity, f.gate) for f in found] == [("BLOCK", "top-heavy")]
+    # A slide with nothing under a title (a divider) has no reading and is not a miss.
+    assert sl.balance_findings([(1, None, False), (2, None, False), (3, None, False)], 3) == []
     empty_band = sl.balance_findings(
         [(1, None, False), (2, _measured([]), False), (3, None, False)], last_main=3
     )
@@ -2125,6 +2125,22 @@ def test_balance_reviews_a_backup_slide_and_skips_its_sparse(sl):
     assert [(f.severity, f.slide) for f in found] == [("REVIEW", None)]
     assert "3 (62%)" in found[0].message and "4 (" not in found[0].message
     assert _balance(sl, [[0, 300, 1000, 400]], in_backup=True) == []
+
+
+@needs_browser
+def test_a_deck_of_title_divider_and_closing_is_not_top_heavy(sl, web):
+    # A divider has no body under its title, so _BALANCE reads nothing; that is not a miss.
+    divider = (
+        '<section class="divider"><h2>Part one</h2>'
+        '<aside class="notes">Part one.</aside></section>\n'
+    )
+    html = web.index.read_text()
+    first = html.index("<section")
+    nxt = html.index("<section", html.index("</section>", first))
+    closing = html.index('<section class="closing">')
+    web.index.write_text(html[:nxt] + divider + html[closing:])
+    found = _check(sl, web.index)
+    assert not [f for f in found if f.gate == "top-heavy"], found
 
 
 def test_balance_reads_nothing_from_an_empty_band(sl):

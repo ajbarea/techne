@@ -1153,18 +1153,20 @@ def balance_findings(
 
     The title slide and the closing slide (`last_main`) are laid out on their own terms and a
     slide marked data-balance="top" sits high on purpose; none is judged. Backup slides, mostly
-    reference tables, are reviewed together in one line, not blocked.
+    reference tables, are reviewed together in one line, not blocked. A deck whose every read
+    slide has an empty band (the foot at or above the title) is blocked, since the gate then
+    judged nothing it should have.
     """
     found: list[Finding] = []
     backup: list[str] = []
     candidates = 0
     judged = 0
     for number, m, in_backup in measured:
-        if number in (1, last_main) or (m is not None and m.get("balance") == "top"):
+        # No reading (None) means no visible title or nothing under it, as on a divider: there
+        # is nothing to judge, so only a slide that was read counts toward the guard below.
+        if m is None or number in (1, last_main) or m.get("balance") == "top":
             continue
         candidates += 1
-        if m is None:
-            continue
         gaps = balance_gaps(m)
         if gaps is None:
             continue
@@ -1207,7 +1209,7 @@ def balance_findings(
             Finding(
                 BLOCK,
                 "top-heavy",
-                "no slide could be measured for balance (no visible title or no body below it)",
+                "no slide could be measured for balance (its foot sits at or above its title)",
             )
         )
     if backup:
