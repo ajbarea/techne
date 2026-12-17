@@ -15,7 +15,9 @@ title placeholder before the master. Lessons `title-largest` (gate) and `caption
 **Proof:** on the AWARE-AI midpoint deck (talks#212/#213) the old slide 1 with its Title set
 blocks ("AJ Barea" 36pt over the title at 20pt); the new build passes. 5 mutations each fail a test.
 
-**Next:** PR, Opus review until clean, Heph merges. Web and PDF decks and the empty-band share are
+**Review:** PR #608. Round 1 (5 Should-fix): body/subtitle sizes now inherited (layout by type or idx, then master), quotes and dashes normalised, a shape must read the Title (whole or a line; a line of 3+ words may begin it), INFO when none does, broken core.xml ignored, absolute rels resolved, hidden shapes skipped; every guard fails a test under a mutation.
+
+**Next:** round 2 review, then Heph merges. Web and PDF decks and the empty-band share are
 noted on #604.
 
 **Verify:** `uv run pytest -q tests/test_slides_check.py tests/test_lessons.py`; `make lint`.
