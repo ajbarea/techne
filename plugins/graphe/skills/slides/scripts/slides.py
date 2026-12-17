@@ -397,6 +397,16 @@ def contains(outer: tuple[int, int, int, int], inner: tuple[int, int, int, int])
 Surface = tuple[tuple[int, int, int, int], str]
 
 
+def _font_scale(raw: str | None) -> float:
+    """normAutofit's fontScale as a fraction: thousandths of a percent ("62500") or, in Strict
+    OOXML, a percent string ("62.5%"). A missing or out-of-range value reads as no scaling."""
+    try:
+        value = float(raw[:-1]) / 100 if raw and raw.endswith("%") else int(raw or 100000) / 1e5
+    except ValueError:
+        return 1.0
+    return value if 0 < value <= 1 else 1.0
+
+
 class Slide:
     """Everything the gates read from one slide, in z-order."""
 
@@ -492,7 +502,7 @@ class Slide:
     ) -> None:
         """Record a text shape's lines with the sizes they show: inherited sizes resolved, and
         PowerPoint's shrink-on-overflow scale applied."""
-        if body is None:
+        if body is None or self.number != 1:
             return
         inherit = (
             inherited_size(self._pkg, self._part, ph_type, ph.get("idx"))
@@ -500,7 +510,7 @@ class Slide:
             else None
         )
         fit = body.find("a:bodyPr/a:normAutofit", NS)
-        scale = int(fit.get("fontScale", "100000")) / 100000 if fit is not None else 1.0
+        scale = _font_scale(fit.get("fontScale")) if fit is not None else 1.0
         lines = []
         for para in body.findall("a:p", NS):
             # A line break (Shift+Enter) starts a new line inside the paragraph.

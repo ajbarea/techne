@@ -1,4 +1,4 @@
-<!-- budget: 910 words -->
+<!-- budget: 930 words -->
 # Lessons for decks
 
 Read with `common.md`. Rules already in `SKILL.md` (claim titles, no slogan slides, questions at the end, optional footnotes, a conclusion slide) stay there; these are the lessons `SKILL.md` does not carry on its own.
@@ -10,7 +10,7 @@ Read with `common.md`. Rules already in `SKILL.md` (claim titles, no slogan slid
 
 ### title-largest: The talk's title is the largest text on the title slide
 
-- **Rule:** Set the talk's title largest, in the title placeholder, with the presenter's name, program and advisor smaller beneath, and centre the block so no empty band above or below it passes a quarter of the slide's height.
+- **Rule:** Set the talk's title largest, in the title placeholder, with the presenter's name, program and advisor smaller beneath, and centre the block so no empty band above or below it passes a quarter of the slide's height. Set the deck's Title property (File > Info): without it the gate trusts the title placeholder.
 - **Why:** A deck passed every gate and two reviews with the presenter's name larger than the title and the top 40% of the title slide empty.
 - **Since:** 2026-12-17
 - **Check:** gate: plugins/graphe/skills/slides/scripts/slides.py#title-hierarchy, test: test_title_hierarchy_blocks_a_name_set_larger_than_the_talk_title

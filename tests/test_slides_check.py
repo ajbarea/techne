@@ -1023,6 +1023,25 @@ def test_title_hierarchy_applies_autofit_and_skips_wordless_lines(sl, deck):
     assert BLOCK not in _hierarchy(sl.check(deck([title(_TALK), dash], doc_title=_TALK)))
 
 
+@pytest.mark.parametrize(
+    ("raw", "blocks"),
+    [("50%", False), ("62.5%", False), ("50000", False), ("x", True), ("inf%", True), ("0", True)],
+)
+def test_title_hierarchy_reads_both_autofit_forms_and_survives_a_bad_one(sl, deck, raw, blocks):
+    """Strict OOXML writes fontScale as a percent string; a bad value means no scaling."""
+    shrunk = _ph(
+        "subTitle", "AJ Barea", idx="1", size=40, extra=f'<a:normAutofit fontScale="{raw}"/>'
+    )
+    found = sl.check(deck([title(_TALK), shrunk], doc_title=_TALK))
+    assert (BLOCK in _hierarchy(found)) is blocks
+
+
+def test_a_bad_autofit_value_after_slide_one_does_not_stop_the_check(sl, deck):
+    odd = _ph("body", "Results", idx="1", extra='<a:normAutofit fontScale="ninety"/>')
+    found = sl.check(deck([title(_TALK)], [title("Results"), odd], doc_title=_TALK))
+    assert _hierarchy(found) == set()
+
+
 @pytest.mark.parametrize("flag", ["1", "true"])
 def test_title_hierarchy_skips_hidden_groups_and_shapes(sl, deck, flag):
     big = textbox("AJ Barea", size=60)

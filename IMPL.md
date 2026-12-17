@@ -6,9 +6,9 @@ cleanup check holds this file to 50 lines.
 
 ## Branch feat/slides-title-hierarchy, 12-17
 
-**Slice:** graphe:slides `check` on a .pptx blocks when slide 1 sets any text larger than the
-talk's title (`title_hierarchy`): the shape holding the deck's Title property, else the title
-placeholder; REVIEW when that title sits in a text box. `inherited_title_size` reads the layout's
+**Slice:** graphe:slides `check` on a .pptx blocks when a line on slide 1 is set larger than the
+talk's title (`title_hierarchy`): the lines that read the deck's Title property, else the title
+placeholder's lines; REVIEW when the title sits in a text box. `inherited_title_size` reads the layout's
 title placeholder before the master. Lessons `title-largest` (gate) and `caption-earns-place`
 (guidance); SKILL.md and the starter no longer recommend an "Illustrative example" caption.
 
@@ -21,7 +21,9 @@ Round 2 (6 Should-fix, all from shape-level matching): redesigned to judge line 
 
 Round 3 (1 Blocking: a short head before a colon, e.g. "Pharos: ...", blocked as a name): title lines are now runs of consecutive lines reading the Title; line breaks split lines; the BLOCK quotes the largest title line.
 
-**Next:** round 4 review, then Heph merges. Web and PDF decks and the empty-band share are
+Round 4 (1 Blocking: a Strict-OOXML `fontScale="62.5%"` raised ValueError and stopped `check` on any deck): `_font_scale` reads both forms, a bad value means no scaling, blocks are built on slide 1 only; 3 mutations each fail a test. Lesson now says to set the Title property (without it the gate trusts the placeholder).
+
+**Next:** round 5 review (ceiling), then Heph merges. Web and PDF decks and the empty-band share are
 noted on #604.
 
 **Verify:** `uv run pytest -q tests/test_slides_check.py tests/test_lessons.py`; `make lint`.
