@@ -1153,16 +1153,24 @@ def balance_findings(
 
     The title slide and the closing slide (`last_main`) are laid out on their own terms and a
     slide marked data-balance="top" sits high on purpose; none is judged. Backup slides, mostly
-    reference tables, are reviewed together in one line, not blocked.
+    reference tables, are reviewed together in one line, not blocked. A deck whose every read
+    slide has an empty band (the foot at or above the title) is blocked, since the gate then
+    judged nothing it should have.
     """
     found: list[Finding] = []
     backup: list[str] = []
+    candidates = 0
+    judged = 0
     for number, m, in_backup in measured:
+        # No reading (None) means no visible title or nothing under it, as on a divider: there
+        # is nothing to judge, so only a slide that was read counts toward the guard below.
         if m is None or number in (1, last_main) or m.get("balance") == "top":
             continue
+        candidates += 1
         gaps = balance_gaps(m)
         if gaps is None:
             continue
+        judged += 1
         above, below, column = gaps["above"], gaps["below"], gaps["column"]
         band = below > TOP_HEAVY_BAND
         corner = column > TOP_HEAVY_COLUMN and below > TOP_HEAVY_CORNER
@@ -1196,6 +1204,14 @@ def balance_findings(
                     number,
                 )
             )
+    if candidates and not judged:
+        found.append(
+            Finding(
+                BLOCK,
+                "top-heavy",
+                "no slide could be measured for balance (its foot sits at or above its title)",
+            )
+        )
     if backup:
         found.append(
             Finding(
@@ -1703,14 +1719,13 @@ _BALANCE = (
   // reveal.js's center option moves the section down; the same margin is left below it.
   const lift = Math.max(0, s.getBoundingClientRect().top - frame.top);
   const bottom = frame.top + frame.h - pad * scale - lift;
-  // A footnote or back link is the foot when it is pinned, or laid out in the flow at the bottom.
-  const pinned = [...s.querySelectorAll('.footnote, .back')].filter((el) => !inNotes(el)
+  // A footnote or back link, pinned or laid out in the flow at the bottom, is never body content;
+  // it is the foot only when body content sits above it (one pinned near the title is not).
+  const feet = [...s.querySelectorAll('.footnote, .back')].filter((el) => !inNotes(el)
     && shows(el) && (['absolute', 'fixed'].includes(getComputedStyle(el).position)
       || el.getBoundingClientRect().bottom >= bottom - 2));
-  const tops = pinned.map((el) => el.getBoundingClientRect().top);
-  const F = tops.length ? Math.min(...tops) : bottom;
   const skip = (el) => inNotes(el) || titleBlock.some((t) => t.contains(el))
-    || pinned.some((p) => p.contains(el)) || srOnly(el, s);
+    || feet.some((p) => p.contains(el)) || srOnly(el, s);
   const clear = (c) => !c || c === 'transparent' || /rgba\\(.*,\\s*0\\)$/.test(c);
   const media = ['IMG', 'SVG', 'CANVAS', 'VIDEO', 'IFRAME', 'OBJECT', 'EMBED', 'PICTURE'];
   const paints = (el, st) => media.includes(el.tagName.toUpperCase())
@@ -1737,8 +1752,15 @@ _BALANCE = (
       }
     }
   }
-  const below = rects.filter((r) => r.width > 1 && r.height > 1 && r.bottom > T + 1
-    && r.top < F - 1 && r.right > frame.left && r.left < frame.left + frame.w);
+  const inBand = rects.filter((r) => r.width > 1 && r.height > 1 && r.bottom > T + 1
+    && r.top < bottom - 1 && r.right > frame.left && r.left < frame.left + frame.w);
+  const pinned = feet.filter((el) => {
+    const top = el.getBoundingClientRect().top;
+    return inBand.some((r) => r.top < top - 1);
+  });
+  const tops = pinned.map((el) => el.getBoundingClientRect().top);
+  const F = tops.length ? Math.min(...tops) : bottom;
+  const below = inBand.filter((r) => r.top < F - 1);
   if (!below.length) return null;
   const y = (v) => (Math.min(F, Math.max(T, v)) - frame.top) / scale;
   const x = (v) => (Math.min(frame.left + frame.w, Math.max(frame.left, v)) - frame.left) / scale;
@@ -2555,7 +2577,21 @@ def _open_export(browser, deck: pathlib.Path, viewport: dict, **kw):
 # - the file is what goes to a reader or a submission, so the speaker notes stay out of it, even
 #   in a deck that sets reveal.js's `showNotes` (a box over each slide, or a page after it):
 #   the deck starts with it off, and any notes page left is removed.
-_PDF_START = _start_with({"showNotes": False, "pdfSeparateFragments": False})
+# reveal.js's own navigation: PowerPoint has its own, so the pictures and the PDF leave it out;
+# the PDF hides it before reveal.js paginates, so a hidden note cannot add a page.
+# `.web-only` marks text that only makes sense in a browser (a "hover for a summary" note);
+# the export hides it, so the picture and the alt text both leave it out.
+_NO_NAVIGATION = (
+    ".reveal .controls, .reveal .progress, .reveal .slide-number, .web-only"
+    " { display: none !important; }"
+)
+_PDF_START = (
+    _start_with({"showNotes": False, "pdfSeparateFragments": False})
+    + ";document.addEventListener('DOMContentLoaded', () => { "
+    "const s = document.createElement('style'); "
+    f"s.textContent = {json.dumps(_NO_NAVIGATION)}; "
+    "document.head.appendChild(s); });"
+)
 # `#/id` is reveal.js's link to a slide by id; on paper the browser needs plain `#id` to make
 # a link of it.
 _PDF_FIT = """() => {
@@ -2564,12 +2600,16 @@ _PDF_FIT = """() => {
     const id = decodeURIComponent(a.getAttribute('href').slice(2));
     if (id && document.getElementById(id)) a.setAttribute('href', `#${id}`);
   }
+  const slideH = Reveal.getConfig().height;
   for (const page of document.querySelectorAll('.pdf-page')) {
     const slide = page.querySelector(':scope > section');
     if (!slide) continue;
-    const over = slide.getBoundingClientRect().bottom - page.getBoundingClientRect().bottom;
-    const height = slide.getBoundingClientRect().height;
-    if (over > 0.5) slide.style.height = `${Math.max(0, height - over)}px`;
+    const pageRect = page.getBoundingClientRect();
+    const slideRect = slide.getBoundingClientRect();
+    const over = slideRect.bottom - pageRect.bottom;
+    let fit = slideRect.height - (over > 0.5 ? over : 0);
+    if (slideH && pageRect.height < slideH * 1.5 && fit > slideH + 0.5) fit = slideH;
+    if (fit < slideRect.height - 0.5) slide.style.height = `${Math.max(0, fit)}px`;
   }
 }"""
 _PDF_OPTIONS = {"print_background": True, "prefer_css_page_size": True}
@@ -2705,13 +2745,6 @@ def _render_in(browser, deck: pathlib.Path, out: pathlib.Path):
 SLIDE_EMU = (12192000, 6858000)
 # The "Title Only" layout of python-pptx's default template.
 _TITLE_ONLY = 5
-# reveal.js's own navigation: PowerPoint has its own, so the pictures leave it out.
-# `.web-only` marks text that only makes sense in a browser (a "hover for a summary" note);
-# the export hides it, so the picture and the alt text both leave it out.
-_NO_NAVIGATION = (
-    ".reveal .controls, .reveal .progress, .reveal .slide-number, .web-only"
-    " { display: none !important; }"
-)
 # The picture is the slide's text, so its alt text carries that text; past this many
 # characters it is cut at a word, as screen readers and PowerPoint's alt pane cope badly
 # with more.

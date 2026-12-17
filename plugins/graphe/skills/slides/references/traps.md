@@ -47,14 +47,14 @@
 - **A flex slide stretches what sits directly in it.** Centring a slide's children
   with flexbox widens a bare image to the slide's width, stops margins collapsing,
   and lays a vertical stack out as a row; a footnote moved into the flow lands
-  under the content in the print layout, where reveal.js makes every slide a
+  under the content in reveal.js's own print layout, which makes every slide a
   block. The starter centres one `.slide-body` wrapper instead, only on a slide it
-  wrapped, only on the desktop screen and only while reveal.js shows it; the
-  phone and the print layout are never wrapped. It keeps the footnote pinned and
+  wrapped, on the desktop screen (while reveal.js shows it) and in the print
+  layout; only the phone view is never wrapped. It keeps the footnote pinned and
   reserves its height, and leaves a slide with a direct `.r-stretch` unwrapped,
   since reveal.js sizes only a direct child.
-- **Inside `.slide-body`, the slide is no longer the parent.** On the desktop a
-  body element sized in percent of the slide shrinks to the wrapper, and a rule
+- **Inside `.slide-body`, the slide is no longer the parent.** On the desktop and
+  in print, a body element sized in percent of the slide shrinks to the wrapper, and a rule
   written as `section > ul` or `h2 + p` stops matching. Size body elements in
   pixels, and write such rules as `.slide-body > ul`.
 - **A 16:9 canvas shrunk to a phone is unreadable.** At 390px wide it is
