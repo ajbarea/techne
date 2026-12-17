@@ -1497,7 +1497,7 @@ def test_own_look_counts_a_background_illustration(sl, web, kind):
 def test_own_look_copes_with_a_percent_slide_height(sl, web):
     _title_art(web)
     _recolour(web)
-    web("height: phone ? 860 : 720,", 'height: "100%",', "deck.js")
+    web("height: phone ? 860 : 720 }", 'height: "100%" }', "deck.js")
     assert _own_look(_check(sl, web.index)) == []
 
 
@@ -1867,7 +1867,7 @@ def test_print_keeps_one_page_per_slide_with_shapes_sized_against_the_slide(sl, 
     # PDF must still give each slide one page (pdf_html raises on a page count that differs).
     deck = _shapes_deck(tmp_path, True, parent=True)
     index = deck if deck.suffix == ".html" else deck / "index.html"
-    assert sl.pdf_html(index, tmp_path / "shapes.pdf") > 0
+    assert sl.pdf_html(index, tmp_path / "shapes.pdf") == 0
 
 
 def _body_shifts(on: list, off: list, active: bool) -> tuple[list[float | None], int]:
@@ -1926,6 +1926,34 @@ def test_the_balance_layout_moves_only_the_slide_body(sl, tmp_path, view):
             if p_shift is not None and s_shift is not None:
                 assert abs(p_shift - s_shift) < 0.6, (number, p_shift, s_shift)
     assert moved >= (5 if view != "phone" else 0)
+
+
+@needs_browser
+def test_print_slide_height_follows_a_changed_canvas(sl, web):
+    # deck.css reads the printed slide's height from deck.js's canvas (--slide-h), so a deck
+    # 800px tall prints 800px slides with the footnote at the bottom, not a copied 720.
+    index = web("height: phone ? 860 : 720 }", "height: phone ? 860 : 800 }", "deck.js")
+    count = len(sl.html_slides(index))
+    measure = """(s) => {
+      const sr = s.getBoundingClientRect();
+      const fr = s.querySelector(':scope > .footnote').getBoundingClientRect();
+      return {secH: sr.height, footGap: sr.bottom - fr.bottom};
+    }"""
+    with sl._playwright()() as pw:
+        browser = sl._launch(pw)
+        try:
+            prt = sl._open_print(browser, index, count)
+            slides = prt.evaluate(
+                "() => __deckSlides().map((s, i) => s.querySelector(':scope > .footnote') ? i : -1)"
+                ".filter((i) => i >= 0)"
+            )
+            boxes = [prt.evaluate(f"(i) => ({measure})(__deckSlides()[i])", i) for i in slides]
+        finally:
+            browser.close()
+    assert boxes
+    for box in boxes:
+        assert abs(box["secH"] - 800) < 0.6, boxes
+        assert box["footGap"] < 1, boxes
 
 
 @needs_browser
