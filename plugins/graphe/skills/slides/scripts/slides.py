@@ -404,7 +404,6 @@ class Slide:
         self.number = number
         self.bg = background(pkg, part)
         self.title_pt = title_size(pkg, part)
-        self.title_inherits = inherited_title_size(pkg, part)
         self._pkg, self._part = pkg, part
         # Per visible text shape, for the title slide: (is the title placeholder, its lines as
         # (text, known point sizes as shown)).
@@ -504,10 +503,26 @@ class Slide:
         scale = int(fit.get("fontScale", "100000")) / 100000 if fit is not None else 1.0
         lines = []
         for para in body.findall("a:p", NS):
-            shown = [
-                r.size if r.size is not None else inherit for r in runs(para) if r.text.strip()
-            ]
-            lines.append((_para_text(para), [z * scale for z in shown if z is not None]))
+            # A line break (Shift+Enter) starts a new line inside the paragraph.
+            line: list[ET.Element] = []
+            for child in [*para, None]:
+                if child is not None and _local(child) != "br":
+                    line.append(child)
+                    continue
+                text = "".join(
+                    "".join(t.text or "" for t in c.findall("a:t", NS))
+                    for c in line
+                    if _local(c) in ("r", "fld")
+                )
+                shown = [
+                    r.size if r.size is not None else inherit
+                    for c in line
+                    if _local(c) == "r"
+                    for r in [Run(c, False)]
+                    if r.text.strip()
+                ]
+                lines.append((text, [z * scale for z in shown if z is not None]))
+                line = []
         self.blocks.append((is_title, lines))
 
     def _table(self, el: ET.Element, filled: list[Surface], in_group: bool) -> None:
@@ -706,14 +721,31 @@ def _words(text: str) -> list[str]:
     return [w.casefold() for w in found if re.search(r"\w", w)]
 
 
-def _reads_title(line: str, want: list[str]) -> bool:
-    """True when LINE reads the deck's Title, or a run of three or more of its words in order: a
-    title split over lines, a main title over its subtitle, an event name before the talk's."""
-    got = _words(line)
+def _piece(got: list[str], want: list[str]) -> bool:
+    """True when GOT is a run of WANT's words in order."""
     n = len(got)
-    if not got:
-        return False
-    return got == want or (n >= 3 and any(want[k : k + n] == got for k in range(len(want) - n + 1)))
+    return any(want[k : k + n] == got for k in range(len(want) - n + 1))
+
+
+def _title_lines(words: list[list[str]], want: list[str]) -> set[int]:
+    """The lines that read the deck's Title: each run of consecutive lines (blank lines skipped)
+    whose words together are the whole Title, or a run of three or more of its words in order.
+    So a short head over its subtitle ("Pharos" / "Calibrated triage for model outputs") counts
+    whole, and so does an event name before the talk's; a two-word wordmark alone does not."""
+    found: set[int] = set()
+    for i in range(len(words)):
+        run: list[str] = []
+        held: list[int] = []
+        for j in range(i, len(words)):
+            if not words[j]:
+                continue
+            if not _piece(run + words[j], want):
+                break
+            run += words[j]
+            held.append(j)
+            if run == want or len(run) >= 3:
+                found.update(held)
+    return found
 
 
 def title_hierarchy(
@@ -721,15 +753,16 @@ def title_hierarchy(
 ) -> list[Finding]:
     """Slide 1 sets the talk's title larger than any other text on it.
 
-    Judged line by line. The title's lines are those that read the deck's Title property, or a
-    run of three or more of its words; when the deck has no Title, or no line reads it, the title
-    placeholder's lines. Any other line set larger than the largest title line blocks. Sizes are
-    as shown (inherited from the layout or master, autofit applied); a size nothing sets, hidden
-    shapes, dates, footers, slide numbers and lines with no words are not compared.
+    Judged line by line (paragraphs and line breaks). The title's lines are the runs of consecutive
+    lines that read the deck's Title property, whole or three or more of its words in order; when
+    the deck has no Title, or no line reads it, the title placeholder's lines. Any other line set
+    larger than the largest title line blocks. Sizes are as shown (inherited from the layout or
+    master, autofit applied); a size nothing sets, hidden shapes, dates, footers, slide numbers
+    and lines with no words are not compared.
     """
     want = _words(doc_title)
     lines = [(ph, text, sizes) for ph, block in blocks for text, sizes in block]
-    title = [i for i, (_, text, _) in enumerate(lines) if want and _reads_title(text, want)]
+    title = sorted(_title_lines([_words(t) for _, t, _ in lines], want)) if want else []
     named = bool(title)
     if not named:
         title = [i for i, (ph, text, _) in enumerate(lines) if ph and text.strip()]
@@ -763,7 +796,9 @@ def title_hierarchy(
     if not sized:
         return found
     top = max(sized)
-    head = " ".join(lines[next(i for i in title if lines[i][2])][1].split())
+    head = " ".join(
+        lines[next(i for i in title if lines[i][2] and max(lines[i][2]) == top)][1].split()
+    )
     bigger = [
         (max(z), " ".join(t.split()), ph)
         for i, (ph, t, z) in enumerate(lines)

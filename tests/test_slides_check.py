@@ -1052,3 +1052,46 @@ def test_title_hierarchy_never_compares_a_footer_even_set_large(sl, deck):
 def test_title_hierarchy_treats_a_punctuation_title_as_none(sl, deck):
     found = sl.check(deck([title(_TALK), textbox("-", size=20)], doc_title="-"))
     assert _hierarchy(found) == {INFO}
+
+
+_HEAD_DOC = "Pharos: Calibrated Triage for Model Outputs"
+
+
+def _two_paras(
+    first: str, second: str, sizes=(54, 28), br: bool = False, blank: bool = False
+) -> str:
+    """A title placeholder holding two lines: two paragraphs (a blank one between them if BLANK),
+    or one paragraph split by a line break."""
+    a, b = _run(first, size=sizes[0]), _run(second, size=sizes[1])
+    gap = "<a:p/>" if blank else ""
+    inner = f"<a:p>{a}<a:br/>{b}</a:p>" if br else f"<a:p>{a}</a:p>{gap}<a:p>{b}</a:p>"
+    return title("x").replace(f"<a:p>{_run('x', '111111', 32, True)}</a:p>", inner)
+
+
+@pytest.mark.parametrize(
+    "kw", [{}, {"br": True}, {"blank": True}], ids=["paragraphs", "line-break", "blank-between"]
+)
+def test_title_hierarchy_counts_a_short_head_over_its_subtitle_as_title(sl, deck, kw):
+    """A one-word head before a colon, set larger than its subtitle, is the title, not a name."""
+    shapes = [_two_paras("Pharos", "Calibrated Triage for Model Outputs", **kw)]
+    shapes.append(textbox("AJ Barea", size=20))
+    assert _hierarchy(sl.check(deck(shapes, doc_title=_HEAD_DOC))) == set()
+
+
+def test_title_hierarchy_counts_a_head_and_subtitle_in_separate_placeholders(sl, deck):
+    shapes = [title("Pharos").replace('sz="3200"', 'sz="5400"')]
+    shapes.append(_ph("subTitle", "Calibrated Triage for Model Outputs", idx="1", size=28))
+    assert BLOCK not in _hierarchy(sl.check(deck(shapes, doc_title=_HEAD_DOC)))
+
+
+def test_title_hierarchy_splits_a_line_break_between_name_and_title(sl, deck):
+    shapes = [_two_paras("AJ Barea", _TALK, sizes=(40, 20), br=True)]
+    assert BLOCK in _hierarchy(sl.check(deck(shapes, doc_title=_TALK)))
+
+
+def test_title_hierarchy_quotes_the_largest_title_line(sl, deck):
+    doc = f"AWARE-AI Midpoint Review: {_TALK}"
+    shapes = [textbox("AWARE-AI Midpoint Review", size=14), title(_TALK)]
+    shapes.append(textbox("AJ Barea", size=40, at=(1, 5, 4, 1)))
+    block = next(f for f in sl.check(deck(shapes, doc_title=doc)) if f.severity == BLOCK)
+    assert "at 32pt ('Learning House Style" in block.message
