@@ -8,11 +8,14 @@
 (function () {
   "use strict";
   var observer = null;
-  // Drawings on screen that have not played yet, measured on each scroll or resize frame.
+  var resize = null;
+  // Drawings on screen that have not played yet, measured on each scroll, resize or layout frame.
   var watching = new Set();
   var queued = false;
-  // The observer also calls back at every 10% of a drawing's visible area, so a layout
-  // change with no scroll (a details or tab above closing, a font arriving) is measured too.
+  // The observer also calls back at every 10% of a drawing's visible area, but a wide
+  // drawing's visible area changes by less than 10% as its height comes into view. So a
+  // ResizeObserver on the page and a toggle listener also measure when layout moves with
+  // no scroll (a details or tab above closing, a font arriving).
   var STEPS = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1];
 
   // The pulse animations of one drawing (a figure holds one, or a wide one and its twin
@@ -79,7 +82,9 @@
   // drawing that is not shown (display:none, a closed details or tab) never intersects.
   function init() {
     if (observer) observer.disconnect();
+    if (resize) resize.disconnect();
     observer = null;
+    resize = null;
     watching.clear();
     var still = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (still || !("IntersectionObserver" in window)) return;
@@ -97,14 +102,30 @@
       }
       schedule();
     }, { threshold: STEPS });
+    var targets = new Set();
+    if (document.body) targets.add(document.body);
     for (var i = 0; i < figures.length; i++) {
+      var box = figures[i].closest(".md-typeset");
+      if (box) targets.add(box);
       var drawings = figures[i].querySelectorAll(":scope > svg");
       for (var j = 0; j < drawings.length; j++) observer.observe(drawings[j]);
+    }
+    if ("ResizeObserver" in window) {
+      // It reports only boxes whose size changed (and each once when first observed), and
+      // schedule() measures at most once a frame, so this costs nothing while layout is still.
+      resize = new ResizeObserver(schedule);
+      targets.forEach(function (el) {
+        resize.observe(el);
+      });
     }
   }
 
   window.addEventListener("scroll", schedule, { passive: true });
   window.addEventListener("resize", schedule, { passive: true });
+  // Opening one <details name> of an exclusive group closes the other, which can move a
+  // drawing between them while the page keeps its height, so no box above resizes. toggle
+  // does not bubble, so it is heard in the capture phase.
+  document.addEventListener("toggle", schedule, true);
 
   // Zensical's instant navigation swaps the page without a reload; document$ fires for each.
   if (window.document$ && typeof window.document$.subscribe === "function") {
