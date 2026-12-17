@@ -1,4 +1,4 @@
-<!-- budget: 745 words -->
+<!-- budget: 930 words -->
 # Lessons for decks
 
 Read with `common.md`. Rules already in `SKILL.md` (claim titles, no slogan slides, questions at the end, optional footnotes, a conclusion slide) stay there; these are the lessons `SKILL.md` does not carry on its own.
@@ -7,6 +7,20 @@ Read with `common.md`. Rules already in `SKILL.md` (claim titles, no slogan slid
 
 - [Checking the Checker](https://ajbarea.github.io/talks/checking-the-checker/) (talks#92) for colour under room light, plain titles, names on the figures in place of legends, and a clickable backup index. [Five Claude apps](https://ajbarea.github.io/talks/claude-tooling/), pending talks#96's merge, for a look taken from its subject: calm warm paper with orange as a small accent. Until that merge the live page shows the old look.
 - Before calling a deck done, open the reference at 1920 wide next to the new deck and name one way the new one is better and one way it is worse.
+
+### title-largest: The talk's title is the largest text on the title slide
+
+- **Rule:** Set the talk's title largest, in the title placeholder, with the presenter's name, program and advisor smaller beneath, and centre the block so no empty band above or below it passes a quarter of the slide's height. Set the deck's Title property (File > Info): without it the gate trusts the title placeholder.
+- **Why:** A deck passed every gate and two reviews with the presenter's name larger than the title and the top 40% of the title slide empty.
+- **Since:** 2026-12-17
+- **Check:** gate: plugins/graphe/skills/slides/scripts/slides.py#title-hierarchy, test: test_title_hierarchy_blocks_a_name_set_larger_than_the_talk_title
+
+### caption-earns-place: Every caption earns its place
+
+- **Rule:** Keep a caption only when the room would misread the slide without it; an example that is plainly invented needs no "Illustrative example" line.
+- **Why:** That caption, set near label size under an obviously invented code exchange, passed two reviews and read as clutter to the owner.
+- **Since:** 2026-12-17
+- **Check:** guidance: whether the room would misread a figure cannot be computed; `footnotes` only counts them.
 
 ### no-interrupt-invite: The script never invites interruptions
 
