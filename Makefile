@@ -10,8 +10,8 @@
 check-env:              ## Verify required tools are on PATH
 	@command -v uv >/dev/null || { echo "uv not on PATH (https://docs.astral.sh/uv/)"; exit 1; }
 
-setup: check-env        ## Install dev dependencies (uv sync)
-	@uv sync
+setup: check-env        ## Install dev dependencies (uv sync --locked)
+	@uv sync --locked
 
 manifests:              ## Verify plugin + marketplace manifest JSON (stdlib json.tool)
 	@for f in .claude-plugin/marketplace.json plugins/*/.claude-plugin/plugin.json; do \

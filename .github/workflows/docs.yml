@@ -33,6 +33,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.14.0"
           enable-cache: true
           prune-cache: true
           save-cache: ${{ github.ref == 'refs/heads/main' }}
@@ -43,7 +44,7 @@ jobs:
           python-version-file: "pyproject.toml"
 
       - name: Install Dependencies
-        run: uv sync --group dev --frozen
+        run: uv sync --group dev --locked
 
       # docs_hooks/mermaid_svg.py draws each Mermaid diagram to inline SVG with the Mermaid
       # CLI (Node 22.13+, the runner's Chrome). Drawings are cached by content, so an

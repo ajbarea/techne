@@ -58,6 +58,8 @@ updates:
       - "/"
       - "/.github-template/workflows"
       - "/plugins/graphe/skills/slides/templates"
+      # `/` reads only .github/workflows and a root action.yml, not composite actions.
+      - "/.github/actions/mutation-deps"
     schedule:
       interval: "weekly"
       day: "monday"

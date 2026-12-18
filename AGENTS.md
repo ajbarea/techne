@@ -33,7 +33,7 @@ Then run the plugin's setup skill. Each setup guide is the plugin's `AGENTS.md`:
 ## Changing the repository
 
 ```bash
-make setup      # uv sync
+make setup      # uv sync --locked
 make validate   # lint, shellcheck, zizmor, plugin validate and test, tests, hooks on the oldest python3, strict docs build
 make lint       # ruff check, ruff format --check and ty over scripts/, plugins/ and tests/
 make build      # strict Zensical build of the docs site
