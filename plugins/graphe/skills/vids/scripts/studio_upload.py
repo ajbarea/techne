@@ -84,14 +84,25 @@ def from_script(path: pathlib.Path, version: str | None) -> dict[str, str]:
     script fails the lint, whose Names rule checks every cut against its own overlays and the
     section that goes up with it."""
     lint = _sibling("check_script")
-    text = lint.checked(path.read_text(encoding="utf-8"))
+    try:
+        text = lint.checked(path.read_text(encoding="utf-8"))
+    except ValueError as err:
+        raise ValueError(f"{path}: {err}") from None
     try:
         cut = lint.resolve_version(text, version or None)
         section = lint.youtube_section(text, cut)
     except ValueError as err:
         raise ValueError(f'{path}: {err}; "version" names the cut to upload') from None
     fields = (("title", "title"), ("description", "description"), ("comment", "pinned comment"))
-    return {key: section[field] for key, field in fields if section.get(field)}
+    out = {key: section[field] for key, field in fields if section.get(field)}
+    if not out:
+        named = [c for c in lint.versions(text) if c]
+        heading = lint.metadata_heading(cut or "", named)  # one the lint accepts for CUT
+        raise ValueError(
+            f"{path}: no metadata fields found for {cut or 'this script'} "
+            f"(expected {heading} with Title, Description, or Pinned comment)"
+        )
+    return out
 
 
 def media_path(spec_path: pathlib.Path, spec: dict) -> pathlib.Path:

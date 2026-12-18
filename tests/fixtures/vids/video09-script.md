@@ -75,7 +75,8 @@ Sources (cited here, never voiced):
 
 - **Title:** I Fire My AI Manager Every Few Hours (On Purpose)
 - **Description:**
-  My AI manager, Heph (short for Hephaestus, my orchestrator), runs a team of AI coding agents. When its memory gets too full, it writes one note and a fresh copy takes over.
+  My AI manager, Heph (short for Hephaestus, my orchestrator), runs a team of AI coding agents.
+  When its memory gets too full, it writes one note and a fresh copy takes over.
 
   An AI avatar of AJ narrates this video, and the music is AI-generated (Google Vids).
 

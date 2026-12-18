@@ -1011,3 +1011,59 @@ def test_a_cuts_own_section_beats_the_shared_one(tmp_path):
     for cut, title in (("Short", "Own"), ("Long", "Shared")):
         path = from_script_only(spec(tmp_path, script="script.md", version=cut))
         assert su.config(path, "upload", None)["title"] == title
+
+
+def test_old_bold_metadata_heading_fails_loudly(tmp_path, capsys):
+    seg = SCRIPT[SCRIPT.index("### Segment 1") : SCRIPT.index("## YouTube metadata")]
+    text = (
+        "Names: 'Heph'\n\n## Long version\n\n"
+        + seg
+        + "## Short\n\n"
+        + seg
+        + "## YouTube Studio Metadata\n\n**Long version**\n\nTitle: Long\n\n"
+        + "**Short**\n\nTitle: Short\nDescription: Heph, my orchestrator.\n"
+    )
+    script_path = tmp_path / "script.md"
+    script_path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError) as err:
+        su.from_script(script_path, "Short")
+    msg = str(err.value)
+    assert str(script_path) in msg and "## YouTube metadata (Short)" in msg
+    upload_path = from_script_only(spec(tmp_path, script="script.md", version="Short"))
+    assert su.main([str(upload_path), "upload"]) == 2
+    err_out = capsys.readouterr().err
+    assert "script.md" in err_out and "## YouTube metadata (Short)" in err_out
+
+
+def test_from_script_never_returns_empty_dict_when_section_has_no_fields(tmp_path, capsys):
+    seg = SCRIPT[SCRIPT.index("### Segment 1") : SCRIPT.index("## YouTube metadata")]
+    text = (
+        "Names: 'Heph'\n\n## Long version\n\n"
+        + seg.replace("Visual Overlay:** None.", "Visual Overlay:** a tag 'Heph'.")
+        + "## Short\n\n"
+        + seg.replace("Visual Overlay:** None.", "Visual Overlay:** a tag 'Heph'.")
+        + "## YouTube metadata (Short)\n\n- **Tags:** agent, short\n"
+    )
+    script_path = tmp_path / "script.md"
+    script_path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError) as err:
+        su.from_script(script_path, "Short")
+    msg = str(err.value)
+    assert str(script_path) in msg and "## YouTube metadata (Short)" in msg
+    upload_path = from_script_only(spec(tmp_path, script="script.md", version="Short"))
+    assert su.main([str(upload_path), "upload"]) == 2
+    err_out = capsys.readouterr().err
+    assert "script.md" in err_out and "## YouTube metadata (Short)" in err_out
+
+
+def test_the_empty_metadata_error_names_a_heading_the_lint_accepts(tmp_path):
+    seg = SCRIPT[SCRIPT.index("### Segment 1") : SCRIPT.index("## YouTube metadata")]
+    seg = seg.replace("Visual Overlay:** None.", "Visual Overlay:** a tag 'Heph'.")
+    text = (
+        f"Names: 'Heph'\n\n## Long version (16:9)\n\n{seg}## Short (9:16)\n\n{seg}"
+        "## YouTube metadata (Short)\n\n- **Tags:** agent, short\n"
+    )
+    script_path = tmp_path / "script.md"
+    script_path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"expected '## YouTube metadata \(Short\)' with"):
+        su.from_script(script_path, "Short")
