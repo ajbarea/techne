@@ -16,6 +16,7 @@ Shared by every sister docs site; the canonical copy is in techne
 import re
 import tomllib
 import types
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -113,13 +114,18 @@ def _same_fence(default: dict[str, Any], fence: dict[str, Any]) -> bool:
     return mine == theirs or {mine, theirs} <= SAME_FORMAT
 
 
+def _default_extensions() -> Mapping[str, Mapping[str, Any]]:
+    """Zensical's default extensions and their settings; skips when zensical is absent."""
+    return pytest.importorskip("zensical.config").DEFAULT_MARKDOWN_EXTENSIONS
+
+
 def test_restated_extensions_keep_zensicals_defaults() -> None:
     """Every default extension, setting and fence is still there; a site may set its own
     values and add its own extensions and fences, so a deliberate choice stays allowed."""
     project = tomllib.loads((ROOT / "zensical.toml").read_text())["project"]
     if "markdown_extensions" not in project:
         return  # Zensical's own defaults apply
-    defaults = pytest.importorskip("zensical.config").DEFAULT_MARKDOWN_EXTENSIONS
+    defaults = _default_extensions()
     table = _extensions(project["markdown_extensions"])
     for name, config in defaults.items():
         found, mine = _lookup(table, name)
