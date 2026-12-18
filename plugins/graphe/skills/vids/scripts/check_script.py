@@ -474,31 +474,61 @@ def _is_youtube_heading(raw: str, cuts: set[str]) -> bool:
 
 
 def _bold_title(raw: str) -> str | None:
-    """The inner text when RAW is a standalone bold line ('**Short**'), else None."""
+    """The inner text when RAW is a standalone bold line ('**Short**', '**Short:**'), else None."""
     m = BOLD_BLOCK.match(raw)
-    return (m.group(1) or m.group(2) or "").strip() if m else None
+    return (m.group(1) or m.group(2) or "").strip().rstrip(":").strip() if m else None
 
 
-def _outside_youtube_problem(raw: str, next_lines: list[str], cuts: set[str]) -> str | None:
-    """Flag a non-`##` heading or bold metadata block outside a `## YouTube` section."""
+def _next_label(lines: list[str], start: int) -> str:
+    """The casefolded label of the first non-blank line from index START, bulleted or not."""
+    for i in range(start, len(lines)):
+        line = lines[i].strip()
+        if line:
+            bullet = BULLET.match(line)
+            parts = _label_parts(bullet.group(1) if bullet else line)
+            return parts[0].casefold() if parts else ""
+    return ""
+
+
+def _metadata_heading(title: str, named: list[str]) -> str:
+    """The '## YouTube metadata' heading a misplaced block titled TITLE should have been: its cut
+    when TITLE names one ('Short', 'YouTube metadata (Short)'), else a placeholder."""
+    if not named:
+        return "'## YouTube metadata'"
+    paren = re.search(r"\(([^()]*)\)\s*$", title)
+    for wanted in ([paren.group(1)] if paren else []) + [title]:
+        try:
+            return f"'## YouTube metadata ({resolve_name(named, wanted)})'"
+        except ValueError:
+            continue
+    return "'## YouTube metadata (cut)', one per cut"
+
+
+def _outside_youtube_problem(
+    raw: str, lines: list[str], n: int, cuts: set[str], named: list[str]
+) -> str | None:
+    """Flag a '###' heading or a bold line outside a '## YouTube' section that opens a metadata
+    block: one whose next line is an uploaded field, or a 'YouTube metadata' title."""
     deep = DEEP_HEADING.match(raw)
-    if (
-        deep
-        and "youtube" in raw.casefold()
-        and not SEGMENT.match(raw)
-        and deep.group(1).strip() not in cuts
-    ):
-        return f"'{raw.strip()}' is not a '## ' heading: write '## YouTube metadata (Short)'"
-    title = _bold_title(raw)
-    if not title:
+    title = deep.group(1).strip() if deep else _bold_title(raw)
+    if not title or SEGMENT.match(raw) or (deep and title in cuts):  # '### Short' holds a cut
         return None
-    nxt = next((ln.strip() for ln in next_lines if ln.strip()), "")
-    nxt_bullet = BULLET.match(nxt)
-    nxt_parts = _label_parts(nxt_bullet.group(1) if nxt_bullet else nxt)
-    nxt_name = nxt_parts[0].casefold() if nxt_parts else ""
-    if "youtube" in title.casefold() or nxt_name in UPLOADED:
-        return f"bold '{title}' block is not a '## ' heading: write '## YouTube metadata (Short)'"
-    return None
+    folded = title.casefold()
+    if deep and "youtube" not in folded:
+        return None
+    if _next_label(lines, n) not in UPLOADED and not ("youtube" in folded and "metadata" in folded):
+        return None
+    what = f"'{raw.strip()}'" if deep else f"bold '{title}' block"
+    return f"{what} is not a '## ' heading: write {_metadata_heading(title, named)}"
+
+
+def _inside_block_problem(title: str, named: list[str], deep: bool) -> str:
+    """The message for a per-cut subheading ('**Short**', '### Short') inside a YouTube section."""
+    what = "a '###' block" if deep else f"bold '{title}' block"
+    return (
+        f"{what} inside a YouTube section: give each cut its own "
+        f"{_metadata_heading(title, named)} section"
+    )
 
 
 def _youtube_parse(
@@ -527,28 +557,23 @@ def _youtube_parse(
             field_name = None
             continue
         if current is None:
-            outside = _outside_youtube_problem(raw, raw_lines[n:], cuts)
+            outside = _outside_youtube_problem(raw, raw_lines, n, cuts, named)
             if outside:
                 problems.append((n, outside))
             continue
         current["text"] += raw + "\n"
-        if raw.startswith("###"):
-            problems.append((n, "a '###' block inside a YouTube section: give each cut its own "
-                                "'## YouTube metadata (Short)' section"))  # fmt: skip
-            field_name = None
-            continue
-        title = _bold_title(raw)
-        if title:
-            problems.append(
-                (
-                    n,
-                    f"bold '{title}' block inside a YouTube section: give each cut its own "
-                    "'## YouTube metadata (Short)' heading",
-                )
-            )
-            field_name = None
-            continue
+        deep = DEEP_HEADING.match(raw) or re.match(r"^#{3,}()", raw)
+        title = (deep.group(1).strip() or raw.strip()) if deep else _bold_title(raw)
         bullet = BULLET.match(raw)
+        if not title and bullet:  # '- **Short**' or '- **Short:**' heading the fields after it
+            title = _bold_title(bullet.group(1))
+            opens = _next_label(raw_lines, n) in UPLOADED
+            if title and (title.casefold() in UPLOADED or not opens):
+                title = None
+        if title:
+            problems.append((n, _inside_block_problem(title, named, bool(deep))))
+            field_name = None
+            continue
         parts = _label_parts(bullet.group(1)) if bullet else None
         if parts:
             name, body = parts
@@ -568,16 +593,6 @@ def _youtube_parse(
             current[field_name] = body.strip()
             if field_name == "description" and body.strip() and desc_lines[-1] is None:
                 desc_lines[-1] = n
-        elif bullet and not bullet.group(1).endswith(":") and _bold_title(bullet.group(1)):
-            bullet_title = _bold_title(bullet.group(1))
-            problems.append(
-                (
-                    n,
-                    f"bold '{bullet_title}' block inside a YouTube section: give each cut its "
-                    "own '## YouTube metadata (Short)' heading",
-                )
-            )
-            field_name = None
         elif field_name and (not raw.strip() or raw[:1].isspace()):
             current[field_name] += "\n" + raw.strip()
             if field_name == "description" and raw.strip() and desc_lines[-1] is None:

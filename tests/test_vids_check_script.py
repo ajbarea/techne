@@ -745,3 +745,40 @@ def test_hook_limit_is_150_characters():
     assert any("151 characters" in m and "150" in m for m in out), out
     bad_inline = seg + f"\n## YouTube metadata\n\n- **Title:** T\n- **Description:** {bad_hook}\n"
     assert any("151 characters" in m and "150" in m for m in messages(bad_inline))
+
+
+def test_a_bulleted_bold_colon_cut_heading_is_flagged():
+    # '- **Short:**' parses as a field of its own; it heads a per-cut block all the same.
+    seg = segment(1, "0:00 – 0:12")
+    text = (
+        f"## Long version\n\n{seg}## Short\n\n{seg}\n## YouTube metadata\n\n"
+        "- **Short:**\n- **Title:** S\n"
+    )
+    assert any("bold 'Short' block" in m and "(Short)" in m for m in messages(text))
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "## Production notes\n\n### YouTube thumbnail ideas\n\nA face.\n",
+        "## Production notes\n\n**YouTube thumbnail ideas**\n\nA face.\n",
+    ],
+)
+def test_a_youtube_heading_that_opens_no_metadata_is_not_flagged(extra):
+    assert cs.check(segment(1, "0:00 – 0:12") + "\n" + extra) == []
+
+
+def test_a_bold_bullet_that_opens_no_fields_is_not_flagged():
+    seg = segment(1, "0:00 – 0:12")
+    text = seg + "\n## YouTube metadata\n\n- **Title:** T\n- **Tags:** a\n- **Bonus**\n"
+    assert cs.check(text) == []
+
+
+def test_the_heading_hint_names_a_real_cut_or_a_placeholder():
+    seg = segment(1, "0:00 – 0:12")
+    text = f"## Long version\n\n{seg}## Teaser\n\n{seg}\n### YouTube metadata\n\n- **Title:** S\n"
+    out = messages(text)
+    assert any("'## YouTube metadata (cut)'" in m for m in out), out
+    assert not any("(Short)" in m for m in out), out
+    one_cut = seg + "\n**YouTube metadata**\n\n- **Title:** S\n"
+    assert any("write '## YouTube metadata'" in m for m in messages(one_cut))
