@@ -96,10 +96,11 @@ def from_script(path: pathlib.Path, version: str | None) -> dict[str, str]:
     fields = (("title", "title"), ("description", "description"), ("comment", "pinned comment"))
     out = {key: section[field] for key, field in fields if section.get(field)}
     if not out:
-        heading = f"## YouTube metadata ({cut})" if cut else "## YouTube metadata"
+        named = [c for c in lint.versions(text) if c]
+        heading = lint.metadata_heading(cut or "", named)  # one the lint accepts for CUT
         raise ValueError(
             f"{path}: no metadata fields found for {cut or 'this script'} "
-            f"(expected '{heading}' with Title, Description, or Pinned comment)"
+            f"(expected {heading} with Title, Description, or Pinned comment)"
         )
     return out
 

@@ -490,7 +490,7 @@ def _next_label(lines: list[str], start: int) -> str:
     return ""
 
 
-def _metadata_heading(title: str, named: list[str]) -> str:
+def metadata_heading(title: str, named: list[str]) -> str:
     """The '## YouTube metadata' heading a misplaced block titled TITLE should have been: its cut
     when TITLE names one ('Short', 'YouTube metadata (Short)'), else a placeholder."""
     if not named:
@@ -509,7 +509,7 @@ def _metadata_heading(title: str, named: list[str]) -> str:
                     return f"'{heading}'"
             except ValueError:
                 continue
-    return "'## YouTube metadata (cut)', one per cut"
+    return "'## YouTube metadata (cut)'"
 
 
 def _outside_youtube_problem(
@@ -527,7 +527,7 @@ def _outside_youtube_problem(
     if _next_label(lines, n) not in UPLOADED and not ("youtube" in folded and "metadata" in folded):
         return None
     what = f"'{raw.strip()}'" if deep else f"bold '{title}' block"
-    return f"{what} is not a '## ' heading: write {_metadata_heading(title, named)}"
+    return f"{what} is not a '## ' heading: write {metadata_heading(title, named)}"
 
 
 def _inside_block_problem(title: str, named: list[str], deep: bool) -> str:
@@ -535,7 +535,7 @@ def _inside_block_problem(title: str, named: list[str], deep: bool) -> str:
     what = "a '###' block" if deep else f"bold '{title}' block"
     return (
         f"{what} inside a YouTube section: give each cut its own "
-        f"{_metadata_heading(title, named)} section"
+        f"{metadata_heading(title, named)} section"
     )
 
 
