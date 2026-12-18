@@ -782,3 +782,21 @@ def test_the_heading_hint_names_a_real_cut_or_a_placeholder():
     assert not any("(Short)" in m for m in out), out
     one_cut = seg + "\n**YouTube metadata**\n\n- **Title:** S\n"
     assert any("write '## YouTube metadata'" in m for m in messages(one_cut))
+
+
+def test_a_bold_line_inside_a_youtube_section_that_opens_no_fields_is_not_flagged():
+    seg = segment(1, "0:00 – 0:12")
+    text = (
+        seg + "\n## YouTube metadata\n\n- **Title:** x\n- **Description:** hi\n- **Tags:** a, b\n"
+        "\n**Thumbnail ideas**\n\n- red background\n"
+    )
+    assert cs.check(text) == []
+
+
+def test_the_heading_hint_for_a_cut_with_parentheses_is_one_the_lint_accepts():
+    seg = segment(1, "0:00 – 0:12")
+    cuts = f"## Long version (16:9)\n\n{seg}## Short (9:16)\n\n{seg}"
+    old = cuts + "\n## YouTube metadata\n\n**Long version**\n\n- **Title:** L\n"
+    hint = next(m for m in messages(old) if "bold 'Long version' block" in m)
+    assert "'## YouTube metadata (Long version)'" in hint, hint
+    assert messages(cuts + "\n## YouTube metadata (Long version)\n\n- **Title:** L\n") == []

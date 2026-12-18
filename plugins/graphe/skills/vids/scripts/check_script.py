@@ -498,9 +498,17 @@ def _metadata_heading(title: str, named: list[str]) -> str:
     paren = re.search(r"\(([^()]*)\)\s*$", title)
     for wanted in ([paren.group(1)] if paren else []) + [title]:
         try:
-            return f"'## YouTube metadata ({resolve_name(named, wanted)})'"
+            cut = resolve_name(named, wanted)
         except ValueError:
             continue
+        # 'Long version (16:9)' cannot sit inside the heading's parentheses; its short form can
+        for label in (re.sub(r"\s*\(.*\)\s*$", "", cut).strip(), cut):
+            heading = f"## YouTube metadata ({label})"
+            try:
+                if label and "(" not in label and section_cut(heading, named) == cut:
+                    return f"'{heading}'"
+            except ValueError:
+                continue
     return "'## YouTube metadata (cut)', one per cut"
 
 
@@ -563,10 +571,11 @@ def _youtube_parse(
             continue
         current["text"] += raw + "\n"
         deep = DEEP_HEADING.match(raw) or re.match(r"^#{3,}()", raw)
-        title = (deep.group(1).strip() or raw.strip()) if deep else _bold_title(raw)
         bullet = BULLET.match(raw)
-        if not title and bullet:  # '- **Short**' or '- **Short:**' heading the fields after it
-            title = _bold_title(bullet.group(1))
+        if deep:
+            title = deep.group(1).strip() or raw.strip()
+        else:  # '**Short**', '- **Short:**': a bold line counts when uploaded fields follow it
+            title = _bold_title(raw) or (_bold_title(bullet.group(1)) if bullet else None)
             opens = _next_label(raw_lines, n) in UPLOADED
             if title and (title.casefold() in UPLOADED or not opens):
                 title = None
