@@ -9,21 +9,21 @@ dependencies = []
 dev = [
     "pytest>=9.2.0",
     "pytest-subprocess>=1.5",
-    "ruff>=0.17.6",
+    "ruff>=0.17.7",
     "ty>=1.5,<1.6",
-    "zensical>=0.1.5",
+    "zensical>=0.1.6",
     "shellcheck-py>=0.11",
     "zizmor>=1.33.1",
-    "pytest-codspeed>=5.0.4,<5.1",
+    "pytest-codspeed>=5.1.0,<5.2",
     "mutmut==3.10.0",
     "markdown-it-py>=4.3.0",
     "actionlint-py==1.7.12.*",
-    "pytest-xdist>=3.8.0,<4",
+    "pytest-xdist>=3.9.0,<4",
 ]
 epistole = [
     "mcp>=2.3,<3",
-    "google-api-python-client>=2.203.0",
-    "google-auth>=2.63.3",
+    "google-api-python-client>=2.204.1",
+    "google-auth>=2.63.5",
     "google-auth-oauthlib>=1.2",
 ]
 heuresis = ["pyyaml>=6.0.4"]
