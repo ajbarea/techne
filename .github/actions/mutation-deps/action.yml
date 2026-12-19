@@ -3,8 +3,9 @@ description: uv, the locked dev dependencies and the pinned gitleaks, for script
 runs:
   using: composite
   steps:
-    - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        version: "0.14.0"
         enable-cache: true
         prune-cache: true
         save-cache: false

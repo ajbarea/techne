@@ -23,7 +23,7 @@ Audit drives the wrapper `make` targets, which mirror `.github/workflows/validat
 ### Phase 1 — Setup
 
 1. `make check-env` — confirm `uv` is on PATH (the only hard prereq; shellcheck and zizmor arrive as dev dependencies).
-2. `make setup` — `uv sync` pulls the `[dependency-groups.dev]` set (pytest, pytest-subprocess, ruff, ty, zensical, shellcheck-py, zizmor).
+2. `make setup` — `uv sync --locked` pulls the `[dependency-groups.dev]` set (pytest, pytest-subprocess, ruff, ty, zensical, shellcheck-py, zizmor).
 
 ### Phase 2 — Manifest validation
 
