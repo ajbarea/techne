@@ -417,6 +417,31 @@ def test_a_rerun_digest_counts_every_try_and_its_cost_across_resumes(data, monke
     assert haiku["usd"] == pytest.approx([once, 2 * once, once])
 
 
+@pytest.mark.parametrize("name", ["haiku", "opus"])
+def test_a_kill_after_a_good_last_try_keeps_its_digest(data, monkeypatch, name):
+    fake, seen, real = Sessions(), [], d.write
+
+    def third_time(kind, model, text, log, schema):
+        if log.name.startswith(f"digest-{name}-r1"):
+            seen.append(log.name)
+            if len(seen) < 3:
+                return {"subtype": "error_max_turns", "usage": usage()}
+        return fake(kind, model, text, log, schema)
+
+    def killed(path, content):
+        if path.name == f"{name}-r1.md":
+            raise OSError("killed")
+        real(path, content)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(d, "write", killed)
+        with pytest.raises(OSError, match="killed"):
+            go(data, monkeypatch, third_time)
+    got = d.run_job("J01")["models"][name]
+    assert len(seen) == 3  # no fourth session
+    assert got["correct"] == [20] * 3 and got["retries"] == 2 and got["failed"] == 0
+
+
 def test_a_claude_code_failure_is_not_the_models_try(data, monkeypatch):
     fake, seen = Sessions(), []
 

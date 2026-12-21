@@ -278,7 +278,8 @@ def write_digest(folder: pathlib.Path, name: str, rep: int, source: str, request
     text = prompt("digest", request=request, source=source)
     kept = path.with_suffix(".tries.json")
     tries: list[dict] = read(kept)["tries"] if kept.exists() else []
-    digest, errors = "", 0
+    # A kill after a good try and before its record must not cost the model that digest.
+    digest, errors = tries[-1]["digest"] if tries else "", 0
     while not digest and len(tries) < ATTEMPTS:
         log = folder / "logs" / f"digest-{name}-r{rep}-a{len(tries) + 1}-{errors + 1}.jsonl"
         try:
@@ -292,7 +293,7 @@ def write_digest(folder: pathlib.Path, name: str, rep: int, source: str, request
             continue
         ended = str(result.get("subtype") or "timeout")
         digest = str(result.get("result") or "").strip() if ended == "success" else ""
-        tries.append({"ended": ended if digest else f"no digest: {ended}", **spent(model, result)})
+        tries.append({"ended": ended, "digest": digest, **spent(model, result)})
         write(kept, {"tries": tries})
     if not digest and name != "haiku":
         raise trial.HarnessError(
