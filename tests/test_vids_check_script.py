@@ -304,6 +304,12 @@ def test_a_look_works_in_the_avatar_field_too():
         (looked(header=DESK + "  - A blue mug.\n"), "a look is one line"),
         (looked(header=DESK + "\n  A blue mug.\n"), "a look is one line"),
         (looked(header="- **{desk}:** A desk {old.\n"), "has a brace in it"),
+        (looked(header=DESK + "three things: a mug.\n"), "a look is one line"),
+        (looked(header=DESK + "16:9 framing.\n"), "a look is one line"),
+        (looked(header=DESK + "— a mug.\n"), "a look is one line"),
+        (looked(header=DESK + "**warm** light.\n"), "a look is one line"),
+        (looked(header=DESK + "- a blue mug.\n"), "a look is one line"),
+        (looked(header="- **{desk}:** A tidy desk with\n"), "must end its sentence"),
         (looked(use="{{desk}} Night."), "stray brace"),
         (looked(use="{desk} Then {desk Night."), "stray brace"),
         (looked(use="{desk} Then {de\n  sk}."), "stray brace"),
@@ -320,7 +326,16 @@ def test_a_bad_look_is_refused(text, problem):
 
 @pytest.mark.parametrize(
     "after",
-    ["Key terms: 'short line'\n", "**Sources:** x\n", "> note\n", "---\n", "\nPlain words.\n"],
+    [
+        "Key terms: 'short line'\n",
+        "**Sources:** x\n",
+        "> note\n",
+        "---\n",
+        "\nPlain words.\n",
+        "Sources, read today: x\n",
+        "- **Sources:** x\n",
+        "\n- a bullet\n",
+    ],
 )
 def test_a_header_line_right_after_a_look_is_not_part_of_it(after):
     assert messages(looked(header=DESK + after)) == []
@@ -329,8 +344,9 @@ def test_a_header_line_right_after_a_look_is_not_part_of_it(after):
 @pytest.mark.parametrize(
     ("body", "use", "shown"),
     [
-        ("A tidy desk", "{desk} Close-up.", "A tidy desk. Close-up."),
-        ("A tidy desk", "{desk}. Close-up.", "A tidy desk. Close-up."),
+        ("A tidy desk.", "{desk}. Close-up.", "A tidy desk. Close-up."),
+        ("A desk.", "(Night.) {desk}", "(Night.) A desk."),
+        ("A desk.", "Night… {desk}", "Night… A desk."),
         ("A desk!", "Night. {desk}.", "Night. A desk!"),
         ("A desk.", "{desk} {desk}", "A desk. A desk."),
     ],
@@ -349,6 +365,31 @@ def test_a_note_between_segments_is_not_part_of_the_last_field():
     assert "insert" not in cs.prompt(cs.segments(text)[0])
     quoted = text.replace("the whole day", 'the "whole" day')
     assert any("double quotes outside" in m for m in messages(quoted))
+
+
+@pytest.mark.parametrize(
+    "note",
+    ["*Screen insert A: the whole day,\nrivers flowing. Music only.*", "> a note", "---"],
+)
+def test_a_whole_marked_note_stays_out_of_the_prompt(note):
+    text = segment(1, "0:00 – 0:12") + f"\n{note}\n\n" + segment(2, "0:12 – 0:24")
+    assert messages(text) == []
+    assert cs.prompt(cs.segments(text)[0]).endswith("Vocal Direction: flat and dry.")
+
+
+@pytest.mark.parametrize(
+    "lost", ["At 0:03, waves.", "- At 0:03, waves\n- At 0:06, nods", "**Bold** words.", "Same."]
+)
+def test_text_that_falls_out_of_a_field_is_refused(lost):
+    text = segment(1, "0:00 – 0:12").replace("helmet.\n", f"helmet.\n\n{lost}\n\n")
+    assert [m for m in messages(text) if "in no field" in m], messages(text)
+    after = segment(1, "0:00 – 0:12") + f"\n{lost}\n"
+    assert [m for m in messages(after) if "in no field" in m]
+
+
+def test_an_overlay_may_start_a_line_with_a_brace():
+    text = segment(1, "0:00 – 0:12").replace("Overlay:** None.", "Overlay:** a counter\n  {n}: up.")
+    assert messages(text) == []
 
 
 def test_an_indented_line_after_a_blank_one_still_belongs_to_its_field():

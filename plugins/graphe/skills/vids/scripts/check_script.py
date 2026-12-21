@@ -111,8 +111,11 @@ BACKREF = re.compile(r"\b(same as|as above|as before|see segment|segment s?\d+)\
 LOOK = re.compile(r"^[*-]\s+\*\*\{([a-z][a-z0-9-]*)\}:\*\*\s*(.*)$")
 LOOK_NEAR = re.compile(r"^\s*(?:[*+-]\s+)?(?:\*\*|__)?\{[^{}]*\}(?:\*\*|__)?\s*:")
 LOOK_USE = re.compile(r"\{([^{}\n]*)\}")
-#: Text under a look that belongs to it: indented, or plain words rather than a 'Label:' or markup.
-LOOK_WRAP = re.compile(r"\s+\S|(?![\w '()/-]{1,40}:)[\w'\"(]")
+#: What may sit right under a look: a 'Label: ...' line, a labelled bullet or markup. Any other
+#: line there reads as more of the look, which would be dropped.
+LOOK_NEXT = re.compile(r"[A-Z][^:]{0,60}:|(?:[*+-]\s+)?(?:\*\*|__)[^*_]+:|#|>|\||<!--|-->|---|===")
+#: How a paragraph between two segments' fields is marked as a note to people, never sent to Vids.
+NOTE = re.compile(r"\*[^*\s]|_[^_\s]|>|<!--|\||(?:-{3,}|\*{3,}|_{3,})\s*$")
 #: The fields a look may stand in: what the clip shows, never what is said or drawn later.
 LOOK_FIELDS = re.compile(r"environment|wardrobe|physicality", re.I)
 #: What every clip's prompt says in place of its Visual Overlay, which is drawn after the take:
@@ -133,6 +136,7 @@ class Segment:
     heading: str
     fields: list[tuple[str, int, str]] = field(default_factory=list)
     loose: list[tuple[int, str]] = field(default_factory=list)
+    stray: list[int] = field(default_factory=list)  # first lines of paragraphs in no field
     version: str = ""  # the '## ' section holding it, such as 'Long version' or 'Short'
     block: int = 0  # which '## ' section, counted, so a repeated version name shows
 
@@ -151,10 +155,11 @@ def segments(text: str) -> list[Segment]:
     out: list[Segment] = []
     seg: Segment | None = None
     version, block = "", 0
-    after_blank = False
+    after_blank = outside = False
     for n, raw in enumerate(text.splitlines(), 1):
-        # as in markdown, an unindented line after a blank one is a note, not more of the field
-        note = after_blank and raw[:1].strip() != ""
+        # as in markdown, a paragraph that starts unindented after a blank line leaves the field
+        opens = after_blank and raw[:1].strip() != ""
+        outside = opens or (outside and not after_blank)
         after_blank = not raw.strip()
         if SEGMENT.match(raw):
             seg = Segment(n, raw, version=version, block=block)
@@ -173,11 +178,14 @@ def segments(text: str) -> list[Segment]:
         if parts:
             name, body = parts
             seg.fields.append((name, n, body))
-        elif seg.fields and raw.strip() and not note:
+            outside = False
+        elif seg.fields and raw.strip() and not outside:
             name, line, body = seg.fields[-1]
             seg.fields[-1] = (name, line, f"{body}\n{raw}")
         elif raw.strip():
             seg.loose.append((n, raw))
+            if opens and seg.fields and not NOTE.match(raw):
+                seg.stray.append(n)
     return out
 
 
@@ -343,19 +351,17 @@ def looks(text: str) -> dict[str, str]:
 
 
 def expand(body: str, defined: dict[str, str]) -> str:
-    """BODY with each {name} written out as a sentence of its own."""
-
-    def full(match: re.Match[str]) -> str:
-        words = defined[match.group(1)]
-        return words if words.endswith((".", "!", "?")) else f"{words}."
-
-    return re.sub(LOOK_USE.pattern + r"\.?", full, body)
+    """BODY with each {name} written out; a full stop after it is the look's own."""
+    return re.sub(LOOK_USE.pattern + r"\.?", lambda m: defined[m.group(1)], body)
 
 
 def own_sentence(match: re.Match[str]) -> bool:
     """Whether a {name} stands alone, so its description reads as a sentence where it lands."""
     before, after = match.string[: match.start()].rstrip(), match.string[match.end() :]
-    return before[-1:] in ("", ".", "!", "?", "}") and re.match(r"\.?(\s|$)", after) is not None
+    return (
+        before[-1:] in ("", ".", "!", "?", "…", ")", "}")
+        and re.match(r"\.?(\s|$)", after) is not None
+    )
 
 
 def look_problems(text: str, segs: list[Segment]) -> list[tuple[int, str]]:
@@ -363,13 +369,14 @@ def look_problems(text: str, segs: list[Segment]) -> list[tuple[int, str]]:
     out: list[tuple[int, str]] = []
     end = header_end(text)
     defined: dict[str, int] = {}
-    under = blank = False  # the last line with text is a look, or part of one; a blank came since
+    under = blank = False  # the last text line is a look or part of one; a blank came since
     for n, raw in enumerate(text.splitlines(), 1):
-        if not LOOK_NEAR.match(raw):
+        match = LOOK.match(raw)
+        if not match and not (n <= end and LOOK_NEAR.match(raw)):
             if not raw.strip():
                 blank = True
                 continue
-            under = under and bool(LOOK_WRAP.match(raw)) and (raw[0].isspace() or not blank)
+            under = under and (raw[0].isspace() or not (blank or LOOK_NEXT.match(raw)))
             if under:
                 out.append(
                     (n, "a look is one line: join this to it, or set it apart with a blank line")
@@ -377,7 +384,6 @@ def look_problems(text: str, segs: list[Segment]) -> list[tuple[int, str]]:
             blank = False
             continue
         under, blank = True, False
-        match = LOOK.match(raw)
         if not match:
             out.append((n, "write a look as: - **{desk}:** its full description"))
             continue
@@ -391,6 +397,8 @@ def look_problems(text: str, segs: list[Segment]) -> list[tuple[int, str]]:
         defined[name] = n
         if not body:
             out.append((n, f"the look {{{name}}} has no description on its line"))
+        elif not body.endswith((".", "!", "?")):
+            out.append((n, f"the look {{{name}}} must end its sentence on its own line"))
         if DOUBLE.search(body):
             out.append((n, f"double quotes in the look {{{name}}} get voiced; use single quotes"))
         if "{" in body or "}" in body:
@@ -487,6 +495,10 @@ def check(text: str, names: bool = True) -> list[tuple[int, str]]:
         for name, rule in FIELDS.items():
             if not any(rule.search(label) and body.strip() for label, _, body in seg.fields):
                 problems.append((seg.line, f"missing {name}"))
+        problems += [
+            (n, "this text is in no field, so Vids never sees it; indent it, or mark it *a note*")
+            for n in seg.stray
+        ]
         for n, raw in seg.loose:
             if DOUBLE.search(raw):
                 problems.append(
