@@ -13,12 +13,13 @@ look that is undefined, unused, repeated, wrapped, misplaced or nested, or that 
 quote, a gesture time or a pointer. vids-rules.md gains "Describe the scene" and "Show the
 strengths"; playwright.md gains #590's browser traps; lesson `show-strengths`.
 
-**Review:** four rounds fixed (4 Should-fix; 1 Blocking and 2 Should-fix; 2 Should-fix; 1 Should-fix).
+**Review:** five rounds fixed; the last one's fix (an indented note) is
+tested but not re-reviewed.
 The rule is now strict: anything in a segment that `--prompt` would drop (a paragraph in no field, a
 sixth or repeated field) is refused; a note needs a blank line above it, so none is guessed at.
 
-**Proof:** 46 mutations of the new code each fail a test; every talks script lints as before.
+**Proof:** 49 mutations of the new code each fail a test; every talks script lints as before.
 
-**Next:** verify pass, merge, then bump techne's pin in talks `.github/workflows/site.yml`.
+**Next:** merge, then bump techne's pin in talks `.github/workflows/site.yml`.
 
 **Verify:** `uv run pytest -q tests/test_vids_check_script.py tests/test_lessons.py`; `make lint`.

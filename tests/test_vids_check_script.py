@@ -412,6 +412,14 @@ def test_a_comment_or_a_longer_note_stays_out_of_the_prompt(note):
     assert cs.prompt(cs.segments(text)[0]).endswith("Vocal Direction: flat and dry.")
 
 
+@pytest.mark.parametrize(
+    "note", ["  *Insert A.*", "  > hm", "  | a |", "*Insert A,\nthe\nwall.* Waves."]
+)
+def test_an_indented_or_half_closed_note_is_refused(note):
+    text = segment(1, "0:00 – 0:12") + f"\n{note}\n"
+    assert len([m for m in messages(text) if "in no field" in m]) == 1
+
+
 def test_a_note_may_sit_above_the_first_field():
     text = segment(1, "0:00 – 0:12").replace("Title\n", "Title\n*A note.*\n\n")
     assert messages(text) == []

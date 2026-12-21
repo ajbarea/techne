@@ -169,8 +169,10 @@ def _place(raw: str, last: str, mark: str) -> tuple[str, str]:
     if last == "field":
         return ("stray" if ASIDE.match(raw) or NOTE.match(raw) else "field"), ""
     if last == "gap" and raw[0].isspace():
-        return "field", ""
+        return ("stray" if NOTE.match(raw.lstrip()) else "field"), ""
     if last == "note" and mark:
+        if mark in raw and not raw.rstrip().endswith(mark):
+            return "stray", ""  # the note ends mid-line, so the rest would be lost
         return "note", "" if raw.rstrip().endswith(mark) else mark
     if last == "stray" or not NOTE.match(raw):
         return "stray", ""
@@ -532,7 +534,7 @@ def check(text: str, names: bool = True) -> list[tuple[int, str]]:
             (
                 n,
                 "this text is in no field, so Vids never sees it; indent it to join the field "
-                "above, or make it an *italic note* with a blank line above it",
+                "above, or make it an unindented *italic note* with a blank line above it",
             )
             for n in seg.stray
         ]
