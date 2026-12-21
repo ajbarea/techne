@@ -113,9 +113,11 @@ LOOK_NEAR = re.compile(r"^\s*(?:[*+-]\s+)?(?:\*\*|__)?\{[^{}]*\}(?:\*\*|__)?\s*:
 LOOK_USE = re.compile(r"\{([^{}\n]*)\}")
 #: What may sit right under a look: a 'Label: ...' line, a labelled bullet or markup. Any other
 #: line there reads as more of the look, which would be dropped.
-LOOK_NEXT = re.compile(r"[A-Z][^:]{0,60}:|(?:[*+-]\s+)?(?:\*\*|__)[^*_]+:|#|>|\||<!--|-->|---|===")
-#: How a paragraph between two segments' fields is marked as a note to people, never sent to Vids.
-NOTE = re.compile(r"\*[^*\s]|_[^_\s]|>|<!--|\||(?:-{3,}|\*{3,}|_{3,})\s*$")
+LOOK_NEXT = re.compile(r"(?:[*+-]\s+)?(?:[A-Z][^:]{0,60}|(?:\*\*|__)[^*_]+):|#|>|\||-->|---|===")
+#: How a paragraph in a segment is marked as a note to people, never sent to Vids: all italic
+#: (it may run over several lines), a quote, a table or a rule.
+NOTE = re.compile(r"\*(?![*\s])[^*]*\*?\s*$|_(?![_\s])[^_]*_?\s*$|>|\||(?:-{3,}|\*{3,}|_{3,})\s*$")
+COMMENT = re.compile(r"<!--.*?-->", re.S)
 #: The fields a look may stand in: what the clip shows, never what is said or drawn later.
 LOOK_FIELDS = re.compile(r"environment|wardrobe|physicality", re.I)
 #: What every clip's prompt says in place of its Visual Overlay, which is drawn after the take:
@@ -150,15 +152,21 @@ def _label_parts(text: str) -> tuple[str, str] | None:
     return next((groups[i].strip(), groups[i + 1]) for i in (0, 2, 4) if groups[i])
 
 
+def uncommented(text: str) -> str:
+    """TEXT without its HTML comments, every other line kept at its number."""
+    return COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+
+
 def segments(text: str) -> list[Segment]:
     """Each segment heading with its fields: (label, line, text), continuation lines folded in."""
     out: list[Segment] = []
     seg: Segment | None = None
     version, block = "", 0
     after_blank = outside = False
-    for n, raw in enumerate(text.splitlines(), 1):
-        # as in markdown, a paragraph that starts unindented after a blank line leaves the field
-        opens = after_blank and raw[:1].strip() != ""
+    for n, raw in enumerate(uncommented(text).splitlines(), 1):
+        # as in markdown, a paragraph that starts unindented after a blank line leaves the field;
+        # a note leaves it at once
+        opens = raw[:1].strip() != "" and (after_blank or NOTE.match(raw) is not None)
         outside = opens or (outside and not after_blank)
         after_blank = not raw.strip()
         if SEGMENT.match(raw):
@@ -184,7 +192,7 @@ def segments(text: str) -> list[Segment]:
             seg.fields[-1] = (name, line, f"{body}\n{raw}")
         elif raw.strip():
             seg.loose.append((n, raw))
-            if opens and seg.fields and not NOTE.match(raw):
+            if (opens or not (outside or seg.fields)) and not NOTE.match(raw):
                 seg.stray.append(n)
     return out
 
@@ -346,6 +354,7 @@ def says(words: list[str], name: str) -> bool:
 
 def looks(text: str) -> dict[str, str]:
     """Each look the header defines, by name."""
+    text = uncommented(text)
     header = text.splitlines()[: header_end(text)]
     return {m.group(1): m.group(2).strip() for m in map(LOOK.match, header) if m}
 
@@ -367,6 +376,7 @@ def own_sentence(match: re.Match[str]) -> bool:
 def look_problems(text: str, segs: list[Segment]) -> list[tuple[int, str]]:
     """Looks that are malformed, misplaced, repeated, unused or undefined."""
     out: list[tuple[int, str]] = []
+    text = uncommented(text)
     end = header_end(text)
     defined: dict[str, int] = {}
     under = blank = False  # the last text line is a look or part of one; a blank came since
@@ -499,6 +509,17 @@ def check(text: str, names: bool = True) -> list[tuple[int, str]]:
             (n, "this text is in no field, so Vids never sees it; indent it, or mark it *a note*")
             for n in seg.stray
         ]
+        filled: set[str] = set()
+        for label, n, _ in seg.fields:
+            kind = next((name for name, rule in FIELDS.items() if rule.search(label)), None)
+            if kind is None:
+                problems.append(
+                    (n, f"'{label}' is not one of the five fields, so Vids never sees it")
+                )
+            elif kind in filled:
+                problems.append((n, f"'{label}' is a second {kind}; join the two"))
+            else:
+                filled.add(kind)
         for n, raw in seg.loose:
             if DOUBLE.search(raw):
                 problems.append(

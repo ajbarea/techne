@@ -334,6 +334,7 @@ def test_a_bad_look_is_refused(text, problem):
         "\nPlain words.\n",
         "Sources, read today: x\n",
         "- **Sources:** x\n",
+        "- Palette: amber.\n",
         "\n- a bullet\n",
     ],
 )
@@ -378,13 +379,55 @@ def test_a_whole_marked_note_stays_out_of_the_prompt(note):
 
 
 @pytest.mark.parametrize(
-    "lost", ["At 0:03, waves.", "- At 0:03, waves\n- At 0:06, nods", "**Bold** words.", "Same."]
+    "lost",
+    ["At 0:03, waves.", "- At 0:03, waves\n- At 0:06, nods", "**Bold** words.", "*Slowly* on it."],
 )
 def test_text_that_falls_out_of_a_field_is_refused(lost):
     text = segment(1, "0:00 – 0:12").replace("helmet.\n", f"helmet.\n\n{lost}\n\n")
     assert [m for m in messages(text) if "in no field" in m], messages(text)
+    before = segment(1, "0:00 – 0:12").replace("Title\n", f"Title\n{lost}\n")
+    assert [m for m in messages(before) if "in no field" in m]
     after = segment(1, "0:00 – 0:12") + f"\n{lost}\n"
     assert [m for m in messages(after) if "in no field" in m]
+
+
+@pytest.mark.parametrize(
+    "note", ["*Screen insert A: the wall.*", "*Insert A,\nthe wall.*", "<!-- cut\nit -->", "> hm"]
+)
+def test_a_note_right_under_a_field_stays_out_of_the_prompt(note):
+    text = segment(1, "0:00 – 0:12") + f"{note}\n\n" + segment(2, "0:12 – 0:24")
+    assert messages(text) == []
+    assert cs.prompt(cs.segments(text)[0]).endswith("Vocal Direction: flat and dry.")
+
+
+def test_a_commented_out_take_is_not_the_spoken_line():
+    old = '<!-- first try:\n- **Spoken Script:** "Old line."\n-->\n- **Spoken Script:**'
+    text = segment(1, "0:00 – 0:12").replace("- **Spoken Script:**", old)
+    assert messages(text) == []
+    assert cs.spoken_lines(text) == [(1, "Short line.")]
+
+
+def test_a_comment_keeps_later_line_numbers():
+    text = "<!-- a\nb\n-->\n" + segment(1, "0:00 – 0:20")
+    assert [n for n, m in cs.check(text) if "a clip is 1 to" in m] == [4]
+
+
+def test_a_commented_out_look_is_no_look():
+    text = looked(header=f"<!--\n{DESK}-->\n")
+    assert cs.looks(text) == {}
+    assert any("no look {desk}" in m for m in messages(text))
+    assert messages(looked(header=f"<!--\n{DESK}-->\n{DESK}")) == []
+
+
+@pytest.mark.parametrize(
+    ("extra", "problem"),
+    [
+        ("- **Camera:** locked off.\n", "'Camera' is not one of the five fields"),
+        ("- **Physicality:** nods.\n", "is a second Avatar"),
+    ],
+)
+def test_a_field_the_prompt_would_drop_is_refused(extra, problem):
+    assert any(problem in m for m in messages(segment(1, "0:00 – 0:12") + extra))
 
 
 def test_an_overlay_may_start_a_line_with_a_brace():
