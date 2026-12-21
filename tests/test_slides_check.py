@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pathlib
 import time
+import xml.etree.ElementTree as ET
 import zipfile
 
 import pytest
@@ -659,6 +660,56 @@ def test_grouped_text_is_not_matched_by_child_coordinates(sl, deck, gates):
         f"<p:grpSpPr/>{textbox('white', color='FFFFFF')}</p:grpSp>"
     )
     assert (BLOCK, "contrast") not in gates(sl.check(deck([title("T"), group])))
+
+
+def test_box_reads_integers_including_negative_and_defaults_missing_to_zero(sl):
+    signed = ET.fromstring(
+        f'<p:sp {_NS}><p:spPr><a:xfrm><a:off x="-914400" y="0"/>'
+        '<a:ext cx="1828800" cy="-457200"/></a:xfrm></p:spPr></p:sp>'
+    )
+    assert sl.box(signed) == (-914400, 0, 1828800, -457200)
+    omitted = ET.fromstring(
+        f"<p:sp {_NS}><p:spPr><a:xfrm><a:off/><a:ext/></a:xfrm></p:spPr></p:sp>"
+    )
+    assert sl.box(omitted) == (0, 0, 0, 0)
+    partial = ET.fromstring(
+        f'<p:sp {_NS}><p:spPr><a:xfrm><a:off x="100"/><a:ext cy="200"/></a:xfrm></p:spPr></p:sp>'
+    )
+    assert sl.box(partial) == (100, 0, 0, 200)
+
+
+@pytest.mark.parametrize("attr", ["x", "y", "cx", "cy"])
+@pytest.mark.parametrize("bad", ["1.5in", "12.5", "", "1" + "0" * 4999])
+def test_non_integer_coordinate_returns_none_and_survives_check(sl, deck, gates, attr, bad):
+    coords = {"x": "10", "y": "20", "cx": "30", "cy": "40", attr: bad}
+    el = ET.fromstring(
+        f"<p:sp {_NS}><p:spPr><a:xfrm>"
+        f'<a:off x="{coords["x"]}" y="{coords["y"]}"/>'
+        f'<a:ext cx="{coords["cx"]}" cy="{coords["cy"]}"/>'
+        f"</a:xfrm></p:spPr></p:sp>"
+    )
+    assert sl.box(el) is None
+
+    shape_xml = (
+        '<p:sp><p:nvSpPr><p:cNvPr id="3" name="b"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+        f'<p:spPr><a:xfrm><a:off x="{coords["x"]}" y="{coords["y"]}"/>'
+        f'<a:ext cx="{coords["cx"]}" cy="{coords["cy"]}"/></a:xfrm><a:noFill/></p:spPr>'
+        f"<p:txBody><a:bodyPr/><a:p>{_run('Hello')}</a:p></p:txBody></p:sp>"
+    )
+    found = gates(sl.check(deck([title("T"), shape_xml])))
+    assert (ERROR, "unreadable") not in found
+
+
+def test_bad_coordinate_still_reports_unrelated_real_problems(sl, deck, gates):
+    bad_rect = rect("00527F").replace('x="457200"', 'x="1.5in"')
+    bad_pic = picture().replace('cx="3657600"', 'cx="12.5"')
+    bad_box = textbox("Low contrast", color="CCCCCC").replace('y="1828800"', 'y=""')
+    em_dash = textbox("this \u2014 that")
+    found = gates(sl.check(deck([title("T"), bad_rect, bad_pic, bad_box, em_dash])))
+    assert (ERROR, "unreadable") not in found
+    assert (BLOCK, "alt-text") in found
+    assert (BLOCK, "contrast") in found
+    assert (BLOCK, "em-dash") in found
 
 
 def test_only_a_divider_title_starts_the_backup_section(sl, deck):
