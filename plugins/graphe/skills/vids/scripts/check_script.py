@@ -111,6 +111,8 @@ BACKREF = re.compile(r"\b(same as|as above|as before|see segment|segment s?\d+)\
 LOOK = re.compile(r"^[*-]\s+\*\*\{([a-z][a-z0-9-]*)\}:\*\*\s*(.*)$")
 LOOK_NEAR = re.compile(r"^\s*(?:[*+-]\s+)?(?:\*\*|__)?\{[^{}]*\}(?:\*\*|__)?\s*:")
 LOOK_USE = re.compile(r"\{([^{}\n]*)\}")
+#: Text under a look that belongs to it: indented, or plain words rather than a 'Label:' or markup.
+LOOK_WRAP = re.compile(r"\s+\S|(?![\w '()/-]{1,40}:)[\w'\"(]")
 #: The fields a look may stand in: what the clip shows, never what is said or drawn later.
 LOOK_FIELDS = re.compile(r"environment|wardrobe|physicality", re.I)
 #: What every clip's prompt says in place of its Visual Overlay, which is drawn after the take:
@@ -149,7 +151,11 @@ def segments(text: str) -> list[Segment]:
     out: list[Segment] = []
     seg: Segment | None = None
     version, block = "", 0
+    after_blank = False
     for n, raw in enumerate(text.splitlines(), 1):
+        # as in markdown, an unindented line after a blank one is a note, not more of the field
+        note = after_blank and raw[:1].strip() != ""
+        after_blank = not raw.strip()
         if SEGMENT.match(raw):
             seg = Segment(n, raw, version=version, block=block)
             out.append(seg)
@@ -167,7 +173,7 @@ def segments(text: str) -> list[Segment]:
         if parts:
             name, body = parts
             seg.fields.append((name, n, body))
-        elif seg.fields and raw.strip():
+        elif seg.fields and raw.strip() and not note:
             name, line, body = seg.fields[-1]
             seg.fields[-1] = (name, line, f"{body}\n{raw}")
         elif raw.strip():
@@ -337,14 +343,19 @@ def looks(text: str) -> dict[str, str]:
 
 
 def expand(body: str, defined: dict[str, str]) -> str:
-    """BODY with each {name} written out; a look ends its own sentence once."""
+    """BODY with each {name} written out as a sentence of its own."""
 
     def full(match: re.Match[str]) -> str:
         words = defined[match.group(1)]
-        after = match.string[match.end() : match.end() + 1]
-        return words.rstrip(".") if after == "." else words
+        return words if words.endswith((".", "!", "?")) else f"{words}."
 
-    return LOOK_USE.sub(full, body)
+    return re.sub(LOOK_USE.pattern + r"\.?", full, body)
+
+
+def own_sentence(match: re.Match[str]) -> bool:
+    """Whether a {name} stands alone, so its description reads as a sentence where it lands."""
+    before, after = match.string[: match.start()].rstrip(), match.string[match.end() :]
+    return before[-1:] in ("", ".", "!", "?", "}") and re.match(r"\.?(\s|$)", after) is not None
 
 
 def look_problems(text: str, segs: list[Segment]) -> list[tuple[int, str]]:
@@ -352,14 +363,20 @@ def look_problems(text: str, segs: list[Segment]) -> list[tuple[int, str]]:
     out: list[tuple[int, str]] = []
     end = header_end(text)
     defined: dict[str, int] = {}
-    after_look = False
+    under = blank = False  # the last line with text is a look, or part of one; a blank came since
     for n, raw in enumerate(text.splitlines(), 1):
-        wrapped = after_look and raw.strip() and not re.match(r"\s*([*+-]\s|#|<!--|\|)", raw)
-        after_look = bool(LOOK_NEAR.match(raw))
-        if wrapped and not after_look:
-            out.append((n, "a look is one line; join this line to the look above it"))
-        if not after_look:
+        if not LOOK_NEAR.match(raw):
+            if not raw.strip():
+                blank = True
+                continue
+            under = under and bool(LOOK_WRAP.match(raw)) and (raw[0].isspace() or not blank)
+            if under:
+                out.append(
+                    (n, "a look is one line: join this to it, or set it apart with a blank line")
+                )
+            blank = False
             continue
+        under, blank = True, False
         match = LOOK.match(raw)
         if not match:
             out.append((n, "write a look as: - **{desk}:** its full description"))
@@ -376,8 +393,8 @@ def look_problems(text: str, segs: list[Segment]) -> list[tuple[int, str]]:
             out.append((n, f"the look {{{name}}} has no description on its line"))
         if DOUBLE.search(body):
             out.append((n, f"double quotes in the look {{{name}}} get voiced; use single quotes"))
-        if LOOK_USE.search(body):
-            out.append((n, f"the look {{{name}}} names another look; write it out"))
+        if "{" in body or "}" in body:
+            out.append((n, f"the look {{{name}}} has a brace in it; write it out in words"))
         if AT.search(body):
             out.append((n, f"the look {{{name}}} has a gesture time; times go in the segment"))
         if BACKREF.search(body):
@@ -385,14 +402,20 @@ def look_problems(text: str, segs: list[Segment]) -> list[tuple[int, str]]:
     used: set[str] = set()
     for seg in segs:
         for label, n, body in seg.fields:
+            if FIELDS["Visual Overlay"].search(label):
+                continue  # never sent to Vids
+            if re.search(r"[{}]", LOOK_USE.sub("", body)):
+                out.append((n, f"{label}: a stray brace would be sent to Vids; write it in words"))
             for match in LOOK_USE.finditer(body):
                 name = match.group(1)
-                if LOOK_FIELDS.search(label):
-                    used.add(name)
-                    if name not in defined:
-                        out.append((n, f"{label}: no look {{{name}}} in the header"))
-                elif name in defined:
+                if not LOOK_FIELDS.search(label):
                     out.append((n, f"{label}: a look goes in the set or avatar field only"))
+                    continue
+                used.add(name)
+                if name not in defined:
+                    out.append((n, f"{label}: no look {{{name}}} in the header"))
+                elif not own_sentence(match):
+                    out.append((n, f"{label}: {{{name}}} must stand as a sentence of its own"))
     out += [(n, f"no segment uses the look {{{x}}}") for x, n in defined.items() if x not in used]
     return out
 

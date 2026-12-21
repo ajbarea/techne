@@ -13,7 +13,10 @@ look that is undefined, unused, repeated, wrapped, misplaced or nested, or that 
 quote, a gesture time or a pointer. vids-rules.md gains "Describe the scene" and "Show the
 strengths"; playwright.md gains #590's browser traps; lesson `show-strengths`.
 
-**Proof:** 17 mutations of the new code each fail a test; every talks script lints as before.
+**Review:** round 1 (4 Should-fix: a valid header refused, dropped look text, stray braces, a look
+used mid-sentence) fixed; so is a note after a segment leaking into its prompt.
+
+**Proof:** 27 mutations of the new code each fail a test; every talks script lints as before.
 
 **Next:** independent review, merge, then bump techne's pin in talks `.github/workflows/site.yml`.
 

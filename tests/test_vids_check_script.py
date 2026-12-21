@@ -293,7 +293,7 @@ def test_a_look_works_in_the_avatar_field_too():
         (looked(header=DESK + DESK), "already defined on line 1"),
         (looked(header="- **{desk}:**\n"), "has no description"),
         (looked(header='- **{desk}:** A sign says "hi".\n'), "double quotes in the look"),
-        (looked(header="- **{desk}:** A desk in {room}.\n"), "names another look"),
+        (looked(header="- **{desk}:** A desk in {room}.\n"), "has a brace in it"),
         (looked(header="- **{desk}:** A desk. At 0:03, dims.\n"), "has a gesture time"),
         (looked(header="- **{desk}:** A desk, same as before.\n"), "points elsewhere"),
         (looked(header="**{desk}:** A desk.\n"), "write a look as"),
@@ -301,10 +301,60 @@ def test_a_look_works_in_the_avatar_field_too():
         (looked(header=DESK + "with a lamp.\n"), "a look is one line"),
         (looked(spoken="At my {desk} now."), "set or avatar field only"),
         ("## Long version\n" + looked(), "belongs in the header"),
+        (looked(header=DESK + "  - A blue mug.\n"), "a look is one line"),
+        (looked(header=DESK + "\n  A blue mug.\n"), "a look is one line"),
+        (looked(header="- **{desk}:** A desk {old.\n"), "has a brace in it"),
+        (looked(use="{{desk}} Night."), "stray brace"),
+        (looked(use="{desk} Then {desk Night."), "stray brace"),
+        (looked(use="{desk} Then {de\n  sk}."), "stray brace"),
+        (looked(spoken="Short {warm line."), "stray brace"),
+        (looked(use="{desk}, close-up."), "sentence of its own"),
+        (looked(use="Seated at {desk} at night."), "sentence of its own"),
+        (looked(use="({desk})."), "sentence of its own"),
+        (looked(use="**{desk}**."), "sentence of its own"),
     ],
 )
 def test_a_bad_look_is_refused(text, problem):
     assert any(problem in m for m in messages(text)), messages(text)
+
+
+@pytest.mark.parametrize(
+    "after",
+    ["Key terms: 'short line'\n", "**Sources:** x\n", "> note\n", "---\n", "\nPlain words.\n"],
+)
+def test_a_header_line_right_after_a_look_is_not_part_of_it(after):
+    assert messages(looked(header=DESK + after)) == []
+
+
+@pytest.mark.parametrize(
+    ("body", "use", "shown"),
+    [
+        ("A tidy desk", "{desk} Close-up.", "A tidy desk. Close-up."),
+        ("A tidy desk", "{desk}. Close-up.", "A tidy desk. Close-up."),
+        ("A desk!", "Night. {desk}.", "Night. A desk!"),
+        ("A desk.", "{desk} {desk}", "A desk. A desk."),
+    ],
+)
+def test_a_look_reads_as_a_sentence_wherever_it_lands(body, use, shown):
+    text = looked(header=f"- **{{desk}}:** {body}\n", use=use)
+    assert messages(text) == []
+    first = cs.prompt(cs.segments(text)[0], cs.looks(text)).splitlines()[0]
+    assert first == f"Environment & Lighting: {shown}"
+
+
+def test_a_note_between_segments_is_not_part_of_the_last_field():
+    text = segment(1, "0:00 – 0:12") + "\n*Screen insert A: the whole day.*\n\n"
+    text += segment(2, "0:12 – 0:24")
+    assert messages(text) == []
+    assert "insert" not in cs.prompt(cs.segments(text)[0])
+    quoted = text.replace("the whole day", 'the "whole" day')
+    assert any("double quotes outside" in m for m in messages(quoted))
+
+
+def test_an_indented_line_after_a_blank_one_still_belongs_to_its_field():
+    text = segment(1, "0:00 – 0:12").replace(':** "Short line."', ':**\n\n  "Short line."')
+    assert messages(text) == []
+    assert '"Short line."' in cs.prompt(cs.segments(text)[0])
 
 
 def test_braces_that_name_no_look_are_left_alone_outside_the_looked_fields():
