@@ -3,7 +3,7 @@
 
 Registered 2026-12-21, before any Test 1 run. Nothing here changes after the first digest is written. A deviation goes in `quality/DEVIATIONS.md`, dated, with its reason.
 
-This is a separate study from [PREREGISTRATION.md](PREREGISTRATION.md), which tests Sonnet as the author and stays as registered. In step 1, Opus still orchestrates, writes and reviews everything. Only two levers are switched on. Work uses Haiku's first digest; unless Test 1 passes, Haiku reading then stops.
+This is a separate study from [PREREGISTRATION.md](PREREGISTRATION.md), which tests Sonnet as the author and stays as registered. In step 1, Opus still orchestrates, writes and reviews everything. Only two levers are switched on. Work uses Haiku's first digest until Test 1 is decided, or the period ends; Haiku reading then stops unless Test 1 passed.
 
 ## Question
 
@@ -14,7 +14,7 @@ Do the two levers save usage on real work without losing information the work ne
 
 ## Period and arms
 
-- **Budget arm:** one subscription account, from Mon 2026-12-21 13:00 to Mon 2027-01-04 13:00 (US Eastern). These are two whole usage weeks, so each weekday counts twice.
+- **Budget arm:** one subscription account, from Mon 2026-12-21 13:00 to Mon 2027-01-04 13:00 (US Eastern).
 - **Normal arm:** a second account over the same dates, with neither lever. Its allowance is spent until Wed 2026-12-23 13:00, so it starts then.
 - **Earlier period:** the budget account's own finished jobs from 2026-12-07 13:00 to 2026-12-21 13:00.
 
@@ -25,20 +25,20 @@ Do the two levers save usage on real work without losing information the work ne
 
 ## Test 1: does a Haiku digest keep what an Opus digest keeps?
 
-**Task set.** The first 12 bulk-reading jobs on the budget account that are read-only, not excluded above, and at least 20,000 tokens of source. They are taken in order, with no selection by topic or result.
+**Task set.** The first 12 bulk-reading jobs on the budget account that are read-only, not excluded above, and at least 20,000 tokens of source. They are taken in order.
 
 **Procedure, for each job:**
 
 1. The source is saved to a file, so both models read the same bytes.
 2. A fresh Opus session, which sees the source and the job's request but no digest, writes 20 questions the request needs answered. Each answer quotes its line in the source. A script checks that every quote is in the source; a question whose quote is not there is replaced before any digest is scored.
 3. Haiku 5.5 and Opus 5.5 each write a digest from the same prompt, 3 times, in fresh sessions. Neither sees the questions.
-4. A fresh Opus session answers the 20 questions from one digest, without the key, source or model name. A second, equally blind, marks the answers against the key; a missing answer is wrong.
+4. A fresh Opus session answers the 20 questions from one digest, without the key, source or model name. A second, blind to the model, marks them against the key; a missing answer is wrong.
 
 **Measure.** A digest's score is its share of correct answers. For job *t*, *d_t* is Haiku's mean score minus Opus's.
 
 **Decision.** Haiku digests are non-inferior when the one-sided 95% lower bound on the mean of *d_t* is above −0.05. As in the main registration, both a job-level percentile bootstrap (10,000 resamples, seed 20261221) and a t interval must clear the margin.
 
-**Zero-regression rule.** The key's author tags each security, destructive-operation or governance fact. If any Haiku digest omits or misstates a tagged fact, the lever fails, whatever the mean says.
+**Zero-regression rule.** The key's author tags each security, destructive-operation or governance fact. If a question on a tagged fact is marked wrong for any Haiku digest, the lever fails, whatever the mean says.
 
 **Cost.** For each job, the ratio is Haiku's median digest cost over Opus's. The lever is cheaper when the one-sided 95% upper bound on the median ratio (same bootstrap) is below 1.
 
@@ -56,19 +56,19 @@ This part is descriptive and decides nothing by itself. Jobs were not assigned a
 
 ## Checks and stop rule
 
-Each job is labelled excluded or in the trial before it starts; labels never change. A daily pass, at a fixed hour, reads both usage meters and:
+Each job is labelled excluded or in the trial before it starts, and each earlier-period job before its cost is computed; labels never change. A daily pass, at a fixed hour, reads both usage meters and:
 
 1. lists the new labels;
 2. reads the model recorded in each excluded job's transcript;
 3. lists each collaborator request with the times it was asked and answered;
 4. logs each correction a collaborator makes to our work.
 
-The trial pauses the same day if an excluded job used any model but Opus, if an error reached a collaborator, or if pacing delayed a collaborator's request. It also pauses if a Haiku digest led to a wrong action in a risk class. Few collaborator requests fall in the holidays, so a clean log is weak evidence; the exclusion is the protection. The trial resumes only after a dated `DEVIATIONS.md` entry names the cause and fix.
+The trial pauses the same day if an excluded job used any model but Opus, if an error reached a collaborator, or if pacing delayed a collaborator's request. It also pauses if a Haiku digest led to a wrong action in a risk class. Few collaborator requests fall in the holidays, so a clean log is weak evidence; the exclusion is the protection. The trial resumes only after a dated `DEVIATIONS.md` entry names the cause and fix, but no collaborator or project.
 
 ## What follows from the result
 
 - **Haiku reading** joins budget mode only if it is non-inferior, breaks no zero-regression rule, and is cheaper. Otherwise it stays off.
 - **The pace guard** is offered as an option, with its measured holds and unused allowance shown. No claim is made that it saves usage.
-- **The plan-size decision** uses Test 2's per-job costs and days at a limit, with the limits above stated beside them.
+- **The plan-size decision** uses Test 2's per-job costs and days at a limit.
 
-All scripts, prompts, model IDs and effort levels are committed before the first digest is written. Sources, keys, digests and collaborator logs stay private; only scores and counts are published.
+All scripts, prompts, model IDs and effort levels are committed before the first digest is written. Sources, keys, digests and collaborator logs stay private; only scores, counts and costs are published.
