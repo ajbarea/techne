@@ -1,4 +1,4 @@
-<!-- budget: 420 words -->
+<!-- budget: 490 words -->
 # Lessons for Shorts and avatar videos
 
 Read with `common.md`. Rules already in the vids `SKILL.md` and its references stay there; these are the lessons they do not carry on their own.
@@ -14,6 +14,13 @@ Read with `common.md`. Rules already in the vids `SKILL.md` and its references s
 - **Why:** A presenter at the same desk in every clip taught the idea but gave nobody a reason to watch it twice.
 - **Since:** 2026-12-15
 - **Check:** guidance: whether a set is fun is a human call; the script review and the contact sheet show it.
+
+### show-strengths: A script shows what the work does and volunteers no flaw
+
+- **Rule:** Keep bugs, limits and apologies out of the narration, description and pinned comment; claims stay true, and the AI disclosure stays.
+- **Why:** The first Streams script spent a segment on a bug fixed a day later, and the owner cut it.
+- **Since:** 2026-12-21
+- **Check:** guidance: whether a line volunteers a flaw is a reading call at script review.
 
 ### shorts-overlay-height: Top overlays sit where a phone still shows them
 

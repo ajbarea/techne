@@ -106,6 +106,32 @@ WRITTEN = re.compile(r"[\w'’]+")  # noqa: RUF001  (a hyphen splits: 'Claude-po
 #: (an apostrophe: 'Heph's note'), so "'a' and 'b'" cannot read as one term.
 KEY_TERM = re.compile(r"\s*['‘]((?:[^'‘’]|(?<=\w)['’](?=\w))+)['’]\s*(?:,|$)")  # noqa: RUF001
 BACKREF = re.compile(r"\b(same as|as above|as before|see segment|segment s?\d+)\b", re.I)
+#: A look: a set, outfit or camera described once in the header ('- **{desk}:** A tidy desk ...')
+#: and named as {desk} in a segment's fields; --prompt writes it out in full in every clip.
+LOOK = re.compile(r"^[*-]\s+\*\*\{([a-z][a-z0-9-]*)\}:\*\*\s*(.*)$")
+LOOK_NEAR = re.compile(r"^\s*(?:[*+-]\s+)?(?:\*\*|__)?\{[^{}]*\}(?:\*\*|__)?\s*:")
+LOOK_USE = re.compile(r"\{([^{}\n]*)\}")
+#: What may sit right under a look: a 'Label: ...' line, a labelled bullet or markup. Any other
+#: line there reads as more of the look, which would be dropped.
+LOOK_NEXT = re.compile(r"(?:[*+-]\s+)?(?:[A-Z][^:]{0,60}|(?:\*\*|__)[^*_]+):|#|>|\||-->|---|===")
+#: How a paragraph in a segment is marked as a note to people, never sent to Vids: all italic
+#: (it may run over several lines), a quote, a table or a rule.
+NOTE = re.compile(r"\*(?![*\s])[^*]*\*?\s*$|_(?![_\s])[^_]*_?\s*$|>|\||(?:-{3,}|\*{3,}|_{3,})\s*$")
+#: The start of a note, or of emphasis, at the margin right under a field: too close to tell.
+ASIDE = re.compile(r"\*(?![*\s])|_(?![_\s])|>|\|")
+COMMENT = re.compile(r"<!--.*?-->", re.S)
+#: The fields a look may stand in: what the clip shows, never what is said or drawn later.
+LOOK_FIELDS = re.compile(r"environment|wardrobe|physicality", re.I)
+#: What every clip's prompt says in place of its Visual Overlay, which is drawn after the take:
+#: overlay text sent to Vids comes back as garbled lettering. Omni may cut between several shots
+#: and generates sound by default, so both are stated (deepmind.google/models/gemini-omni/
+#: prompt-guide and ai.google.dev/gemini-api/docs/omni, read 2026-12).
+CLIP_RULES = (
+    "Shot: one continuous shot, no scene cuts.",
+    "Screen: a clean picture with no captions, titles, labels or logos added to it.",
+    "Sound: the voice and the natural sound of the scene, no music.",
+    "Speech: the quoted line below is said exactly once, and nothing else is said.",
+)
 
 
 @dataclass
@@ -114,6 +140,7 @@ class Segment:
     heading: str
     fields: list[tuple[str, int, str]] = field(default_factory=list)
     loose: list[tuple[int, str]] = field(default_factory=list)
+    stray: list[int] = field(default_factory=list)  # first lines of paragraphs in no field
     version: str = ""  # the '## ' section holding it, such as 'Long version' or 'Short'
     block: int = 0  # which '## ' section, counted, so a repeated version name shows
 
@@ -127,15 +154,43 @@ def _label_parts(text: str) -> tuple[str, str] | None:
     return next((groups[i].strip(), groups[i + 1]) for i in (0, 2, 4) if groups[i])
 
 
+def uncommented(text: str) -> str:
+    """TEXT without its HTML comments, every other line kept at its number."""
+    return COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+
+
+def _place(raw: str, last: str, mark: str) -> tuple[str, str]:
+    """Where an unlabelled line of a segment belongs, and the mark that ends its note, if open.
+
+    LAST is where the line above it went: 'field', 'note' or 'stray', or 'gap' after a blank line
+    that follows a field, or 'top' before the first field. As in markdown, an indented line after
+    a gap is more of the field. A line that is neither the field's nor a marked note is stray, so
+    nothing is dropped unread."""
+    if last == "field":
+        return ("stray" if ASIDE.match(raw) or NOTE.match(raw) else "field"), ""
+    if last == "gap" and raw[0].isspace():
+        return ("stray" if NOTE.match(raw.lstrip()) else "field"), ""
+    if last == "note" and mark:
+        if mark in raw and not raw.rstrip().endswith(mark):
+            return "stray", ""  # the note ends mid-line, so the rest would be lost
+        return "note", "" if raw.rstrip().endswith(mark) else mark
+    if last == "stray" or not NOTE.match(raw):
+        return "stray", ""
+    opened = raw[0] in "*_" and not raw.rstrip().endswith(raw[0])
+    return "note", raw[0] if opened else ""
+
+
 def segments(text: str) -> list[Segment]:
     """Each segment heading with its fields: (label, line, text), continuation lines folded in."""
     out: list[Segment] = []
     seg: Segment | None = None
     version, block = "", 0
-    for n, raw in enumerate(text.splitlines(), 1):
+    last, mark = "top", ""
+    for n, raw in enumerate(uncommented(text).splitlines(), 1):
         if SEGMENT.match(raw):
             seg = Segment(n, raw, version=version, block=block)
             out.append(seg)
+            last, mark = "top", ""
             continue
         h2 = VERSION.match(raw)
         if h2:
@@ -145,16 +200,25 @@ def segments(text: str) -> list[Segment]:
         if END.match(raw):
             seg = None
             continue
+        if not raw.strip():
+            last, mark = ("gap" if seg.fields else "top"), ""
+            continue
         bullet = BULLET.match(raw)
         parts = _label_parts(bullet.group(1)) if bullet else None
         if parts:
             name, body = parts
             seg.fields.append((name, n, body))
-        elif seg.fields and raw.strip():
+            last, mark = "field", ""
+            continue
+        was = last
+        last, mark = _place(raw, last, mark)
+        if last == "field":
             name, line, body = seg.fields[-1]
             seg.fields[-1] = (name, line, f"{body}\n{raw}")
-        elif raw.strip():
-            seg.loose.append((n, raw))
+            continue
+        seg.loose.append((n, raw))
+        if last == "stray" and was != "stray":
+            seg.stray.append(n)
     return out
 
 
@@ -313,6 +377,92 @@ def says(words: list[str], name: str) -> bool:
     return any(contains(form, want) for form in (words, bare, [singular(w) for w in bare]))
 
 
+def looks(text: str) -> dict[str, str]:
+    """Each look the header defines, by name."""
+    text = uncommented(text)
+    header = text.splitlines()[: header_end(text)]
+    return {m.group(1): m.group(2).strip() for m in map(LOOK.match, header) if m}
+
+
+def expand(body: str, defined: dict[str, str]) -> str:
+    """BODY with each {name} written out; a full stop after it is the look's own."""
+    return re.sub(LOOK_USE.pattern + r"\.?", lambda m: defined[m.group(1)], body)
+
+
+def own_sentence(match: re.Match[str]) -> bool:
+    """Whether a {name} stands alone, so its description reads as a sentence where it lands."""
+    before, after = match.string[: match.start()].rstrip(), match.string[match.end() :]
+    return (
+        before[-1:] in ("", ".", "!", "?", "…", ")", "}")
+        and re.match(r"\.?(\s|$)", after) is not None
+    )
+
+
+def look_problems(text: str, segs: list[Segment]) -> list[tuple[int, str]]:
+    """Looks that are malformed, misplaced, repeated, unused or undefined."""
+    out: list[tuple[int, str]] = []
+    text = uncommented(text)
+    end = header_end(text)
+    defined: dict[str, int] = {}
+    under = blank = False  # the last text line is a look or part of one; a blank came since
+    for n, raw in enumerate(text.splitlines(), 1):
+        match = LOOK.match(raw)
+        if not match and not (n <= end and LOOK_NEAR.match(raw)):
+            if not raw.strip():
+                blank = True
+                continue
+            under = under and (raw[0].isspace() or not (blank or LOOK_NEXT.match(raw)))
+            if under:
+                out.append(
+                    (n, "a look is one line: join this to it, or set it apart with a blank line")
+                )
+            blank = False
+            continue
+        under, blank = True, False
+        if not match:
+            out.append((n, "write a look as: - **{desk}:** its full description"))
+            continue
+        name, body = match.group(1), match.group(2).strip()
+        if n > end:
+            out.append((n, f"the look {{{name}}} belongs in the header, above the first ##"))
+            continue
+        if name in defined:
+            out.append((n, f"the look {{{name}}} is already defined on line {defined[name]}"))
+            continue
+        defined[name] = n
+        if not body:
+            out.append((n, f"the look {{{name}}} has no description on its line"))
+        elif not body.endswith((".", "!", "?")):
+            out.append((n, f"the look {{{name}}} must end its sentence on its own line"))
+        if DOUBLE.search(body):
+            out.append((n, f"double quotes in the look {{{name}}} get voiced; use single quotes"))
+        if "{" in body or "}" in body:
+            out.append((n, f"the look {{{name}}} has a brace in it; write it out in words"))
+        if AT.search(body):
+            out.append((n, f"the look {{{name}}} has a gesture time; times go in the segment"))
+        if BACKREF.search(body):
+            out.append((n, f"the look {{{name}}} points elsewhere; say it in full"))
+    used: set[str] = set()
+    for seg in segs:
+        for label, n, body in seg.fields:
+            if FIELDS["Visual Overlay"].search(label):
+                continue  # never sent to Vids
+            if re.search(r"[{}]", LOOK_USE.sub("", body)):
+                out.append((n, f"{label}: a stray brace would be sent to Vids; write it in words"))
+            for match in LOOK_USE.finditer(body):
+                name = match.group(1)
+                if not LOOK_FIELDS.search(label):
+                    out.append((n, f"{label}: a look goes in the set or avatar field only"))
+                    continue
+                used.add(name)
+                if name not in defined:
+                    out.append((n, f"{label}: no look {{{name}}} in the header"))
+                elif not own_sentence(match):
+                    out.append((n, f"{label}: {{{name}}} must stand as a sentence of its own"))
+    out += [(n, f"no segment uses the look {{{x}}}") for x, n in defined.items() if x not in used]
+    return out
+
+
 def check(text: str, names: bool = True) -> list[tuple[int, str]]:
     """Every problem as (line, message); an empty list means the script passes. NAMES=False leaves
     out the Names rule, which is about what viewers read, not what a take must say."""
@@ -351,6 +501,7 @@ def check(text: str, names: bool = True) -> list[tuple[int, str]]:
     segs = segments(text)
     if not segs:
         return problems or [(1, "no '### Segment N (m:ss – m:ss)' headings found")]  # noqa: RUF001
+    problems += look_problems(text, segs)
     previous_end: int | None = None
     for seg in segs:
         span = SPAN.search(seg.heading)
@@ -379,6 +530,25 @@ def check(text: str, names: bool = True) -> list[tuple[int, str]]:
         for name, rule in FIELDS.items():
             if not any(rule.search(label) and body.strip() for label, _, body in seg.fields):
                 problems.append((seg.line, f"missing {name}"))
+        problems += [
+            (
+                n,
+                "this text is in no field, so Vids never sees it; indent it to join the field "
+                "above, or make it an unindented *italic note* with a blank line above it",
+            )
+            for n in seg.stray
+        ]
+        filled: set[str] = set()
+        for label, n, _ in seg.fields:
+            kind = next((name for name, rule in FIELDS.items() if rule.search(label)), None)
+            if kind is None:
+                problems.append(
+                    (n, f"'{label}' is not one of the five fields, so Vids never sees it")
+                )
+            elif kind in filled:
+                problems.append((n, f"'{label}' is a second {kind}; join the two"))
+            else:
+                filled.add(kind)
         for n, raw in seg.loose:
             if DOUBLE.search(raw):
                 problems.append(
@@ -879,11 +1049,12 @@ def find_segment(text: str, wanted: str, version: str | None = None) -> Segment 
     return next((s for s in segs if key is not None and heading_number(s) == key), None)
 
 
-def prompt(seg: Segment) -> str:
-    """The segment's fields as one Vids prompt, its 'At m:ss' times made clip-relative.
+def prompt(seg: Segment, defined: dict[str, str] | None = None) -> str:
+    """The segment as one Vids prompt: its looks (DEFINED) written out, its gesture times made
+    clip-relative, and CLIP_RULES in place of its Visual Overlay.
 
     The script times gestures on the video's clock, but every clip Vids generates starts at 0:00.
-    Only the timed fields (avatar and overlay) shift; the spoken line and the rest stay verbatim.
+    Only the avatar field's times shift; the spoken line and the rest stay verbatim.
     """
     span = SPAN.search(seg.heading)
     start = clock(*span.groups()[:2]) if span else 0
@@ -894,8 +1065,13 @@ def prompt(seg: Segment) -> str:
 
     lines = []
     for name, rule in FIELDS.items():
+        if name == "Visual Overlay":
+            lines += CLIP_RULES
+            continue
         for label, _, body in seg.fields:
             if rule.search(label):
+                if LOOK_FIELDS.search(label):
+                    body = expand(body, defined or {})
                 text = " ".join(part.strip() for part in body.splitlines() if part.strip())
                 # only the fields the lint times: a time inside the spoken line is said aloud
                 lines.append(f"{name}: {AT.sub(shift, text) if TIMED.search(label) else text}")
@@ -932,7 +1108,7 @@ def print_prompt(path: pathlib.Path, wanted: str, version: str | None = None) ->
     if seg is None:
         print(f"{path}: no segment {wanted}", file=sys.stderr)
         return 1
-    print(prompt(seg))
+    print(prompt(seg, looks(text)))
     return 0
 
 
