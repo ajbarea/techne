@@ -76,13 +76,18 @@ def request_cost(model: str, usage: dict) -> float:
 
 
 def usage_cost(model: str, usage: dict) -> float:
-    """The list price of a USAGE record. Its `iterations` are priced one by one, each by its
-    own prompt length, when they add up to the record. A session's result event lists only its
-    last request there; it is then priced as one request, which can only overstate the cost."""
+    """The list price of a USAGE record.
+
+    `iterations`, when they cover the record, are its requests: each is priced by its own
+    prompt length, and a compaction's tokens appear only there. A session's result event lists
+    just its last request; its totals are then priced as one request, which can only overstate
+    a long-prompt price. Anything else is a shape this does not know, so it is an error."""
     shared = {k: usage.get(k) for k in ("speed", "inference_geo")}
-    parts = usage.get("iterations") or []
-    whole = tokens(usage)
-    if {kind: sum(tokens(p)[kind] for p in parts) for kind in TYPES} != whole:
+    whole, parts = tokens(usage), usage.get("iterations") or [usage]
+    listed = {kind: sum(tokens(p)[kind] for p in parts) for kind in TYPES}
+    if any(listed[kind] < whole[kind] for kind in TYPES):
+        if any(listed[kind] > whole[kind] for kind in TYPES):
+            raise ValueError(f"iterations {listed} neither cover nor fit in the totals {whole}")
         parts = [usage]
     usd = sum(request_cost(p.get("model") or model, {**p, **shared}) for p in parts)
     searches = (usage.get("server_tool_use") or {}).get("web_search_requests") or 0
@@ -94,7 +99,8 @@ def messages(paths: list[pathlib.Path]) -> dict[str, tuple[str, dict]]:
     line with the most output, so a partial count never replaces the final one."""
     found: dict[str, tuple[str, dict]] = {}
     for path in paths:
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        # Not splitlines(): it also breaks on U+2028 and U+0085, which JSON allows in a string.
+        for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
             if not line.strip():
                 continue
             try:

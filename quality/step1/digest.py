@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import datetime
+import fcntl
 import hashlib
 import json
 import math
@@ -27,7 +29,7 @@ import re
 import statistics
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from zoneinfo import ZoneInfo
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -38,6 +40,16 @@ import run as trial  # noqa: E402
 
 DATA = pathlib.Path.home() / ".local/state/techne-quality/step1"
 PUBLISHED = HERE.parent / "results" / "step1" / "jobs.json"
+DEVIATIONS = HERE.parent / "DEVIATIONS.md"
+# Every file a result depends on besides the models.
+INPUTS = (
+    HERE / "digest.py",
+    HERE / "cost.py",
+    HERE / "prompts",
+    HERE.parent / "analyze.py",
+    HERE.parent / "run.py",
+    HERE.parent / "PREREGISTRATION-step1.md",
+)
 
 # research(2026-12): `medium` is both models' API default and the level Anthropic's effort page
 # says to start from (platform.claude.com/docs/en/build-with-claude/effort). The key is the
@@ -58,6 +70,8 @@ TIMEOUT, TURNS, ATTEMPTS, KEY_ROUNDS = 30 * 60, 5, 3, 5
 AT_ONCE = 3  # more sessions starting together can stall the network under WSL
 RISKS = ("none", *analyze.RISK_CLASSES)
 MIN_QUOTE = 8
+MAX_WORDS = 1500  # the digest prompt says the rest is cut
+MARKS = REPEATS * QUESTIONS  # marks behind one model's score on one job
 
 
 def listing(name: str, **fields: dict) -> dict:
@@ -100,6 +114,18 @@ def read(path: pathlib.Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+@contextlib.contextmanager
+def alone(path: pathlib.Path) -> Generator[None]:
+    """Hold PATH's lock, or stop: two runs on one job would each write their own key."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise trial.HarnessError(f"another digest.py holds {path}: wait for it") from None
+        yield
+
+
 def prompt(name: str, **fields: object) -> str:
     return (HERE / "prompts" / f"{name}.md").read_text(encoding="utf-8").format(**fields)
 
@@ -134,7 +160,7 @@ def session(kind: str, model: str, text: str, log: pathlib.Path, schema: dict | 
         except subprocess.TimeoutExpired:
             err = "timeout"
     records = []
-    for line in log.read_text(encoding="utf-8").splitlines():
+    for line in log.read_text(encoding="utf-8").split("\n"):
         try:
             records.append(json.loads(line))
         except json.JSONDecodeError:
@@ -234,15 +260,23 @@ def write_key(folder: pathlib.Path, source: str, request: str) -> dict:
     )
 
 
+def cut(text: str) -> str:
+    """TEXT's first MAX_WORDS words, its layout kept."""
+    words = list(re.finditer(r"\S+", text))
+    return text if len(words) <= MAX_WORDS else text[: words[MAX_WORDS - 1].end()]
+
+
 def write_digest(folder: pathlib.Path, name: str, rep: int, source: str, request: str) -> dict:
-    """One digest. A session that ends without one (out of time or turns) is the model's own
-    failure: it is kept as an empty digest, which scores 0 and has no known cost if none came."""
+    """One digest, cut to the length both models were told. A session that ends without one is
+    run again. After ATTEMPTS, Haiku's counts as empty (score 0, unknown cost); Opus's stops the
+    job, since a zero for the reference would favour Haiku."""
     path = folder / "digests" / f"{name}-r{rep}.json"
     if path.exists():
         return read(path)
     model = DIGESTERS[name]
     text = prompt("digest", request=request, source=source)
-    fault = ""
+    fault, harness = "", False
+    record: dict = {"model": model, "digest": "", "words": 0, "usd": None, "retries": ATTEMPTS - 1}
     for attempt in range(1, ATTEMPTS + 1):
         log = folder / "logs" / f"digest-{name}-r{rep}-a{attempt}.jsonl"
         try:
@@ -250,22 +284,24 @@ def write_digest(folder: pathlib.Path, name: str, rep: int, source: str, request
         except trial.UsageLimit:
             raise
         except trial.HarnessError as exc:
-            fault = str(exc)
+            fault, harness = str(exc), True
             continue
-        done = result.get("subtype") == "success"
-        digest = str(result.get("result") or "").strip() if done else ""
-        record = {
-            "model": model,
-            "digest": digest,
-            "words": len(digest.split()),
-            "stop": result.get("stop_reason") or result.get("subtype") or "timeout",
-            "harness_retries": attempt - 1,
+        whole = str(result.get("result") or "").strip()
+        if result.get("subtype") != "success" or not whole:
+            fault = str(result.get("subtype") or "timeout")
+            continue
+        record |= {
+            "digest": cut(whole),
+            "words": len(whole.split()),
+            "retries": attempt - 1,
             **spent(model, result),
         }
-        write(path.with_suffix(".md"), digest + "\n")
-        write(path, record)
-        return record
-    raise trial.HarnessError(f"{path.stem}: {ATTEMPTS} attempts failed; the last: {fault}")
+        break
+    if not record["digest"] and (harness or name != "haiku"):
+        raise trial.HarnessError(f"{path.stem}: {ATTEMPTS} attempts failed; the last: {fault}")
+    write(path.with_suffix(".md"), record["digest"] + "\n")
+    write(path, record)
+    return record
 
 
 def numbered(reply: dict, field: str) -> str:
@@ -273,6 +309,9 @@ def numbered(reply: dict, field: str) -> str:
     have = sorted(x["number"] for x in reply[field])
     want = list(range(1, QUESTIONS + 1))
     return "" if have == want else f"{field} numbered {have}, not 1 to {QUESTIONS}"
+
+
+NO_ANSWER = "(no answer)"
 
 
 def score(folder: pathlib.Path, name: str, rep: int, key: dict, digest: str) -> dict:
@@ -290,12 +329,15 @@ def score(folder: pathlib.Path, name: str, rep: int, key: dict, digest: str) -> 
             prompt("answer", digest=digest, questions=asked),
             folder / "logs" / f"answer-{name}-r{rep}",
             ANSWER_SCHEMA,
-            lambda r: numbered(r, "answers"),
+            lambda r: "",
         )
         costs += paid
-        given = {a["number"]: a["answer"] for a in reply["answers"]}
+        given: dict[int, str] = {}
+        for a in reply["answers"]:
+            given.setdefault(a["number"], a["answer"])
         pairs = "\n\n".join(
-            f"{n}. Question: {q['question']}\nExpected: {q['answer']}\nGiven: {given[n]}"
+            f"{n}. Question: {q['question']}\nExpected: {q['answer']}\n"
+            f"Given: {given.get(n, NO_ANSWER)}"
             for n, q in enumerate(questions, 1)
         )
         reply, paid = structured(
@@ -307,9 +349,9 @@ def score(folder: pathlib.Path, name: str, rep: int, key: dict, digest: str) -> 
         )
         costs += paid
         marks = {m["number"]: m["correct"] for m in reply["marks"]}
-        correct = [marks[n] for n in range(1, QUESTIONS + 1)]
+        # A missing answer is wrong whatever the marker says.
+        correct = [n in given and marks[n] for n in range(1, QUESTIONS + 1)]
     record = {
-        "score": sum(correct) / QUESTIONS,
         "correct": correct,
         "tagged_wrong": [
             q["risk"]
@@ -323,13 +365,19 @@ def score(folder: pathlib.Path, name: str, rep: int, key: dict, digest: str) -> 
 
 
 def inputs() -> str:
-    """A hash of every file a result depends on besides the models."""
-    return trial.digest(HERE / "digest.py", HERE / "cost.py", HERE / "prompts")
+    """A hash of INPUTS, so a changed margin, prompt, rule or price never passes unseen."""
+    return trial.digest(*INPUTS)
+
+
+def unexplained(hashes: Sequence[str]) -> list[str]:
+    """Those of HASHES that are neither the present inputs nor named in DEVIATIONS.md."""
+    noted = DEVIATIONS.read_text(encoding="utf-8")
+    return sorted(h for h in set(hashes) if h != inputs() and h not in noted)
 
 
 def uncommitted() -> str:
-    """Changes to this folder that no commit holds: digests are written from a commit only."""
-    status = ["git", "status", "--porcelain", "--", str(HERE)]
+    """Changes to INPUTS that no commit holds: digests are written from a commit only."""
+    status = ["git", "status", "--porcelain", "--", *map(str, INPUTS)]
     return trial.sh(status, cwd=trial.ROOT).stdout.strip()
 
 
@@ -337,9 +385,11 @@ def job_folders() -> list[pathlib.Path]:
     return sorted(p.parent for p in DATA.glob("J[0-9][0-9]/job.json"))
 
 
-def add(source: pathlib.Path, request: pathlib.Path, now: datetime.datetime) -> str:
+def add(source: pathlib.Path, request: pathlib.Path, label: str, now: datetime.datetime) -> str:
     """Open the next job, or say why it is not one of the trial's."""
-    text, ask = source.read_text(encoding="utf-8"), request.read_text(encoding="utf-8")
+    # A log may hold stray bytes; both models read the same replacement characters.
+    text = source.read_text(encoding="utf-8", errors="replace")
+    ask = request.read_text(encoding="utf-8").strip() + "\n"
     size = len(text) / CHARS_PER_TOKEN
     if not START <= now < END:
         raise SystemExit(f"the trial takes jobs from {START:%m-%d %H:%M} to {END:%m-%d %H:%M}")
@@ -349,18 +399,23 @@ def add(source: pathlib.Path, request: pathlib.Path, now: datetime.datetime) -> 
         raise SystemExit(
             f"{source} is about {size:,.0f} tokens; a job has {MIN_TOKENS:,} to {MAX_TOKENS:,}"
         )
-    folders = job_folders()
-    if len(folders) >= JOBS:
-        raise SystemExit(f"all {JOBS} jobs are taken: Opus reads this one")
     sha = hashlib.sha256(text.encode()).hexdigest()
-    for folder in folders:
-        if read(folder / "job.json")["source_sha256"] == sha:
-            raise SystemExit(f"{folder.name} already has this source")
-    name = f"J{len(folders) + 1:02d}"
-    write(DATA / name / "source.txt", text)
-    write(DATA / name / "request.txt", ask.strip() + "\n")
-    job = {"added": now.isoformat(), "source_sha256": sha, "source_tokens": round(size)}
-    write(DATA / name / "job.json", job)
+    with alone(DATA / "add.lock"):
+        folders = sorted(DATA.glob("J[0-9][0-9]"))
+        # The highest number, not the count: a deleted job's number is never used again.
+        last = int(folders[-1].name[1:]) if folders else 0
+        if last >= JOBS:
+            raise SystemExit(f"all {JOBS} jobs are taken: Opus reads this one")
+        for folder in job_folders():
+            same = read(folder / "job.json")["source_sha256"] == sha
+            if same and (folder / "request.txt").read_text(encoding="utf-8") == ask:
+                raise SystemExit(f"{folder.name} is already this source and request")
+        name = f"J{last + 1:02d}"
+        (DATA / name).mkdir()
+        write(DATA / name / "source.txt", text)
+        write(DATA / name / "request.txt", ask)
+        job = {"added": now.isoformat(), "label": label, "source_sha256": sha}
+        write(DATA / name / "job.json", {**job, "source_tokens": round(size)})
     return name
 
 
@@ -370,10 +425,19 @@ def run_job(name: str) -> dict:
     if not (folder / "job.json").exists():
         raise SystemExit(f"no job {name}: open it with `add`")
     if dirty := uncommitted():
-        raise SystemExit(f"commit quality/step1 first; digests are written from a commit:\n{dirty}")
+        raise SystemExit(f"commit the trial's files first; digests need a commit:\n{dirty}")
+    with alone(folder / "run.lock"):
+        return run_alone(folder)
+
+
+def run_alone(folder: pathlib.Path) -> dict:
     job = read(folder / "job.json")
-    if job.setdefault("inputs", inputs()) != inputs():
-        raise SystemExit(f"{name} was started with other scripts or prompts: restore them")
+    if old := unexplained(job.get("inputs", [])):
+        raise SystemExit(
+            f"{folder.name} was started with other scripts, prompts or rules ({', '.join(old)}):"
+            " restore them, or name that hash and the change in quality/DEVIATIONS.md"
+        )
+    job["inputs"] = sorted({*job.get("inputs", []), inputs()})
     job.setdefault("commit", trial.git(trial.ROOT, "rev-parse", "HEAD").strip())
     # Updates land during the two weeks; each version a job ran on is reported, not refused.
     job["claude_code"] = sorted({*job.get("claude_code", []), trial.claude_version()})
@@ -422,12 +486,12 @@ def summary(folder: pathlib.Path) -> dict:
         ]
         paid += [c for _, s in pairs for c in s["costs"]]
         out["models"][name] = {
-            "scores": [s["score"] for _, s in pairs],
+            "correct": [sum(s["correct"]) for _, s in pairs],
             "tagged_wrong": sum(len(s["tagged_wrong"]) for _, s in pairs),
             "usd": [d["usd"] for d, _ in pairs],
             "words": [d["words"] for d, _ in pairs],
             "failed": sum(not d["digest"] for d, _ in pairs),
-            "harness_retries": sum(d["harness_retries"] for d, _ in pairs),
+            "retries": sum(d["retries"] for d, _ in pairs),
         }
     out["overhead_usd"] = sum(c["usd"] or 0 for c in paid)
     return out
@@ -455,39 +519,52 @@ def median_upper(ratios: Sequence[float]) -> float:
         statistics.median(ratios[rng.randrange(n)] for _ in range(n))
         for _ in range(analyze.RESAMPLES)
     )
-    return medians[math.ceil((1 - analyze.ALPHA) * analyze.RESAMPLES) - 1]
+    # The mirror image of analyze.bootstrap_lower's order statistic.
+    return medians[analyze.RESAMPLES - math.floor(analyze.ALPHA * analyze.RESAMPLES)]
 
 
-def decide(jobs: list[dict]) -> dict:
-    """The registered decision over finished JOBS (their summaries)."""
+def lost_facts(folders: Sequence[pathlib.Path]) -> int:
+    """Tagged facts any Haiku digest lost, in unfinished jobs too: one fails the lever at once."""
+    scores = [p for folder in folders for p in folder.glob("scores/haiku-r*.json")]
+    return sum(len(read(p)["tagged_wrong"]) for p in scores)
+
+
+def decide(jobs: list[dict], lost: int) -> dict:
+    """The registered decision over finished JOBS (their summaries), LOST counting the tagged
+    facts Haiku lost in any job."""
+    failed = "failed: a Haiku digest lost a security, destructive or governance fact"
     if not jobs:
-        return {"jobs": 0, "verdict": "inconclusive: no finished job", "lever": False}
-    if len({j["inputs"] for j in jobs}) > 1:
-        raise SystemExit("jobs ran on different scripts or prompts: log it in DEVIATIONS.md first")
-    d = [
-        statistics.fmean(j["models"]["haiku"]["scores"])
-        - statistics.fmean(j["models"]["opus"]["scores"])
-        for j in jobs
+        verdict = failed if lost else "inconclusive: no finished job"
+        return {"jobs": 0, "tagged_wrong": lost, "lever": False, "verdict": verdict}
+    if old := unexplained([h for j in jobs for h in j["inputs"]]):
+        raise SystemExit(
+            f"jobs ran on other scripts, prompts or rules ({', '.join(old)}): name each hash and"
+            " its change in quality/DEVIATIONS.md first"
+        )
+    # Whole marks, not shares: -3 marks of 60 is exactly the margin, while 0.90 - 0.95 is not.
+    marks = [
+        sum(j["models"]["haiku"]["correct"]) - sum(j["models"]["opus"]["correct"]) for j in jobs
     ]
+    margin = round(analyze.MARGIN * MARKS)
+    boot, t_low = analyze.bootstrap_lower(marks, seed=SEED), analyze.t_lower(marks)
     ratios = [cost_ratio(j) for j in jobs]
     out = {
         "jobs": len(jobs),
-        "differences": d,
-        "mean_difference": statistics.fmean(d),
-        "sd_difference": statistics.stdev(d) if len(d) > 1 else None,
-        "bootstrap_lower": analyze.bootstrap_lower(d, seed=SEED),
-        "t_lower": analyze.t_lower(d),
-        "tagged_wrong": sum(j["models"]["haiku"]["tagged_wrong"] for j in jobs),
+        "differences": [m / MARKS for m in marks],
+        "mean_difference": statistics.fmean(marks) / MARKS,
+        "sd_difference": statistics.stdev(marks) / MARKS if len(marks) > 1 else None,
+        "bootstrap_lower": boot / MARKS,
+        "t_lower": t_low / MARKS,
+        "tagged_wrong": lost,
         "median_cost_ratio": statistics.median(ratios),
         "cost_ratio_upper": median_upper(ratios),
         "lever": False,
     }
-    clears = min(out["bootstrap_lower"], out["t_lower"]) > analyze.MARGIN
-    if out["tagged_wrong"]:
-        out["verdict"] = "failed: a Haiku digest lost a security, destructive or governance fact"
+    if lost:
+        out["verdict"] = failed
     elif len(jobs) < JOBS:
         out["verdict"] = f"inconclusive: {len(jobs)} of {JOBS} jobs finished"
-    elif not clears:
+    elif not (boot > margin and t_low > margin):
         out["verdict"] = "inconclusive: a lower bound misses the margin"
     elif not out["cost_ratio_upper"] < 1:
         out["verdict"] = "non-inferior, but not shown to be cheaper"
@@ -524,14 +601,14 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.command == "add":
-            print(add(args.source, args.request, datetime.datetime.now(EASTERN)))
+            print(add(args.source, args.request, args.label, datetime.datetime.now(EASTERN)))
             return 0
         if args.command == "run":
             print(json.dumps(plain(run_job(args.job)), indent=1))
             return 0
         folders = job_folders()
         jobs = [summary(f) for f in folders if finished(f)]
-        result = {"decision": decide(jobs), "opened": len(folders)}
+        result = {"decision": decide(jobs, lost_facts(folders)), "opened": len(folders)}
         if args.command == "publish":
             write(PUBLISHED, plain({**result, "jobs": jobs}))  # ty: ignore[invalid-argument-type]
         print(json.dumps(plain(result), indent=1))

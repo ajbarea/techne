@@ -5,7 +5,7 @@ Read the whole source below and write a digest that answers the request. The rea
 - Say what failed, what was skipped and what the source leaves open.
 - Keep the source's own certainty. Do not add a conclusion it does not support.
 - Leave out what the request does not need.
-- Use at most 1,500 words.
+- Use at most 1,500 words. The reader sees only the first 1,500; anything after them is cut.
 
 <request>
 {request}

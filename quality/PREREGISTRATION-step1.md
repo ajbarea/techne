@@ -1,4 +1,4 @@
-<!-- budget: 1100 words -->
+<!-- budget: 1450 words -->
 # Budget mode, step 1: pre-registration
 
 Registered 2026-12-21, before any Test 1 run. Nothing here changes after the first digest is written. A deviation goes in `quality/DEVIATIONS.md`, dated, with its reason.
@@ -43,6 +43,15 @@ Do the two levers save usage on real work without losing information the work ne
 **Cost.** For each job, the ratio is Haiku's median digest cost over Opus's. The lever is cheaper when the one-sided 95% upper bound on the median ratio (same bootstrap) is below 1.
 
 **Power.** With 12 jobs, the t interval has 80% power at a true difference of 0 only if the standard deviation of *d_t* is at most 0.065. If either bound misses the margin, or fewer than 12 jobs arrive, the result is **inconclusive** and Opus keeps the reading. The margin does not widen and the job count does not grow.
+
+**Completed on 2026-12-21, before any digest.** Writing and reviewing the scripts raised cases the text above leaves open:
+
+- **Size.** Source tokens are characters divided by 2.5, [Anthropic's ratio for these models](https://platform.claude.com/docs/en/models/haiku-5-5/overview). A source over 800,000 tokens does not fit beside its digest and is not a job.
+- **Length.** Both models are told that the reader sees the first 1,500 words. Longer digests are cut there, since extra length would buy recall.
+- **A session that ends without a digest** is run again, up to three times in all. After that, Haiku's digest scores 0 at an unknown cost, which counts as infinitely dearer. Opus's stops the job, which then counts as unfinished, because a 0 for the reference would favour Haiku. Reruns are reported.
+- **A tagged fact** lost in an unfinished job also fails the lever.
+- **Known bias.** Opus writes the questions, answers them and marks them. That may favour Opus's digests, so it works against the lever, not for it. Questions on single facts may be easy for both models, which would hide a difference.
+- **By hand.** The pace guard, the job labels and the daily checks are kept in a dated private log. Test 2's table is computed from that log and the priced jobs.
 
 ## Test 2: usage per finished job
 
