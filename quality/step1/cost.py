@@ -75,13 +75,13 @@ def request_cost(model: str, usage: dict) -> float:
     return usd
 
 
-def usage_cost(model: str, usage: dict) -> float:
-    """The list price of a USAGE record.
+def requests(usage: dict) -> list[dict]:
+    """The API requests a USAGE record covers.
 
-    `iterations`, when they cover the record, are its requests: each is priced by its own
-    prompt length, and a compaction's tokens appear only there. A session's result event lists
-    just its last request; its totals are then priced as one request, which can only overstate
-    a long-prompt price. Anything else is a shape this does not know, so it is an error."""
+    `iterations`, when they cover the record, are its requests; a compaction's tokens appear
+    only there. A session's result event lists just its last request; its totals then stand as
+    one request, which can only overstate a long-prompt price. Anything else is a shape this
+    does not know, so it is an error."""
     shared = {k: usage.get(k) for k in ("speed", "inference_geo")}
     whole, parts = tokens(usage), usage.get("iterations") or [usage]
     listed = {kind: sum(tokens(p)[kind] for p in parts) for kind in TYPES}
@@ -89,7 +89,18 @@ def usage_cost(model: str, usage: dict) -> float:
         if any(listed[kind] > whole[kind] for kind in TYPES):
             raise ValueError(f"iterations {listed} neither cover nor fit in the totals {whole}")
         parts = [usage]
-    usd = sum(request_cost(p.get("model") or model, {**p, **shared}) for p in parts)
+    return [{**p, **shared} for p in parts]
+
+
+def all_tokens(usage: dict) -> dict[str, int]:
+    """Every token USAGE was charged for, by price type."""
+    counts = [tokens(p) for p in requests(usage)]
+    return {kind: sum(c[kind] for c in counts) for kind in TYPES}
+
+
+def usage_cost(model: str, usage: dict) -> float:
+    """The list price of a USAGE record, each request by its own prompt length."""
+    usd = sum(request_cost(p.get("model") or model, p) for p in requests(usage))
     searches = (usage.get("server_tool_use") or {}).get("web_search_requests") or 0
     return usd + searches * WEB_SEARCH
 
@@ -136,7 +147,7 @@ def job(sessions: list[pathlib.Path]) -> dict:
         row = by_model[model]
         row["messages"] += 1
         row["usd"] += usage_cost(model, usage)
-        for kind, n in tokens(usage).items():
+        for kind, n in all_tokens(usage).items():
             row[kind] += n
     if not by_model:
         raise ValueError(f"no priced message in {', '.join(str(p) for p in files)}")

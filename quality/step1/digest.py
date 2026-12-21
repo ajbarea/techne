@@ -181,7 +181,7 @@ def spent(model: str, result: dict) -> dict:
     usage = result.get("usage")
     if not usage:
         return {"usd": None}
-    return {"usd": cost.usage_cost(model, usage), **cost.tokens(usage)}
+    return {"usd": cost.usage_cost(model, usage), **cost.all_tokens(usage)}
 
 
 def structured(
@@ -268,37 +268,44 @@ def cut(text: str) -> str:
 
 def write_digest(folder: pathlib.Path, name: str, rep: int, source: str, request: str) -> dict:
     """One digest, cut to the length both models were told. A session that ends without one is
-    run again. After ATTEMPTS, Haiku's counts as empty (score 0, unknown cost); Opus's stops the
-    job, since a zero for the reference would favour Haiku."""
+    kept in tries.json with its cost and run again, ATTEMPTS sessions in all however often the
+    job is resumed. After that, Haiku's counts as empty (score 0); Opus's stops the job, since
+    a zero for the reference would favour Haiku. The digest's cost includes its failed tries."""
     path = folder / "digests" / f"{name}-r{rep}.json"
     if path.exists():
         return read(path)
     model = DIGESTERS[name]
     text = prompt("digest", request=request, source=source)
-    fault, harness = "", False
-    record: dict = {"model": model, "digest": "", "words": 0, "usd": None, "retries": ATTEMPTS - 1}
-    for attempt in range(1, ATTEMPTS + 1):
-        log = folder / "logs" / f"digest-{name}-r{rep}-a{attempt}.jsonl"
+    kept = path.with_suffix(".tries.json")
+    tries: list[dict] = read(kept)["tries"] if kept.exists() else []
+    digest, errors = "", 0
+    while not digest and len(tries) < ATTEMPTS:
+        log = folder / "logs" / f"digest-{name}-r{rep}-a{len(tries) + 1}-{errors + 1}.jsonl"
         try:
             result = session("digest", model, text, log, None)
         except trial.UsageLimit:
             raise
-        except trial.HarnessError as exc:
-            fault, harness = str(exc), True
+        except trial.HarnessError as exc:  # Claude Code failed, not the model: not a try
+            errors += 1
+            if errors == ATTEMPTS:
+                raise trial.HarnessError(f"{path.stem}: {errors} sessions failed: {exc}") from exc
             continue
-        whole = str(result.get("result") or "").strip()
-        if result.get("subtype") != "success" or not whole:
-            fault = str(result.get("subtype") or "timeout")
-            continue
-        record |= {
-            "digest": cut(whole),
-            "words": len(whole.split()),
-            "retries": attempt - 1,
-            **spent(model, result),
-        }
-        break
-    if not record["digest"] and (harness or name != "haiku"):
-        raise trial.HarnessError(f"{path.stem}: {ATTEMPTS} attempts failed; the last: {fault}")
+        ended = str(result.get("subtype") or "timeout")
+        digest = str(result.get("result") or "").strip() if ended == "success" else ""
+        tries.append({"ended": ended if digest else f"no digest: {ended}", **spent(model, result)})
+        write(kept, {"tries": tries})
+    if not digest and name != "haiku":
+        raise trial.HarnessError(
+            f"{path.stem}: {ATTEMPTS} sessions ended without a digest; the job stays unfinished"
+        )
+    costs = [t["usd"] for t in tries]
+    record = {
+        "model": model,
+        "digest": cut(digest),
+        "words": len(digest.split()),
+        "usd": None if None in costs else sum(costs),
+        "retries": len(tries) - bool(digest),
+    }
     write(path.with_suffix(".md"), record["digest"] + "\n")
     write(path, record)
     return record
@@ -312,6 +319,15 @@ def numbered(reply: dict, field: str) -> str:
 
 
 NO_ANSWER = "(no answer)"
+
+
+def misnumbered(reply: dict) -> str:
+    """Why REPLY's answers cannot be matched to questions, or nothing. An absent number is a
+    missing answer, which is wrong; a repeated or unknown one means the list is out of step."""
+    have = [a["number"] for a in reply["answers"]]
+    if len(set(have)) < len(have) or not set(have) <= set(range(1, QUESTIONS + 1)):
+        return f"answers numbered {have}"
+    return ""
 
 
 def score(folder: pathlib.Path, name: str, rep: int, key: dict, digest: str) -> dict:
@@ -329,12 +345,10 @@ def score(folder: pathlib.Path, name: str, rep: int, key: dict, digest: str) -> 
             prompt("answer", digest=digest, questions=asked),
             folder / "logs" / f"answer-{name}-r{rep}",
             ANSWER_SCHEMA,
-            lambda r: "",
+            misnumbered,
         )
         costs += paid
-        given: dict[int, str] = {}
-        for a in reply["answers"]:
-            given.setdefault(a["number"], a["answer"])
+        given = {a["number"]: a["answer"] for a in reply["answers"]}
         pairs = "\n\n".join(
             f"{n}. Question: {q['question']}\nExpected: {q['answer']}\n"
             f"Given: {given.get(n, NO_ANSWER)}"
@@ -385,6 +399,12 @@ def job_folders() -> list[pathlib.Path]:
     return sorted(p.parent for p in DATA.glob("J[0-9][0-9]/job.json"))
 
 
+def opened() -> int:
+    """How many jobs were ever opened, deleted ones included."""
+    counter = DATA / "last-job.json"
+    return read(counter)["last"] if counter.exists() else 0
+
+
 def add(source: pathlib.Path, request: pathlib.Path, label: str, now: datetime.datetime) -> str:
     """Open the next job, or say why it is not one of the trial's."""
     # A log may hold stray bytes; both models read the same replacement characters.
@@ -402,8 +422,8 @@ def add(source: pathlib.Path, request: pathlib.Path, label: str, now: datetime.d
     sha = hashlib.sha256(text.encode()).hexdigest()
     with alone(DATA / "add.lock"):
         folders = sorted(DATA.glob("J[0-9][0-9]"))
-        # The highest number, not the count: a deleted job's number is never used again.
-        last = int(folders[-1].name[1:]) if folders else 0
+        # A number is used once, even if its job is deleted: no job can be swapped for another.
+        last = max(opened(), int(folders[-1].name[1:]) if folders else 0)
         if last >= JOBS:
             raise SystemExit(f"all {JOBS} jobs are taken: Opus reads this one")
         for folder in job_folders():
@@ -411,6 +431,7 @@ def add(source: pathlib.Path, request: pathlib.Path, label: str, now: datetime.d
             if same and (folder / "request.txt").read_text(encoding="utf-8") == ask:
                 raise SystemExit(f"{folder.name} is already this source and request")
         name = f"J{last + 1:02d}"
+        write(DATA / "last-job.json", {"last": last + 1})
         (DATA / name).mkdir()
         write(DATA / name / "source.txt", text)
         write(DATA / name / "request.txt", ask)
@@ -449,19 +470,27 @@ def run_alone(folder: pathlib.Path) -> dict:
     key = write_key(folder, source, request)
     pairs = [(model, rep) for rep in range(1, REPEATS + 1) for model in DIGESTERS]
 
-    def digest(pair: tuple[str, int]) -> None:
-        write_digest(folder, *pair, source, request)
+    def digest_and_score(pair: tuple[str, int]) -> None:
+        text = write_digest(folder, *pair, source, request)["digest"]
         if pair == ("haiku", 1):
             print(f"for the work: {folder / 'digests' / 'haiku-r1.md'}", flush=True)
-
-    def mark(pair: tuple[str, int]) -> None:
-        text = read(folder / "digests" / "{}-r{}.json".format(*pair))["digest"]
         score(folder, *pair, key, text)
 
     # Sessions share nothing and caching is off, so running some at once changes no result.
-    for step in (digest, mark):
-        with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
-            list(pool.map(step, pairs))
+    # One pair's failure leaves the others to finish: a lost tagged fact must still be seen
+    # when an Opus digest stops the job. A usage limit stops everything, to resume later.
+    failures = []
+    with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
+        for future in [pool.submit(digest_and_score, pair) for pair in pairs]:
+            try:
+                future.result()
+            except trial.UsageLimit:
+                pool.shutdown(wait=True, cancel_futures=True)
+                raise
+            except trial.HarnessError as exc:
+                failures.append(str(exc))
+    if failures:
+        raise trial.HarnessError("; ".join(failures))
     return summary(folder)
 
 
@@ -608,7 +637,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         folders = job_folders()
         jobs = [summary(f) for f in folders if finished(f)]
-        result = {"decision": decide(jobs, lost_facts(folders)), "opened": len(folders)}
+        result = {"decision": decide(jobs, lost_facts(folders)), "opened": opened()}
         if args.command == "publish":
             write(PUBLISHED, plain({**result, "jobs": jobs}))  # ty: ignore[invalid-argument-type]
         print(json.dumps(plain(result), indent=1))

@@ -66,6 +66,8 @@ def test_a_compaction_only_the_iterations_show_is_paid_for():
     message = {"type": "message", "input_tokens": 23_000, "output_tokens": 1000}
     u = {"input_tokens": 23_000, "output_tokens": 1000, "iterations": [compaction, message]}
     assert cost.usage_cost(OPUS, u) == pytest.approx((203_000 * 4 + 4500 * 20) / 1e6)
+    counted = cost.all_tokens(u)
+    assert (counted["input"], counted["output"]) == (203_000, 4500)
 
 
 def test_iterations_that_disagree_with_the_totals_are_an_error():
@@ -118,6 +120,15 @@ def test_a_line_separator_inside_a_message_does_not_split_it(tmp_path):
     assert cost.job([path])["messages"] == 1
 
 
+def test_a_jobs_tokens_include_what_a_compaction_used(tmp_path):
+    parts = [{"input_tokens": 9000, "output_tokens": 50}, usage()]
+    path = tmp_path / "a.jsonl"
+    path.write_text(line("m1", iterations=parts))
+    got = cost.job([path])
+    assert (got["input"], got["output"]) == (10_000, 150)
+    assert got["models"][OPUS]["input"] == 10_000
+
+
 def test_an_empty_or_broken_transcript_is_an_error(tmp_path, capsys):
     empty, broken = tmp_path / "e.jsonl", tmp_path / "b.jsonl"
     empty.write_text("")
@@ -154,6 +165,8 @@ def files(folder, chars=50_000, extra=""):
 def test_a_job_needs_20000_tokens_inside_the_trial_dates(data):
     with pytest.raises(SystemExit, match="about 20,000 tokens"):
         d.add(*files(data, 49_999), "trial", NOW)
+    with pytest.raises(SystemExit, match="to 800,000"):
+        d.add(*files(data, 2_000_001), "trial", NOW)
     for when in (d.START - datetime.timedelta(seconds=1), d.END):
         with pytest.raises(SystemExit, match="takes jobs from"):
             d.add(*files(data), "trial", when)
@@ -225,8 +238,8 @@ def test_a_job_scores_both_models_against_one_frozen_key(data, monkeypatch):
     assert got["models"]["haiku"]["correct"] == [18] * 3
     assert got["models"]["opus"]["correct"] == [20] * 3
     kinds = [k for k, _, _ in fake.calls]
-    assert kinds[:7] == ["key"] + ["digest"] * 6  # the key first, every digest before a score
-    assert sorted(kinds[7:]) == ["answer"] * 6 + ["grade"] * 6
+    assert kinds[0] == "key"  # frozen before any digest
+    assert sorted(kinds[1:]) == ["answer"] * 6 + ["digest"] * 6 + ["grade"] * 6
     assert sorted(m for k, m, _ in fake.calls if k == "digest") == [HAIKU] * 3 + [OPUS] * 3
     assert len({t for k, _, t in fake.calls if k == "digest"}) == 1  # one prompt for both
 
@@ -360,31 +373,78 @@ def test_an_untagged_loss_or_an_opus_loss_is_not_a_tagged_one(data, monkeypatch)
     assert d.lost_facts(d.job_folders()) == 0
 
 
-def test_an_opus_digest_that_never_comes_stops_the_job(data, monkeypatch):
-    fake, tries = Sessions(), []
+def test_an_opus_digest_that_never_comes_stops_the_job_but_hides_no_lost_fact(
+    data, monkeypatch, capsys
+):
+    key = [question(n, risk="security" if n == 3 else "none") for n in range(1, 21)]
+    fake, tries = Sessions(lost={3}, key=[key]), []
 
     def stalls(kind, model, text, log, schema):
         if (kind, model) == ("digest", OPUS):
             tries.append(log.name)
-            return {"is_error": True}
-        return fake(kind, model, text, log, schema)
-
-    with pytest.raises(d.trial.HarnessError, match="3 attempts failed; the last: timeout"):
-        go(data, monkeypatch, stalls)
-    assert "digest-opus-r1-a3.jsonl" in tries
-    assert not list(d.DATA.glob("J01/digests/opus-*")) and not d.finished(d.DATA / "J01")
-
-
-def test_a_stalled_digest_is_run_again_and_counted(data, monkeypatch):
-    fake = Sessions()
-
-    def stalls_once(kind, model, text, log, schema):
-        if log.name == "digest-haiku-r2-a1.jsonl":
             return {"subtype": "error_max_turns", "usage": usage()}
         return fake(kind, model, text, log, schema)
 
-    haiku = go(data, monkeypatch, stalls_once)["models"]["haiku"]
-    assert haiku["correct"] == [20] * 3 and haiku["retries"] == 1 and None not in haiku["usd"]
+    with pytest.raises(d.trial.HarnessError, match="3 sessions ended without a digest"):
+        go(data, monkeypatch, stalls)
+    assert len(tries) == 9
+    with pytest.raises(d.trial.HarnessError, match="stays unfinished"):
+        d.run_job("J01")  # a resumed job gets no fresh tries
+    assert len(tries) == 9 and not d.finished(d.DATA / "J01")
+    capsys.readouterr()
+    assert d.main(["decide"]) == 0
+    got = json.loads(capsys.readouterr().out)["decision"]
+    assert got["tagged_wrong"] == 3 and got["verdict"].startswith("failed")
+
+
+def test_a_rerun_digest_counts_every_try_and_its_cost_across_resumes(data, monkeypatch):
+    fake, seen = Sessions(), []
+
+    def stalls_once(kind, model, text, log, schema):
+        if log.name.startswith("digest-haiku-r2"):
+            seen.append(log.name)
+            if len(seen) == 1:
+                return {"subtype": "error_max_turns", "usage": usage()}
+            if len(seen) == 2:
+                raise d.trial.UsageLimit("limit")
+        return fake(kind, model, text, log, schema)
+
+    with pytest.raises(d.trial.UsageLimit):
+        go(data, monkeypatch, stalls_once)
+    haiku = d.run_job("J01")["models"]["haiku"]
+    assert haiku["correct"] == [20] * 3 and haiku["retries"] == 1
+    once = cost.usage_cost(HAIKU, usage())
+    assert haiku["usd"] == pytest.approx([once, 2 * once, once])
+
+
+def test_a_claude_code_failure_is_not_the_models_try(data, monkeypatch):
+    fake, seen = Sessions(), []
+
+    def breaks(kind, model, text, log, schema):
+        if log.name.startswith("digest-opus-r1"):
+            seen.append(log.name)
+            if len(seen) <= 4:
+                raise d.trial.HarnessError("no result")
+        return fake(kind, model, text, log, schema)
+
+    with pytest.raises(d.trial.HarnessError, match="opus-r1: 3 sessions failed: no result"):
+        go(data, monkeypatch, breaks)
+    opus = d.run_job("J01")["models"]["opus"]
+    assert opus["correct"] == [20] * 3 and opus["retries"] == 0
+
+
+@pytest.mark.parametrize("numbers", [range(20), [1, *range(1, 20)]])
+def test_answers_out_of_step_are_asked_again_not_marked_wrong(data, monkeypatch, numbers):
+    fake = Sessions()
+
+    def shifted(kind, model, text, log, schema):
+        reply = fake(kind, model, text, log, schema)
+        if kind == "answer" and log.stem.endswith("-a1"):
+            for answer, n in zip(reply["structured_output"]["answers"], numbers, strict=True):
+                answer["number"] = n
+        return reply
+
+    assert go(data, monkeypatch, shifted)["models"]["opus"]["correct"] == [20] * 3
 
 
 def test_a_long_digest_is_cut_at_the_length_both_models_were_told(data, monkeypatch):
@@ -437,6 +497,8 @@ def test_a_deleted_jobs_number_is_never_used_again(data):
         d.add(*files(data, extra=f"{n}\n"), "trial", NOW)
     shutil.rmtree(d.DATA / "J02")
     assert d.add(*files(data, extra="new\n"), "trial", NOW) == "J04"
+    shutil.rmtree(d.DATA / "J04")  # the last one too
+    assert d.add(*files(data, extra="newer\n"), "trial", NOW) == "J05" and d.opened() == 5
 
 
 def test_one_source_may_serve_two_requests_and_may_hold_stray_bytes(data):
@@ -499,6 +561,16 @@ def test_another_model_in_the_session_is_a_harness_failure(data, monkeypatch):
     fake_claude(monkeypatch, ended(model=OPUS))
     with pytest.raises(d.trial.HarnessError, match="asked for claude-haiku-5-5"):
         d.session("digest", HAIKU, "t", data / "l.jsonl", None)
+
+
+def test_a_line_separator_in_a_digest_does_not_lose_it(data, monkeypatch):
+    def run(cmd, **kw):
+        kw["stdout"].write(json.dumps(ended(result="a\u2028b\u0085c"), ensure_ascii=False) + "\n")
+        return subprocess.CompletedProcess(cmd, 0, stderr="")
+
+    monkeypatch.setattr(d.subprocess, "run", run)
+    got = d.session("digest", HAIKU, "t", data / "l.jsonl", None)
+    assert got["result"] == "a\u2028b\u0085c"
 
 
 def test_a_usage_limit_stops_the_job_to_resume_later(data, monkeypatch, capsys):

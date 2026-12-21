@@ -48,8 +48,9 @@ Do the two levers save usage on real work without losing information the work ne
 
 - **Size.** Source tokens are characters divided by 2.5, [Anthropic's ratio for these models](https://platform.claude.com/docs/en/models/haiku-5-5/overview). A source over 800,000 tokens does not fit beside its digest and is not a job.
 - **Length.** Both models are told that the reader sees the first 1,500 words. Longer digests are cut there, since extra length would buy recall.
-- **A session that ends without a digest** is run again, up to three times in all. After that, Haiku's digest scores 0 at an unknown cost, which counts as infinitely dearer. Opus's stops the job, which then counts as unfinished, because a 0 for the reference would favour Haiku. Reruns are reported.
-- **A tagged fact** lost in an unfinished job also fails the lever.
+- **A session that ends without a digest** is run again, up to three in all, however often the job is resumed. Its cost is added to that digest's, and an unknown cost counts as infinitely dearer. After three, Haiku's digest scores 0. Opus's stops the job, which stays unfinished, because a 0 for the reference would favour Haiku. Reruns are reported.
+- **A tagged fact** that a finished Haiku digest lost also fails the lever when the job itself never finishes.
+- **A job number** is used once. A job that is deleted or stays unfinished is not replaced, so fewer than 12 jobs finish and the result is inconclusive.
 - **Known bias.** Opus writes the questions, answers them and marks them. That may favour Opus's digests, so it works against the lever, not for it. Questions on single facts may be easy for both models, which would hide a difference.
 - **By hand.** The pace guard, the job labels and the daily checks are kept in a dated private log. Test 2's table is computed from that log and the priced jobs.
 
