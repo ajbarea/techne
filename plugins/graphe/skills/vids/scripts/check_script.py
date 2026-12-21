@@ -117,6 +117,8 @@ LOOK_NEXT = re.compile(r"(?:[*+-]\s+)?(?:[A-Z][^:]{0,60}|(?:\*\*|__)[^*_]+):|#|>
 #: How a paragraph in a segment is marked as a note to people, never sent to Vids: all italic
 #: (it may run over several lines), a quote, a table or a rule.
 NOTE = re.compile(r"\*(?![*\s])[^*]*\*?\s*$|_(?![_\s])[^_]*_?\s*$|>|\||(?:-{3,}|\*{3,}|_{3,})\s*$")
+#: The start of a note, or of emphasis, at the margin right under a field: too close to tell.
+ASIDE = re.compile(r"\*(?![*\s])|_(?![_\s])|>|\|")
 COMMENT = re.compile(r"<!--.*?-->", re.S)
 #: The fields a look may stand in: what the clip shows, never what is said or drawn later.
 LOOK_FIELDS = re.compile(r"environment|wardrobe|physicality", re.I)
@@ -157,21 +159,36 @@ def uncommented(text: str) -> str:
     return COMMENT.sub(lambda m: "\n" * m.group(0).count("\n"), text)
 
 
+def _place(raw: str, last: str, mark: str) -> tuple[str, str]:
+    """Where an unlabelled line of a segment belongs, and the mark that ends its note, if open.
+
+    LAST is where the line above it went: 'field', 'note' or 'stray', or 'gap' after a blank line
+    that follows a field, or 'top' before the first field. As in markdown, an indented line after
+    a gap is more of the field. A line that is neither the field's nor a marked note is stray, so
+    nothing is dropped unread."""
+    if last == "field":
+        return ("stray" if ASIDE.match(raw) or NOTE.match(raw) else "field"), ""
+    if last == "gap" and raw[0].isspace():
+        return "field", ""
+    if last == "note" and mark:
+        return "note", "" if raw.rstrip().endswith(mark) else mark
+    if last == "stray" or not NOTE.match(raw):
+        return "stray", ""
+    opened = raw[0] in "*_" and not raw.rstrip().endswith(raw[0])
+    return "note", raw[0] if opened else ""
+
+
 def segments(text: str) -> list[Segment]:
     """Each segment heading with its fields: (label, line, text), continuation lines folded in."""
     out: list[Segment] = []
     seg: Segment | None = None
     version, block = "", 0
-    after_blank = outside = False
+    last, mark = "top", ""
     for n, raw in enumerate(uncommented(text).splitlines(), 1):
-        # as in markdown, a paragraph that starts unindented after a blank line leaves the field;
-        # a note leaves it at once
-        opens = raw[:1].strip() != "" and (after_blank or NOTE.match(raw) is not None)
-        outside = opens or (outside and not after_blank)
-        after_blank = not raw.strip()
         if SEGMENT.match(raw):
             seg = Segment(n, raw, version=version, block=block)
             out.append(seg)
+            last, mark = "top", ""
             continue
         h2 = VERSION.match(raw)
         if h2:
@@ -181,19 +198,25 @@ def segments(text: str) -> list[Segment]:
         if END.match(raw):
             seg = None
             continue
+        if not raw.strip():
+            last, mark = ("gap" if seg.fields else "top"), ""
+            continue
         bullet = BULLET.match(raw)
         parts = _label_parts(bullet.group(1)) if bullet else None
         if parts:
             name, body = parts
             seg.fields.append((name, n, body))
-            outside = False
-        elif seg.fields and raw.strip() and not outside:
+            last, mark = "field", ""
+            continue
+        was = last
+        last, mark = _place(raw, last, mark)
+        if last == "field":
             name, line, body = seg.fields[-1]
             seg.fields[-1] = (name, line, f"{body}\n{raw}")
-        elif raw.strip():
-            seg.loose.append((n, raw))
-            if (opens or not (outside or seg.fields)) and not NOTE.match(raw):
-                seg.stray.append(n)
+            continue
+        seg.loose.append((n, raw))
+        if last == "stray" and was != "stray":
+            seg.stray.append(n)
     return out
 
 
@@ -506,7 +529,11 @@ def check(text: str, names: bool = True) -> list[tuple[int, str]]:
             if not any(rule.search(label) and body.strip() for label, _, body in seg.fields):
                 problems.append((seg.line, f"missing {name}"))
         problems += [
-            (n, "this text is in no field, so Vids never sees it; indent it, or mark it *a note*")
+            (
+                n,
+                "this text is in no field, so Vids never sees it; indent it to join the field "
+                "above, or make it an *italic note* with a blank line above it",
+            )
             for n in seg.stray
         ]
         filled: set[str] = set()

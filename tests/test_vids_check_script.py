@@ -392,12 +392,29 @@ def test_text_that_falls_out_of_a_field_is_refused(lost):
 
 
 @pytest.mark.parametrize(
-    "note", ["*Screen insert A: the wall.*", "*Insert A,\nthe wall.*", "<!-- cut\nit -->", "> hm"]
+    "note", ["*Insert A: the wall.*", "*note **bold** here*", "_see file_name_", "> hm", "***"]
 )
-def test_a_note_right_under_a_field_stays_out_of_the_prompt(note):
+def test_a_note_right_under_a_field_is_refused_not_guessed_at(note):
+    text = segment(1, "0:00 – 0:12").replace("helmet.\n", f"helmet.\n{note}\nAt 0:04, waves.\n")
+    assert len([m for m in messages(text) if "in no field" in m]) == 1
+
+
+@pytest.mark.parametrize("note", ["*note*", "*a long\nnote*", "> quoted", "| a | b |"])
+def test_text_right_after_a_note_is_refused_not_dropped(note):
+    text = segment(1, "0:00 – 0:12").replace("helmet.\n", f"helmet.\n\n{note}\n  waves.\n")
+    assert [m for m in messages(text) if "in no field" in m]
+
+
+@pytest.mark.parametrize("note", ["<!-- cut\nit -->", "\n> a\n> b", "\n| a |\n| b |"])
+def test_a_comment_or_a_longer_note_stays_out_of_the_prompt(note):
     text = segment(1, "0:00 – 0:12") + f"{note}\n\n" + segment(2, "0:12 – 0:24")
     assert messages(text) == []
     assert cs.prompt(cs.segments(text)[0]).endswith("Vocal Direction: flat and dry.")
+
+
+def test_a_note_may_sit_above_the_first_field():
+    text = segment(1, "0:00 – 0:12").replace("Title\n", "Title\n*A note.*\n\n")
+    assert messages(text) == []
 
 
 def test_a_commented_out_take_is_not_the_spoken_line():
