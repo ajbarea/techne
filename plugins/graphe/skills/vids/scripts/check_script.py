@@ -106,6 +106,23 @@ WRITTEN = re.compile(r"[\w'’]+")  # noqa: RUF001  (a hyphen splits: 'Claude-po
 #: (an apostrophe: 'Heph's note'), so "'a' and 'b'" cannot read as one term.
 KEY_TERM = re.compile(r"\s*['‘]((?:[^'‘’]|(?<=\w)['’](?=\w))+)['’]\s*(?:,|$)")  # noqa: RUF001
 BACKREF = re.compile(r"\b(same as|as above|as before|see segment|segment s?\d+)\b", re.I)
+#: A look: a set, outfit or camera described once in the header ('- **{desk}:** A tidy desk ...')
+#: and named as {desk} in a segment's fields; --prompt writes it out in full in every clip.
+LOOK = re.compile(r"^[*-]\s+\*\*\{([a-z][a-z0-9-]*)\}:\*\*\s*(.*)$")
+LOOK_NEAR = re.compile(r"^\s*(?:[*+-]\s+)?(?:\*\*|__)?\{[^{}]*\}(?:\*\*|__)?\s*:")
+LOOK_USE = re.compile(r"\{([^{}\n]*)\}")
+#: The fields a look may stand in: what the clip shows, never what is said or drawn later.
+LOOK_FIELDS = re.compile(r"environment|wardrobe|physicality", re.I)
+#: What every clip's prompt says in place of its Visual Overlay, which is drawn after the take:
+#: overlay text sent to Vids comes back as garbled lettering. Omni may cut between several shots
+#: and generates sound by default, so both are stated (deepmind.google/models/gemini-omni/
+#: prompt-guide and ai.google.dev/gemini-api/docs/omni, read 2026-12).
+CLIP_RULES = (
+    "Shot: one continuous shot, no scene cuts.",
+    "Screen: a clean picture with no captions, titles, labels or logos added to it.",
+    "Sound: the voice and the natural sound of the scene, no music.",
+    "Speech: the quoted line below is said exactly once, and nothing else is said.",
+)
 
 
 @dataclass
@@ -313,6 +330,73 @@ def says(words: list[str], name: str) -> bool:
     return any(contains(form, want) for form in (words, bare, [singular(w) for w in bare]))
 
 
+def looks(text: str) -> dict[str, str]:
+    """Each look the header defines, by name."""
+    header = text.splitlines()[: header_end(text)]
+    return {m.group(1): m.group(2).strip() for m in map(LOOK.match, header) if m}
+
+
+def expand(body: str, defined: dict[str, str]) -> str:
+    """BODY with each {name} written out; a look ends its own sentence once."""
+
+    def full(match: re.Match[str]) -> str:
+        words = defined[match.group(1)]
+        after = match.string[match.end() : match.end() + 1]
+        return words.rstrip(".") if after == "." else words
+
+    return LOOK_USE.sub(full, body)
+
+
+def look_problems(text: str, segs: list[Segment]) -> list[tuple[int, str]]:
+    """Looks that are malformed, misplaced, repeated, unused or undefined."""
+    out: list[tuple[int, str]] = []
+    end = header_end(text)
+    defined: dict[str, int] = {}
+    after_look = False
+    for n, raw in enumerate(text.splitlines(), 1):
+        wrapped = after_look and raw.strip() and not re.match(r"\s*([*+-]\s|#|<!--|\|)", raw)
+        after_look = bool(LOOK_NEAR.match(raw))
+        if wrapped and not after_look:
+            out.append((n, "a look is one line; join this line to the look above it"))
+        if not after_look:
+            continue
+        match = LOOK.match(raw)
+        if not match:
+            out.append((n, "write a look as: - **{desk}:** its full description"))
+            continue
+        name, body = match.group(1), match.group(2).strip()
+        if n > end:
+            out.append((n, f"the look {{{name}}} belongs in the header, above the first ##"))
+            continue
+        if name in defined:
+            out.append((n, f"the look {{{name}}} is already defined on line {defined[name]}"))
+            continue
+        defined[name] = n
+        if not body:
+            out.append((n, f"the look {{{name}}} has no description on its line"))
+        if DOUBLE.search(body):
+            out.append((n, f"double quotes in the look {{{name}}} get voiced; use single quotes"))
+        if LOOK_USE.search(body):
+            out.append((n, f"the look {{{name}}} names another look; write it out"))
+        if AT.search(body):
+            out.append((n, f"the look {{{name}}} has a gesture time; times go in the segment"))
+        if BACKREF.search(body):
+            out.append((n, f"the look {{{name}}} points elsewhere; say it in full"))
+    used: set[str] = set()
+    for seg in segs:
+        for label, n, body in seg.fields:
+            for match in LOOK_USE.finditer(body):
+                name = match.group(1)
+                if LOOK_FIELDS.search(label):
+                    used.add(name)
+                    if name not in defined:
+                        out.append((n, f"{label}: no look {{{name}}} in the header"))
+                elif name in defined:
+                    out.append((n, f"{label}: a look goes in the set or avatar field only"))
+    out += [(n, f"no segment uses the look {{{x}}}") for x, n in defined.items() if x not in used]
+    return out
+
+
 def check(text: str, names: bool = True) -> list[tuple[int, str]]:
     """Every problem as (line, message); an empty list means the script passes. NAMES=False leaves
     out the Names rule, which is about what viewers read, not what a take must say."""
@@ -351,6 +435,7 @@ def check(text: str, names: bool = True) -> list[tuple[int, str]]:
     segs = segments(text)
     if not segs:
         return problems or [(1, "no '### Segment N (m:ss – m:ss)' headings found")]  # noqa: RUF001
+    problems += look_problems(text, segs)
     previous_end: int | None = None
     for seg in segs:
         span = SPAN.search(seg.heading)
@@ -879,11 +964,12 @@ def find_segment(text: str, wanted: str, version: str | None = None) -> Segment 
     return next((s for s in segs if key is not None and heading_number(s) == key), None)
 
 
-def prompt(seg: Segment) -> str:
-    """The segment's fields as one Vids prompt, its 'At m:ss' times made clip-relative.
+def prompt(seg: Segment, defined: dict[str, str] | None = None) -> str:
+    """The segment as one Vids prompt: its looks (DEFINED) written out, its gesture times made
+    clip-relative, and CLIP_RULES in place of its Visual Overlay.
 
     The script times gestures on the video's clock, but every clip Vids generates starts at 0:00.
-    Only the timed fields (avatar and overlay) shift; the spoken line and the rest stay verbatim.
+    Only the avatar field's times shift; the spoken line and the rest stay verbatim.
     """
     span = SPAN.search(seg.heading)
     start = clock(*span.groups()[:2]) if span else 0
@@ -894,8 +980,13 @@ def prompt(seg: Segment) -> str:
 
     lines = []
     for name, rule in FIELDS.items():
+        if name == "Visual Overlay":
+            lines += CLIP_RULES
+            continue
         for label, _, body in seg.fields:
             if rule.search(label):
+                if LOOK_FIELDS.search(label):
+                    body = expand(body, defined or {})
                 text = " ".join(part.strip() for part in body.splitlines() if part.strip())
                 # only the fields the lint times: a time inside the spoken line is said aloud
                 lines.append(f"{name}: {AT.sub(shift, text) if TIMED.search(label) else text}")
@@ -932,7 +1023,7 @@ def print_prompt(path: pathlib.Path, wanted: str, version: str | None = None) ->
     if seg is None:
         print(f"{path}: no segment {wanted}", file=sys.stderr)
         return 1
-    print(prompt(seg))
+    print(prompt(seg, looks(text)))
     return 0
 
 

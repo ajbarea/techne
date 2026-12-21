@@ -227,16 +227,89 @@ def test_prompt_makes_every_gesture_time_clip_relative():
     assert seg is not None
     text = cs.prompt(seg)
     assert "At 0:02, waves. At 0:08, nods." in text
-    assert "At 0:03, a caption 'hi'." in text
     assert "0:14" not in text and "0:20" not in text
 
 
-def test_prompt_lists_the_five_fields_in_order_and_the_spoken_line_verbatim():
+def test_prompt_lists_the_fields_in_order_and_the_spoken_line_verbatim():
     seg = cs.find_segment(segment(1, "0:00 – 0:12") + TIMED_SEGMENT, "2")
     assert seg is not None
     labels = [ln.split(":", 1)[0] for ln in cs.prompt(seg).splitlines()]
-    assert labels == list(cs.FIELDS)
+    sent = [f for f in cs.FIELDS if f != "Visual Overlay"]
+    assert labels == [*sent[:2], "Shot", "Screen", "Sound", "Speech", *sent[2:]]
     assert 'Spoken Script: "Second line."' in cs.prompt(seg)
+
+
+def test_prompt_never_sends_overlay_text_to_the_generator():
+    seg = cs.find_segment(segment(1, "0:00 – 0:12") + TIMED_SEGMENT, "S2")
+    assert seg is not None
+    text = cs.prompt(seg)
+    assert "Overlay" not in text and "'hi'" not in text
+    assert "one continuous shot" in text and "no music" in text
+    assert text.count('"') == 2  # only the spoken line is quoted, so only it is voiced
+
+
+# ---------- looks: a set or outfit described once in the header ----------
+DESK = "- **{desk}:** A tidy oak desk under one amber lamp.\n"
+
+
+def looked(header: str = DESK, use: str = "{desk} Close-up.", spoken: str = "Short line.") -> str:
+    return (
+        header
+        + "\n"
+        + segment(1, "0:00 – 0:12", spoken).replace("a desert ramp at sunset, close-up.", use)
+    )
+
+
+def test_a_look_is_written_out_in_full_in_the_prompt(tmp_path, capsys):
+    assert messages(looked()) == []
+    p = tmp_path / "s.md"
+    p.write_text(looked(), encoding="utf-8")
+    assert cs.main(["--prompt", "S1", str(p)]) == 0
+    out = capsys.readouterr().out
+    assert "Lighting: A tidy oak desk under one amber lamp. Close-up." in out
+    assert "{" not in out
+
+
+@pytest.mark.parametrize("use", ["{desk}. Close-up.", "Close-up. {desk}."])
+def test_a_look_before_a_full_stop_ends_its_sentence_once(use):
+    text = looked(use=use)
+    assert "lamp.." not in cs.prompt(cs.segments(text)[0], cs.looks(text))
+
+
+def test_a_look_works_in_the_avatar_field_too():
+    text = "- **{outfit}:** A grey wool sweater.\n\n" + segment(1, "0:00 – 0:12").replace(
+        "orange jersey, black shorts, helmet.", "{outfit} At 0:03, nods."
+    )
+    assert messages(text) == []
+    assert "A grey wool sweater. At 0:03, nods." in cs.prompt(cs.segments(text)[0], cs.looks(text))
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        (looked(header=""), "no look {desk}"),
+        (looked(use="{Desk} {desk}"), "no look {Desk}"),
+        (looked(use="a ramp."), "no segment uses the look {desk}"),
+        (looked(header=DESK + DESK), "already defined on line 1"),
+        (looked(header="- **{desk}:**\n"), "has no description"),
+        (looked(header='- **{desk}:** A sign says "hi".\n'), "double quotes in the look"),
+        (looked(header="- **{desk}:** A desk in {room}.\n"), "names another look"),
+        (looked(header="- **{desk}:** A desk. At 0:03, dims.\n"), "has a gesture time"),
+        (looked(header="- **{desk}:** A desk, same as before.\n"), "points elsewhere"),
+        (looked(header="**{desk}:** A desk.\n"), "write a look as"),
+        (looked(header="- **{My Desk}:** A desk.\n" + DESK), "write a look as"),
+        (looked(header=DESK + "with a lamp.\n"), "a look is one line"),
+        (looked(spoken="At my {desk} now."), "set or avatar field only"),
+        ("## Long version\n" + looked(), "belongs in the header"),
+    ],
+)
+def test_a_bad_look_is_refused(text, problem):
+    assert any(problem in m for m in messages(text)), messages(text)
+
+
+def test_braces_that_name_no_look_are_left_alone_outside_the_looked_fields():
+    text = segment(1, "0:00 – 0:12").replace("Overlay:** None.", "Overlay:** a pill '{x}'.")
+    assert messages(text) == []
 
 
 def test_prompt_refuses_a_script_that_fails_the_lint(tmp_path, capsys):

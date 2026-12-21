@@ -25,7 +25,7 @@ It drives the Vids editor in a browser you are signed in to, so sign in to Googl
 
 ```
 python3 scripts/check_script.py script.md               # lint the script
-python3 scripts/check_script.py --prompt S2 script.md --version Short   # paste-ready prompt
+python3 scripts/check_script.py --prompt S2 script.md --version Short   # paste-ready prompt, looks written out
 uv run --no-project --python '>=3.10' --with faster-whisper python3 scripts/transcript_gate.py script.md final.mp4 --version Short
 uv run --no-project --python '>=3.10' --with pillow --with fonttools python3 scripts/overlay.py spec.json bands/
 python3 scripts/assemble.py --video cut.mkv --out final.mp4 --band bands/s1@0 --music song.wav
