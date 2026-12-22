@@ -1,4 +1,4 @@
-<!-- budget: 620 words -->
+<!-- budget: 680 words -->
 # Lessons for projects and app UI
 
 Read with `common.md` before building or restyling a project's user-facing surface.
@@ -7,6 +7,13 @@ Read with `common.md` before building or restyling a project's user-facing surfa
 
 - [klepsydra](https://github.com/ajbarea/klepsydra), for a live wall that reads at a glance.
 - Before calling the work done, open the reference and the new work side by side and name one way the new one is better and one way it is worse.
+
+### segmented-view-switch: Switch two views of the same data with one segmented control
+
+- **Rule:** Switch between two views of the same data with one segmented icon control: the shown view filled, each segment named on hover and focus, no counts in it.
+- **Why:** The owner loved one segmented switch that replaced two buttons and a count.
+- **Since:** 2026-12-20
+- **Check:** guidance: whether two panels are views of the same data is a judgment.
 
 ### question-the-form: Mock a different form before polishing the current one
 
