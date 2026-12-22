@@ -23,10 +23,10 @@ The user keeps working while you record, so the take comes from a screen they ar
 ```bash
 ffmpeg.exe -f gdigrab -draw_mouse 0 -framerate 30 -offset_x -1920 -offset_y 0 \
     -video_size 1920x1080 -i desktop -t 12 -c:v libx264 -crf 16 -preset veryfast \
-    -pix_fmt yuv420p 'C:\Users\<user>\Desktop\<video>\rec\take-1.mp4'
+    -pix_fmt yuv420p take-1.mp4
 ```
 
-From WSL this needs a Windows ffmpeg, since a Linux one cannot see the Windows desktop: `winget install --id Gyan.FFmpeg -e`, then call `ffmpeg.exe` by its full path under `%LOCALAPPDATA%\Microsoft\WinGet\Packages\`. Write takes to a Windows folder on the user's machine, never into a public repo.
+From WSL this needs a Windows ffmpeg, since a Linux one cannot see the Windows desktop: `winget install --id Gyan.FFmpeg -e`, then call `ffmpeg.exe` by its full path under `%LOCALAPPDATA%\Microsoft\WinGet\Packages\`. Run it from a Windows folder on the user's machine, so the take lands there, never in a public repo.
 
 A browser-served app can be recorded with no screen at all: a Playwright context with `recordVideo` writes a .webm when the context closes. Set `size` to the viewport, since without it the video is the viewport scaled down to fit 800x800.
 
