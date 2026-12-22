@@ -1,4 +1,4 @@
-<!-- budget: 740 words -->
+<!-- budget: 780 words -->
 # Lessons every surface shares
 
 Decided lessons that made the work better. Read this and your surface's file before starting. To add or retire one, follow `/techne:lessons`, which first checks that you maintain techne; the rules at the end of this file give the shape.
@@ -65,10 +65,10 @@ Decided lessons that made the work better. Read this and your surface's file bef
 
 ### impress: Everything shipped under the owner's name impresses
 
-- **Rule:** Apps, docs sites, READMEs, demos, talks, videos and the portfolio aim past the state of the art in user and agent experience: researched, striking, with a clip of each new feature. Forge subjects use its signature visuals (avatars, faces, the Streams wall); other work gets its own identity; papers and team work keep their venue's or team's look, and a talk's content stays within what its venue cleared.
+- **Rule:** The owner's apps, docs sites, READMEs, demos, talks, videos and portfolio aim past the state of the art in user and agent experience. Research each choice, match the subject's mood, show it before shipping, and add a short clip of each new feature in use. The Forge (the owner's own agent-workflow tools) uses its signature visuals, such as its avatars, worker faces and Streams wall, only on work about itself. Other work gets its own identity. Lab and team work and papers keep their venue's or team's look, and a talk's content stays within what its venue cleared. Flash never costs keyboard access, reduced motion, AA contrast or the phone layout.
 - **Why:** The owner wants everything to impress and the Forge to set the bar.
 - **Since:** 2026-12-22
-- **Check:** guidance: flash never costs function; keyboard, reduced motion, AA contrast and phone still pass.
+- **Check:** guidance: whether work impresses is a judgement; the slides and docs-site gates still check contrast and reduced motion.
 
 ## Rules of this file
 
