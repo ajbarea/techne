@@ -693,10 +693,42 @@ def _pythons() -> list[str]:
 SYSTEM_PYTHONS = _pythons()
 
 
+READERS = """
+import contextlib, importlib.util, io, json, sys
+from pathlib import Path
+shared, hygiene_py, alpha = sys.argv[1:4]
+sys.path.insert(0, shared)
+import techne_config as tc, cleanup, repo_kind
+spec = importlib.util.spec_from_file_location("hygiene", hygiene_py)
+hy = sys.modules["hygiene"] = importlib.util.module_from_spec(spec); spec.loader.exec_module(hy)
+hy.canonical_slug = lambda slug: slug
+cfg = tc.load(tc.techne_toml()); roster = tc.sisters(cfg)
+calls = {
+    "checkout_refusal": lambda: [tc.checkout_refusal(cfg, s, roster) for s in roster],
+    "matches": lambda: [tc.matches(cfg, s, {Path(alpha)}, None) for s in roster],
+    "roster_refusal": lambda: cleanup.roster_refusal(Path(alpha)),
+    "sister_entry": lambda: repo_kind.sister_entry({Path(alpha)}, ("me", "a"), tc.techne_toml()),
+    "load_sisters": lambda: hy.load_sisters([])[0],
+    "auto_targets": lambda: hy.auto_targets([alpha], [], True)[0],
+    "auto_targets between sweeps": lambda: hy.auto_targets([alpha], [], False)[0],
+    "print_env": lambda: hy.print_env(),
+}
+out = {}
+for name, call in calls.items():
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            out[name] = repr(call())
+    except BaseException as exc:
+        out[name] = "RAISED " + type(exc).__name__ + ": " + str(exc)
+print(json.dumps(out))
+"""
+
+
 @pytest.mark.parametrize("python", SYSTEM_PYTHONS)
-def test_a_path_the_filesystem_cannot_answer_for_is_a_reason_not_a_crash(tmp_path, python):
-    """A link loop (RuntimeError on 3.11-3.12) or an unreadable folder in any entry must not stop
-    the other sisters' checks: hygiene's hook would otherwise clean nothing, without a word."""
+def test_no_roster_reader_crashes_on_a_path_the_filesystem_cannot_answer_for(tmp_path, python):
+    """A link loop (Path.resolve raises on 3.11-3.12) or an unreadable folder in one entry must
+    not stop any reader of the others: hygiene's hook would clean nothing, without a word, and
+    cleanup and repo_kind would fail for every repo."""
     if subprocess.run(
         [python, "-c", "import sys; sys.exit(sys.version_info < (3, 11))"]
     ).returncode:
@@ -706,31 +738,39 @@ def test_a_path_the_filesystem_cannot_answer_for_is_a_reason_not_a_crash(tmp_pat
     loop.symlink_to(loop)
     locked = tmp_path / "locked"
     (locked / "x").mkdir(parents=True)
+    home = tmp_path / "home"
+    write_toml(
+        home,
+        f'workspace_root = "{tmp_path / "ws"}"\ngithub_user = "me"\n'
+        '[[sisters]]\nname = "alpha"\nstatus = "active"\n'
+        f'[[sisters]]\nname = "loop"\nstatus = "active"\npath = "{loop}"\n'
+        f'[[sisters]]\nname = "x"\nstatus = "active"\npath = "{locked / "x"}"\n',
+    )
+    nogh = tmp_path / "bin"
+    nogh.mkdir()
+    (nogh / "gh").write_text("#!/bin/sh\nexit 1\n")
+    (nogh / "gh").chmod(0o755)
     locked.chmod(0)
     try:
-        script = (
-            "import sys, json; sys.path.insert(0, sys.argv[1]); import techne_config as tc\n"
-            "cfg = json.loads(sys.argv[2]); roster = cfg['sisters']\n"
-            "print(json.dumps([tc.checkout_refusal(cfg, s, roster) for s in roster]))\n"
-        )
-        cfg = {
-            "workspace_root": str(tmp_path / "ws"), "github_user": "me",
-            "sisters": [
-                {"name": "alpha"},
-                {"name": "loop", "path": str(loop)},
-                {"name": "x", "path": str(locked / "x")},
-            ],
-        }  # fmt: skip
         proc = subprocess.run(
-            [python, "-I", "-c", script, str(TC.parent), json.dumps(cfg)],
+            [python, "-I", "-c", READERS, str(TC.parent), str(HYGIENE_SCRIPT), str(alpha)],
             capture_output=True, text=True, check=False,
+            env={"HOME": str(home), "PATH": f"{nogh}:{os.environ['PATH']}"},
         )  # fmt: skip
-        assert proc.returncode == 0, proc.stderr
-        ok, bad_loop, bad_locked = json.loads(proc.stdout)
-        assert ok is None, alpha
-        assert bad_loop and bad_locked
     finally:
         locked.chmod(0o755)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert not [k for k, v in out.items() if v.startswith("RAISED")], out
+    refusals = eval(out["checkout_refusal"])  # our own repr of a list of str | None
+    assert refusals[0] is None and refusals[1] and refusals[2], refusals
+
+
+def test_a_nul_byte_in_a_path_is_refused_when_read(tc, tmp_path):
+    with pytest.raises(tc.ConfigInvalid, match="NUL"):
+        tc.own_path({"name": "a", "path": "/x\0y"})
+    with pytest.raises(tc.ConfigInvalid, match="NUL"):
+        tc.workspace_root({"workspace_root": "/x\0y"})
 
 
 def test_a_failing_git_says_why(tc, tmp_path, monkeypatch):

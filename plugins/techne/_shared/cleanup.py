@@ -1163,7 +1163,7 @@ def roster_refusal(root: Path) -> str | None:
     hits = [s for s in roster if named(s) or techne_config.matches(cfg, s, {main}, found)]
     if any(s.get("registered_report") is True for s in hits):
         return REGISTERED
-    if not hits and ws is not None and main.is_relative_to(ws.resolve()):
+    if not hits and ws is not None and main.is_relative_to(techne_config.real(ws)):
         return f"{main.name} is under workspace_root but in no [[sisters]] entry → add it first"
     return None
 

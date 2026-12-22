@@ -175,13 +175,28 @@ def own_path(sister: dict, entry: str = "a [[sisters]] entry") -> Path | None:
         return None
     if not isinstance(raw, str) or not raw:
         raise ConfigInvalid(f"{entry}: path must be a non-empty string")
+    return _absolute(raw, f"{entry}: path")
+
+
+def _absolute(raw: str, what: str) -> Path:
+    """RAW as an absolute Path with `~` expanded, or ConfigInvalid naming WHAT: a `~user` that
+    names nobody here, a relative path (it would resolve against whatever folder a script runs
+    in), or a NUL byte, which no file system path holds and every os call refuses."""
+    if "\0" in raw:
+        raise ConfigInvalid(f"{what} {raw!r} holds a NUL byte")
     try:
         path = Path(raw).expanduser()
     except RuntimeError as exc:  # Path.expanduser on an unknown ~user
-        raise ConfigInvalid(f"{entry}: path {raw!r} names no home folder here") from exc
+        raise ConfigInvalid(f"{what} {raw!r} names no home folder here") from exc
     if not path.is_absolute():
-        raise ConfigInvalid(f"{entry}: path {raw!r} must be absolute or start with ~")
+        raise ConfigInvalid(f"{what} {raw!r} must be absolute or start with ~")
     return path
+
+
+def real(path: Path) -> Path:
+    """PATH with every link followed, as far as it goes. Never raises on a link loop, where
+    Path.resolve does before 3.13, so one odd roster entry never stops a reader of the others."""
+    return Path(os.path.realpath(path))
 
 
 def own_repo(sister: dict, entry: str = "a [[sisters]] entry") -> tuple[str, str] | None:
@@ -235,13 +250,7 @@ def workspace_root(cfg: dict) -> Path | None:
         return None
     if not root:
         raise ConfigInvalid("workspace_root is empty")
-    try:
-        path = Path(root).expanduser()
-    except RuntimeError as exc:  # Path.expanduser on an unknown ~user
-        raise ConfigInvalid(f"workspace_root {root!r} names no home folder here") from exc
-    if not path.is_absolute():
-        raise ConfigInvalid(f"workspace_root {root!r} must be absolute or start with ~")
-    return path
+    return _absolute(root, "workspace_root")
 
 
 def github_user(cfg: dict) -> str | None:
@@ -297,7 +306,7 @@ def matches(cfg: dict, sister: dict, checkouts: set[Path], found: tuple[str, str
     """Whether a repo is this sister: one of its CHECKOUTS (resolved here) is the sister's
     checkout, or its GitHub slug FOUND is the sister's slug (another clone), case-insensitive."""
     path = checkout(cfg, sister)
-    if path is not None and path.resolve() in {p.resolve() for p in checkouts}:
+    if path is not None and real(path) in {real(p) for p in checkouts}:
         return True
     return same_slug(found, slug(cfg, sister))
 
@@ -343,7 +352,7 @@ def checkout_refusal(
     one bad entry never stops the other sisters' checks."""
     try:
         return _refusal(cfg, sister, roster, canonical)
-    except (OSError, RuntimeError) as exc:  # 3.11-3.12 raise RuntimeError on a link loop
+    except (OSError, RuntimeError, ValueError) as exc:  # a reason for any path, never a crash
         return f"{checkout(cfg, sister)} cannot be checked: {exc}"
 
 
@@ -360,7 +369,7 @@ def _refusal(
         if path.is_symlink() and not path.exists():
             return f"{path} is a link to a missing folder"
         return f"{path} is not a folder" if path.exists() else f"{path} does not exist"
-    real = path.resolve()
+    here = real(path)
     # One call that git before 2.31 answers too (no --path-format): the top of the working tree,
     # then the git and common dirs, relative to PATH when git prints them so. A main checkout is
     # its own top and its git dir is the common one; that holds for a `.git` file
@@ -369,8 +378,8 @@ def _refusal(
     found = out.splitlines() if out else []
     if len(found) != 3:
         return f"{path} is not a git checkout" + (f" ({why})" if why else "")
-    top, gitdir, common = (Path(path, f).resolve() for f in found)
-    if top != real:
+    top, gitdir, common = (real(Path(path, f)) for f in found)
+    if top != here:
         return f"{path} is not the top of its repository ({top} is)"
     if gitdir != common:
         main = common.parent if common.name == ".git" else common
@@ -381,10 +390,10 @@ def _refusal(
         there = checkout(cfg, other)
         if there is None:
             continue
-        there = Path(os.path.realpath(there))  # never raises, whatever the other entry holds
-        if real == there:
+        there = real(there)
+        if here == there:
             return f"{path} is also the checkout of [[sisters]] {other['name']!r}"
-        if real.is_relative_to(there):
+        if here.is_relative_to(there):
             return f"{path} is inside the checkout of [[sisters]] {other['name']!r} ({there})"
     want = slug(cfg, sister)
     if want is None:
