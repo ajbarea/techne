@@ -1389,44 +1389,87 @@ def canonical_slug(slug: str) -> str:
         return slug
 
 
-def read_config() -> tuple[Path, str, list[dict]]:
-    """(workspace_root, github_user, [[sisters]] tables), or exit with a message."""
+def read_config() -> tuple[dict, Path, str, list[dict]]:
+    """(techne.toml, workspace_root, github_user, [[sisters]] tables), or exit with a message."""
     where = f"Run /techne:setup, or see {doctor_lib.CONFIG_DOCS}"
     try:
         cfg = tc.load(TECHNE_TOML)
         if cfg is None:
             sys.exit(f"sisters: {TECHNE_TOML} not found. {where}")
-        return tc.required(cfg, TECHNE_TOML)
+        return (cfg, *tc.required(cfg, TECHNE_TOML))
     except tc.ConfigError as exc:
         sys.exit(f"sisters: {exc}. {where}")
 
 
-def load_sisters(names: list[str]) -> tuple[list[tuple[str, str, str]], str]:
-    ws, me, sisters = read_config()
+def canonical_pair(pair: tuple[str, str]) -> tuple[str, str]:
+    owner, _, name = canonical_slug("/".join(pair)).partition("/")
+    return owner, name
+
+
+# A target is (name, slug, path) or (name, slug, path, refusal): a refused one is reported, never
+# surveyed, so nothing in it is removed.
+Target = tuple[str, ...]
+
+
+def load_sisters(names: list[str]) -> tuple[list[Target], str]:
+    """The active roster, or the NAMES, as targets. Each checkout and slug comes from techne_config
+    (a `path` or `repo` in the entry, else workspace_root/<name> and github_user/<name>), and each
+    carries checkout_refusal's reason when there is one, so --apply and --auto skip it too."""
+    cfg, ws, me, sisters = read_config()
     chosen = names or [s["name"] for s in sisters if tc.is_active(s)]
     bad = [n for n in chosen if not tc.folder_name(n)]
     if bad:
         sys.exit(f"sisters: {bad[0]!r} is not a repo folder name under {ws}")
-    return [(n, f"{me}/{n}", str(ws / n)) for n in chosen], me
+    by_name = {s["name"]: s for s in sisters}
+    canonical = functools.lru_cache(maxsize=None)(canonical_pair)  # one gh call per slug
+    targets: list[Target] = []
+    for name in chosen:
+        sister = by_name.get(name) or {"name": name}
+        try:
+            refusal = tc.checkout_refusal(cfg, sister, sisters, canonical)
+            slug, path = tc.slug(cfg, sister), tc.checkout(cfg, sister)
+        except tc.ConfigError as exc:  # sisters() checked the roster, so a --repo name only
+            sys.exit(f"sisters: {exc}")
+        assert slug is not None and path is not None  # tc.required() checked both
+        target = (name, "/".join(slug), str(path))
+        targets.append((*target, refusal) if refusal else target)
+    return targets, me
+
+
+def sh_function(name: str, values: dict[str, str]) -> str:
+    """A POSIX shell function that prints VALUES[$1] and fails for any other argument, so a check
+    that names a sister wrongly stops instead of reading another folder."""
+    arm = " {}) printf '%s\\n' {} ;;"
+    arms = "".join(arm.format(shlex.quote(k), shlex.quote(v)) for k, v in values.items())
+    return f"{name}() {{ case $1 in{arms} *) return 1 ;; esac; }}"
 
 
 def print_env() -> None:
-    """The audit preamble's shell variables, quoted for eval."""
-    ws, me, sisters = read_config()
+    """The audit preamble's shell variables and its two lookups, quoted for eval: sister_path NAME
+    and sister_slug NAME print the checkout and the owner/name techne_config resolves."""
+    cfg, ws, me, sisters = read_config()
     active = [s for s in sisters if tc.is_active(s)]
     if not active:
         sys.exit(f"sisters: no active sisters in {TECHNE_TOML}. Run /techne:setup.")
     team = [s["name"] for s in active if tc.is_team(s)]
+    paths = {s["name"]: str(tc.checkout(cfg, s)) for s in active}
+    slugs = {s["name"]: "/".join(tc.slug(cfg, s) or ()) for s in active}
     print(f"SISTERS={shlex.quote(' '.join(s['name'] for s in active))}")
     print(f"TEAM_SISTERS={shlex.quote(' '.join(team))}")
     print(f"WORKSPACE={shlex.quote(str(ws))}")
     print(f"GITHUB_USER={shlex.quote(me)}")
+    print(sh_function("sister_path", paths))
+    print(sh_function("sister_slug", slugs))
 
 
-def survey(targets: list[tuple[str, str, str]], me: str) -> list[Repo]:
+def survey(targets: list[Target], me: str) -> list[Repo]:
     repos = []
-    for name, slug, path in targets:
+    for name, slug, path, *refused in targets:
         repo = Repo(name, slug, path)
+        if refused:
+            repo.error = f"refused: {refused[0]}"
+            repos.append(repo)
+            continue
         try:
             repo.items = collect(name, path, slug, me, fetch_prs(slug), repo)
         except (RuntimeError, OSError) as exc:  # one broken repo never stops the rest
@@ -1730,17 +1773,19 @@ def repo_for_path(
     return repo, slug, main
 
 
-def auto_targets(
-    paths: list[str], names: list[str], sweep: bool
-) -> tuple[list[tuple[str, str, str]], str]:
+def auto_targets(paths: list[str], names: list[str], sweep: bool) -> tuple[list[Target], str]:
     """The roster (when SWEEP) plus the repo of each path. The hook's own repo always counts."""
     roster_targets, me = load_sisters(names)
-    roster = {os.path.realpath(p): n for n, _, p in roster_targets}
+    roster = {os.path.realpath(t[2]): t[0] for t in roster_targets}
     slugs = (
-        frozenset(canonical_slug(s).lower() for _, s, _ in roster_targets) if paths else frozenset()
+        frozenset(canonical_slug(t[1]).lower() for t in roster_targets) if paths else frozenset()
     )
-    targets = [(n, canonical_slug(s), p) for n, s, p in roster_targets] if sweep else []
-    seen = {os.path.realpath(p) for _, _, p in targets}
+    targets: list[Target] = (
+        [(t[0], canonical_slug(t[1]), *t[2:]) for t in roster_targets] if sweep else []
+    )
+    # A refused roster checkout stays refused when a session starts in it: its path is seen.
+    seen = {os.path.realpath(t[2]) for t in roster_targets if len(t) > 3}
+    seen |= {os.path.realpath(t[2]) for t in targets}
     for directory in paths:
         found = repo_for_path(directory, me, roster, slugs)
         if found and found[2] not in seen:
@@ -1763,9 +1808,12 @@ def held_lines(repo: Repo) -> dict[str, list[str]]:
     return out
 
 
-def auto_report(removed: list[str], held: list[str], closed: list[str]) -> str:
+def auto_report(
+    removed: list[str], held: list[str], closed: list[str], refused: list[str] | None = None
+) -> str:
     sections = []
     for title, lines in (
+        ("Not cleaned: fix its [[sisters]] entry in ~/.claude/techne.toml", refused or []),
         ("Removed", removed),
         ("Held after merge", held),
         ("Closed without merging", closed),
@@ -1824,6 +1872,7 @@ def clean_targets(paths: list[str], names: list[str], sweep: bool, log: Path) ->
     removed: list[str] = []
     held: list[str] = []
     closed: list[str] = []
+    refused = [f"- {t[0]}: {t[3]}" for t in targets if len(t) > 3]
     for target in targets:
         if over_deadline():
             break
@@ -1855,7 +1904,7 @@ def clean_targets(paths: list[str], names: list[str], sweep: bool, log: Path) ->
             closed += lines["closed"]
         except Exception:
             continue
-    text = auto_report(removed, held, closed)
+    text = auto_report(removed, held, closed, refused)
     return f"{text}\n\nRemovals are logged in {log}." if removed else text
 
 

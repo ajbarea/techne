@@ -1133,10 +1133,11 @@ REGISTERED = "techne.toml marks it registered_report: its text is never edited â
 
 def roster_refusal(root: Path) -> str | None:
     """Why ~/.claude/techne.toml forbids a prune at ROOT, or None. It forbids one for a sister
-    marked `registered_report = true` (REGISTERED), matched by its main worktree under
-    workspace_root, its folder name or its origin's repo name, so a linked worktree or another
-    clone is caught too; for a repo under workspace_root that is no sister; and when the roster
-    cannot be read."""
+    marked `registered_report = true` (REGISTERED), matched by its main worktree against the
+    sister's checkout (its `path`, else workspace_root/<name>), its folder name or its origin's
+    repo name against the sister's name or the name in its `repo`, or its origin against the
+    sister's slug, so a linked worktree or another clone is caught too; for a repo under
+    workspace_root that is no sister; and when the roster cannot be read."""
     techne_config = sibling("techne_config")
     try:
         cfg = techne_config.load()
@@ -1153,11 +1154,13 @@ def roster_refusal(root: Path) -> str | None:
     # GitHub names ignore case, so every name compares lowercased. A name alone matches, owner
     # or not (a GitHub slug match is one of these), which only ever refuses more.
     names = {n.lower() for n in (main.name, origin) if n}
-    hits = [
-        s
-        for s in roster
-        if s["name"].lower() in names or techne_config.matches(cfg, s, {main}, None)
-    ]
+    found = sibling("git_env").github_slug(url) if url else None
+
+    def named(sister: dict) -> bool:
+        slug = techne_config.slug(cfg, sister)
+        return sister["name"].lower() in names or bool(slug and slug[1].lower() in names)
+
+    hits = [s for s in roster if named(s) or techne_config.matches(cfg, s, {main}, found)]
     if any(s.get("registered_report") is True for s in hits):
         return REGISTERED
     if not hits and ws is not None and main.is_relative_to(ws.resolve()):

@@ -13,7 +13,7 @@ Audit the active sister repos for cross-repo drift. Report every finding, groupe
 
 ## Config (load first)
 
-Active sister list, workspace root, and GitHub user are read from `~/.claude/techne.toml` at runtime. Run this preamble before any audit checks below; it sets `$SISTERS`, `$TEAM_SISTERS` (active sisters marked `kind = "team"`), `$WORKSPACE`, and `$GITHUB_USER`:
+Active sister list, workspace root, and GitHub user are read from `~/.claude/techne.toml` at runtime. Run this preamble before any audit checks below; it sets `$SISTERS`, `$TEAM_SISTERS` (active sisters marked `kind = "team"`), `$WORKSPACE`, and `$GITHUB_USER`, and defines the shell functions `sister_path NAME` and `sister_slug NAME`:
 
 ```
 env=$(python3 "<skill-dir>/scripts/hygiene.py" --env) && eval "$env"
@@ -21,7 +21,7 @@ env=$(python3 "<skill-dir>/scripts/hygiene.py" --env) && eval "$env"
 
 The script prints one line and exits 1 when the file is missing, cannot be read, is not valid TOML, lacks a key or has one of the wrong type, has a malformed `[[sisters]]` list, or lists no active sister. Report that line and stop.
 
-If `~/.claude/techne.toml` is missing or yields zero active sisters, stop and tell the user to run /techne:setup; do not guess. Each sister's canonical local path is `$WORKSPACE/<name>` and its GitHub slug is `$GITHUB_USER/<name>`.
+If `~/.claude/techne.toml` is missing or yields zero active sisters, stop and tell the user to run /techne:setup; do not guess. Each sister's local path is `$(sister_path <name>)`: its `path` in techne.toml, else `$WORKSPACE/<name>`. Its GitHub slug is `$(sister_slug <name>)`: its `repo`, else `$GITHUB_USER/<name>`. Both fail for a name not in the roster. Clean mode never touches a sister whose checkout is missing, is not the main checkout of its repository, sits inside another sister's checkout, or has an origin other than its slug: the report names it as refused, and the fix is its `[[sisters]]` entry.
 
 ## What to check
 

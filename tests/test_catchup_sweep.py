@@ -322,7 +322,7 @@ def test_a_subdirectory_of_a_clone_still_resolves(sw, fp, clone):
 
 
 def test_a_bare_name_is_looked_up_under_the_workspace_root(sw, fp, clone, monkeypatch):
-    monkeypatch.setattr(sw, "workspace_root", lambda: clone.parent)
+    monkeypatch.setattr(sw, "named_checkout", lambda name: clone.parent / name)
     register_toplevel(fp, clone, clone)
     fp.register(
         ["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
@@ -332,7 +332,7 @@ def test_a_bare_name_is_looked_up_under_the_workspace_root(sw, fp, clone, monkey
 
 
 def test_an_unresolvable_name_says_where_it_looked(sw, fp, tmp_path, monkeypatch):
-    monkeypatch.setattr(sw, "workspace_root", lambda: tmp_path)
+    monkeypatch.setattr(sw, "named_checkout", lambda name: tmp_path / name)
     monkeypatch.chdir(tmp_path)
     fp.keep_last_process(True)  # every candidate path is probed, not just one
     fp.register(["git", fp.any()], returncode=128, stderr="not a git repository")
@@ -590,7 +590,7 @@ def test_the_workspace_root_is_read_as_toml_with_cwd_as_fallback(
     monkeypatch.setattr(sw, "TECHNE_TOML", path)
     monkeypatch.chdir(tmp_path)
     want = tmp_path / expected if expected else tmp_path.parent
-    assert sw.workspace_root() == want
+    assert sw.named_checkout("r") == want / "r"
 
 
 def test_an_unreadable_config_says_why_before_falling_back(sw, tmp_path, monkeypatch, capsys):
@@ -598,7 +598,7 @@ def test_an_unreadable_config_says_why_before_falling_back(sw, tmp_path, monkeyp
     path.write_text('workspace_root = "/w"\n[board]\nnumber = 07\n', encoding="utf-8")
     monkeypatch.setattr(sw, "TECHNE_TOML", path)
     monkeypatch.chdir(tmp_path)
-    assert sw.workspace_root() == tmp_path.parent
+    assert sw.named_checkout("r") == tmp_path.parent / "r"
     assert "is not valid TOML" in capsys.readouterr().err
 
 
@@ -606,7 +606,7 @@ def test_a_bare_name_that_is_no_clone_never_falls_back_to_the_cwd_repo(
     sw, fp, clone, tmp_path, monkeypatch
 ):
     ws = tmp_path / "ws"
-    monkeypatch.setattr(sw, "workspace_root", lambda: ws)
+    monkeypatch.setattr(sw, "named_checkout", lambda name: ws / name)
     monkeypatch.chdir(clone)
     fp.register(["git", "-C", str(ws / "zzz"), "rev-parse", "--show-toplevel"], returncode=128)
     register_toplevel(fp, clone, clone)  # the cwd is a clone, and must not be used

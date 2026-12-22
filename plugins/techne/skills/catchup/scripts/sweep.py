@@ -8,7 +8,7 @@ The per-PR REST loop this replaces cost two calls per open PR.
 Usage:
     sweep.py <repo> [--since ISO8601] [--window-days N] [--prs N] [--issues N]
 
-<repo> is "owner/name", a bare name resolved against workspace_root in
+<repo> is "owner/name", a bare name resolved to a sister's checkout in
 ~/.claude/techne.toml, or a path to a clone or to any directory inside one.
 Clones nested beneath a path argument are reported, not swept.
 Writes JSON to stdout; diagnostics to stderr.
@@ -151,16 +151,20 @@ def run(cmd, **kw):
     return proc.stdout.strip()
 
 
-def workspace_root():
-    """workspace_root from techne.toml (`~` expanded), or the parent of cwd when there is none
-    or the file cannot be read."""
+def named_checkout(name):
+    """Where a bare NAME is: the checkout of the [[sisters]] entry by that name (its `path`, else
+    workspace_root/NAME), else workspace_root/NAME, else NAME beside the current folder when
+    techne.toml has neither or cannot be read."""
+    path = None
     try:
         cfg = tc.load(TECHNE_TOML)
-        root = tc.workspace_root(cfg) if cfg else None
+        if cfg is not None:
+            sister = next((s for s in tc.sisters(cfg, TECHNE_TOML) if s["name"] == name), None)
+            root = tc.workspace_root(cfg)
+            path = tc.checkout(cfg, sister) if sister else (root / name if root else None)
     except tc.ConfigError as exc:
         print(f"catchup: {exc}; looking for repos beside the current folder", file=sys.stderr)
-        root = None
-    return root or Path.cwd().parent
+    return path or Path.cwd().parent / name
 
 
 def git_root(path):
@@ -223,7 +227,7 @@ def resolve_repo(name):
         elif "/" in name:
             return name, None  # owner/name, not a path on this machine
         else:
-            candidates.append(workspace_root() / name)
+            candidates.append(named_checkout(name))
     else:
         candidates.append(Path.cwd())
     for path in candidates:

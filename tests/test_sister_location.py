@@ -1,0 +1,514 @@
+"""A sister outside workspace_root (`path`) or owned by an organization (`repo`), techne#468.
+
+techne_config.checkout() and techne_config.slug() are the one place a sister's folder and GitHub
+repo come from; every reader of the roster asks them. checkout_refusal() guards what removes
+branches and worktrees (sisters clean mode), so its matrix covers each kind of wrong path:
+missing, a file, a broken link, not a repository, a subfolder, a linked worktree, the same as or
+inside another sister's checkout, no GitHub origin, another origin.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from conftest import CLEANUP_SCRIPT, HYGIENE_SCRIPT, ROOT, _load
+
+TC = ROOT / "plugins" / "techne" / "_shared" / "techne_config.py"
+SCRIPTS = ROOT / "plugins" / "techne" / "skills" / "sisters" / "scripts"
+
+
+@pytest.fixture(scope="module")
+def tc():
+    return _load("techne_config", TC)
+
+
+@pytest.fixture(autouse=True)
+def _git_identity(monkeypatch, tmp_path):
+    for key, value in {
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@t",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@t",
+        "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"),
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }.items():
+        monkeypatch.setenv(key, value)
+
+
+def git(cwd: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args], check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def repo(path: Path, origin: str | None = "https://github.com/me/x.git") -> Path:
+    """A main checkout at PATH with one commit and ORIGIN as its origin URL."""
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(path)], check=True)
+    (path / "f").write_text("f")
+    git(path, "add", "f")
+    git(path, "commit", "-qm", "f")
+    if origin:
+        git(path, "remote", "add", "origin", origin)
+    return path
+
+
+def gh_url(owner: str, name: str) -> str:
+    return f"https://github.com/{owner}/{name}.git"
+
+
+# --- the roster fields -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "path, said",
+    [("rel/dir", "must be absolute or start with ~"), ("", "non-empty string"),
+     (7, "non-empty string"), ("~nosuchuser-techne/x", "names no home folder")],
+)  # fmt: skip
+def test_a_bad_path_makes_the_roster_invalid(tc, path, said):
+    with pytest.raises(tc.ConfigInvalid, match=said) as exc:
+        tc.sisters({"sisters": [{"name": "a", "path": path}]})
+    assert "entry 1 (a)" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "value", ["a", "a/b/c", "-a/b", "a-/b", "a/..", "a/.", "a b/c", "a/b c", 7, "", "/b", "a/"]
+)
+def test_a_bad_repo_makes_the_roster_invalid(tc, value):
+    with pytest.raises(tc.ConfigInvalid, match='must be "owner/name"'):
+        tc.sisters({"sisters": [{"name": "a", "repo": value}]})
+
+
+@pytest.mark.parametrize("value", ["ldqis/ldqis", "Org-1/re.po_x", "a/b", "my-org/.github"])
+def test_a_good_repo_is_owner_and_name(tc, value):
+    assert tc.sisters({"sisters": [{"name": "a", "repo": value}]})
+    assert tc.slug({}, {"name": "a", "repo": value}) == tuple(value.split("/"))
+
+
+def test_checkout_is_the_path_else_the_folder_under_the_root(tc, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cfg = {"workspace_root": "/ws", "github_user": "me"}
+    assert tc.checkout(cfg, {"name": "a"}) == Path("/ws/a")
+    assert tc.checkout(cfg, {"name": "a", "path": "~/elsewhere"}) == tmp_path / "elsewhere"
+    assert tc.checkout(cfg, {"name": "a", "path": "/abs/b"}) == Path("/abs/b")
+    assert tc.checkout({}, {"name": "a", "path": "/abs/b"}) == Path("/abs/b")
+    assert tc.checkout({}, {"name": "a"}) is None
+
+
+def test_slug_is_the_repo_else_the_user_and_name(tc):
+    cfg = {"github_user": "me"}
+    assert tc.slug(cfg, {"name": "a"}) == ("me", "a")
+    assert tc.slug(cfg, {"name": "a", "repo": "org/b"}) == ("org", "b")
+    assert tc.slug({}, {"name": "a"}) is None
+
+
+def test_matches_by_the_path_and_by_the_repo(tc, tmp_path):
+    (tmp_path / "out").mkdir()
+    cfg = {"workspace_root": str(tmp_path / "ws"), "github_user": "me"}
+    sister = {"name": "a", "path": str(tmp_path / "out"), "repo": "Org/A"}
+    assert tc.matches(cfg, sister, {tmp_path / "out"}, None)
+    assert not tc.matches(cfg, sister, {tmp_path / "ws" / "a"}, None)
+    assert tc.matches(cfg, sister, set(), ("org", "a"))
+    # repo replaces github_user/<name>: the user's own slug no longer names this sister
+    assert not tc.matches(cfg, sister, set(), ("me", "a"))
+
+
+# --- checkout_refusal: type x location x state -------------------------------------------------
+
+
+def roster_of(*entries: dict) -> list[dict]:
+    return list(entries)
+
+
+def refusal(tc, cfg: dict, sister: dict, roster: list[dict] | None = None, **kw) -> str | None:
+    return tc.checkout_refusal(cfg, sister, roster if roster is not None else [sister], **kw)
+
+
+def test_a_main_checkout_with_its_origin_is_accepted(tc, tmp_path):
+    ws = tmp_path / "ws"
+    repo(ws / "a", gh_url("me", "a"))
+    cfg = {"workspace_root": str(ws), "github_user": "me"}
+    assert refusal(tc, cfg, {"name": "a"}) is None
+
+
+def test_a_path_outside_the_root_is_accepted(tc, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    repo(tmp_path / "home" / "hestia", gh_url("Me", "Hestia"))
+    cfg = {"workspace_root": str(tmp_path / "ws"), "github_user": "me"}
+    assert refusal(tc, cfg, {"name": "hestia", "path": "~/hestia"}) is None
+
+
+def test_an_org_repo_is_accepted_by_its_repo(tc, tmp_path):
+    ws = tmp_path / "ws"
+    repo(ws / "ldqis", gh_url("ldqis", "ldqis"))
+    cfg = {"workspace_root": str(ws), "github_user": "me"}
+    assert refusal(tc, cfg, {"name": "ldqis", "repo": "ldqis/ldqis"}) is None
+    said = refusal(tc, cfg, {"name": "ldqis"})
+    assert said and "has origin ldqis/ldqis, not me/ldqis" in said
+    assert 'repo = "ldqis/ldqis"' in said
+
+
+def test_a_link_to_a_checkout_is_accepted(tc, tmp_path):
+    real = repo(tmp_path / "real" / "a", gh_url("me", "a"))
+    (tmp_path / "link").symlink_to(real)
+    cfg = {"github_user": "me"}
+    assert refusal(tc, cfg, {"name": "a", "path": str(tmp_path / "link")}) is None
+
+
+def test_a_renamed_repo_is_accepted_through_canonical_only(tc, tmp_path):
+    path = repo(tmp_path / "hestia", gh_url("me", "claude-prefs"))
+    cfg = {"github_user": "me"}
+    sister = {"name": "hestia", "path": str(path)}
+    assert "has origin me/claude-prefs" in (refusal(tc, cfg, sister) or "")
+    renamed = {("me", "claude-prefs"): ("me", "hestia")}
+    asked = []
+
+    def canonical(pair):
+        asked.append(pair)
+        return renamed.get(pair, pair)
+
+    assert refusal(tc, cfg, sister, canonical=canonical) is None
+    # asked only when the two differ as written
+    asked.clear()
+    path2 = repo(tmp_path / "b", gh_url("me", "b"))
+    assert refusal(tc, cfg, {"name": "b", "path": str(path2)}, canonical=canonical) is None
+    assert asked == []
+
+
+@pytest.mark.parametrize(
+    "state, said",
+    [("missing", "does not exist"), ("file", "is not a folder"),
+     ("broken-link", "is a link to a missing folder"), ("plain-folder", "is not a git checkout"),
+     ("subfolder", "is not the main checkout"), ("worktree", "is not the main checkout"),
+     ("no-origin", "has no GitHub origin"), ("local-origin", "has no GitHub origin"),
+     ("other-origin", "has origin someone/else, not me/a")],
+)  # fmt: skip
+def test_every_wrong_checkout_is_refused(tc, tmp_path, state, said):
+    target = tmp_path / "t"
+    if state == "file":
+        target.write_text("x")
+    elif state == "broken-link":
+        target.symlink_to(tmp_path / "gone")
+    elif state == "plain-folder":
+        target.mkdir()
+    elif state == "subfolder":
+        repo(tmp_path / "r", gh_url("me", "a"))
+        target = tmp_path / "r" / "sub"
+        target.mkdir()
+    elif state == "worktree":
+        main = repo(tmp_path / "r", gh_url("me", "a"))
+        git(main, "worktree", "add", "-q", str(target), "-b", "wt")
+    elif state == "no-origin":
+        repo(target, None)
+    elif state == "local-origin":
+        repo(target, str(tmp_path / "origin.git"))
+    elif state == "other-origin":
+        repo(target, gh_url("someone", "else"))
+    cfg = {"github_user": "me"}
+    said_now = refusal(tc, cfg, {"name": "a", "path": str(target)})
+    assert said_now and said in said_now
+
+
+def test_a_path_that_is_another_sisters_checkout_is_refused_for_both(tc, tmp_path):
+    ws = tmp_path / "ws"
+    repo(ws / "a", gh_url("me", "a"))
+    cfg = {"workspace_root": str(ws), "github_user": "me"}
+    a, b = {"name": "a"}, {"name": "b", "path": str(ws / "a"), "repo": "me/a"}
+    roster = roster_of(a, b)
+    assert "also the checkout of [[sisters]] 'b'" in (refusal(tc, cfg, a, roster) or "")
+    assert "also the checkout of [[sisters]] 'a'" in (refusal(tc, cfg, b, roster) or "")
+
+
+def test_a_path_inside_another_sisters_checkout_is_refused(tc, tmp_path):
+    """A clone nested in another sister's folder: never act on it through this entry."""
+    ws = tmp_path / "ws"
+    repo(ws / "a", gh_url("me", "a"))
+    nested = repo(ws / "a" / "vendor" / "b", gh_url("me", "b"))
+    cfg = {"workspace_root": str(ws), "github_user": "me"}
+    a, b = {"name": "a"}, {"name": "b", "path": str(nested)}
+    said = refusal(tc, cfg, b, roster_of(a, b))
+    assert said and "is inside the checkout of [[sisters]] 'a'" in said
+    assert refusal(tc, cfg, a, roster_of(a, b)) is None  # the outer one is still its own
+
+
+def test_a_link_into_another_sisters_checkout_is_refused(tc, tmp_path):
+    ws = tmp_path / "ws"
+    repo(ws / "a", gh_url("me", "a"))
+    (tmp_path / "alias").symlink_to(ws / "a")
+    cfg = {"workspace_root": str(ws), "github_user": "me"}
+    a, b = {"name": "a"}, {"name": "b", "path": str(tmp_path / "alias"), "repo": "me/a"}
+    assert "also the checkout of [[sisters]] 'a'" in (refusal(tc, cfg, b, roster_of(a, b)) or "")
+
+
+def test_no_root_and_no_path_is_refused(tc):
+    assert "has no path" in (refusal(tc, {"github_user": "me"}, {"name": "a"}) or "")
+
+
+def test_a_relative_path_is_refused_by_raising(tc):
+    with pytest.raises(tc.ConfigInvalid, match="must be absolute"):
+        refusal(tc, {"github_user": "me"}, {"name": "a", "path": "rel"})
+
+
+def test_the_refusal_ignores_the_callers_git_overrides(tc, tmp_path, monkeypatch):
+    """From a git hook GIT_DIR points elsewhere; the check must still read the sister's folder."""
+    other = repo(tmp_path / "other", gh_url("someone", "else"))
+    path = repo(tmp_path / "a", gh_url("me", "a"))
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    assert refusal(tc, {"github_user": "me"}, {"name": "a", "path": str(path)}) is None
+
+
+# --- named_checkout: the read-only scripts handed "$WORKSPACE" $SISTERS ------------------------
+
+
+def write_toml(home: Path, body: str) -> None:
+    (home / ".claude").mkdir(parents=True, exist_ok=True)
+    (home / ".claude" / "techne.toml").write_text(body)
+
+
+def test_named_checkout_uses_the_roster_path(tc, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    write_toml(
+        tmp_path,
+        'github_user = "me"\nworkspace_root = "/elsewhere"\n'
+        '[[sisters]]\nname = "h"\npath = "~/h"\n[[sisters]]\nname = "a"\n',
+    )
+    ws = tmp_path / "ws"
+    assert tc.named_checkout(ws, "h") == tmp_path / "h"
+    assert tc.named_checkout(ws, "a") == ws / "a"  # the caller's workspace, not the file's
+    assert tc.named_checkout(ws, "zzz") == ws / "zzz"
+
+
+@pytest.mark.parametrize("body", [None, "not = [toml", '[[sisters]]\nname = "h"\npath = "rel"\n'])
+def test_named_checkout_falls_back_when_the_roster_is_unusable(tc, tmp_path, monkeypatch, body):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    if body is not None:
+        write_toml(tmp_path, body)
+    assert tc.named_checkout(tmp_path / "ws", "h") == tmp_path / "ws" / "h"
+
+
+@pytest.mark.parametrize("script", ["agents_md.py", "security_floor.py"])
+def test_the_read_only_scripts_read_the_path(tmp_path, script):
+    """agents_md and security_floor take "$WORKSPACE" NAME...; a `path` sister must be read where
+    it is, not as a missing WORKSPACE/NAME."""
+    home = tmp_path / "home"
+    out = repo(home / "outside", gh_url("me", "outside"))
+    (out / "CLAUDE.md").write_text("# rules\n")
+    write_toml(
+        home,
+        f'github_user = "me"\nworkspace_root = "{tmp_path / "ws"}"\n'
+        '[[sisters]]\nname = "outside"\npath = "~/outside"\n',
+    )
+    env = {**os.environ, "HOME": str(home), "TECHNE_GH": "false"}
+    run = subprocess.run(
+        [sys.executable, str(SCRIPTS / script), str(tmp_path / "ws"), "outside"],
+        capture_output=True, text=True, env=env, timeout=60, check=False,
+    )  # fmt: skip
+    assert "Traceback" not in run.stderr, run.stderr
+    assert "no such" not in run.stdout.lower() and "not a git" not in run.stdout.lower()
+    assert "outside" in run.stdout
+
+
+def test_the_read_only_scripts_resolve_through_named_checkout():
+    """Each script that takes "$WORKSPACE" NAME... joins them only through named_checkout."""
+    for name in ("agents_md.py", "security_floor.py", "citation.py", "branch_protection.py"):
+        text = (SCRIPTS / name).read_text()
+        assert "tc.named_checkout(workspace," in text, name
+        assert "workspace / name" not in text and "workspace / repo" not in text, name
+
+
+# --- hygiene: the preamble and clean mode -------------------------------------------------------
+
+
+@pytest.fixture
+def hy():
+    return _load("techne_hygiene_468", HYGIENE_SCRIPT)
+
+
+def env_of(home: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, str(HYGIENE_SCRIPT), "--env"],
+        env={"HOME": str(home), "PATH": os.environ["PATH"]},
+        capture_output=True, text=True, check=False,
+    )  # fmt: skip
+
+
+def test_env_defines_sister_path_and_sister_slug(tmp_path):
+    home = tmp_path / "home"
+    write_toml(
+        home,
+        'github_user = "me"\nworkspace_root = "~/w x"\n'
+        '[[sisters]]\nname = "a"\n'
+        '[[sisters]]\nname = "it\'s"\npath = "~/el se/it\'s"\nrepo = "Org-1/re.po"\n'
+        '[[sisters]]\nname = "off"\nstatus = "backburner"\npath = "/off"\n',
+    )
+    proc = env_of(home)
+    assert proc.returncode == 0, proc.stderr
+    script = (
+        proc.stdout
+        + 'for r in $SISTERS; do sister_path "$r"; sister_slug "$r"; done\n'
+        + "sister_path off || echo refused-off\nsister_slug '' || echo refused-empty\n"
+    )
+    for shell in ("bash", "sh"):
+        out = subprocess.run([shell, "-c", script], capture_output=True, text=True, check=True)
+        assert out.stdout.splitlines() == [
+            f"{home}/w x/a",
+            "me/a",
+            f"{home}/el se/it's",
+            "Org-1/re.po",
+            "refused-off",
+            "refused-empty",
+        ], shell
+
+
+def test_env_refuses_a_relative_path_with_the_setup_pointer(tmp_path):
+    home = tmp_path / "home"
+    write_toml(
+        home, 'github_user = "me"\nworkspace_root = "/w"\n[[sisters]]\nname = "a"\npath = "a"\n'
+    )
+    proc = env_of(home)
+    assert proc.returncode == 1 and proc.stdout == ""
+    assert "must be absolute" in proc.stderr and "/techne:setup" in proc.stderr
+
+
+def roster_home(tmp_path: Path, monkeypatch, hy, body: str) -> Path:
+    home = tmp_path / "home"
+    write_toml(home, body)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(hy, "TECHNE_TOML", home / ".claude" / "techne.toml")
+    monkeypatch.setattr(hy, "canonical_slug", lambda slug: slug)
+    return home
+
+
+def test_load_sisters_resolves_the_path_and_the_repo(hy, tmp_path, monkeypatch):
+    home = roster_home(
+        tmp_path, monkeypatch, hy,
+        f'github_user = "me"\nworkspace_root = "{tmp_path / "ws"}"\n'
+        '[[sisters]]\nname = "hestia"\npath = "~/hestia"\n'
+        '[[sisters]]\nname = "ldqis"\nrepo = "ldqis/ldqis"\n',
+    )  # fmt: skip
+    repo(home / "hestia", gh_url("me", "hestia"))
+    repo(tmp_path / "ws" / "ldqis", gh_url("ldqis", "ldqis"))
+    targets, me = hy.load_sisters([])
+    assert me == "me"
+    assert targets == [
+        ("hestia", "me/hestia", str(home / "hestia")),
+        ("ldqis", "ldqis/ldqis", str(tmp_path / "ws" / "ldqis")),
+    ]
+
+
+def test_a_refused_sister_is_reported_and_never_surveyed(hy, tmp_path, monkeypatch):
+    roster_home(
+        tmp_path, monkeypatch, hy,
+        f'github_user = "me"\nworkspace_root = "{tmp_path / "ws"}"\n'
+        f'[[sisters]]\nname = "a"\npath = "{tmp_path / "nowhere"}"\n',
+    )  # fmt: skip
+    collected = []
+    monkeypatch.setattr(hy, "collect", lambda *a, **k: collected.append(a) or [])
+    monkeypatch.setattr(hy, "fetch_prs", lambda slug: {})
+    targets, me = hy.load_sisters([])
+    (target,) = targets
+    assert len(target) == 4 and "does not exist" in target[3]
+    (found,) = hy.survey(targets, me)
+    assert found.error.startswith("refused: ") and "does not exist" in found.error
+    assert collected == []
+    assert "- error: refused: " in hy.report([found])
+
+
+def test_apply_skips_a_refused_sister(hy, tmp_path, monkeypatch, capsys):
+    roster_home(
+        tmp_path, monkeypatch, hy,
+        f'github_user = "me"\nworkspace_root = "{tmp_path / "ws"}"\n'
+        "[[sisters]]\nname = \"a\"\n",
+    )  # fmt: skip
+    repo(tmp_path / "ws" / "a", gh_url("someone", "else"))
+    monkeypatch.setattr(hy, "collect", lambda *a, **k: pytest.fail("a refused repo was surveyed"))
+    monkeypatch.setattr(hy, "execute", lambda *a, **k: pytest.fail("a refused repo was changed"))
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"remove": [{"repo": "a", "kind": "local-branch", "name": "x",
+                                            "sha": "0" * 40}]}))  # fmt: skip
+    assert hy.apply(plan) == 1
+    assert "a: skipped, refused: " in capsys.readouterr().out
+
+
+def test_auto_reports_a_refused_sister_and_cleans_nothing_in_it(hy, tmp_path, monkeypatch):
+    home = roster_home(
+        tmp_path, monkeypatch, hy,
+        f'github_user = "me"\nworkspace_root = "{tmp_path / "ws"}"\n'
+        "[[sisters]]\nname = \"a\"\n",
+    )  # fmt: skip
+    repo(tmp_path / "ws" / "a", gh_url("someone", "else"))
+    monkeypatch.setattr(hy, "collect", lambda *a, **k: pytest.fail("a refused repo was surveyed"))
+    monkeypatch.setattr(hy, "execute", lambda *a, **k: pytest.fail("a refused repo was changed"))
+    text = hy.clean_targets([str(tmp_path / "ws" / "a")], [], True, home / "log")
+    assert "Not cleaned: fix its [[sisters]] entry" in text
+    assert "- a: " in text and "has origin someone/else, not me/a" in text
+
+
+# --- cleanup prune: the registered-report refusal follows path and repo ------------------------
+
+
+def prune(root: Path, home: Path) -> subprocess.CompletedProcess:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["HOME"] = str(home)
+    return subprocess.run(
+        [sys.executable, str(CLEANUP_SCRIPT), "prune", str(root)],
+        capture_output=True, text=True, env=env, timeout=30, check=False,
+    )  # fmt: skip
+
+
+ROADMAP = "# Roadmap\n\n## Next\n\n- a\n\n## Completed\n\n- b\n"
+
+
+@pytest.mark.parametrize(
+    "folder, origin, extra",
+    [("out", "https://github.com/me/zzz", 'path = "{out}"\n'),
+     ("papers-clone", "https://github.com/lab/papers-2026", 'repo = "lab/papers-2026"\n'),
+     ("fork", "https://github.com/someone/papers-2026", 'repo = "lab/papers-2026"\n')],
+    ids=["by-path", "by-repo", "by-repo-name-in-a-fork"],
+)  # fmt: skip
+def test_prune_finds_a_registered_report_by_path_or_repo(tmp_path, folder, origin, extra):
+    home = tmp_path / "home"
+    out = repo(tmp_path / folder, origin)
+    (out / "ROADMAP.md").write_text(ROADMAP)
+    git(out, "add", "ROADMAP.md")
+    git(out, "commit", "-qm", "r")
+    write_toml(
+        home,
+        f'github_user = "me"\nworkspace_root = "{tmp_path / "ws"}"\n'
+        f'[[sisters]]\nname = "papers"\nregistered_report = true\n{extra.format(out=out)}',
+    )
+    proc = prune(out, home)
+    assert proc.returncode == 1, proc.stdout
+    assert "registered_report" in proc.stdout
+
+
+# --- catchup: a bare name ----------------------------------------------------------------------
+
+
+def test_catchup_resolves_a_bare_name_to_the_path(sw, tmp_path, monkeypatch):
+    toml = tmp_path / "techne.toml"
+    toml.write_text(
+        f'workspace_root = "{tmp_path / "ws"}"\ngithub_user = "me"\n'
+        f'[[sisters]]\nname = "h"\npath = "{tmp_path / "h"}"\n'
+    )
+    monkeypatch.setattr(sw, "TECHNE_TOML", toml)
+    assert sw.named_checkout("h") == tmp_path / "h"
+    assert sw.named_checkout("other") == tmp_path / "ws" / "other"
+
+
+# --- repo_kind: a team sister matched by its repo ----------------------------------------------
+
+
+def test_repo_kind_matches_a_team_sister_by_its_repo(rk, tmp_path):
+    toml = tmp_path / "techne.toml"
+    toml.write_text(
+        f'workspace_root = "{tmp_path / "ws"}"\ngithub_user = "me"\n'
+        '[[sisters]]\nname = "site"\nkind = "team"\nrepo = "lab/site"\n'
+    )
+    entry = rk.sister_entry({tmp_path / "clone"}, ("Lab", "Site"), toml)
+    assert entry is not None and entry["name"] == "site"

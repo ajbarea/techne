@@ -9,8 +9,11 @@ python3 3.9; parsing needs tomllib (3.11), and below it load() raises NeedsTomll
 from __future__ import annotations
 
 import os
+import re
 import stat
+import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 MAX_BYTES = 1 << 20  # a config or skill-context file is a few KB; past this it is not one
@@ -91,6 +94,16 @@ def load(path: Path | None = None) -> dict | None:
         raise ConfigInvalid(f"{path} is not valid TOML ({exc})") from exc
 
 
+# research(2026-12): a GitHub login is letters, digits and hyphens, at most 39 characters, not
+# starting or ending with a hyphen (https://docs.github.com/en/enterprise-cloud@latest/admin/
+# managing-iam/iam-configuration-reference/username-considerations-for-external-authentication;
+# legacy logins with "--" still exist, so they pass). A repository name is letters, digits, '-',
+# '_' and '.', and never "." or ".." (unverified: no GitHub doc lists it;
+# https://github.com/dead-claudia/github-limits). klepsydra's review_queue.py reads the same field.
+REPO = re.compile(r"([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)/([A-Za-z0-9._-]{1,100})")
+GIT_TIMEOUT = 10
+
+
 def folder_name(name: str) -> bool:
     """Whether NAME is one folder name, so workspace_root/NAME stays under workspace_root."""
     return bool(name) and name not in (".", "..") and "/" not in name and "\\" not in name
@@ -111,7 +124,42 @@ def sisters(cfg: dict, path: Path | None = None) -> list[dict]:
             raise ConfigInvalid(
                 f"[[sisters]] entry {number} in {where}: name {name!r} must be one folder name"
             )
+        entry = f"[[sisters]] entry {number} ({name}) in {where}"
+        if "path" in sister:
+            own_path(sister, entry)
+        if "repo" in sister:
+            own_repo(sister, entry)
     return roster
+
+
+def own_path(sister: dict, entry: str = "a [[sisters]] entry") -> Path | None:
+    """The entry's own `path`, `~` expanded, or None when it has none. Raises ConfigInvalid for a
+    path that is not a string, is empty, names an unknown `~user`, or is relative: a relative path
+    would resolve against whatever folder a script runs in."""
+    raw = sister.get("path")
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw:
+        raise ConfigInvalid(f"{entry}: path must be a non-empty string")
+    try:
+        path = Path(raw).expanduser()
+    except RuntimeError as exc:  # Path.expanduser on an unknown ~user
+        raise ConfigInvalid(f"{entry}: path {raw!r} names no home folder here") from exc
+    if not path.is_absolute():
+        raise ConfigInvalid(f"{entry}: path {raw!r} must be absolute or start with ~")
+    return path
+
+
+def own_repo(sister: dict, entry: str = "a [[sisters]] entry") -> tuple[str, str] | None:
+    """The entry's own `repo = "owner/name"`, or None when it has none. Raises ConfigInvalid for
+    anything that is not one GitHub owner/name."""
+    raw = sister.get("repo")
+    if raw is None:
+        return None
+    found = REPO.fullmatch(raw) if isinstance(raw, str) else None
+    if not found or found.group(2) in (".", ".."):
+        raise ConfigInvalid(f'{entry}: repo {raw!r} must be "owner/name" as on GitHub')
+    return found.group(1), found.group(2)
 
 
 def required(cfg: dict, path: Path | None = None) -> tuple[Path, str, list[dict]]:
@@ -168,18 +216,126 @@ def github_user(cfg: dict) -> str | None:
 
 
 def checkout(cfg: dict, sister: dict) -> Path | None:
-    """Where the roster says this sister's checkout is: workspace_root/<name>."""
+    """Where the roster says this sister's checkout is: its `path` when it has one, else
+    workspace_root/<name>; None when it has no path and there is no workspace_root. The one place
+    that rule lives: every reader of the roster asks here. Not resolved, so a link stays a link."""
+    path = own_path(sister)
+    if path is not None:
+        return path
     root = workspace_root(cfg)
     return root / sister["name"] if root else None
 
 
-def matches(cfg: dict, sister: dict, checkouts: set[Path], slug: tuple[str, str] | None) -> bool:
-    """Whether a repo is this sister: one of its CHECKOUTS (resolved here) is workspace_root/<name>,
-    or its GitHub SLUG is <github_user>/<name> (another clone), case-insensitive."""
+def named_checkout(workspace: Path, name: str) -> Path:
+    """NAME's checkout for a read-only script handed the sisters preamble's "$WORKSPACE" and a
+    roster name: checkout() of the techne.toml entry by that name, with WORKSPACE as its
+    workspace_root, else WORKSPACE/NAME, as also when techne.toml is absent or unusable."""
+    try:
+        cfg = load()
+        roster = sisters(cfg) if cfg is not None else []
+        sister = next((s for s in roster if s["name"] == name), None)
+        if sister is not None:
+            return checkout({**(cfg or {}), "workspace_root": str(workspace)}, sister) or (
+                workspace / name
+            )
+    except ConfigError:
+        pass
+    return workspace / name
+
+
+def slug(cfg: dict, sister: dict) -> tuple[str, str] | None:
+    """The sister's GitHub (owner, name): its `repo` when it has one (a repo an organization owns),
+    else (github_user, <name>); None when it has no repo and there is no github_user."""
+    repo = own_repo(sister)
+    if repo is not None:
+        return repo
+    me = github_user(cfg)
+    return (me, sister["name"]) if me else None
+
+
+def same_slug(a: tuple[str, str] | None, b: tuple[str, str] | None) -> bool:
+    """Whether two (owner, name) pairs name one repo; GitHub ignores case in both."""
+    return bool(a and b) and (a[0].lower(), a[1].lower()) == (b[0].lower(), b[1].lower())
+
+
+def matches(cfg: dict, sister: dict, checkouts: set[Path], found: tuple[str, str] | None) -> bool:
+    """Whether a repo is this sister: one of its CHECKOUTS (resolved here) is the sister's
+    checkout, or its GitHub slug FOUND is the sister's slug (another clone), case-insensitive."""
     path = checkout(cfg, sister)
     if path is not None and path.resolve() in {p.resolve() for p in checkouts}:
         return True
-    me = github_user(cfg)
-    return bool(
-        slug and me and slug[0].lower() == me.lower() and slug[1].lower() == sister["name"].lower()
-    )
+    return same_slug(found, slug(cfg, sister))
+
+
+def _git(path: Path, *args: str) -> str | None:
+    """One git call's stdout in PATH with the caller's repo overrides dropped, or None."""
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:  # loaded by file path: git_env sits beside this file
+        sys.path.append(here)
+    from git_env import without_repo_overrides
+
+    env = {**without_repo_overrides(), "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1"}
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(path), *args],
+            capture_output=True, text=True, env=env, timeout=GIT_TIMEOUT, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def checkout_refusal(
+    cfg: dict,
+    sister: dict,
+    roster: list[dict],
+    canonical: Callable[[tuple[str, str]], tuple[str, str]] = lambda s: s,
+) -> str | None:
+    """Why the sister's checkout must not be acted on, or None. A script that changes a sister's
+    checkout (removes its branches or worktrees) asks first, and skips the sister on a reason:
+    a wrong path is never guessed around. Refused: no checkout, a path that is missing or not a
+    folder, a folder that is not the main checkout of its repository (a subfolder or a linked
+    worktree), one that is or sits inside another roster entry's checkout, and one whose origin
+    is not the sister's slug. CANONICAL maps a slug to the one GitHub now answers for (a renamed
+    or transferred repo), and is asked only when the two differ as written."""
+    path = checkout(cfg, sister)
+    if path is None:
+        return "has no path and techne.toml has no workspace_root"
+    if not path.is_dir():
+        if path.is_symlink() and not path.exists():
+            return f"{path} is a link to a missing folder"
+        return f"{path} is not a folder" if path.exists() else f"{path} does not exist"
+    real = path.resolve()
+    common = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if common is None:
+        return f"{path} is not a git checkout"
+    owner = Path(common).resolve()
+    if owner != real / ".git":
+        main = owner.parent if owner.name == ".git" else owner
+        return f"{path} is not the main checkout of its repository ({main} is)"
+    for other in roster:
+        if other is sister:
+            continue
+        there = checkout(cfg, other)
+        if there is None:
+            continue
+        there = there.resolve()
+        if real == there:
+            return f"{path} is also the checkout of [[sisters]] {other['name']!r}"
+        if real.is_relative_to(there):
+            return f"{path} is inside the checkout of [[sisters]] {other['name']!r} ({there})"
+    want = slug(cfg, sister)
+    if want is None:
+        return "has no repo and techne.toml has no github_user"
+    url = _git(path, "remote", "get-url", "origin")
+    from git_env import github_slug  # on sys.path once _git has run
+
+    have = github_slug(url) if url else None
+    if have is None:
+        return f"{path} has no GitHub origin"
+    if not same_slug(have, want) and not same_slug(canonical(have), canonical(want)):
+        return (
+            f"{path} has origin {'/'.join(have)}, not {'/'.join(want)} → fix its path, or set "
+            f'repo = "{"/".join(have)}" in its [[sisters]] entry'
+        )
+    return None
