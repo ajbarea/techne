@@ -49,6 +49,9 @@ def test_a_rubric_without_the_block_is_an_error_not_an_empty_list(pc, tmp_path):
         ("The throttle may potentially recur.", "stacked-hedge"),
         ("Happy to walk through it.", "llm-tell"),
         ("I am happy to walk you through the code.", "llm-tell"),
+        ("Full tables are in the PR, happy to go through it whenever", "llm-tell"),
+        ("Glad to run through the numbers.", "llm-tell"),
+        ("Happy to take you through it.", "llm-tell"),
         ("Glad to explain it whenever works.", "llm-tell"),
         ("Happy to hop on a call.", "llm-tell"),
     ],
@@ -60,6 +63,10 @@ def test_each_pattern_fires_on_its_case(pc, text, name):
 def test_plain_closing_lines_are_not_offers(pc):
     text = "Let me know if you have any questions about the code. Feel free to reach out."
     assert "llm-tell" not in names(pc.check(text))
+
+
+def test_running_a_job_again_is_not_an_offer_to_explain(pc):
+    assert "llm-tell" not in names(pc.check("Happy to run it again on the cluster."))
 
 
 def test_plain_sentences_raise_nothing(pc):
