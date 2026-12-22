@@ -255,7 +255,7 @@ def named_checkout(workspace: Path, name: str, path: Path | None = None) -> Path
     try:
         cfg = load(path)
         sister = entry_named(cfg, name, path) if cfg is not None else None
-        if sister is not None:
+        if cfg is not None and sister is not None:
             found = checkout({**cfg, "workspace_root": str(workspace)}, sister)
             if found is not None:
                 return found
