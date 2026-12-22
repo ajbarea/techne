@@ -9,7 +9,7 @@ The opening shot shows the whole app as the user sees it: full screen, unzoomed,
 
 - **Live data, not demo fixtures.** Record the app on the user's real data at a busy moment. A demo mode proves only that the app draws its own examples.
 - **The app's own views over crops.** When the app has zoom levels or view switches, click them during a take; a real zoom beats a crop scaled up in the edit. Record each view on its own too, so the edit can choose.
-- **Short takes.** About 12 s for a still view and 20 s for a take with actions. Choose the opening view by what it tells a newcomer without narration, not by which one moves most.
+- **Short takes.** About 12 s for a still view and 20 s for a take with actions.
 - **Re-record when the app changed.** Footage older than the app's last visible change is stale, and on-screen counts the script quotes must come from the take you use.
 
 ## Recording without taking the user's screen
@@ -17,7 +17,7 @@ The opening shot shows the whole app as the user sees it: full screen, unzoomed,
 The user keeps working while you record, so the take comes from a screen they are not using. Windows will not let a background script bring a window to the front: `SetForegroundWindow` returns 0 and only flashes the taskbar button while the user's terminal has focus. So the user places the app, and you record where it is.
 
 1. Ask the user to turn on a second monitor and put the app there, maximized, while they keep the terminal on the other one. With one monitor, ask them to minimize the terminal for the length of the take.
-2. Read each monitor's position and size. On Windows (PowerShell): `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::AllScreens`. A monitor left of the main one has a negative `X`, such as `-1920`. Take `-offset_x`, `-offset_y` and `-video_size` from its `Bounds`, then grab one still frame and look at it before recording.
+2. Read each monitor's position and size. On Windows (PowerShell): `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::AllScreens`. A monitor left of the main one has a negative `X`, such as `-1920`. Take `-offset_x`, `-offset_y` and `-video_size` from its `Bounds`, then grab one still and check its size and display scaling before recording.
 3. Record that monitor only, with the cursor hidden:
 
 ```bash
@@ -43,13 +43,13 @@ Some shots need a click during the take, such as a zoom button or a view switch.
 
 ## Checking a take without playback
 
-Each take is checked from stills and filters before it goes in the cut, the same way the avatar takes are. These checks catch what the recorder cannot see: a hover card, a dialog, the cursor, or private text.
+Each take is checked from stills and filters before it goes in the cut, the same way the avatar takes are. They catch a hover card, a dialog, the cursor, or private text.
 
 - `ffprobe` the duration.
 - A contact sheet of the whole take, one frame every 2 s: `ffmpeg -i take.mp4 -vf "fps=1/2,scale=480:-2,tile=4x3" -frames:v 1 sheet.png`. The screen changes slowly, so this rate is enough to find a panel or dialog left open; size the tile to cover the take.
-- `blackdetect` and `freezedetect` for black or stuck frames.
+- `blackdetect` and `freezedetect` for black or stuck frames; a freeze counts only where motion was expected.
 - **Private text:** an account handle, an email or a private repo name on screen gets a `drawbox` in the edit. Check the box on a sheet at 2 frames a second, since text that moves can slip out between sparser samples.
 - **The taskbar:** a maximized window leaves the taskbar in frame (measure its band on a still: 32 px on the Streams takes). Crop it and pad back to 1920x1080, or crop to 16:9 and scale, so the picture is not stretched.
 - When a moment you need lasts under a second, stretch it with `setpts` (3.64 times turned 1.1 s into a 4 s wide shot); moving content still reads as live.
 
-Record each take's file name, source and what it shows in the script's insert table (one row per screen insert: file, source, crop, length), so the edit and the next session start from the same footage.
+Record each take's file name, source and what it shows in the script's insert table (one row per screen insert: file, source, crop, length), so the edit and the next session share the footage.
