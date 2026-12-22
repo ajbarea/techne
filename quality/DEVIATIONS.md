@@ -1,4 +1,4 @@
-<!-- budget: 600 words -->
+<!-- budget: 900 words -->
 # Deviations from the pre-registration
 
 Each entry is dated, gives its reason, and is named in the report. `PREREGISTRATION.md` itself does not change.
@@ -14,3 +14,15 @@ Each entry is dated, gives its reason, and is named in the report. `PREREGISTRAT
 **The four void runs.** techne-206, techne-166, sphragis-149 and sphragis-186, repeat 3, normal mode, under the old task hash. They stay in `quality/results/2026-10-29-baseline-void/` and are reported, but they are not pooled: `analyze.py` already refuses a set whose input hashes differ. In techne-166, a quoted relative name with a backslash was accepted as a Chrome profile. The old note's "a Windows path" allowed that reading, so the note now says a drive-letter path. The run's reviewer flagged a different input in the same function (`lighthouse_profile`: a non-ASCII drive-letter path, whose octal escapes the unquote left in place). The folder also keeps `discards.jsonl`, whose one record is a techne-206 attempt that ended on an API error before the run that counted.
 
 **Restart.** The baseline reruns from the start in `quality/results/2026-10-29-baseline-2/`, under the new task hash.
+
+## 2026-12-22: budget-mode step 1 moves to two ordinary weeks
+
+**What changed.** `PREREGISTRATION-step1.md`: the budget arm runs from Mon 2027-01-11 13:00 to Mon 2027-01-25 13:00, and the normal arm from Wed 2027-01-13 13:00. The earlier period stays 2026-12-07 to 2026-12-21. No digest had been written, and no job had been labelled into the trial, so no data is dropped. Tests, margin, metric, levers and analysis are unchanged.
+
+**Why.** Three changes landed after registration and would have run through the whole first period:
+- Anthropic's holiday promotion doubles usage until 2027-01-03 and gives each account a free limit reset. The pace guard is set in meter percent, so with the allowance doubled it would almost never bind. Saving allowance that would otherwise go unused also goes against the owner's rule that no free usage goes to waste.
+- Claude Code made Opus 5.6 its default on 2026-12-21, partway into day 1. That changes the reference model.
+- Holiday work is not ordinary work. Practitioner guidance on experiments is to run them outside promotion periods when the result must hold afterwards, and not to mix promotion and ordinary data ([CXL](https://cxl.com/blog/holiday-testing-guide/), [ROI Revolution](https://roirevolution.com/blog/should-you-run-a-b-tests-during-the-holiday-season/)).
+
+**What it can bias.** Nothing has been measured yet. The new weeks fall at the start of a semester, which is the ordinary workload the mode is meant for. The model IDs and prices are committed again before the first digest.
+

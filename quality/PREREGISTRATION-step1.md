@@ -1,7 +1,7 @@
 <!-- budget: 1450 words -->
 # Budget mode, step 1: pre-registration
 
-Registered 2026-12-21, before any Test 1 run. Nothing here changes after the first digest is written. A deviation goes in `quality/DEVIATIONS.md`, dated, with its reason.
+Registered 2026-12-21, before any Test 1 run; re-dated 2026-12-22, still before any digest (see `DEVIATIONS.md`). Nothing here changes after the first digest is written. A deviation goes in `quality/DEVIATIONS.md`, dated, with its reason.
 
 This is a separate study from [PREREGISTRATION.md](PREREGISTRATION.md), which tests Sonnet as the author and stays as registered. In step 1, Opus still orchestrates, writes and reviews everything. Only two levers are switched on. Work uses Haiku's first digest until Test 1 is decided, or the period ends; Haiku reading then stops unless Test 1 passed.
 
@@ -14,9 +14,9 @@ Do the two levers save usage on real work without losing information the work ne
 
 ## Period and arms
 
-- **Budget arm:** one subscription account, from Mon 2026-12-21 13:00 to Mon 2027-01-04 13:00 (US Eastern).
-- **Normal arm:** a second account over the same dates, with neither lever. Its allowance is spent until Wed 2026-12-23 13:00, so it starts then.
-- **Earlier period:** the budget account's own finished jobs from 2026-12-07 13:00 to 2026-12-21 13:00.
+- **Budget arm:** one subscription account, from Mon 2027-01-11 13:00 to Mon 2027-01-25 13:00 (US Eastern).
+- **Normal arm:** a second account over the same dates, with neither lever. Its usage week resets on Wednesdays, so it starts Wed 2027-01-13 13:00.
+- **Earlier period:** the budget account's own finished jobs from 2026-12-07 13:00 to 2026-12-21 13:00, the last two weeks before the holiday promotion.
 
 ## What is excluded
 
@@ -56,7 +56,7 @@ Do the two levers save usage on real work without losing information the work ne
 
 ## Test 2: usage per finished job
 
-This part is descriptive and decides nothing by itself. Jobs were not assigned at random, they differ between accounts, and the dates fall over a holiday. Differences may come from any of these, so the reporting borrows from the [TREND statement](https://www.cdc.gov/hivpartners/php/trend-statement/index.html), written for public-health evaluations.
+This part is descriptive and decides nothing by itself. Jobs were not assigned at random, they differ between accounts, and the dates fall in the first weeks of a semester. Differences may come from any of these, so the reporting borrows from the [TREND statement](https://www.cdc.gov/hivpartners/php/trend-statement/index.html), written for public-health evaluations.
 
 - **Unit:** one finished fleet job, with its subagents. Results are per job, never per day.
 - **Cost:** tokens in the job's transcripts, each message counted once, at [Anthropic's list prices](https://platform.claude.com/docs/en/about-claude/pricing) of 2026-12-21 for the model that produced it.
@@ -73,7 +73,7 @@ Each job is labelled excluded or in the trial before it starts, and each earlier
 3. lists each collaborator request with the times it was asked and answered;
 4. logs each correction a collaborator makes to our work.
 
-The trial pauses the same day if an excluded job used any model but Opus, if an error reached a collaborator, or if pacing delayed a collaborator's request. It also pauses if a Haiku digest led to a wrong action in a risk class. Few collaborator requests fall in the holidays, so a clean log is weak evidence; the exclusion is the protection. The trial resumes only after a dated `DEVIATIONS.md` entry names the cause and fix, but no collaborator or project.
+The trial pauses the same day if an excluded job used any model but Opus, if an error reached a collaborator, or if pacing delayed a collaborator's request. It also pauses if a Haiku digest led to a wrong action in a risk class. A clean log is weak evidence; the exclusion is the protection. The trial resumes only after a dated `DEVIATIONS.md` entry names the cause and fix, but no collaborator or project.
 
 ## What follows from the result
 
