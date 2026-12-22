@@ -1,6 +1,6 @@
 ---
 name: vids
-description: "Make a short video in Google Vids with the user's own AI avatar (Vids' Me avatar): write and lint the script, generate one take per clip and check it without playback (contact sheet and a transcript diffed against the script), retake until it passes, add a song from Vids' music generator, draw animated overlays and word captions, mix to a measured level, gate the final mix on its transcript, and upload to YouTube with the AI disclosure. Use when the user asks for a Google Vids video, a Short or skit starring their avatar or digital twin, a still image animated into a seamless idle loop, or a check of a Vids clip or export for slop. Not for a talk deck or its recording (graphe:slides), and not for editing footage outside Google Vids."
+description: "Make a short video in Google Vids with the user's own AI avatar (Vids' Me avatar): write and lint the script, generate one take per clip and check it without playback (contact sheet and a transcript diffed against the script), retake until it passes, add a song from Vids' music generator, draw animated overlays and word captions, mix to a measured level, gate the final mix on its transcript, and upload to YouTube with the AI disclosure. Use when the user asks for a Google Vids video, a Short or skit starring their avatar or digital twin, a still image animated into a seamless idle loop, a screen recording of the user's own app to cut in, or a check of a Vids clip or export for slop. Not for a talk deck or its recording (graphe:slides), and not for editing footage outside Google Vids."
 ---
 
 <!-- budget: 1200 words -->
@@ -47,6 +47,8 @@ Generate the song in Vids' **Music** panel before any outside tool, and press **
 Wait for **Saved to Drive**, then File > Download > MP4. An export started before the save can be the previous version.
 
 `cut.py` joins raw takes, trimming and reframing each, and flags dead air at every join ([references/cut.md](references/cut.md)).
+
+Record the user's own app yourself; open on the whole app, unzoomed ([references/screen-capture.md](references/screen-capture.md)).
 
 Animated overlays and word captions are drawn locally, from a timeline spec timed to the cut's word stamps; each scene's captions take its start in the cut as `offset` ([references/overlay-spec.md](references/overlay-spec.md)):
 

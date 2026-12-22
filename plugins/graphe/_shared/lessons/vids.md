@@ -28,3 +28,10 @@ Read with `common.md`. Rules already in the vids `SKILL.md` and its references s
 - **Why:** A Short's top label centred at y 90 (its top edge near y 43) sat under a phone's status bar while the reference's, at y 192, stayed in view.
 - **Since:** 2026-12-15
 - **Check:** guidance: overlay.py checks only the bottom safe zone until its top and right checks land (techne#593); place top items by this rule and look at the first frame on a phone.
+
+### open-wide: A video about an app opens on the whole app, unzoomed
+
+- **Rule:** Before any close-up, show the live app full screen for a few seconds ([screen-capture.md](../../skills/vids/references/screen-capture.md)).
+- **Why:** The Streams inserts were all crops, and the owner said it read like an advertisement, not the app itself.
+- **Since:** 2026-12-21
+- **Check:** guidance: no script reads footage; the insert table names a wide shot first.
