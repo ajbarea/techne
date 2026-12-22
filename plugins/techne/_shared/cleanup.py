@@ -1142,6 +1142,7 @@ def roster_refusal(root: Path) -> str | None:
     try:
         cfg = techne_config.load()
         roster = techne_config.sisters(cfg) if cfg is not None else []
+        ws = techne_config.workspace_root(cfg) if cfg is not None else None
     except techne_config.ConfigError as exc:
         return f"the sister roster cannot be read ({exc}) → fix ~/.claude/techne.toml"
     if cfg is None:
@@ -1150,7 +1151,6 @@ def roster_refusal(root: Path) -> str | None:
     url = git_out(root, "remote", "get-url", "origin").stdout.strip()
     path = re.sub(r"(?i)/\.git$", "", url.rstrip("/"))  # a local path to a .git folder
     origin = re.sub(r"(?i)\.git$", "", re.split(r"[/:]", path)[-1])
-    ws = techne_config.workspace_root(cfg)
     # GitHub names ignore case, so every name compares lowercased. A name alone matches, owner
     # or not (a GitHub slug match is one of these), which only ever refuses more.
     names = {n.lower() for n in (main.name, origin) if n}

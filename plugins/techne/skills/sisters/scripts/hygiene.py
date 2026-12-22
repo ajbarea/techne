@@ -1794,8 +1794,10 @@ def auto_targets(paths: list[str], names: list[str], sweep: bool) -> tuple[list[
     # A refused roster checkout stays refused when a session starts in it, or in the repo it is a
     # subfolder or linked worktree of (both its path and that repo's main worktree are seen),
     # unless that repo is itself a sound roster sister, which is cleaned as it would be anyway.
-    refused = [os.path.realpath(t[2]) for t in roster_targets if len(t) > 3]
-    sound = {os.path.realpath(t[2]) for t in roster_targets if len(t) == 3}
+    # Judged over the whole roster: --repo narrows what is swept, never what stays refused.
+    whole = load_sisters([])[0] if names else roster_targets
+    refused = [os.path.realpath(t[2]) for t in whole if len(t) > 3]
+    sound = {os.path.realpath(t[2]) for t in whole if len(t) == 3}
     seen = {*refused, *(m for m in map(main_of, refused) if m and m not in sound)}
     seen |= {os.path.realpath(t[2]) for t in targets}
     for directory in paths:

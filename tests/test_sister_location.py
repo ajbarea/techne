@@ -791,3 +791,29 @@ def test_catchup_reads_a_sisters_own_path_when_workspace_root_is_bad(sw, tmp_pat
     )
     monkeypatch.setattr(sw, "TECHNE_TOML", toml)
     assert sw.named_checkout("h") == tmp_path / "h"
+
+
+def test_repo_narrows_the_sweep_not_what_stays_refused(hy, tmp_path, monkeypatch):
+    """`--auto --repo a --path R`: R's linked worktree is refused entry b, so R stays out even
+    though b is not among the names swept."""
+    alpha = repo(tmp_path / "ws" / "alpha", gh_url("me", "alpha"))
+    other = repo(tmp_path / "other", gh_url("me", "other"))
+    git(other, "worktree", "add", "-q", str(tmp_path / "b"), "-b", "b")
+    roster_home(
+        tmp_path, monkeypatch, hy,
+        f'github_user = "me"\nworkspace_root = "{tmp_path / "ws"}"\n'
+        f'[[sisters]]\nname = "alpha"\n[[sisters]]\nname = "b"\npath = "{tmp_path / "b"}"\n',
+    )  # fmt: skip
+    targets, _ = hy.auto_targets([str(other)], ["alpha"], True)
+    assert [t[2] for t in targets] == [str(alpha.resolve())]
+
+
+def test_prune_refuses_with_a_reason_on_a_relative_workspace_root(tmp_path):
+    home = tmp_path / "home"
+    write_toml(home, 'workspace_root = "relative"\ngithub_user = "me"\n')
+    root = repo(tmp_path / "r", gh_url("me", "r"))
+    (root / "ROADMAP.md").write_text(ROADMAP)
+    proc = prune(root, home)
+    assert proc.returncode != 0
+    assert "Traceback" not in proc.stderr
+    assert "the sister roster cannot be read" in proc.stdout + proc.stderr
