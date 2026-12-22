@@ -569,3 +569,31 @@ def test_catchup_keeps_the_root_when_another_entry_is_malformed(sw, tmp_path, mo
     monkeypatch.setattr(sw, "TECHNE_TOML", toml)
     monkeypatch.chdir(tmp_path)
     assert sw.named_checkout("foo") == tmp_path / "ws" / "foo"
+
+
+def test_the_sisters_skill_joins_no_folder_or_slug_by_hand():
+    """Every sister folder and GitHub repo in the skill's commands comes from sister_path and
+    sister_slug; a hand join ($WORKSPACE/x, $GITHUB_USER/x) misses `path` and `repo`. The only
+    lines that may name the old forms are the ones that explain or fall back to the lookups."""
+    skill = ROOT / "plugins" / "techne" / "skills" / "sisters"
+    bad = [
+        f"{doc.name}:{n}: {line.strip()[:80]}"
+        for doc in (skill / "SKILL.md", skill / "references" / "checks.md")
+        for n, line in enumerate(doc.read_text().splitlines(), 1)
+        if ("$GITHUB_USER/" in line or "$WORKSPACE/" in line)
+        and "sister_path" not in line
+        and "sister_slug" not in line
+    ]
+    assert bad == []
+
+
+def test_a_session_in_a_refused_sister_is_not_cleaned_between_sweeps(hy, tmp_path, monkeypatch):
+    """sweep=False (inside the interval) still keeps a refused sister's repo out."""
+    main = repo(tmp_path / "x", gh_url("someone", "else"))
+    roster_home(
+        tmp_path, monkeypatch, hy,
+        f'github_user = "me"\nworkspace_root = "{tmp_path / "ws"}"\n'
+        f'[[sisters]]\nname = "x"\npath = "{main}"\n',
+    )  # fmt: skip
+    targets, _ = hy.auto_targets([str(main)], [], False)
+    assert targets == []

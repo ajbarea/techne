@@ -60,7 +60,7 @@ A single block, no preamble (concrete repo names below are illustrative — subs
 ### Merge settings
 - repo-a: squash-only, delete-on-merge, auto-merge ✓
 - repo-b: ...
-- repo-c: auto-merge disabled → `gh api -X PATCH repos/$GITHUB_USER/repo-c -f allow_auto_merge=true`
+- repo-c: auto-merge disabled → `gh api -X PATCH "repos/$(sister_slug repo-c)" -f allow_auto_merge=true`
 
 ### Skill-context parity
 - All sisters have required sections. ✓
@@ -98,7 +98,7 @@ A single block, no preamble (concrete repo names below are illustrative — subs
 ### Branch protection
 - repo-a (main): covered (3 required checks via classic; auto-merge on) ✓
 - repo-b (main): covered (5 required checks via ruleset; auto-merge on) ✓
-- repo-c (main): not covered: no required checks (auto-merge off; unprotected) → `printf '%s' '...' | gh api -X PUT repos/$GITHUB_USER/repo-c/branches/main/protection --input -`
+- repo-c (main): not covered: no required checks (auto-merge off; unprotected) → `printf '%s' '...' | gh api -X PUT "repos/$(sister_slug repo-c)/branches/main/protection" --input -`
 
 ### Codecov config
 - repo-a: codecov-action + codecov.yml with comment: false ✓
