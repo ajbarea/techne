@@ -1795,7 +1795,7 @@ def auto_targets(paths: list[str], names: list[str], sweep: bool) -> tuple[list[
     # subfolder or linked worktree of (both its path and that repo's main worktree are seen),
     # unless that repo is itself a sound roster sister, which is cleaned as it would be anyway.
     # Judged over the whole roster: --repo narrows what is swept, never what stays refused.
-    whole = load_sisters([])[0] if names else roster_targets
+    whole = [*load_sisters([])[0], *roster_targets] if names else roster_targets  # + inactive named
     refused = [os.path.realpath(t[2]) for t in whole if len(t) > 3]
     sound = {os.path.realpath(t[2]) for t in whole if len(t) == 3}
     seen = {*refused, *(m for m in map(main_of, refused) if m and m not in sound)}

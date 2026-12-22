@@ -13,7 +13,7 @@ another sister's, or of another origin. `hygiene.py --env` emits `sister_path`/`
 catchup and the read-only sisters scripts look one entry up alone (`entry_named`). Duplicate names
 are refused. klepsydra's ci_watch half is branch feat/ci-watch-sister-repo.
 
-**Review:** rounds 1 to 5 fixed (classes in the elenchus ledger); round 6 clean bar one Should-fix, fixed; round 7 verifies.
+**Review:** rounds 1 to 5 fixed (classes in the elenchus ledger); round 7 verify found one cell, fixed; round 8 verifies.
 Deferred: heuresis reads names only (#630); ~0.16 s of git calls per hook run.
 
 **Next:** verify pass, push, PR (`Closes #468`, engine:opus), merge on green; then add hestia
