@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -672,3 +673,81 @@ def test_an_entry_still_naming_the_old_repo_is_accepted_through_canonical(tc, tm
     renamed = {("me", "claude-prefs"): ("me", "hestia")}
     assert "has origin me/hestia" in (refusal(tc, {}, sister) or "")
     assert refusal(tc, {}, sister, canonical=lambda p: renamed.get(p, p)) is None
+
+
+def _pythons() -> list[str]:
+    """This interpreter, the system python3 (a SessionStart hook runs on it) and any 3.11 or
+    3.12 uv already has: those two raise RuntimeError on a link loop, where 3.13+ do not."""
+    found = {sys.executable, *(p for p in ["/usr/bin/python3"] if Path(p).exists())}
+    if uv := shutil.which("uv"):
+        for version in ("3.11", "3.12"):
+            out = subprocess.run(
+                [uv, "python", "find", "--no-project", version],
+                capture_output=True, text=True, check=False,
+            )  # fmt: skip
+            if out.returncode == 0 and out.stdout.strip():
+                found.add(out.stdout.strip())
+    return sorted(found)
+
+
+SYSTEM_PYTHONS = _pythons()
+
+
+@pytest.mark.parametrize("python", SYSTEM_PYTHONS)
+def test_a_path_the_filesystem_cannot_answer_for_is_a_reason_not_a_crash(tmp_path, python):
+    """A link loop (RuntimeError on 3.11-3.12) or an unreadable folder in any entry must not stop
+    the other sisters' checks: hygiene's hook would otherwise clean nothing, without a word."""
+    if subprocess.run(
+        [python, "-c", "import sys; sys.exit(sys.version_info < (3, 11))"]
+    ).returncode:
+        pytest.skip(f"{python} is older than 3.11")
+    alpha = repo(tmp_path / "ws" / "alpha", gh_url("me", "alpha"))
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    locked = tmp_path / "locked"
+    (locked / "x").mkdir(parents=True)
+    locked.chmod(0)
+    try:
+        script = (
+            "import sys, json; sys.path.insert(0, sys.argv[1]); import techne_config as tc\n"
+            "cfg = json.loads(sys.argv[2]); roster = cfg['sisters']\n"
+            "print(json.dumps([tc.checkout_refusal(cfg, s, roster) for s in roster]))\n"
+        )
+        cfg = {
+            "workspace_root": str(tmp_path / "ws"), "github_user": "me",
+            "sisters": [
+                {"name": "alpha"},
+                {"name": "loop", "path": str(loop)},
+                {"name": "x", "path": str(locked / "x")},
+            ],
+        }  # fmt: skip
+        proc = subprocess.run(
+            [python, "-I", "-c", script, str(TC.parent), json.dumps(cfg)],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        assert proc.returncode == 0, proc.stderr
+        ok, bad_loop, bad_locked = json.loads(proc.stdout)
+        assert ok is None, alpha
+        assert bad_loop and bad_locked
+    finally:
+        locked.chmod(0o755)
+
+
+def test_a_failing_git_says_why(tc, tmp_path, monkeypatch):
+    plain = tmp_path / "ws" / "alpha"
+    plain.mkdir(parents=True)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    reason = refusal(tc, {"workspace_root": str(tmp_path / "ws")}, {"name": "alpha"})
+    assert reason and reason.startswith(
+        f"{plain} is not a git checkout (fatal: not a git repository"
+    )
+
+
+def test_catchup_reads_a_sisters_own_path_when_workspace_root_is_bad(sw, tmp_path, monkeypatch):
+    toml = tmp_path / "techne.toml"
+    toml.write_text(
+        'workspace_root = "relative"\ngithub_user = "me"\n'
+        f'[[sisters]]\nname = "h"\npath = "{tmp_path / "h"}"\n'
+    )
+    monkeypatch.setattr(sw, "TECHNE_TOML", toml)
+    assert sw.named_checkout("h") == tmp_path / "h"

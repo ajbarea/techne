@@ -302,8 +302,10 @@ def matches(cfg: dict, sister: dict, checkouts: set[Path], found: tuple[str, str
     return same_slug(found, slug(cfg, sister))
 
 
-def _git(path: Path, *args: str) -> str | None:
-    """One git call's stdout in PATH with the caller's repo overrides dropped, or None."""
+def _git(path: Path, *args: str) -> tuple[str | None, str]:
+    """One git call in PATH with the caller's repo overrides dropped: its stdout, or None when it
+    failed, and the first line of what it said on failure (git's own reason, such as dubious
+    ownership, or the timeout)."""
     here = str(Path(__file__).resolve().parent)
     if here not in sys.path:  # loaded by file path: git_env sits beside this file
         sys.path.append(here)
@@ -315,9 +317,13 @@ def _git(path: Path, *args: str) -> str | None:
             ["git", "-C", str(path), *args],
             capture_output=True, text=True, env=env, timeout=GIT_TIMEOUT, check=False,
         )  # fmt: skip
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return proc.stdout.strip() if proc.returncode == 0 else None
+    except subprocess.TimeoutExpired:
+        return None, f"git took over {GIT_TIMEOUT} s"
+    except OSError as exc:
+        return None, str(exc)
+    if proc.returncode == 0:
+        return proc.stdout.strip(), ""
+    return None, next(iter(proc.stderr.strip().splitlines()), "")
 
 
 def checkout_refusal(
@@ -332,7 +338,21 @@ def checkout_refusal(
     folder, a folder that is not the main checkout of its repository (a subfolder or a linked
     worktree), one that is or sits inside another roster entry's checkout, and one whose origin
     is not the sister's slug. CANONICAL maps a slug to the one GitHub now answers for (a renamed
-    or transferred repo), and is asked only when the two differ as written."""
+    or transferred repo), and is asked only when the two differ as written. It never raises: a
+    path the filesystem cannot answer for (a link loop, an unreadable folder) is a reason too, so
+    one bad entry never stops the other sisters' checks."""
+    try:
+        return _refusal(cfg, sister, roster, canonical)
+    except (OSError, RuntimeError) as exc:  # 3.11-3.12 raise RuntimeError on a link loop
+        return f"{checkout(cfg, sister)} cannot be checked: {exc}"
+
+
+def _refusal(
+    cfg: dict,
+    sister: dict,
+    roster: list[dict],
+    canonical: Callable[[tuple[str, str]], tuple[str, str]],
+) -> str | None:
     path = checkout(cfg, sister)
     if path is None:
         return "has no path and techne.toml has no workspace_root"
@@ -345,10 +365,10 @@ def checkout_refusal(
     # then the git and common dirs, relative to PATH when git prints them so. A main checkout is
     # its own top and its git dir is the common one; that holds for a `.git` file
     # (--separate-git-dir) too, and fails for a subfolder and for a linked worktree.
-    out = _git(path, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir")
+    out, why = _git(path, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir")
     found = out.splitlines() if out else []
     if len(found) != 3:
-        return f"{path} is not a git checkout"
+        return f"{path} is not a git checkout" + (f" ({why})" if why else "")
     top, gitdir, common = (Path(path, f).resolve() for f in found)
     if top != real:
         return f"{path} is not the top of its repository ({top} is)"
@@ -361,7 +381,7 @@ def checkout_refusal(
         there = checkout(cfg, other)
         if there is None:
             continue
-        there = there.resolve()
+        there = Path(os.path.realpath(there))  # never raises, whatever the other entry holds
         if real == there:
             return f"{path} is also the checkout of [[sisters]] {other['name']!r}"
         if real.is_relative_to(there):
@@ -369,7 +389,7 @@ def checkout_refusal(
     want = slug(cfg, sister)
     if want is None:
         return "has no repo and techne.toml has no github_user"
-    url = _git(path, "remote", "get-url", "origin")
+    url, _ = _git(path, "remote", "get-url", "origin")
     from git_env import github_slug  # on sys.path once _git has run
 
     have = github_slug(url) if url else None

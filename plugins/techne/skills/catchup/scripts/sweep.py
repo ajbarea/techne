@@ -160,7 +160,6 @@ def named_checkout(name):
     root = Path.cwd().parent
     try:
         cfg = tc.load(TECHNE_TOML)
-        root = (tc.workspace_root(cfg) if cfg else None) or root
     except tc.ConfigError as exc:
         print(f"catchup: {exc}; looking for repos beside the current folder", file=sys.stderr)
         return root / name
@@ -170,7 +169,14 @@ def named_checkout(name):
         sister = tc.entry_named(cfg, name, TECHNE_TOML)
     except tc.ConfigError as exc:
         sys.exit(f"catchup: {exc}. Fix that entry in {TECHNE_TOML}, or pass owner/name.")
-    return (tc.checkout(cfg, sister) if sister else None) or root / name
+    own = tc.own_path(sister) if sister else None
+    if own is not None:  # the sister's own path needs nothing else from techne.toml
+        return own
+    try:
+        root = tc.workspace_root(cfg) or root
+    except tc.ConfigError as exc:
+        print(f"catchup: {exc}; looking for repos beside the current folder", file=sys.stderr)
+    return root / name
 
 
 def git_root(path):
