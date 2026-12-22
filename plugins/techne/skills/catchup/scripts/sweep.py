@@ -152,9 +152,11 @@ def run(cmd, **kw):
 
 
 def named_checkout(name):
-    """Where a bare NAME is: tc.named_checkout under workspace_root (the [[sisters]] entry's
-    `path`, else workspace_root/NAME), or NAME beside the current folder when techne.toml has
-    no workspace_root or cannot be read."""
+    """Where a bare NAME is: the [[sisters]] entry by that name (its `path`, else
+    workspace_root/NAME, from techne_config), else workspace_root/NAME, else NAME beside the
+    current folder when techne.toml has no workspace_root or cannot be read. Only that entry is
+    read, so a malformed entry elsewhere changes nothing; when it is the one malformed, catchup
+    stops and says why rather than guess a folder that may hold another clone."""
     root = Path.cwd().parent
     try:
         cfg = tc.load(TECHNE_TOML)
@@ -162,7 +164,13 @@ def named_checkout(name):
     except tc.ConfigError as exc:
         print(f"catchup: {exc}; looking for repos beside the current folder", file=sys.stderr)
         return root / name
-    return tc.named_checkout(root, name, TECHNE_TOML)
+    if cfg is None:
+        return root / name
+    try:
+        sister = tc.entry_named(cfg, name, TECHNE_TOML)
+    except tc.ConfigError as exc:
+        sys.exit(f"catchup: {exc}. Fix that entry in {TECHNE_TOML}, or pass owner/name.")
+    return (tc.checkout(cfg, sister) if sister else None) or root / name
 
 
 def git_root(path):

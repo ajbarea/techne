@@ -116,8 +116,13 @@ def sisters(cfg: dict, path: Path | None = None) -> list[dict]:
     roster = cfg.get("sisters", [])
     if not isinstance(roster, list) or not all(isinstance(s, dict) for s in roster):
         raise ConfigInvalid(f"sisters in {where} must be a list of tables")
+    seen: set[str] = set()
     for number, sister in enumerate(roster, 1):
         check_entry(sister, number, where)
+        key = sister["name"].lower()
+        if key in seen:  # two entries for one name would resolve to two folders
+            raise ConfigInvalid(f"[[sisters]] entry {number} in {where} repeats the name {key!r}")
+        seen.add(key)
     return roster
 
 
@@ -145,8 +150,17 @@ def entry_named(cfg: dict, name: str, path: Path | None = None) -> dict | None:
     roster = cfg.get("sisters", [])
     if not isinstance(roster, list):
         raise ConfigInvalid(f"sisters in {where} must be a list of tables")
-    for number, sister in enumerate(roster, 1):
-        if isinstance(sister, dict) and sister.get("name") == name:
+    same = [
+        (number, sister)
+        for number, sister in enumerate(roster, 1)
+        if isinstance(sister, dict)
+        and isinstance(sister.get("name"), str)
+        and sister["name"].lower() == name.lower()
+    ]
+    if len(same) > 1:  # which of them is meant cannot be told, as sisters() refuses too
+        raise ConfigInvalid(f"[[sisters]] entry {same[1][0]} in {where} repeats the name {name!r}")
+    for number, sister in same:
+        if sister["name"] == name:
             check_entry(sister, number, where)
             return sister
     return None

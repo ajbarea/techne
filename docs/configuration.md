@@ -35,7 +35,7 @@ repo = "some-org/repo-three"  # a repo an organization owns
 |---|---|---|---|
 | `github_user` | string | yes | Your GitHub username; used to construct repo URLs. |
 | `workspace_root` | string | yes | Path to the parent directory containing your sister repos, absolute or starting with `~`; a relative path is an error. |
-| `sisters[].name` | string | yes | The sister's name: one folder name, its folder under `workspace_root` when it has no `path`, and its GitHub repo name under `github_user` when it has no `repo`. |
+| `sisters[].name` | string | yes | The sister's name, unique in the roster in any case: one folder name, its folder under `workspace_root` when it has no `path`, and its GitHub repo name under `github_user` when it has no `repo`. |
 | `sisters[].path` | string | no | The checkout's folder when it is not `workspace_root/<name>`, absolute or starting with `~`; a relative path is an error. It must be the main checkout of its repository (not a subfolder or a linked worktree), and not the same as, or inside, another sister's checkout. Sisters clean mode refuses a sister whose checkout breaks any of those, is missing, or whose `origin` is not its GitHub repo, and names why. |
 | `sisters[].repo` | string | no | The GitHub repo as `owner/name` when it is not `<github_user>/<name>`, as for a repo an organization owns. |
 | `sisters[].status` | string | no | Defaults to `"active"`, in any case. Set to `"backburner"` to skip without removing. |

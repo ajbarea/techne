@@ -627,3 +627,48 @@ def test_a_sound_sisters_repo_is_cleaned_between_sweeps(hy, tmp_path, monkeypatc
     )  # fmt: skip
     targets, _ = hy.auto_targets([str(alpha)], [], False)
     assert [t[2] for t in targets] == [str(alpha.resolve())]
+
+
+@pytest.mark.parametrize("second", ["a", "A"])
+def test_two_entries_with_one_name_are_refused_by_every_reader(tc, sw, tmp_path, second):
+    """Otherwise the shell lookups and clean mode (the last entry) and the Python readers (the
+    first) would act on two different folders for one sister."""
+    toml = tmp_path / "techne.toml"
+    toml.write_text(
+        f'workspace_root = "{tmp_path / "ws"}"\ngithub_user = "me"\n'
+        f'[[sisters]]\nname = "a"\n[[sisters]]\nname = "{second}"\npath = "{tmp_path / "b"}"\n'
+    )
+    cfg = tc.load(toml)
+    with pytest.raises(tc.ConfigInvalid, match="repeats the name"):
+        tc.sisters(cfg, toml)
+    with pytest.raises(tc.ConfigInvalid, match="repeats the name"):
+        tc.entry_named(cfg, "a", toml)
+    assert (
+        tc.named_checkout(tmp_path / "w", "a", toml) == tmp_path / "w" / "a"
+    )  # read-only: falls back
+
+
+def test_entry_named_finds_only_its_own_case(tc, tmp_path):
+    cfg = {"sisters": [{"name": "A", "path": str(tmp_path)}]}
+    assert tc.entry_named(cfg, "A")["name"] == "A"
+    assert tc.entry_named(cfg, "a") is None
+
+
+def test_catchup_stops_on_the_sisters_own_malformed_entry(sw, tmp_path, monkeypatch):
+    toml = tmp_path / "techne.toml"
+    toml.write_text(
+        f'workspace_root = "{tmp_path / "ws"}"\ngithub_user = "me"\n'
+        '[[sisters]]\nname = "x"\npath = "code/x"\nrepo = "org/x"\n'
+    )
+    monkeypatch.setattr(sw, "TECHNE_TOML", toml)
+    with pytest.raises(SystemExit, match=r"must be absolute.*Fix that entry"):
+        sw.named_checkout("x")
+
+
+def test_an_entry_still_naming_the_old_repo_is_accepted_through_canonical(tc, tmp_path):
+    """The repo was renamed on GitHub and the clone's origin updated; the entry was not."""
+    path = repo(tmp_path / "hestia", gh_url("me", "hestia"))
+    sister = {"name": "hestia", "path": str(path), "repo": "me/claude-prefs"}
+    renamed = {("me", "claude-prefs"): ("me", "hestia")}
+    assert "has origin me/hestia" in (refusal(tc, {}, sister) or "")
+    assert refusal(tc, {}, sister, canonical=lambda p: renamed.get(p, p)) is None

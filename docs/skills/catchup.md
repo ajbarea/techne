@@ -21,7 +21,7 @@ Part of [techne](../plugins/techne.md): `/plugin install techne@techne`, then `/
 /techne:catchup <reponame>
 ```
 
-A bare repo name is a sister's checkout from `techne.toml` (its `path`, else its folder under `workspace_root`), and the repo comes from that clone's remote, so team repos owned by a collaborator resolve correctly. An `owner/name` works, and so does a path to a clone or to any directory inside one. With no argument, the skill uses the current directory's remote. A name that resolves to no clone stops with a message rather than falling back to the current directory. When `techne.toml` cannot be used, the script says why on stderr and looks for repos beside the current folder.
+A bare repo name is a sister's checkout from `techne.toml` (its `path`, else its folder under `workspace_root`), and the repo comes from that clone's remote, so team repos owned by a collaborator resolve correctly. An `owner/name` works, and so does a path to a clone or to any directory inside one. With no argument, the skill uses the current directory's remote. A name that resolves to no clone stops with a message rather than falling back to the current directory. When `techne.toml` cannot be used, the script says why on stderr and looks for repos beside the current folder. When the bare name's own `[[sisters]]` entry is malformed, it stops and names the entry rather than guess a folder.
 
 Given a path, it also reports any clone checked out beneath it. A repo parked inside another repo's working tree answers to the outer clone, so sweeping the outer one alone would report "nothing to catch up on" while the real threads sit a directory down.
 
