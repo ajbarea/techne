@@ -65,6 +65,10 @@ def test_plain_closing_lines_are_not_offers(pc):
     assert "llm-tell" not in names(pc.check(text))
 
 
+def test_running_a_job_again_is_not_an_offer_to_explain(pc):
+    assert "llm-tell" not in names(pc.check("Happy to run it again on the cluster."))
+
+
 def test_plain_sentences_raise_nothing(pc):
     text = "The cache held 29 old records. Each one still drifted. Records now carry a version."
     assert pc.check(text) == []
