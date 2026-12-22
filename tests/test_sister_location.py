@@ -597,3 +597,33 @@ def test_a_session_in_a_refused_sister_is_not_cleaned_between_sweeps(hy, tmp_pat
     )  # fmt: skip
     targets, _ = hy.auto_targets([str(main)], [], False)
     assert targets == []
+
+
+def test_a_bad_entry_elsewhere_does_not_hide_a_sisters_path(tc, sw, tmp_path, monkeypatch):
+    """One sister is looked up alone: another entry's relative path must not send catchup or the
+    read-only scripts to workspace_root/<name> instead of the sister's own path."""
+    toml = tmp_path / "techne.toml"
+    toml.write_text(
+        f'workspace_root = "{tmp_path / "ws"}"\ngithub_user = "me"\n'
+        f'[[sisters]]\nname = "h"\npath = "{tmp_path / "h"}"\n'
+        '[[sisters]]\nname = "bad"\npath = "relative/x"\n'
+    )
+    monkeypatch.setattr(sw, "TECHNE_TOML", toml)
+    assert sw.named_checkout("h") == tmp_path / "h"
+    assert tc.named_checkout(tmp_path / "w", "h", toml) == tmp_path / "h"
+    assert tc.named_checkout(tmp_path / "w", "bad", toml) == tmp_path / "w" / "bad"
+    with pytest.raises(tc.ConfigInvalid, match="must be absolute"):
+        tc.entry_named(tc.load(toml), "bad", toml)
+
+
+def test_a_sound_sisters_repo_is_cleaned_between_sweeps(hy, tmp_path, monkeypatch):
+    """A refused entry pointing at a linked worktree of a sound sister keeps only itself out."""
+    alpha = repo(tmp_path / "ws" / "alpha", gh_url("me", "alpha"))
+    git(alpha, "worktree", "add", "-q", str(tmp_path / "ax"), "-b", "ax")
+    roster_home(
+        tmp_path, monkeypatch, hy,
+        f'github_user = "me"\nworkspace_root = "{tmp_path / "ws"}"\n'
+        f'[[sisters]]\nname = "alpha"\n[[sisters]]\nname = "ax"\npath = "{tmp_path / "ax"}"\n',
+    )  # fmt: skip
+    targets, _ = hy.auto_targets([str(alpha)], [], False)
+    assert [t[2] for t in targets] == [str(alpha.resolve())]

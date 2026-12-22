@@ -152,9 +152,9 @@ def run(cmd, **kw):
 
 
 def named_checkout(name):
-    """Where a bare NAME is: the checkout of the [[sisters]] entry by that name (its `path`, else
-    workspace_root/NAME), else workspace_root/NAME, else NAME beside the current folder when
-    techne.toml has neither or cannot be read."""
+    """Where a bare NAME is: tc.named_checkout under workspace_root (the [[sisters]] entry's
+    `path`, else workspace_root/NAME), or NAME beside the current folder when techne.toml has
+    no workspace_root or cannot be read."""
     root = Path.cwd().parent
     try:
         cfg = tc.load(TECHNE_TOML)
@@ -162,15 +162,7 @@ def named_checkout(name):
     except tc.ConfigError as exc:
         print(f"catchup: {exc}; looking for repos beside the current folder", file=sys.stderr)
         return root / name
-    if cfg is None:
-        return root / name
-    try:  # a bad roster entry still leaves workspace_root to look in
-        sister = next((s for s in tc.sisters(cfg, TECHNE_TOML) if s["name"] == name), None)
-        path = tc.checkout(cfg, sister) if sister else None
-    except tc.ConfigError as exc:
-        print(f"catchup: {exc}; looking in {root}", file=sys.stderr)
-        path = None
-    return path or root / name
+    return tc.named_checkout(root, name, TECHNE_TOML)
 
 
 def git_root(path):

@@ -117,19 +117,39 @@ def sisters(cfg: dict, path: Path | None = None) -> list[dict]:
     if not isinstance(roster, list) or not all(isinstance(s, dict) for s in roster):
         raise ConfigInvalid(f"sisters in {where} must be a list of tables")
     for number, sister in enumerate(roster, 1):
-        name = sister.get("name")
-        if not isinstance(name, str) or not name:
-            raise ConfigInvalid(f"[[sisters]] entry {number} in {where} has no name")
-        if not folder_name(name):  # checkout() joins it to the root
-            raise ConfigInvalid(
-                f"[[sisters]] entry {number} in {where}: name {name!r} must be one folder name"
-            )
-        entry = f"[[sisters]] entry {number} ({name}) in {where}"
-        if "path" in sister:
-            own_path(sister, entry)
-        if "repo" in sister:
-            own_repo(sister, entry)
+        check_entry(sister, number, where)
     return roster
+
+
+def check_entry(sister: dict, number: int, where: Path) -> None:
+    """Raise ConfigInvalid when one [[sisters]] table (the NUMBERth in WHERE) is malformed."""
+    name = sister.get("name")
+    if not isinstance(name, str) or not name:
+        raise ConfigInvalid(f"[[sisters]] entry {number} in {where} has no name")
+    if not folder_name(name):  # checkout() joins it to the root
+        raise ConfigInvalid(
+            f"[[sisters]] entry {number} in {where}: name {name!r} must be one folder name"
+        )
+    entry = f"[[sisters]] entry {number} ({name}) in {where}"
+    if "path" in sister:
+        own_path(sister, entry)
+    if "repo" in sister:
+        own_repo(sister, entry)
+
+
+def entry_named(cfg: dict, name: str, path: Path | None = None) -> dict | None:
+    """The [[sisters]] table named NAME, checked alone, or None when there is none. For a reader
+    that wants one sister: a malformed entry elsewhere does not hide this one. Raises
+    ConfigInvalid when this entry, or the list holding it, is malformed."""
+    where = path or techne_toml()
+    roster = cfg.get("sisters", [])
+    if not isinstance(roster, list):
+        raise ConfigInvalid(f"sisters in {where} must be a list of tables")
+    for number, sister in enumerate(roster, 1):
+        if isinstance(sister, dict) and sister.get("name") == name:
+            check_entry(sister, number, where)
+            return sister
+    return None
 
 
 def own_path(sister: dict, entry: str = "a [[sisters]] entry") -> Path | None:
@@ -226,18 +246,19 @@ def checkout(cfg: dict, sister: dict) -> Path | None:
     return root / sister["name"] if root else None
 
 
-def named_checkout(workspace: Path, name: str) -> Path:
-    """NAME's checkout for a read-only script handed the sisters preamble's "$WORKSPACE" and a
-    roster name: checkout() of the techne.toml entry by that name, with WORKSPACE as its
-    workspace_root, else WORKSPACE/NAME, as also when techne.toml is absent or unusable."""
+def named_checkout(workspace: Path, name: str, path: Path | None = None) -> Path:
+    """NAME's checkout for a read-only reader handed a workspace and a roster name (the sisters
+    preamble's "$WORKSPACE" NAME, catchup's bare name): checkout() of the entry by that name in
+    techne.toml (PATH, else ~/.claude/techne.toml), with WORKSPACE as its workspace_root, else
+    WORKSPACE/NAME, as also when that entry or the file is unusable. Other entries are not read,
+    so a malformed one elsewhere changes nothing here."""
     try:
-        cfg = load()
-        roster = sisters(cfg) if cfg is not None else []
-        sister = next((s for s in roster if s["name"] == name), None)
+        cfg = load(path)
+        sister = entry_named(cfg, name, path) if cfg is not None else None
         if sister is not None:
-            return checkout({**(cfg or {}), "workspace_root": str(workspace)}, sister) or (
-                workspace / name
-            )
+            found = checkout({**cfg, "workspace_root": str(workspace)}, sister)
+            if found is not None:
+                return found
     except ConfigError:
         pass
     return workspace / name
