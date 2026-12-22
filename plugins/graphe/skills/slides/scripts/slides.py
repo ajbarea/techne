@@ -385,6 +385,16 @@ def _para_text(para: ET.Element, fields: bool = True) -> str:
     return "".join(bits)
 
 
+def _coord(raw: str | None) -> int | None:
+    """An OOXML coordinate attribute in EMUs (0 when omitted); None when not an integer."""
+    if raw is None:
+        return 0
+    try:
+        return int(raw)
+    except (ValueError, OverflowError):
+        return None
+
+
 def box(el: ET.Element) -> tuple[int, int, int, int] | None:
     xfrm = el.find("p:spPr/a:xfrm", NS)
     if xfrm is None:
@@ -394,7 +404,11 @@ def box(el: ET.Element) -> tuple[int, int, int, int] | None:
     off, ext = xfrm.find("a:off", NS), xfrm.find("a:ext", NS)
     if off is None or ext is None:
         return None
-    return int(off.get("x", 0)), int(off.get("y", 0)), int(ext.get("cx", 0)), int(ext.get("cy", 0))
+    x, y = _coord(off.get("x")), _coord(off.get("y"))
+    cx, cy = _coord(ext.get("cx")), _coord(ext.get("cy"))
+    if x is None or y is None or cx is None or cy is None:
+        return None
+    return x, y, cx, cy
 
 
 def contains(outer: tuple[int, int, int, int], inner: tuple[int, int, int, int]) -> bool:

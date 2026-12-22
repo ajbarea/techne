@@ -1,6 +1,6 @@
 ---
 name: vids
-description: "Make a short video in Google Vids with the user's own AI avatar (Vids' Me avatar): write and lint the script, generate one take per clip and check it without playback (contact sheet and a transcript diffed against the script), retake until it passes, add a song from Vids' music generator, draw animated overlays and word captions, mix to a measured level, gate the final mix on its transcript, and upload to YouTube with the AI disclosure. Use when the user asks for a Google Vids video, a Short or skit starring their avatar or digital twin, a still image animated into a seamless idle loop, or a check of a Vids clip or export for slop. Not for a talk deck or its recording (graphe:slides), and not for editing footage outside Google Vids."
+description: "Make a short video in Google Vids with the user's own AI avatar (Vids' Me avatar): write and lint the script, generate one take per clip and check it without playback (contact sheet and a transcript diffed against the script), retake until it passes, add a song from Vids' music generator, draw animated overlays and word captions, mix to a measured level, gate the final mix on its transcript, and upload to YouTube with the AI disclosure. Use when the user asks for a Google Vids video, a Short or skit starring their avatar or digital twin, a still image animated into a seamless idle loop, a screen recording of the user's own app to cut in, or a check of a Vids clip or export for slop. Not for a talk deck or its recording (graphe:slides), and not for editing footage outside Google Vids."
 ---
 
 <!-- budget: 1200 words -->
@@ -16,7 +16,7 @@ Make the video in this order, and stop at the user's approval before anything is
 
 ## 1. Write the script and get it approved
 
-Write one segment per clip, 15 seconds or less. Each segment has five fields: `Environment & Lighting`, `Avatar (Wardrobe & Physicality)`, `Visual Overlay`, `Spoken Script` (one line in double quotes) and `Vocal Direction`. Restate the set and the outfit in every segment; each clip is generated alone. Add a header line `Key terms: 'context rot', 'START HERE'` naming the words the video exists to teach, and `Names: 'Heph'` for each coined or in-house name it says, explained in the YouTube description or on screen (`Known names:` for public ones). The lint refuses any other shape and a capitalised spoken name on no list; the transcript gate refuses a mix that loses a term.
+Write one segment per clip, 15 seconds or less. Each segment has five fields: `Environment & Lighting`, `Avatar (Wardrobe & Physicality)`, `Visual Overlay`, `Spoken Script` (one line in double quotes) and `Vocal Direction`. Each clip is generated alone, so describe each set and outfit in full once in the header, as a look (`- **{desk}:** A tidy oak desk…`), and write `{desk}` in every segment that uses it: `--prompt` writes it out. The more concrete the scene, the fewer the retakes ([what to describe](references/vids-rules.md#describe-the-scene)). Show what the work does well; a script never volunteers a flaw. Add a header line `Key terms: 'context rot', 'START HERE'` naming the words the video exists to teach, and `Names: 'Heph'` for each coined or in-house name it says, explained in the YouTube description or on screen (`Known names:` for public ones). The lint refuses any other shape and a capitalised spoken name on no list; the transcript gate refuses a mix that loses a term.
 
 Lint it and fix every problem:
 
@@ -30,8 +30,8 @@ The user reads it aloud and approves it before any generation. Vids shows no cou
 
 Open Vids, start a Blank video and set the canvas with the Video size control (Portrait 9:16 for a Short). Then, for every segment:
 
-1. Print its prompt: `check_script.py --prompt S2 script.md` (add `--version Short` for a script with a Long and a Short). It makes the script's gesture times clip-relative.
-2. **AI Video** > **Create**, add the **Me** avatar, then type the prompt (never `fill()`, which deletes the avatar chip).
+1. Print its prompt: `check_script.py --prompt S2 script.md` (add `--version Short` for a script with a Long and a Short). It writes the looks out, makes the gesture times clip-relative, asks for one continuous shot, and leaves the overlay text out, which Vids would draw as garbled lettering.
+2. **AI Video** > **Create**, add the **Me** avatar, then insert the prompt with `keyboard.insertText` and read it back (never `fill()`, which deletes the avatar chip; `keyboard.type` drops a long prompt's end).
 3. Add ingredients for continuity: the previous clip's last frame, or a prop rendered locally (a sticky note that must read 'START HERE' comes out legible when given as an image).
 4. Set orientation, resolution and duration in Generation settings, not in the prompt.
 5. Generate one take and download it.
@@ -48,6 +48,8 @@ Wait for **Saved to Drive**, then File > Download > MP4. An export started befor
 
 `cut.py` joins raw takes, trimming and reframing each, and flags dead air at every join ([references/cut.md](references/cut.md)).
 
+Record the user's own app yourself; open on the whole app, unzoomed ([references/screen-capture.md](references/screen-capture.md)).
+
 Animated overlays and word captions are drawn locally, from a timeline spec timed to the cut's word stamps; each scene's captions take its start in the cut as `offset` ([references/overlay-spec.md](references/overlay-spec.md)):
 
 ```bash
@@ -63,7 +65,7 @@ Take `--words-out` from the cut before the song; it moves starts whisper stretch
 
 Sung lyrics need local rendering, since Vids captions only speech. First mute every clip for one song-only export and take word times from it, then unmute (playwright.md step 27).
 
-**Gate the final file:** `transcript_gate.py script.md final.mp4 [--version Short]`. It fails a word the song buried, a lost key term, or a stock line whisper invents over music. A word base.en fails counts as heard only when small.en hears its span exactly as written. Pass `--alias heff=Heph` for a name whisper always misspells. Hand the MP4 to the user.
+**Gate the final file:** `transcript_gate.py script.md final.mp4 [--version Short]`. It fails a word the song buried, a lost key term, or a stock line whisper invents over music. A word base.en fails counts as heard only when small.en hears its span exactly as written. Pass `--alias heff=Heph` for a name whisper always misspells. Hand the MP4 to the user on their Desktop, drafts included: the Vids preview shows the raw scenes, not your cut.
 
 ## 4. YouTube
 

@@ -227,16 +227,248 @@ def test_prompt_makes_every_gesture_time_clip_relative():
     assert seg is not None
     text = cs.prompt(seg)
     assert "At 0:02, waves. At 0:08, nods." in text
-    assert "At 0:03, a caption 'hi'." in text
     assert "0:14" not in text and "0:20" not in text
 
 
-def test_prompt_lists_the_five_fields_in_order_and_the_spoken_line_verbatim():
+def test_prompt_lists_the_fields_in_order_and_the_spoken_line_verbatim():
     seg = cs.find_segment(segment(1, "0:00 – 0:12") + TIMED_SEGMENT, "2")
     assert seg is not None
     labels = [ln.split(":", 1)[0] for ln in cs.prompt(seg).splitlines()]
-    assert labels == list(cs.FIELDS)
+    sent = [f for f in cs.FIELDS if f != "Visual Overlay"]
+    assert labels == [*sent[:2], "Shot", "Screen", "Sound", "Speech", *sent[2:]]
     assert 'Spoken Script: "Second line."' in cs.prompt(seg)
+
+
+def test_prompt_never_sends_overlay_text_to_the_generator():
+    seg = cs.find_segment(segment(1, "0:00 – 0:12") + TIMED_SEGMENT, "S2")
+    assert seg is not None
+    text = cs.prompt(seg)
+    assert "Overlay" not in text and "'hi'" not in text
+    assert "one continuous shot" in text and "no music" in text
+    assert text.count('"') == 2  # only the spoken line is quoted, so only it is voiced
+
+
+# ---------- looks: a set or outfit described once in the header ----------
+DESK = "- **{desk}:** A tidy oak desk under one amber lamp.\n"
+
+
+def looked(header: str = DESK, use: str = "{desk} Close-up.", spoken: str = "Short line.") -> str:
+    return (
+        header
+        + "\n"
+        + segment(1, "0:00 – 0:12", spoken).replace("a desert ramp at sunset, close-up.", use)
+    )
+
+
+def test_a_look_is_written_out_in_full_in_the_prompt(tmp_path, capsys):
+    assert messages(looked()) == []
+    p = tmp_path / "s.md"
+    p.write_text(looked(), encoding="utf-8")
+    assert cs.main(["--prompt", "S1", str(p)]) == 0
+    out = capsys.readouterr().out
+    assert "Lighting: A tidy oak desk under one amber lamp. Close-up." in out
+    assert "{" not in out
+
+
+@pytest.mark.parametrize("use", ["{desk}. Close-up.", "Close-up. {desk}."])
+def test_a_look_before_a_full_stop_ends_its_sentence_once(use):
+    text = looked(use=use)
+    assert "lamp.." not in cs.prompt(cs.segments(text)[0], cs.looks(text))
+
+
+def test_a_look_works_in_the_avatar_field_too():
+    text = "- **{outfit}:** A grey wool sweater.\n\n" + segment(1, "0:00 – 0:12").replace(
+        "orange jersey, black shorts, helmet.", "{outfit} At 0:03, nods."
+    )
+    assert messages(text) == []
+    assert "A grey wool sweater. At 0:03, nods." in cs.prompt(cs.segments(text)[0], cs.looks(text))
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        (looked(header=""), "no look {desk}"),
+        (looked(use="{Desk} {desk}"), "no look {Desk}"),
+        (looked(use="a ramp."), "no segment uses the look {desk}"),
+        (looked(header=DESK + DESK), "already defined on line 1"),
+        (looked(header="- **{desk}:**\n"), "has no description"),
+        (looked(header='- **{desk}:** A sign says "hi".\n'), "double quotes in the look"),
+        (looked(header="- **{desk}:** A desk in {room}.\n"), "has a brace in it"),
+        (looked(header="- **{desk}:** A desk. At 0:03, dims.\n"), "has a gesture time"),
+        (looked(header="- **{desk}:** A desk, same as before.\n"), "points elsewhere"),
+        (looked(header="**{desk}:** A desk.\n"), "write a look as"),
+        (looked(header="- **{My Desk}:** A desk.\n" + DESK), "write a look as"),
+        (looked(header=DESK + "with a lamp.\n"), "a look is one line"),
+        (looked(spoken="At my {desk} now."), "set or avatar field only"),
+        ("## Long version\n" + looked(), "belongs in the header"),
+        (looked(header=DESK + "  - A blue mug.\n"), "a look is one line"),
+        (looked(header=DESK + "\n  A blue mug.\n"), "a look is one line"),
+        (looked(header="- **{desk}:** A desk {old.\n"), "has a brace in it"),
+        (looked(header=DESK + "three things: a mug.\n"), "a look is one line"),
+        (looked(header=DESK + "16:9 framing.\n"), "a look is one line"),
+        (looked(header=DESK + "— a mug.\n"), "a look is one line"),
+        (looked(header=DESK + "**warm** light.\n"), "a look is one line"),
+        (looked(header=DESK + "- a blue mug.\n"), "a look is one line"),
+        (looked(header="- **{desk}:** A tidy desk with\n"), "must end its sentence"),
+        (looked(use="{{desk}} Night."), "stray brace"),
+        (looked(use="{desk} Then {desk Night."), "stray brace"),
+        (looked(use="{desk} Then {de\n  sk}."), "stray brace"),
+        (looked(spoken="Short {warm line."), "stray brace"),
+        (looked(use="{desk}, close-up."), "sentence of its own"),
+        (looked(use="Seated at {desk} at night."), "sentence of its own"),
+        (looked(use="({desk})."), "sentence of its own"),
+        (looked(use="**{desk}**."), "sentence of its own"),
+    ],
+)
+def test_a_bad_look_is_refused(text, problem):
+    assert any(problem in m for m in messages(text)), messages(text)
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        "Key terms: 'short line'\n",
+        "**Sources:** x\n",
+        "> note\n",
+        "---\n",
+        "\nPlain words.\n",
+        "Sources, read today: x\n",
+        "- **Sources:** x\n",
+        "- Palette: amber.\n",
+        "\n- a bullet\n",
+    ],
+)
+def test_a_header_line_right_after_a_look_is_not_part_of_it(after):
+    assert messages(looked(header=DESK + after)) == []
+
+
+@pytest.mark.parametrize(
+    ("body", "use", "shown"),
+    [
+        ("A tidy desk.", "{desk}. Close-up.", "A tidy desk. Close-up."),
+        ("A desk.", "(Night.) {desk}", "(Night.) A desk."),
+        ("A desk.", "Night… {desk}", "Night… A desk."),
+        ("A desk!", "Night. {desk}.", "Night. A desk!"),
+        ("A desk.", "{desk} {desk}", "A desk. A desk."),
+    ],
+)
+def test_a_look_reads_as_a_sentence_wherever_it_lands(body, use, shown):
+    text = looked(header=f"- **{{desk}}:** {body}\n", use=use)
+    assert messages(text) == []
+    first = cs.prompt(cs.segments(text)[0], cs.looks(text)).splitlines()[0]
+    assert first == f"Environment & Lighting: {shown}"
+
+
+def test_a_note_between_segments_is_not_part_of_the_last_field():
+    text = segment(1, "0:00 – 0:12") + "\n*Screen insert A: the whole day.*\n\n"
+    text += segment(2, "0:12 – 0:24")
+    assert messages(text) == []
+    assert "insert" not in cs.prompt(cs.segments(text)[0])
+    quoted = text.replace("the whole day", 'the "whole" day')
+    assert any("double quotes outside" in m for m in messages(quoted))
+
+
+@pytest.mark.parametrize(
+    "note",
+    ["*Screen insert A: the whole day,\nrivers flowing. Music only.*", "> a note", "---"],
+)
+def test_a_whole_marked_note_stays_out_of_the_prompt(note):
+    text = segment(1, "0:00 – 0:12") + f"\n{note}\n\n" + segment(2, "0:12 – 0:24")
+    assert messages(text) == []
+    assert cs.prompt(cs.segments(text)[0]).endswith("Vocal Direction: flat and dry.")
+
+
+@pytest.mark.parametrize(
+    "lost",
+    ["At 0:03, waves.", "- At 0:03, waves\n- At 0:06, nods", "**Bold** words.", "*Slowly* on it."],
+)
+def test_text_that_falls_out_of_a_field_is_refused(lost):
+    text = segment(1, "0:00 – 0:12").replace("helmet.\n", f"helmet.\n\n{lost}\n\n")
+    assert [m for m in messages(text) if "in no field" in m], messages(text)
+    before = segment(1, "0:00 – 0:12").replace("Title\n", f"Title\n{lost}\n")
+    assert [m for m in messages(before) if "in no field" in m]
+    after = segment(1, "0:00 – 0:12") + f"\n{lost}\n"
+    assert [m for m in messages(after) if "in no field" in m]
+
+
+@pytest.mark.parametrize(
+    "note", ["*Insert A: the wall.*", "*note **bold** here*", "_see file_name_", "> hm", "***"]
+)
+def test_a_note_right_under_a_field_is_refused_not_guessed_at(note):
+    text = segment(1, "0:00 – 0:12").replace("helmet.\n", f"helmet.\n{note}\nAt 0:04, waves.\n")
+    assert len([m for m in messages(text) if "in no field" in m]) == 1
+
+
+@pytest.mark.parametrize("note", ["*note*", "*a long\nnote*", "> quoted", "| a | b |"])
+def test_text_right_after_a_note_is_refused_not_dropped(note):
+    text = segment(1, "0:00 – 0:12").replace("helmet.\n", f"helmet.\n\n{note}\n  waves.\n")
+    assert [m for m in messages(text) if "in no field" in m]
+
+
+@pytest.mark.parametrize("note", ["<!-- cut\nit -->", "\n> a\n> b", "\n| a |\n| b |"])
+def test_a_comment_or_a_longer_note_stays_out_of_the_prompt(note):
+    text = segment(1, "0:00 – 0:12") + f"{note}\n\n" + segment(2, "0:12 – 0:24")
+    assert messages(text) == []
+    assert cs.prompt(cs.segments(text)[0]).endswith("Vocal Direction: flat and dry.")
+
+
+@pytest.mark.parametrize(
+    "note", ["  *Insert A.*", "  > hm", "  | a |", "*Insert A,\nthe\nwall.* Waves."]
+)
+def test_an_indented_or_half_closed_note_is_refused(note):
+    text = segment(1, "0:00 – 0:12") + f"\n{note}\n"
+    assert len([m for m in messages(text) if "in no field" in m]) == 1
+
+
+def test_a_note_may_sit_above_the_first_field():
+    text = segment(1, "0:00 – 0:12").replace("Title\n", "Title\n*A note.*\n\n")
+    assert messages(text) == []
+
+
+def test_a_commented_out_take_is_not_the_spoken_line():
+    old = '<!-- first try:\n- **Spoken Script:** "Old line."\n-->\n- **Spoken Script:**'
+    text = segment(1, "0:00 – 0:12").replace("- **Spoken Script:**", old)
+    assert messages(text) == []
+    assert cs.spoken_lines(text) == [(1, "Short line.")]
+
+
+def test_a_comment_keeps_later_line_numbers():
+    text = "<!-- a\nb\n-->\n" + segment(1, "0:00 – 0:20")
+    assert [n for n, m in cs.check(text) if "a clip is 1 to" in m] == [4]
+
+
+def test_a_commented_out_look_is_no_look():
+    text = looked(header=f"<!--\n{DESK}-->\n")
+    assert cs.looks(text) == {}
+    assert any("no look {desk}" in m for m in messages(text))
+    assert messages(looked(header=f"<!--\n{DESK}-->\n{DESK}")) == []
+
+
+@pytest.mark.parametrize(
+    ("extra", "problem"),
+    [
+        ("- **Camera:** locked off.\n", "'Camera' is not one of the five fields"),
+        ("- **Physicality:** nods.\n", "is a second Avatar"),
+    ],
+)
+def test_a_field_the_prompt_would_drop_is_refused(extra, problem):
+    assert any(problem in m for m in messages(segment(1, "0:00 – 0:12") + extra))
+
+
+def test_an_overlay_may_start_a_line_with_a_brace():
+    text = segment(1, "0:00 – 0:12").replace("Overlay:** None.", "Overlay:** a counter\n  {n}: up.")
+    assert messages(text) == []
+
+
+def test_an_indented_line_after_a_blank_one_still_belongs_to_its_field():
+    text = segment(1, "0:00 – 0:12").replace(':** "Short line."', ':**\n\n  "Short line."')
+    assert messages(text) == []
+    assert '"Short line."' in cs.prompt(cs.segments(text)[0])
+
+
+def test_braces_that_name_no_look_are_left_alone_outside_the_looked_fields():
+    text = segment(1, "0:00 – 0:12").replace("Overlay:** None.", "Overlay:** a pill '{x}'.")
+    assert messages(text) == []
 
 
 def test_prompt_refuses_a_script_that_fails_the_lint(tmp_path, capsys):
