@@ -306,13 +306,20 @@ def checkout_refusal(
             return f"{path} is a link to a missing folder"
         return f"{path} is not a folder" if path.exists() else f"{path} does not exist"
     real = path.resolve()
-    common = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    if common is None:
+    # One call that git before 2.31 answers too (no --path-format): the top of the working tree,
+    # then the git and common dirs, relative to PATH when git prints them so. A main checkout is
+    # its own top and its git dir is the common one; that holds for a `.git` file
+    # (--separate-git-dir) too, and fails for a subfolder and for a linked worktree.
+    out = _git(path, "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir")
+    found = out.splitlines() if out else []
+    if len(found) != 3:
         return f"{path} is not a git checkout"
-    owner = Path(common).resolve()
-    if owner != real / ".git":
-        main = owner.parent if owner.name == ".git" else owner
-        return f"{path} is not the main checkout of its repository ({main} is)"
+    top, gitdir, common = (Path(path, f).resolve() for f in found)
+    if top != real:
+        return f"{path} is not the top of its repository ({top} is)"
+    if gitdir != common:
+        main = common.parent if common.name == ".git" else common
+        return f"{path} is a linked worktree, not the main checkout ({main} is)"
     for other in roster:
         if other is sister:
             continue

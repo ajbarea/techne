@@ -1746,6 +1746,16 @@ def cache_dir() -> Path:
     return Path(base) / "techne"
 
 
+def main_of(directory: str) -> str | None:
+    """The main worktree of the repo holding DIRECTORY (resolved), or None when there is none."""
+    try:
+        common = git(directory, "rev-parse", "--git-common-dir").strip()
+    except (RuntimeError, OSError):
+        return None
+    common = os.path.realpath(os.path.join(directory, common))
+    return os.path.dirname(common) if os.path.basename(common) == ".git" else None
+
+
 def repo_for_path(
     directory: str, me: str, roster: dict[str, str], slugs: frozenset[str] = frozenset()
 ) -> tuple[str, str, str] | None:
@@ -1754,12 +1764,10 @@ def repo_for_path(
     A repo counts when its owner is the configured user, its path is in the roster, or its
     GitHub name is a roster repo's (SLUGS, lowercase), whichever name the clone's remote has.
     """
+    main = main_of(directory)
+    if main is None:
+        return None
     try:
-        common = git(directory, "rev-parse", "--git-common-dir").strip()
-        common = os.path.realpath(os.path.join(directory, common))
-        if os.path.basename(common) != ".git":
-            return None
-        main = os.path.dirname(common)
         remote = git(main, "remote", "get-url", "origin").strip()
     except (RuntimeError, OSError):
         return None
@@ -1783,8 +1791,10 @@ def auto_targets(paths: list[str], names: list[str], sweep: bool) -> tuple[list[
     targets: list[Target] = (
         [(t[0], canonical_slug(t[1]), *t[2:]) for t in roster_targets] if sweep else []
     )
-    # A refused roster checkout stays refused when a session starts in it: its path is seen.
-    seen = {os.path.realpath(t[2]) for t in roster_targets if len(t) > 3}
+    # A refused roster checkout stays refused when a session starts in it, or in the repo it is a
+    # subfolder or linked worktree of: both its path and that repo's main worktree are seen.
+    refused = [os.path.realpath(t[2]) for t in roster_targets if len(t) > 3]
+    seen = {*refused, *(m for m in map(main_of, refused) if m)}
     seen |= {os.path.realpath(t[2]) for t in targets}
     for directory in paths:
         found = repo_for_path(directory, me, roster, slugs)
@@ -1872,7 +1882,9 @@ def clean_targets(paths: list[str], names: list[str], sweep: bool, log: Path) ->
     removed: list[str] = []
     held: list[str] = []
     closed: list[str] = []
-    refused = [f"- {t[0]}: {t[3]}" for t in targets if len(t) > 3]
+    # A checkout that is not there is a sister not cloned on this machine, not a wrong entry: it is
+    # skipped without a word, as before; a link to nowhere is still named.
+    refused = [f"- {t[0]}: {t[3]}" for t in targets if len(t) > 3 and os.path.lexists(t[2])]
     for target in targets:
         if over_deadline():
             break

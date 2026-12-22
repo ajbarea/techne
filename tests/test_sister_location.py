@@ -160,6 +160,20 @@ def test_a_link_to_a_checkout_is_accepted(tc, tmp_path):
     assert refusal(tc, cfg, {"name": "a", "path": str(tmp_path / "link")}) is None
 
 
+def test_a_main_checkout_with_a_git_file_is_accepted(tc, tmp_path):
+    """`git clone --separate-git-dir` leaves a `.git` file: still the main checkout."""
+    src = repo(tmp_path / "src", gh_url("me", "a"))
+    dest = tmp_path / "a"
+    (tmp_path / "gitdirs").mkdir()
+    subprocess.run(
+        ["git", "clone", "-q", "--separate-git-dir", str(tmp_path / "gitdirs" / "a.git"),
+         str(src), str(dest)], check=True,
+    )  # fmt: skip
+    git(dest, "remote", "set-url", "origin", gh_url("me", "a"))
+    assert (dest / ".git").is_file()
+    assert refusal(tc, {"github_user": "me"}, {"name": "a", "path": str(dest)}) is None
+
+
 def test_a_renamed_repo_is_accepted_through_canonical_only(tc, tmp_path):
     path = repo(tmp_path / "hestia", gh_url("me", "claude-prefs"))
     cfg = {"github_user": "me"}
@@ -184,7 +198,7 @@ def test_a_renamed_repo_is_accepted_through_canonical_only(tc, tmp_path):
     "state, said",
     [("missing", "does not exist"), ("file", "is not a folder"),
      ("broken-link", "is a link to a missing folder"), ("plain-folder", "is not a git checkout"),
-     ("subfolder", "is not the main checkout"), ("worktree", "is not the main checkout"),
+     ("subfolder", "is not the top of its repository"), ("worktree", "is a linked worktree"),
      ("no-origin", "has no GitHub origin"), ("local-origin", "has no GitHub origin"),
      ("other-origin", "has origin someone/else, not me/a")],
 )  # fmt: skip
@@ -512,3 +526,46 @@ def test_repo_kind_matches_a_team_sister_by_its_repo(rk, tmp_path):
     )
     entry = rk.sister_entry({tmp_path / "clone"}, ("Lab", "Site"), toml)
     assert entry is not None and entry["name"] == "site"
+
+
+def test_auto_says_nothing_of_a_sister_not_cloned_here(hy, tmp_path, monkeypatch):
+    """A shared roster lists repos one machine never cloned: that is no wrong entry."""
+    home = roster_home(
+        tmp_path, monkeypatch, hy,
+        f'github_user = "me"\nworkspace_root = "{tmp_path / "ws"}"\n'
+        '[[sisters]]\nname = "a"\n[[sisters]]\nname = "b"\npath = "~/b"\n',
+    )  # fmt: skip
+    monkeypatch.setattr(hy, "collect", lambda *a, **k: pytest.fail("a missing repo was surveyed"))
+    assert hy.clean_targets([], [], True, home / "log") == ""
+
+
+@pytest.mark.parametrize("kind", ["subfolder", "worktree"])
+def test_a_refused_sister_is_not_cleaned_through_the_session_path(hy, tmp_path, monkeypatch, kind):
+    """The hook adds the session's repo; a sister refused as its subfolder or worktree must not
+    have that repo cleaned in its place."""
+    main = repo(tmp_path / "x", gh_url("me", "x"))
+    if kind == "subfolder":
+        inner = main / "sub"
+        inner.mkdir()
+    else:
+        inner = tmp_path / "wt"
+        git(main, "worktree", "add", "-q", str(inner), "-b", "wt")
+    roster_home(
+        tmp_path, monkeypatch, hy,
+        f'github_user = "me"\nworkspace_root = "{tmp_path / "ws"}"\n'
+        f'[[sisters]]\nname = "x"\npath = "{inner}"\n',
+    )  # fmt: skip
+    targets, _ = hy.auto_targets([str(inner)], [], True)
+    assert all(len(t) > 3 for t in targets), targets  # only the refused entry, never ~/x itself
+    assert str(main.resolve()) not in {t[2] for t in targets if len(t) == 3}
+
+
+def test_catchup_keeps_the_root_when_another_entry_is_malformed(sw, tmp_path, monkeypatch):
+    toml = tmp_path / "techne.toml"
+    toml.write_text(
+        f'workspace_root = "{tmp_path / "ws"}"\ngithub_user = "me"\n'
+        '[[sisters]]\nname = "bad"\nrepo = "nope"\n'
+    )
+    monkeypatch.setattr(sw, "TECHNE_TOML", toml)
+    monkeypatch.chdir(tmp_path)
+    assert sw.named_checkout("foo") == tmp_path / "ws" / "foo"
