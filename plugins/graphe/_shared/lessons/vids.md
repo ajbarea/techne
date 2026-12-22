@@ -42,4 +42,3 @@ Read with `common.md`. Rules already in the vids `SKILL.md` and its references s
 - **Why:** Video after video reused one look, while generation makes variety free.
 - **Since:** 2026-12-22
 - **Check:** guidance: freshness and fit are judgements until a gate compares prompts across videos.
-
