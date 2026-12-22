@@ -517,8 +517,9 @@ def remind_cmd(args: argparse.Namespace) -> int:
     # A good read drops the login line whether or not the state remembers writing it: the file
     # is what the user reads, and the two drift (a reset state, a write that failed).
     try:
-        shown = todo is not None and remind.MARK.format(remind.LOGIN_KEY) in todo.read_text()
-    except OSError:
+        text = todo.read_text(encoding="utf-8") if todo is not None else ""
+        shown = remind.MARK.format(remind.LOGIN_KEY) in text
+    except (OSError, UnicodeError):
         shown = False
     if remind.LOGIN_KEY in p.state or shown:
         p.lines[remind.LOGIN_KEY] = None
