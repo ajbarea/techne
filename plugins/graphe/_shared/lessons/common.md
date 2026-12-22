@@ -1,4 +1,4 @@
-<!-- budget: 635 words -->
+<!-- budget: 740 words -->
 # Lessons every surface shares
 
 Decided lessons that made the work better. Read this and your surface's file before starting. To add or retire one, follow `/techne:lessons`, which first checks that you maintain techne; the rules at the end of this file give the shape.
@@ -62,6 +62,13 @@ Decided lessons that made the work better. Read this and your surface's file bef
 - **Since:** 2026-05-20
 - **Check:** guidance: a count is sometimes the fact being stated.
 - **Reviewed:** 2026-11-20
+
+### impress: Everything shipped under the owner's name impresses
+
+- **Rule:** Apps, docs sites, READMEs, demos, talks, videos and the portfolio aim past the state of the art in user and agent experience: researched, striking, with a clip of each new feature. Forge subjects use its signature visuals (avatars, faces, the Streams wall); other work gets its own identity; papers and team work keep their venue's or team's look, and a talk's content stays within what its venue cleared.
+- **Why:** The owner wants everything to impress and the Forge to set the bar.
+- **Since:** 2026-12-22
+- **Check:** guidance: flash never costs function; keyboard, reduced motion, AA contrast and phone still pass.
 
 ## Rules of this file
 

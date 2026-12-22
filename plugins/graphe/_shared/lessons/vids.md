@@ -1,4 +1,4 @@
-<!-- budget: 490 words -->
+<!-- budget: 570 words -->
 # Lessons for Shorts and avatar videos
 
 Read with `common.md`. Rules already in the vids `SKILL.md` and its references stay there; these are the lessons they do not carry on their own.
@@ -21,6 +21,13 @@ Read with `common.md`. Rules already in the vids `SKILL.md` and its references s
 - **Why:** The first Streams script spent a segment on a bug fixed a day later, and the owner cut it.
 - **Since:** 2026-12-21
 - **Check:** guidance: whether a line volunteers a flaw is a reading call at script review.
+
+### fresh-every-video: No two videos share a look
+
+- **Rule:** Read the last few videos' prompts, then pick styling, setting, palette, camera and format none of them used, each serving the idea. Be playful, educational videos included, and joke where it fits; a serious subject or a lab audience plays it straight.
+- **Why:** Video after video reused one look while generation makes variety free.
+- **Since:** 2026-12-22
+- **Check:** guidance: freshness and fit are judgements until a gate compares prompts across videos.
 
 ### shorts-overlay-height: Top overlays sit where a phone still shows them
 
