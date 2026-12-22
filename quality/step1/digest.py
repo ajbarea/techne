@@ -64,8 +64,8 @@ SEED = 20261221
 MIN_TOKENS, CHARS_PER_TOKEN = 20_000, 2.5
 MAX_TOKENS = 800_000  # leaves room in the 1M window for a denser source and the reply
 EASTERN = ZoneInfo("America/New_York")
-START = datetime.datetime(2026, 12, 21, 13, tzinfo=EASTERN)
-END = datetime.datetime(2027, 1, 4, 13, tzinfo=EASTERN)
+START = datetime.datetime(2027, 1, 11, 13, tzinfo=EASTERN)
+END = datetime.datetime(2027, 1, 25, 13, tzinfo=EASTERN)
 TIMEOUT, TURNS, ATTEMPTS, KEY_ROUNDS = 30 * 60, 5, 3, 5
 AT_ONCE = 3  # more sessions starting together can stall the network under WSL
 RISKS = ("none", *analyze.RISK_CLASSES)
