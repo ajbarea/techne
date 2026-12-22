@@ -20,7 +20,8 @@ import digest as d  # ty: ignore[import-not-found]
 STEP1 = d.HERE
 
 OPUS, HAIKU = "claude-opus-5-5", "claude-haiku-5-5"
-NOW = datetime.datetime(2026, 12, 22, 9, tzinfo=d.EASTERN)
+# A moment inside the registered window, so the tests do not depend on its dates.
+NOW = d.START + datetime.timedelta(hours=20)
 
 
 def usage(**over):
