@@ -483,8 +483,9 @@ ROADMAP = "# Roadmap\n\n## Next\n\n- a\n\n## Completed\n\n- b\n"
     "folder, origin, extra",
     [("out", "https://github.com/me/zzz", 'path = "{out}"\n'),
      ("papers-clone", "https://github.com/lab/papers-2026", 'repo = "lab/papers-2026"\n'),
-     ("fork", "https://github.com/someone/papers-2026", 'repo = "lab/papers-2026"\n')],
-    ids=["by-path", "by-repo", "by-repo-name-in-a-fork"],
+     ("fork", "https://github.com/someone/papers-2026", 'repo = "lab/papers-2026"\n'),
+     ("Papers", "https://github.com/someone/other", 'repo = "lab/elsewhere"\n')],
+    ids=["by-path", "by-repo", "by-repo-name-in-a-fork", "by-folder-name"],
 )  # fmt: skip
 def test_prune_finds_a_registered_report_by_path_or_repo(tmp_path, folder, origin, extra):
     home = tmp_path / "home"

@@ -1154,13 +1154,13 @@ def roster_refusal(root: Path) -> str | None:
     # GitHub names ignore case, so every name compares lowercased. A name alone matches, owner
     # or not (a GitHub slug match is one of these), which only ever refuses more.
     names = {n.lower() for n in (main.name, origin) if n}
-    found = sibling("git_env").github_slug(url) if url else None
 
     def named(sister: dict) -> bool:
         slug = techne_config.slug(cfg, sister)
         return sister["name"].lower() in names or bool(slug and slug[1].lower() in names)
 
-    hits = [s for s in roster if named(s) or techne_config.matches(cfg, s, {main}, found)]
+    # The origin's slug needs no match of its own: its name is ORIGIN, which named() reads.
+    hits = [s for s in roster if named(s) or techne_config.matches(cfg, s, {main}, None)]
     if any(s.get("registered_report") is True for s in hits):
         return REGISTERED
     if not hits and ws is not None and main.is_relative_to(techne_config.real(ws)):
