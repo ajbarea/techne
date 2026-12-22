@@ -25,6 +25,8 @@ status = "active"
 [[sisters]]
 name = "repo-three"
 status = "active"
+path = "~/repo-three"      # a checkout outside workspace_root
+repo = "some-org/repo-three"  # a repo an organization owns
 ```
 
 ### Fields
@@ -33,7 +35,9 @@ status = "active"
 |---|---|---|---|
 | `github_user` | string | yes | Your GitHub username; used to construct repo URLs. |
 | `workspace_root` | string | yes | Path to the parent directory containing your sister repos, absolute or starting with `~`; a relative path is an error. |
-| `sisters[].name` | string | yes | Directory name under `workspace_root`. |
+| `sisters[].name` | string | yes | The sister's name, unique in the roster in any case: one folder name, its folder under `workspace_root` when it has no `path`, and its GitHub repo name under `github_user` when it has no `repo`. |
+| `sisters[].path` | string | no | The checkout's folder when it is not `workspace_root/<name>`, absolute or starting with `~`; a relative path is an error. It must be the main checkout of its repository (not a subfolder or a linked worktree), and not the same as, or inside, another sister's checkout. Sisters clean mode refuses a sister whose checkout breaks any of those, is missing, or whose `origin` is not its GitHub repo, and names why. |
+| `sisters[].repo` | string | no | The GitHub repo as `owner/name` when it is not `<github_user>/<name>`, as for a repo an organization owns. |
 | `sisters[].status` | string | no | Defaults to `"active"`, in any case. Set to `"backburner"` to skip without removing. |
 | `sisters[].kind` | string | no | `"team"` marks a repo other people work in: `techne:sisters` exempts it from solo-only conventions such as the README masthead, and `docsync` and `ci-audit` ask before acting on it. `"solo"` on a fork says the fork is your own line of work, so those skills may act on it ([Solo and team repos](conventions.md#solo-and-team-repos)). Any case. Omitted: no claim either way. |
 | `sisters[].registered_report` | boolean | no | `true` marks a repo whose text is a registered report: the cleanup check's `prune` (sisters clean mode) never edits it, from the main checkout, a worktree or another clone, and its check leaves the repo's `ROADMAP.md` alone. Only `true` counts. CI has no `techne.toml`, so the repo also writes `- prune: off (registered report)` in the `## cleanup` section of `.claude/skill-context.md`. |

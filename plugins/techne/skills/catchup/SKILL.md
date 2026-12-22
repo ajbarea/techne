@@ -32,7 +32,7 @@ The events that matter are frequently the ones nobody narrated. A teammate merge
 python3 <skill-dir>/scripts/sweep.py <repo> [--since ISO8601] [--window-days N] [--prs N] [--issues N]
 ```
 
-`<repo>` is a bare name (resolved against `workspace_root` in `~/.claude/techne.toml`), an explicit `owner/name`, or a path to a clone or to any directory inside one. With no argument it uses the current directory's clone.
+`<repo>` is a bare name (a sister's checkout from `~/.claude/techne.toml`: its `path`, else its folder under `workspace_root`), an explicit `owner/name`, or a path to a clone or to any directory inside one. With no argument it uses the current directory's clone.
 
 The script emits JSON on stdout: the resolved repo, the anchor and how it was derived, an
 `events` list of everything after the anchor, and `open_prs` / `open_issues` carrying the

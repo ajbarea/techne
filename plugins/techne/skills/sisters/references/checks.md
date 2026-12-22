@@ -1,7 +1,10 @@
 # Sisters audit: the checks
 
 Run from the shell after the config preamble in `SKILL.md`, which sets `$SISTERS`,
-`$TEAM_SISTERS`, `$WORKSPACE` and `$GITHUB_USER`. Every check is read-only.
+`$TEAM_SISTERS`, `$WORKSPACE` and `$GITHUB_USER` and defines `sister_path NAME` and
+`sister_slug NAME`. A sister's folder is always `$(sister_path "$repo")` and its GitHub repo
+`$(sister_slug "$repo")`, never `$WORKSPACE/$repo` or `$GITHUB_USER/$repo`: a sister may live
+outside the workspace or belong to an organization. Every check is read-only.
 
 ## Contents
 
@@ -31,7 +34,7 @@ For every workflow file (`.github/workflows/*.yml` and `*.yaml`) across the acti
 
 ```
 for repo in $SISTERS; do
-  grep -hE '^\s*(-\s+)?uses:' $WORKSPACE/$repo/.github/workflows/*.y*ml 2>/dev/null \
+  grep -hE '^\s*(-\s+)?uses:' "$(sister_path "$repo")"/.github/workflows/*.y*ml 2>/dev/null \
     | sed -E 's/^\s*(-\s+)?uses:\s*//; s/\s*$//' \
     | awk -v r="$repo" '{print r "\t" $0}'
 done | sort
@@ -57,7 +60,7 @@ Verify by grep:
 ```
 for repo in $SISTERS; do
   echo "--- $repo ---"
-  grep -E '^## ' $WORKSPACE/$repo/.claude/skill-context.md
+  grep -E '^## ' "$(sister_path "$repo")"/.claude/skill-context.md
 done
 ```
 
@@ -76,7 +79,7 @@ Expected uniform settings:
 ```
 for repo in $SISTERS; do
   echo "--- $repo ---"
-  gh api "repos/$GITHUB_USER/$repo" --jq '{sq:.allow_squash_merge, mc:.allow_merge_commit, rb:.allow_rebase_merge, del:.delete_branch_on_merge, am:.allow_auto_merge}'
+  gh api "repos/$(sister_slug "$repo")" --jq '{sq:.allow_squash_merge, mc:.allow_merge_commit, rb:.allow_rebase_merge, del:.delete_branch_on_merge, am:.allow_auto_merge}'
 done
 ```
 
@@ -86,7 +89,7 @@ Report any repo that drifts from the canonical expectation.
 
 ```
 for repo in $SISTERS; do
-  gh pr list --repo "$GITHUB_USER/$repo" --state open --json number,title,headRefName,createdAt,isDraft,mergeable \
+  gh pr list --repo "$(sister_slug "$repo")" --state open --json number,title,headRefName,createdAt,isDraft,mergeable \
     --jq ".[] | [\"$repo\", (.number|tostring), .title, .headRefName, .mergeable, .createdAt] | @tsv"
 done
 ```
@@ -115,9 +118,9 @@ Fast check: is any repo's local `main` out of sync with `origin/main`?
 
 ```
 for repo in $SISTERS; do
-  git -C "$WORKSPACE/$repo" fetch --quiet origin
-  behind=$(git -C "$WORKSPACE/$repo" rev-list --count main..origin/main 2>/dev/null)
-  ahead=$(git -C "$WORKSPACE/$repo" rev-list --count origin/main..main 2>/dev/null)
+  git -C "$(sister_path "$repo")" fetch --quiet origin
+  behind=$(git -C "$(sister_path "$repo")" rev-list --count main..origin/main 2>/dev/null)
+  ahead=$(git -C "$(sister_path "$repo")" rev-list --count origin/main..main 2>/dev/null)
   echo "$repo: ahead=$ahead behind=$behind"
 done
 ```
@@ -138,7 +141,7 @@ Extract five pins per repo:
 
 ```
 for repo in $SISTERS; do
-  f=$WORKSPACE/$repo/pyproject.toml
+  f="$(sister_path "$repo")"/pyproject.toml
   [ -f "$f" ] || { echo "--- $repo --- no pyproject.toml, skip"; continue; }
   echo "--- $repo ---"
   grep -E '^requires-python\s*=' "$f"
@@ -175,17 +178,17 @@ Any sister whose CI workflows invoke `codecov/codecov-action` should also carry 
 ```
 for repo in $SISTERS; do
   uses_codecov=0
-  if grep -rq 'codecov/codecov-action' $WORKSPACE/$repo/.github/workflows/ 2>/dev/null; then
+  if grep -rq 'codecov/codecov-action' "$(sister_path "$repo")"/.github/workflows/ 2>/dev/null; then
     uses_codecov=1
   fi
   [ $uses_codecov -eq 0 ] && { echo "$repo: no codecov-action, skip"; continue; }
   cfg=""
   for candidate in codecov.yml .codecov.yml; do
-    [ -f "$WORKSPACE/$repo/$candidate" ] && { cfg=$candidate; break; }
+    [ -f "$(sister_path "$repo")/$candidate" ] && { cfg=$candidate; break; }
   done
   if [ -z "$cfg" ]; then
     echo "$repo: uses codecov-action but has no codecov.yml -> add one (sister convention: comment: false + target auto/2% + informational)"
-  elif ! grep -q '^comment:[[:space:]]*false' $WORKSPACE/$repo/$cfg; then
+  elif ! grep -q '^comment:[[:space:]]*false' "$(sister_path "$repo")"/$cfg; then
     echo "$repo: $cfg present but missing 'comment: false' -> bot comments will spam PRs"
   else
     echo "$repo: codecov-action + $cfg with comment: false ✓"
@@ -206,12 +209,12 @@ Detection covers both implementation shapes:
 
 ```
 for repo in $SISTERS; do
-  [ -d "$WORKSPACE/$repo/logs" ] || { echo "$repo: no logs/ dir, skip"; continue; }
+  [ -d "$(sister_path "$repo")/logs" ] || { echo "$repo: no logs/ dir, skip"; continue; }
   py_thr=$(grep -hE 'LOG_ARCHIVE_MAX_AGE_DAYS[[:space:]]*=[[:space:]]*[0-9]+' \
-             $WORKSPACE/$repo/scripts/*.py 2>/dev/null \
+             "$(sister_path "$repo")"/scripts/*.py 2>/dev/null \
            | grep -oE '[0-9]+' | head -1)
   mf_thr=$(grep -hE '\-mtime[[:space:]]+\+[0-9]+' \
-             "$WORKSPACE/$repo/Makefile" 2>/dev/null \
+             "$(sister_path "$repo")/Makefile" 2>/dev/null \
            | grep -oE '\+[0-9]+' | tr -d '+' | head -1)
   threshold="${py_thr:-$mf_thr}"
   if [ -z "$threshold" ]; then
@@ -236,15 +239,15 @@ Scope mirrors check 7: inspect primary manifests only. Skip `templates/` (scaffo
 
 ```
 for repo in $SISTERS; do
-  cfg="$WORKSPACE/$repo/.github/dependabot.yml"
-  [ -f "$cfg" ] || cfg="$WORKSPACE/$repo/.github/dependabot.yaml"
+  cfg="$(sister_path "$repo")/.github/dependabot.yml"
+  [ -f "$cfg" ] || cfg="$(sister_path "$repo")/.github/dependabot.yaml"
   if [ ! -f "$cfg" ]; then
     echo "$repo: NO .github/dependabot.yml -> add one (template: templates/dependabot.yml.example)"
     continue
   fi
   declared=$(grep -oE "package-ecosystem:[[:space:]]*['\"]?[a-z-]+" "$cfg" \
              | grep -oE '[a-z-]+$' | sort -u | tr '\n' ' ')
-  manifests=$(git -C "$WORKSPACE/$repo" ls-files 2>/dev/null | grep -vE '(^|/)(templates|tools)/')
+  manifests=$(git -C "$(sister_path "$repo")" ls-files 2>/dev/null | grep -vE '(^|/)(templates|tools)/')
   expected=""
   echo "$manifests" | grep -qE '(^|/)(pyproject\.toml|uv\.lock)$' && expected="$expected uv"
   echo "$manifests" | grep -qE '(^|/)package\.json$'            && expected="$expected npm"
@@ -284,9 +287,9 @@ Solo sisters that ship a hero asset (`docs/assets/*hero*` or `*banner*`) should 
 ```
 for repo in $SISTERS; do
   case " $TEAM_SISTERS " in *" $repo "*) echo "$repo: team repo, header convention N/A"; continue ;; esac
-  rdme="$WORKSPACE/$repo/README.md"
+  rdme="$(sister_path "$repo")/README.md"
   [ -f "$rdme" ] || { echo "$repo: no README, skip"; continue; }
-  hero=$(ls "$WORKSPACE/$repo/docs/assets/" 2>/dev/null | grep -iE '(hero|banner)' | head -1)
+  hero=$(ls "$(sister_path "$repo")/docs/assets/" 2>/dev/null | grep -iE '(hero|banner)' | head -1)
   [ -z "$hero" ] && { echo "$repo: no hero asset, convention N/A"; continue; }
   hdr=$(head -25 "$rdme")
   div=$(printf '%s\n' "$hdr" | grep -c '<div align="center">')
@@ -314,7 +317,7 @@ sister must ignore that path from a **committed** `.gitignore`. A rule that live
 
 ```
 for repo in $SISTERS; do
-  src=$(git -C "$WORKSPACE/$repo" check-ignore -v --no-index .claude/worktrees/probe 2>/dev/null | cut -d: -f1)
+  src=$(git -C "$(sister_path "$repo")" check-ignore -v --no-index .claude/worktrees/probe 2>/dev/null | cut -d: -f1)
   case "$src" in
     .gitignore) echo "$repo: ignored by .gitignore ✓" ;;
     .git/info/exclude) echo "$repo: ignored only by .git/info/exclude (machine-local) → add .claude/worktrees/ to .gitignore" ;;
@@ -336,10 +339,10 @@ under `docs/`, so a page missing from the nav is a live page nobody can reach; a
 build runs `scripts/prune_site.py` deletes those pages and is exempt.
 
 ```
-SYNC="$WORKSPACE/techne/plugins/techne/skills/docs-site/scripts/sync_shared.py"
+SYNC="$(sister_path techne || printf %s "$WORKSPACE/techne")/plugins/techne/skills/docs-site/scripts/sync_shared.py"
 [ -f "$SYNC" ] || echo "techne checkout has no sync_shared.py → pull techne main, then rerun check 14"
 for repo in $SISTERS; do
-  r="$WORKSPACE/$repo"
+  r="$(sister_path "$repo")"
   [ -f "$r/zensical.toml" ] && [ -f "$SYNC" ] || continue
   out=$(python3 "$SYNC" --check "$r" 2>&1); rc=$?
   case $rc in
@@ -404,7 +407,7 @@ on failure, and no log file is committed. The script is the one
 `/techne:logging` runs, so the rules cannot drift between the two.
 
 ```
-python3 <logcheck script> --summary $(for r in $SISTERS; do printf '%s ' "$WORKSPACE/$r"; done)   # the logcheck.py path SKILL.md names
+python3 <logcheck script> --summary $(for r in $SISTERS; do printf '%s ' "$(sister_path "$r")"; done)   # the logcheck.py path SKILL.md names
 ```
 
 It prints one line per sister, `<repo>: logging standard ✓` or `<repo>: N findings (<rule>
@@ -500,7 +503,7 @@ it, the test is fixed or deleted. Retries kept 4,962 of 5,000 buggy builds green
 [experiment](https://devops.com/your-ci-retries-are-hiding-real-bugs).
 
 ```
-python3 <cleanup script> check $(for r in $SISTERS; do printf '%s ' "$WORKSPACE/$r"; done)   # the cleanup.py path SKILL.md names
+python3 <cleanup script> check $(for r in $SISTERS; do printf '%s ' "$(sister_path "$r")"; done)   # the cleanup.py path SKILL.md names
 ```
 
 It prints one line per finding, `<repo>: <finding> → <fix>`, or `<repo>: cleanup ✓`, and exits 0

@@ -8,7 +8,7 @@ The per-PR REST loop this replaces cost two calls per open PR.
 Usage:
     sweep.py <repo> [--since ISO8601] [--window-days N] [--prs N] [--issues N]
 
-<repo> is "owner/name", a bare name resolved against workspace_root in
+<repo> is "owner/name", a bare name resolved to a sister's checkout in
 ~/.claude/techne.toml, or a path to a clone or to any directory inside one.
 Clones nested beneath a path argument are reported, not swept.
 Writes JSON to stdout; diagnostics to stderr.
@@ -151,16 +151,32 @@ def run(cmd, **kw):
     return proc.stdout.strip()
 
 
-def workspace_root():
-    """workspace_root from techne.toml (`~` expanded), or the parent of cwd when there is none
-    or the file cannot be read."""
+def named_checkout(name):
+    """Where a bare NAME is: the [[sisters]] entry by that name (its `path`, else
+    workspace_root/NAME, from techne_config), else workspace_root/NAME, else NAME beside the
+    current folder when techne.toml has no workspace_root or cannot be read. Only that entry is
+    read, so a malformed entry elsewhere changes nothing; when it is the one malformed, catchup
+    stops and says why rather than guess a folder that may hold another clone."""
+    root = Path.cwd().parent
     try:
         cfg = tc.load(TECHNE_TOML)
-        root = tc.workspace_root(cfg) if cfg else None
     except tc.ConfigError as exc:
         print(f"catchup: {exc}; looking for repos beside the current folder", file=sys.stderr)
-        root = None
-    return root or Path.cwd().parent
+        return root / name
+    if cfg is None:
+        return root / name
+    try:
+        sister = tc.entry_named(cfg, name, TECHNE_TOML)
+    except tc.ConfigError as exc:
+        sys.exit(f"catchup: {exc}. Fix that entry in {TECHNE_TOML}, or pass owner/name.")
+    own = tc.own_path(sister) if sister else None
+    if own is not None:  # the sister's own path needs nothing else from techne.toml
+        return own
+    try:
+        root = tc.workspace_root(cfg) or root
+    except tc.ConfigError as exc:
+        print(f"catchup: {exc}; looking for repos beside the current folder", file=sys.stderr)
+    return root / name
 
 
 def git_root(path):
@@ -223,7 +239,7 @@ def resolve_repo(name):
         elif "/" in name:
             return name, None  # owner/name, not a path on this machine
         else:
-            candidates.append(workspace_root() / name)
+            candidates.append(named_checkout(name))
     else:
         candidates.append(Path.cwd())
     for path in candidates:

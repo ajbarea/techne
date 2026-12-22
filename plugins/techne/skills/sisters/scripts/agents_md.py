@@ -28,6 +28,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "_shared"))
+import techne_config as tc  # ty: ignore[import-not-found]
 from git_env import without_repo_overrides  # ty: ignore[import-not-found]
 
 ROOT_FILES = ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
@@ -129,7 +130,7 @@ def main(argv: list[str]) -> int:
         sys.stdout.reconfigure(errors="backslashreplace")
     workspace = Path(argv[0]).expanduser()
     for name in argv[1:]:
-        findings = check(workspace / name)
+        findings = check(tc.named_checkout(workspace, name))
         for line in findings or ["AGENTS.md, nothing shadows it ✓"]:
             print(f"{name}: {line}")
     return 0

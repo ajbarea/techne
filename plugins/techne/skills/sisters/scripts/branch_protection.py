@@ -43,6 +43,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "_shared"))
+import techne_config as tc  # ty: ignore[import-not-found]
 from git_env import github_slug, without_repo_overrides  # ty: ignore[import-not-found]
 
 GH = os.environ.get("TECHNE_GH", "gh")
@@ -375,7 +376,7 @@ def build_fix_command(
 
 def inspect_repo(workspace: Path, repo_name: str) -> RepoReport:
     """Inspect a single sister repo's default branch protection and rulesets."""
-    repo_slug, slug_err = slug(workspace / repo_name)
+    repo_slug, slug_err = slug(tc.named_checkout(workspace, repo_name))
     if not repo_slug:
         return RepoReport(
             repo=repo_name,

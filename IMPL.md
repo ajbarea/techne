@@ -4,22 +4,21 @@ The work in flight right now: current branch, slice, what is done, what is next,
 Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
 cleanup check holds this file to 50 lines.
 
-## Branch feat/vids-prompt-590, 12-21
+## Branch feat/sister-path-468, 12-21
 
-**Slice:** graphe:vids spends fewer retakes (closes #590). `check_script.py --prompt` writes out
-looks (`- **{desk}:** ...` defined once in the script header), asks for one continuous shot and no
-music, and never sends the overlay text, which Vids draws as garbled lettering. The lint refuses a
-look that is undefined, unused, repeated, wrapped, misplaced or nested, or that holds a double
-quote, a gesture time or a pointer. vids-rules.md gains "Describe the scene" and "Show the
-strengths"; playwright.md gains #590's browser traps; lesson `show-strengths`.
+**Slice:** a sister may live outside `workspace_root` (`path`) or in an org (`repo = "owner/name"`),
+closes #468. `techne_config.checkout` and `slug` are the one place a folder and slug come from;
+`checkout_refusal` keeps clean mode off any checkout that is missing, not the main checkout, inside
+another sister's, or of another origin. `hygiene.py --env` emits `sister_path`/`sister_slug`;
+catchup and the read-only sisters scripts look one entry up alone (`entry_named`). Duplicate names
+are refused. klepsydra's ci_watch half is branch feat/ci-watch-sister-repo.
 
-**Review:** five rounds fixed; the last one's fix (an indented note) is
-tested but not re-reviewed.
-The rule is now strict: anything in a segment that `--prompt` would drop (a paragraph in no field, a
-sixth or repeated field) is refused; a note needs a blank line above it, so none is guessed at.
+**Review:** rounds 1 to 5 fixed (classes in the elenchus ledger); round 7 verify found one cell, fixed; round 8 verifies.
+Deferred: heuresis reads names only (#630); ~0.16 s of git calls per hook run.
 
-**Proof:** 49 mutations of the new code each fail a test; every talks script lints as before.
+**Next:** verify pass, push, PR (`Closes #468`, engine:opus), merge on green; then add hestia
+(`path = "~/hestia"`) and `repo = "ldqis/ldqis"` to ~/.claude/techne.toml, run the sweep
+read-only on hestia, confirm ci_watch lists it. Never prune hestia.
 
-**Next:** merge, then bump techne's pin in talks `.github/workflows/site.yml`.
-
-**Verify:** `uv run pytest -q tests/test_vids_check_script.py tests/test_lessons.py`; `make lint`.
+**Verify:** `uv run pytest -q tests/test_sister_location.py tests/test_sisters_hygiene.py
+tests/test_catchup_sweep.py tests/test_techne_config.py`; `make lint`.

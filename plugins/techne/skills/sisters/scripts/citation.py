@@ -49,6 +49,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "_shared"))
+import techne_config as tc  # ty: ignore[import-not-found]
 from git_env import without_repo_overrides  # ty: ignore[import-not-found]
 
 GH = os.environ.get("TECHNE_GH", "gh")
@@ -264,7 +265,7 @@ def line(repo: str, gaps: list[str], notes: list[str]) -> str:
 
 
 def check(workspace: Path, repo: str) -> tuple[str, list[Person]]:
-    root = workspace / repo
+    root = tc.named_checkout(workspace, repo)
     if not root.is_dir():
         return f"{repo}: not cloned at {root}", []
     cff_text = read(root / "CITATION.cff")

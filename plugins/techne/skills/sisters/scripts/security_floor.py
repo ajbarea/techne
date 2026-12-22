@@ -38,6 +38,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "_shared"))
+import techne_config as tc  # ty: ignore[import-not-found]
 from git_env import without_repo_overrides  # ty: ignore[import-not-found]
 
 GH = os.environ.get("TECHNE_GH", "gh")
@@ -292,7 +293,7 @@ def main(argv: list[str]) -> int:
         return 0
     workspace = Path(argv[0]).expanduser()
     for name in argv[1:]:
-        gaps, notes = check(workspace / name)
+        gaps, notes = check(tc.named_checkout(workspace, name))
         tail = f" ({'; '.join(notes)})" if notes else ""
         if gaps:
             word = "gap" if len(gaps) == 1 else "gaps"

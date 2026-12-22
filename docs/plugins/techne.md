@@ -71,7 +71,7 @@ Run `/techne:setup`. It checks each item above, the repo's `.claude/skill-contex
 
 - **`gh` or `gh-auth` is missing.** Install the GitHub CLI with the doctor's fix line, then run `!gh auth login --hostname github.com` in Claude Code. On GitHub Enterprise, set `GH_HOST` to your host first; the doctor and gh both read it.
 - **`skill-context` is missing.** `/techne:setup` offers to copy the skeleton into the repo. Keep the sections for the skills you use.
-- **`techne.toml` is missing.** `techne:sisters` requires it. `techne:catchup` reads `workspace_root` from it to resolve a bare repo name, and falls back to the parent of the current directory without it. The schema is on the [configuration page](../configuration.md).
+- **`techne.toml` is missing.** `techne:sisters` requires it. `techne:catchup` reads a sister's `path`, else `workspace_root`, from it to resolve a bare repo name, and falls back to the parent of the current directory without it. The schema is on the [configuration page](../configuration.md).
 - **`python3` is older than 3.11.** `techne:catchup`, `techne:sisters` and `techne:board` need 3.11, and stock macOS ships 3.9. Each stops with one line naming the fix. `uv python install --default 3.12 && uv python update-shell` puts a newer `python3` in `~/.local/bin` and on your PATH.
 - **Chromium does not start on Linux.** Its system libraries are missing. Run `uv run --no-project --with playwright==1.63.0 playwright install-deps chromium`, which calls `sudo apt` itself.
 - **`lsof` is missing on macOS.** macOS keeps it in `/usr/sbin`. The doctor's fix line adds that folder to PATH in `~/.zprofile`.
