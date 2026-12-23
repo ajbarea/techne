@@ -19,13 +19,21 @@ background, where a local session sets no limit
 - Live on 2.1.354, headless: the bare loop was refused, the `timeout` form and the Monitor call
   ran, and a Monitor call with an `&` was refused.
 
+- Review r1 (fresh Opus, on 966d99d8): nothing Blocking; 2 Should-fix, both older misreads that now
+  reached foreground calls (`$((SECONDS - start))` not read as the clock; a `done)` case arm taken for
+  the loop's end), fixed with tests and mutants. Its differential of 31,917 generated commands found no
+  background verdict changed by the first commit.
+
 ## Known gaps
 
-- A loop inside a script file, `python3 -c`, or an `ssh` string is not read.
+- A loop inside a script file, `python3 -c`, or an `ssh` string is not read, nor is a `sleep` inside
+  `$(...)`, `bash -c` or a function that the loop calls.
+- A bound read from `$(date +%s)` is not seen (6 of 116 real background refusals).
+- The denial log names a Monitor call that follows a refusal `Bash`.
 - A wait that uses `read -t` or `timeout N tail -f` in place of `sleep` passes in the foreground.
 - A foreground counter loop with a `sleep` is refused though it ends; wrap it in `timeout`.
 
 ## Next
 
-Independent review, then the pull request. Verify: `uv run pytest tests/test_command_shapes.py
+The pull request. Verify: `uv run pytest tests/test_command_shapes.py
 tests/test_phylax_conformance.py`; `make validate`.

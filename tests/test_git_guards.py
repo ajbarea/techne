@@ -1566,7 +1566,7 @@ def test_a_shape_check_that_crashes_names_the_error_and_the_shape_options(monkey
     _options_off(monkeypatch, options)
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_BLOCK_PKILL_FULL", "true")
 
-    def broken(*args):
+    def broken(*args, **kwargs):
         raise ValueError("boom")
 
     monkeypatch.setattr(shapes, "check", broken)

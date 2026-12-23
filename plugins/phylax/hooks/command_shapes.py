@@ -84,8 +84,8 @@ FLOCK_LONG = (
     "--conflict-exit-code", "--close", "--no-fork", "--verbose", "--command", "--help", "--version",
 )  # fmt: skip
 TIMEOUT_VALUE = {"-k", "-s", "--kill-after", "--signal"}
-# bash's clock in a loop condition: `$SECONDS`, `${SECONDS}`, or `SECONDS` inside `(( ))`.
-SECONDS_RE = re.compile(r"^SECONDS$|\$\{?SECONDS\b")
+# bash's clock in a test: `$SECONDS`, `${SECONDS}`, `$((SECONDS - start))`, or a bare `SECONDS`.
+SECONDS_RE = re.compile(r"^SECONDS$|\$\{?SECONDS\b|\$\(\(.*\bSECONDS\b")
 
 UNCLOSED = (
     "a quote, substitution or ${...} in the command is never closed, so this check cannot tell "
@@ -115,12 +115,14 @@ LOOP_DENY_AMP = (
     "Or start the background job in its own call and wait in the next. " + READ_LIST
 )
 LOOP_DENY_FG = (
-    "phylax: this foreground command waits in a `while` or `until` loop that no `timeout` bounds. "
+    "phylax: this foreground command waits in a `while` or `until` loop that no `timeout` and no "
+    "`$SECONDS` test bounds. "
     "At the call's timeout Claude Code moves it to the background, where it can poll for hours, "
     "and asking again adds a second one. To wait for a job you start, run the job itself with "
     "run_in_background and wait for its notification. Otherwise watch the condition with the "
     "Monitor tool, which has a deadline, or bound the loop below the call's timeout (120 s unless "
-    "you set it, 600 s at most): `timeout 100 bash -c 'until CHECK; do sleep 5; done'`."
+    "you set it): `timeout 100 bash -c 'until CHECK; do sleep 5; done'`, or end it on a clock: "
+    "`until CHECK || [ $SECONDS -gt 100 ]; do sleep 5; done`."
 )
 FULL_DENY = {
     "pkill": (
@@ -361,12 +363,15 @@ class Group(list):
 
 def commands(tokens: list[str]) -> list[Group]:
     """Split at separators; each simple command keeps its redirections and the separator before
-    it. A newline after `&&`, `||` or `|` continues the list."""
+    it. A newline after `&&`, `||`, `|`, a `case` arm's `;;` or `case WORD in` changes nothing."""
     out: list[Group] = [Group()]
     depth = 0
     for tok in tokens:
         if isinstance(tok, Op) and "<" not in tok and ">" not in tok:
-            if tok == "\n" and not out[-1] and out[-1].sep in CONTINUES:
+            last = out[-1]
+            if tok == "\n" and not last and last.sep in (*CONTINUES, ";;", ";&"):
+                continue
+            if tok == "\n" and last[-1:] == ["in"] and "case" in last[command_start(last) :][:1]:
                 continue
             # A `case` arm's `pattern)` has no `(`: it closes nothing.
             depth = max(0, depth + (tok == "(") - (tok == ")"))
@@ -414,14 +419,22 @@ def loops(command: list[str]) -> str:
     return "read" if tok == "while" and rest and rest[0] == "read" else "wait"
 
 
+def _loop_word(command: list[str]) -> str:
+    """The `do` or `done` COMMAND starts with, else "". After `;;`, `(` or `|` the word is a
+    `case` arm's pattern (`done)`), never the keyword."""
+    pattern = getattr(command, "sep", "") in (";;", ";&", "(", "|")
+    return command[0] if command[0] in ("do", "done") and not pattern else ""
+
+
 def loop_extent(commands: Sequence[list[str]], k: int) -> tuple[int | None, int | None]:
     """Where the body of the loop COMMANDS[K] opens starts (its `do`) and ends (its `done`)."""
-    body = next((j for j in range(k + 1, len(commands)) if commands[j][0] == "do"), None)
+    body = next((j for j in range(k + 1, len(commands)) if _loop_word(commands[j]) == "do"), None)
     if body is None:
         return None, None
     depth = 0
     for j in range(body, len(commands)):
-        depth += (commands[j][0] == "do") - (commands[j][0] == "done")
+        word = _loop_word(commands[j])
+        depth += (word == "do") - (word == "done")
         if depth == 0:
             return body, j
     return body, None
@@ -463,11 +476,10 @@ def _reads_clock(command: list[str]) -> bool:
     if words[start : start + 1] in (["while"], ["until"]):
         start += 1  # the condition's own first word
     head = words[start:][:1]
-    # A bare `SECONDS` word is the clock only inside `(( ... ))`; `echo SECONDS` prints a word.
-    arithmetic = "SECONDS" in words and getattr(command, "parens", 0) >= 2
-    if head not in (["["], ["[["], ["test"]) and not arithmetic:
-        return False
-    return any(SECONDS_RE.search(w) for w in words)
+    if head in (["["], ["[["], ["test"]):
+        return any(SECONDS_RE.search(w) for w in words)
+    # Inside `(( ... ))` the name alone is the clock, also joined to an operator (`SECONDS-start`).
+    return getattr(command, "parens", 0) >= 2 and any(re.search(r"\bSECONDS\b", w) for w in words)
 
 
 def on_clock(commands: Sequence[list[str]], k: int) -> bool:
@@ -486,8 +498,8 @@ def on_clock(commands: Sequence[list[str]], k: int) -> bool:
     level = 0  # how many loops deep, counting this one
     levels = []
     for j in range(body, end):
-        first = commands[j][0]
-        level += (first == "do") - (first == "done")
+        word = _loop_word(commands[j])
+        level += (word == "do") - (word == "done")
         levels.append(level)
     for j in range(body, end):
         if not _reads_clock(commands[j]):

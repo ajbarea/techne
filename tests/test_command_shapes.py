@@ -696,6 +696,32 @@ def test_both_loop_refusals_say_how_to_read_a_list(cs):
         ("for ((;;)); do x && break; done", False),
         ("for ((i=0;i<3;i++)); do sleep 1; done", False),
         ("for i in 1 2 3; do x && break; sleep 5; done", False),
+        # bounded by the time since a start
+        ("s=$SECONDS; while ! x && [ $((SECONDS-s)) -lt 60 ]; do sleep 1; done", False),
+        ("s=$SECONDS; until x || [[ $(( SECONDS - s )) -ge 60 ]]; do sleep 1; done", False),
+        ("s=$SECONDS; until x || (( SECONDS-s > 60 )); do sleep 1; done", False),
+        ('while :; do if [ "$((SECONDS-s))" -gt 60 ]; then break; fi; sleep 1; done', False),
+        ("while :; do echo $((SECONDS-s)); sleep 1; done", True),  # printed, not tested
+        ("while (( MY_SECONDS-s < 9 )); do sleep 1; done", True),
+        ("while echo SECONDS; do sleep 1; done", True),
+        # a `case` arm named `done` or `do` is a pattern, not the loop's end
+        ("while :; do case $(x) in a) ;; done|b) break ;; esac; sleep 5; done", True),
+        ("while :; do case $(x) in a) ;; b|done) break ;; esac; sleep 5; done", True),
+        ("while :; do case $(x) in a) ;; (done) break ;; esac; sleep 5; done", True),
+        ("while :; do\ncase $s in\ndone)\nbreak ;;\nesac\nsleep 5\ndone", True),
+        ("while :; do\ncase $s in\na)\n:\n;;\ndone)\nbreak ;;\nesac\nsleep 5\ndone", True),
+        ("while :; do case $s in a) ;; do) ;; esac; y; done; sleep 5", False),
+        ("while case $s in a) ;; do) ;; esac; do sleep 5; done", True),
+        (
+            "while :; do case $s in a) ;; do) ;; esac; [ $SECONDS -gt 9 ] && break; sleep 5; done",
+            False,
+        ),
+        (
+            "while :; do sleep 5; case $(x) in a) ;; done) break ;; esac;"
+            " [ $SECONDS -gt 90 ] && break; done",
+            False,
+        ),
+        ("while x; do echo case in\ndone; sleep 5", False),
         # no wait: a loop that computes, or that reads its input to the end
         ("while [ $i -lt 9 ]; do i=$((i+1)); done; sleep 1", False),
         ("sleep 1; while x; do y; done", False),
@@ -718,8 +744,8 @@ def test_a_foreground_loop_is_refused_only_when_it_waits_with_no_bound(cs, comma
 
 def test_the_foreground_refusal_names_forms_that_pass(cs):
     assert "run_in_background" in cs.LOOP_DENY_FG and "Monitor" in cs.LOOP_DENY_FG
-    named = re.findall(r"`(timeout [^`]+)`", cs.LOOP_DENY_FG)
-    assert len(named) == 1 and cs.check(named[0], False, {LOOPS}) == []
+    named = re.findall(r"`((?:timeout|until) [^`]+done'?)`", cs.LOOP_DENY_FG)
+    assert len(named) == 2 and [cs.check(n, False, {LOOPS}) for n in named] == [[], []]
     assert cs.guard_of(cs.LOOP_DENY_FG) == LOOPS
 
 
