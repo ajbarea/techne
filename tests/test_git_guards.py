@@ -504,13 +504,14 @@ def test_manifest_options_match_the_guard_and_default_off():
     # restart_on_update belongs to stale_restart.py, tested in test_stale_restart.py;
     # require_subagent_model to model_guard.py, tested in test_model_guard.py; email_* to
     # email_greeting.py, tested in test_email_greeting.py; budget_* to budget.py, tested in
-    # test_budget.py.
+    # test_budget.py; check_sent_drafts to sent_drafts.py, tested in test_sent_drafts.py.
     # block_background_loops and block_pkill_full to command_shapes.py, tested in
     # test_command_shapes.py.
     others = {
         "restart_on_update",
         "require_subagent_model",
         "email_greeting",
+        "check_sent_drafts",
         "block_background_loops",
         "block_pkill_full",
     }

@@ -32,6 +32,7 @@ OPTIONS = (
     "block_pkill_full",
     "require_subagent_model",
     "email_greeting",
+    "check_sent_drafts",
     "restart_on_update",
     "budget_mode",
 )
@@ -292,9 +293,9 @@ def timezone(name: str) -> d.Check:
     return d.Check(d.OK, "email-timezone", name)
 
 
-def denied_calls(refusing_on: bool) -> d.Check:
+def denied_calls(logging_on: bool) -> d.Check:
     """Denials and linked next calls logged in the last 7 days (hooks/denial_log.py)."""
-    if not refusing_on:
+    if not logging_on:
         return d.Check(d.NA, "denied-calls", "all guards are off")
     import json
 
@@ -336,6 +337,8 @@ def checks(
     guards_on = any(options[key] is True for key in GUARDS)
     model_on = options["require_subagent_model"] is True
     greeting_on = options["email_greeting"] is True
+    # A Stop hook: the message is already shown, and Claude Code ignores onFailure there.
+    drafts_on = options["check_sent_drafts"] is True
     restart_on = options["restart_on_update"] is True
     budget_on = options["budget_mode"] is True
     shapes_on = any(options[key] is True for key in SHAPES)
@@ -344,7 +347,7 @@ def checks(
     blocking_on = any(options[key] is True for key in GUARDS if key != "warn_main_checkout_commit")
     refusing_on = blocking_on or shapes_on or model_on or greeting_on
     found.append(d.guarded("fail-closed", False, lambda: fail_closed(platform, refusing_on)))
-    if guards_on or shapes_on or model_on or greeting_on or restart_on or budget_on:
+    if any(options[key] is True for key in OPTIONS):
         found.append(
             d.program(
                 platform,
@@ -395,7 +398,7 @@ def checks(
         found.append(d.guarded("budget", False, lambda: budget(values or parse_values(()))))
     else:
         found.append(d.Check(d.NA, "budget", "budget_mode is off"))
-    found.append(d.guarded("denied-calls", False, lambda: denied_calls(refusing_on)))
+    found.append(d.guarded("denied-calls", False, lambda: denied_calls(refusing_on or drafts_on)))
     return found
 
 

@@ -72,6 +72,12 @@
       "ratio": 2.264,
       "hook_stddev_ms": 0.44
     },
+    "sent_drafts-no-mail": {
+      "floor_ms": 10.5,
+      "hook_ms": 20.6,
+      "ratio": 1.96,
+      "hook_stddev_ms": 0.4
+    },
     "board_add-bash": {
       "floor_ms": 12.45,
       "hook_ms": 22.29,

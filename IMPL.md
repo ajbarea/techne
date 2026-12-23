@@ -1,37 +1,33 @@
-# One shared logger: step 1 of #654
+# phylax check_sent_drafts (#660)
 
-Branch `feat/shared-logger`, one PR to techne ("Part of #654"). No other repo changes here.
+Branch `feat/sent-draft-check`, one PR to techne ("Closes #660"). A Stop hook refuses a final
+message, once, that calls an email unsent when no call since the user's last message looked at the
+drafts.
 
 ## Done
 
-- `plugins/techne/skills/logging/templates/shared/`: `applog.py` (the logger, one file, Python 3.9+),
-  `log_schema.json` and `log_samples.jsonl` (what a line must be, for writers in any language).
-- `scripts/sync_logger.py` places copies and checks them; `_shared/synced_copy.py` is the part it
-  shares with docs-site's `sync_shared.py`.
-- Eight processes writing and rotating at once: no line lost or split on ext4, on a Windows drive
-  mounted in WSL, and under Windows Python on NTFS. Without the lock the last two lose lines, so the
-  logger reads the file system's type and takes a lock for every write there.
-- Masking, rotation and lock guards each mutated by hand; every mutant fails a test.
-- `logcheck.py`: a Node script that never logs to the console needs no `no-console` rule;
-  `no-log-setup` finds an installed command that does outside work or logs, and sets nothing up.
-- The gaps in `references/standard.md`, SKILL.md and the docs page. CI runs `tests/test_applog.py`
-  on Windows and macOS.
-
-- Eight independent reviews; every Blocking and Should-fix finding is fixed with a test.
+- `plugins/phylax/hooks/sent_drafts.py`, option `check_sent_drafts` (off by default), wired in
+  hooks.json, plugin.json, the doctor, docs and README. `record_denial(pending=False)` in
+  `denial_log.py`: a refused Stop has no next call.
+- Wording tuned on half of a private corpus of real final messages, then labelled by hand on the
+  other half; the numbers are in the PR. The corpus is private: quote none of it here.
+- `tests/test_sent_drafts.py`: wording, which calls count, whose message is the last, reading from
+  the end, and the hook through hooks.json. Mutation run with `scripts/mutation.py --module`.
+- Several Stop hooks at once, measured on Claude Code 2.1.354 with a fake API: all run to the end,
+  one refusal is enough, every reason arrives in the same request, and the next stop has
+  `stop_hook_active` true for all of them.
 
 ## Known gaps
 
-- `multiprocessing` prints a worker's crash itself and calls no hook, so the worker's work belongs in
-  `applog.unit`. Message text, exception text, command
-  lines and strings that do not start as JSON does are not searched for secrets, nor is a header
-  kept as `{"name": ..., "value": ...}`.
-- Nothing runs `sync_logger.py --check` by itself yet.
+- When another plugin's Stop hook refuses first, the follow-up message is not checked.
+- Listings by a subagent or a script are not seen. English wording only.
+- agy and Copilot run no Stop hook of phylax's (#377).
 
 ## Next
 
-Green CI and the owner's merge. Steps 2 to 4 of #654 are other PRs.
+Reviews until one is clean, then the owner's merge.
 
 ## Verify
 
-`uv run pytest tests/test_applog.py tests/test_sync_logger.py tests/test_logcheck.py`, then
+`uv run pytest tests/test_sent_drafts.py tests/test_phylax_conformance.py`, then
 `make lint guards test-hooks-oldest`.

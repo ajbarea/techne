@@ -118,6 +118,7 @@ extra-paths = ["tests", "plugins/epistole", "plugins/heuresis", "plugins/schole"
     "tests/test_denial_log.py",
     "tests/test_phylax_conformance.py",
 ]
+"plugins/phylax/hooks/sent_drafts.py" = ["tests/test_sent_drafts.py"]
 "plugins/phylax/hooks/denial_log.py" = ["tests/test_denial_log.py"]
 "plugins/techne/hooks/board_add.py" = ["tests/test_board_hook.py"]
 "plugins/techne/_shared/project_board.py" = ["tests/test_board_hook.py", "tests/test_board_script.py"]

@@ -511,15 +511,20 @@ def _create(path: str) -> int:
         return os.open(path, flags, 0o600)
 
 
-def record_denial(data: dict, guard: str, reason: str, command: str | None = None) -> str | None:
-    """Log a denied call and leave a pending record for the session's next guarded call.
-    Never raises: a log that cannot be written never changes the verdict."""
+def record_denial(
+    data: dict, guard: str, reason: str, command: str | None = None, pending: bool = True
+) -> str | None:
+    """Log a denied call and leave a pending record for the session's next guarded call, unless
+    PENDING is false: a refused Stop has no next call a phylax hook sees. Never raises: a log
+    that cannot be written never changes the verdict."""
     try:
         now = time.time()
         call_id = f"{int(now)}-{os.urandom(4).hex()}"
         shown = clip(command if command is not None else command_of(data))
         row = _row(data, now, id=call_id, event="deny", guard=guard, command=shown)
         jsonl_log.append(log_path(), {**row, "reason": clip(reason)})
+        if not pending:
+            return call_id
         path = _pending_file(actor_of(data))
         record = {"id": call_id, "ts": now, "guard": guard, "command": shown}
         fd = _create(path)

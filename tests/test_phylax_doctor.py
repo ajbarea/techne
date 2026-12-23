@@ -33,6 +33,7 @@ OPTIONS = (
     "block_pkill_full",
     "require_subagent_model",
     "email_greeting",
+    "check_sent_drafts",
     "restart_on_update",
     "budget_mode",
 )
@@ -548,6 +549,12 @@ def test_email_timezone_is_na_while_the_greeting_is_off():
 def test_fail_closed_line_skips_the_warning_guard_that_never_refuses(tmp_path, env):
     _, found = doctor(tmp_path, args(warn_main_checkout_commit=True), env)
     assert found["fail-closed"][0] == "n/a"
+
+
+def test_the_drafts_check_needs_python_and_logs_but_cannot_fail_closed(tmp_path, env):
+    _, found = doctor(tmp_path, args(check_sent_drafts=True), env)
+    assert found["fail-closed"][0] == "n/a"
+    assert found["python3"][0] == found["denied-calls"][0] == "ok"
 
 
 def test_denied_calls_counts_this_weeks_denials_and_next_calls(tmp_path, monkeypatch):
