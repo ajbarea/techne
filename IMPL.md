@@ -11,7 +11,7 @@ Branch `fix/send-draft-body`, one PR to techne that closes #658.
 - `create_draft` and `update_draft` print the whole text, signature included, and say when
   `send_draft` would refuse the draft.
 - The plain signature names its link targets and images, as the HTML does.
-- Each check was broken once by hand and a test failed; random HTML read the same in Chromium.
+- Each check was broken once by hand and a test failed; random HTML drew the same words in Chromium.
 
 ## Known gaps
 

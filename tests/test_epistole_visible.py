@@ -2,6 +2,7 @@
 
 import base64
 import random
+import re
 import time
 
 import pytest
@@ -49,7 +50,8 @@ def sendable(approved, plain, html):
         '<div><a href="https://x.example" target="_blank">x.example</a> | '
         '<a href="https://x.example/cv">CV</a></div></div>',
         '<img width="96" height="40" src="https://x.example/logo.png" alt="Lab">',
-        '<table cellpadding="0"><tbody><tr><td>Sam</td><td>Lab</td></tr></tbody></table>',
+        '<table cellpadding="0"><tbody><tr><td><img src="https://x.example/l.png"></td>'
+        '<td>Sam<br>Lab</td><td style="padding-left:9px">555 0100</td></tr></tbody></table>',
     ],
 )
 @pytest.mark.parametrize(
@@ -146,6 +148,7 @@ def test_a_link_shows_its_target_unless_its_text_does():
     assert seen('<a href="https://x.example/a">notes</a>') == "notes <https://x.example/a>"
     assert seen('see <a href="https://x.example/">x.example</a>.') == "see x.example."
     assert seen('(<a href="mailto:a@b.example">a@b.example</a>)') == "(a@b.example)"
+    assert seen('see<a href="https://x.example"> x.example </a>now') == "see x.example now"
     # A link whose text names another place shows both.
     assert seen('<a href="https://evil.example">https://x.example</a>') == (
         "https://x.example <https://evil.example>"
@@ -154,6 +157,23 @@ def test_a_link_shows_its_target_unless_its_text_does():
         "not-x.example <https://x.example>"
     )
     assert seen('<a href="https://x.example/a"></a>') == "<https://x.example/a>"
+    # So does one whose text runs on outside the link, or is not where the link goes.
+    for html, shown in [
+        ('<a href="https://x.example/1">https://x.example/1</a>2', "https://x.example/1 <%s>2"),
+        ('https://pay.<a href="https://x.example">x.example</a>', "https://pay.x.example <%s>"),
+        ('<a href="https://x.example">x.example</a>.evil', "x.example <%s>.evil"),
+        ('pay.' + "<b>" * 60 + '<a href="https://x.example">x.example</a>' + "</b>" * 60,
+         "pay.x.example <%s>"),
+        ('<a href="https://here">here</a>', "here <%s>"),
+        ('<a href="https://a@x.example">a@x.example</a>', "a@x.example <%s>"),
+        ('<a href="mailto:https://x.example">https://x.example</a>', "https://x.example <%s>"),
+        ('<a href="https://x.example/a/">https://x.example/a</a>', "https://x.example/a <%s>"),
+        ('<a href="https://x.example">https://y.example x.example</a>',
+         "https://y.example x.example <%s>"),
+    ]:  # fmt: skip
+        target = re.search('href="([^"]*)"', html)[1]
+        assert seen(html) == shown % target
+        assert not sendable(shown.replace(" <%s>", ""), shown % target, html)
 
 
 def test_a_link_target_is_part_of_the_text():
@@ -184,6 +204,7 @@ def test_emphasis_marks_are_accepted_only_around_emphasised_text():
     for plain in ("This *is* very late news", "This is *very late news", "This is very late* news"):
         assert not sendable("This is very late news", plain, html)
     assert not sendable("5*3", "5*3", "5<b>3</b>")
+    assert not sendable("*.py and *.js", ".py and .js", "<b>.py and </b>.js")
     for plain in ("*a_ b", "*a*b", "*a* b c"):
         assert not read(raw(plain, "<b>a</b> b")).agrees()
     assert not read(raw("*a* _b*", "<b>a<br>b</b>")).agrees()
@@ -236,6 +257,56 @@ def test_lists_and_quotes():
     assert not sendable("yes\n\nold", "yes\n\nold", "yes<blockquote>old</blockquote>")
 
 
+def test_the_cells_of_a_table_row_are_parted():
+    row = (
+        "<table{}><tr><td>Pay 10</td><td> </td><td>5<br><b>now</b></td></tr>"
+        "<tr><td>a</td></tr></table>"
+    )
+    assert seen(row.format("")) == "Pay 10 | 5 now a"
+    assert seen(row.format("").replace("<br>", "<p>x</p>")) == "Pay 10 | 5\n\nx\n\nnow a"
+    for tight in (' cellpadding="0" cellspacing="0"', ' cellpadding="0"', ' cellspacing="1"'):
+        with pytest.raises(visible.Unreadable, match="touch"):
+            seen(row.format(tight))
+    assert not sendable("Pay 10 5 now a", "Pay 10 | 5 now a", row.format(""))
+    listed = "<table><tr><td>a</td><td><ul><li><b>b</b></li></ul></td></tr></table>"
+    assert sendable("a | - b", "a | - *b*", listed)
+
+
+@pytest.mark.parametrize(
+    ("html", "shown"),
+    [
+        ('<div>a</div><div style="margin-top:48px">b</div>', "a\n\nb"),
+        ('<div style="padding:4px 0">a</div><div style="padding:4px 0">b</div>', "a\n\nb"),
+        ('<div style="margin:0 0 7px">a</div><div>b</div>', "a b"),
+        ('<p style="margin:0">a</p><p style="margin:0">b</p>', "a b"),
+        ('<p style="margin:0in 0in 8pt">a</p><p style="margin:0in 0in 8pt">b</p>', "a\n\nb"),
+        (
+            '<p style="margin:0">a</p><p style="margin:0">&nbsp;</p><p style="margin:0">b</p>',
+            "a\n\nb",
+        ),
+        ("<div>a</div><div><br></div><div>b</div>", "a\n\nb"),
+        ('<table><tr><td>a</td></tr><tr><td height="90">b</td></tr></table>', "a\n\nb"),
+    ],
+)
+def test_a_paragraph_break_is_a_gap_the_reader_sees(html, shown):
+    assert seen(html) == shown
+
+
+def test_quoted_mail_from_other_programs_is_read():
+    apple = (
+        '<div dir="auto" style="overflow-wrap:break-word;-webkit-nbsp-mode:space;line-break:'
+        'after-white-space">Yes.<div><br><blockquote type="cite"><div>Coming?</div></blockquote>'
+        "</div></div>"
+    )
+    assert seen(apple) == "Yes.\n\n> Coming?"
+    outlook = (
+        '<div lang="EN-US" link="#0563C1" vlink="#954F72" style="word-wrap:break-word">'
+        '<p class="MsoNormal" style="margin:0in;line-height:107%;font-size:11pt;font-family:'
+        'Aptos,sans-serif">See x<wbr>y</p></div>'
+    )
+    assert seen(outlook) == "See xy"
+
+
 def test_a_quoted_reply_is_part_of_the_text():
     quote = (
         '<div dir="ltr">Yes.</div><br><div class="gmail_quote"><div dir="ltr" class="gmail_attr">'
@@ -258,6 +329,7 @@ def test_a_signature_gmail_marks_reads_like_its_plain_form():
         assert sendable("Hi\n\n-- \nSam", "Hi\r\n\r\n-- \r\nSam", html)
         assert not sendable("Hi", "Hi", html)
         assert not sendable("Hi\n\n-- \nSam", "Hi", html)
+    assert seen('foo<span class="gmail_signature">bar</span>') == "foobar"
 
 
 # --- words the reader would not see as approved ---
@@ -332,6 +404,25 @@ SHOWN_OTHERWISE = [
     '<ul><li style="font-size:0"><span style="font-size:13px">a</span></li></ul>',
     '<meta http-equiv="refresh" content="0;url=https://x.example">x',
     '<a href="https://x.example/a&#8203;b">x</a>',
+    'We do <span style="border-top:2px solid #000"><font size="7">not</font></span> agree',
+    'a<br><span style="border-top:1px solid;padding-top:4px">xxx</span>',
+    '<div style="line-height:1">not<br><span style="font-size:48px;background:#fff">x</span></div>',
+    '<div style="line-height:11px">not<br><span style="background:#fff">x</span></div>',
+    'Pay $10<span style="padding-left:20px">50</span>',
+    'now<span style="margin-left:5px">here</span>',
+    '$1<span style="border-left:2px solid #000">00</span>',
+    '<div dir="auto">\u05d0<br>10 - 20</div>',
+    '<div dir="auto">10 - 20<br>\u05d0</div>',
+    '<div dir="auto">\u05d0<table><tr><td>a</td><td>b</td></tr></table></div>',
+    '<div dir="rtl"><table><tr><td><div dir="ltr">a</div></td></tr></table></div>',
+    '<div dir="rtl" style="white-space:pre-wrap">\u05d0\n10 - 20</div>',
+    '<div style="font-family:Symbol MT">x</div>',
+    '<div style="font-family:Adobe Blank,Arial">x</div>',
+    "x</ hidden >y",
+    '<table><tr><td width="1" style="word-break:break-all">notable</td></tr></table>',
+    '<img src="https://x.example/a" alt="a &lt;https://y.example&gt;] [image: b">',
+    "not <wbr>able",
+    "not<wbr> able",
     "a\x0cb",
 ]
 
@@ -373,6 +464,7 @@ HIDDEN_MARKUP = [
     '<div class="a" class="b">x</div>', '<div class="a\x0cb">x</div>', "<div/>x</div>",
     '<div style="margin:0&nbsp;0">x</div>', '<table style="border-spacing:99px"></table>x',
     '<div dir="rtl"><span dir="ltr">x</span></div>', '<div>\u05d0 <span dir="ltr">x</span></div>',
+    '<div style="margin-left:100px">x</div>',
     '<div style="margin-left:48px">' * 11 + "x" + "</div>" * 11,
 ]  # fmt: skip
 MISPLACED = [
@@ -410,11 +502,12 @@ def test_ordinary_mail_styles_are_read():
         "b</a></td>"
         "</tr></tbody></table>"
         '<p style="white-space:pre-wrap;word-spacing:0px;-webkit-text-stroke-width:0px">c\n\nd</p>'
-        '<div style="line-height:18px;padding:3pt 0in 0in">e<i style="padding:1px 4px">f</i></div>'
+        '<div style="line-height:18px;padding:3pt 0in 0in">'
+        'e<i style="padding:0;border:none">f</i></div>'
         '<div style="max-width:600px;height:auto;border-left:1px solid rgb(204,204,204)"></div>'
         '<div dir="rtl">\u05e9\u05dc\u05d5\u05dd</div>'
     )
-    assert seen(html) == "a b <https://x.example>\n\nc\n\nd\n\nef \u05e9\u05dc\u05d5\u05dd"
+    assert seen(html) == "a\n\nb <https://x.example>\n\nc\n\nd\n\nef \u05e9\u05dc\u05d5\u05dd"
 
 
 def test_invisible_characters_that_change_no_word_are_dropped():
