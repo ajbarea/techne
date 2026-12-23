@@ -3513,6 +3513,12 @@ def test_openreview_dict_authors_read_as_names(dk):
     assert dk._matches_author("Mendu, Sai Krishna", record["authors"])
 
 
+UNFOUND = (
+    "dokimasia: unverifiable -- no eprint or doi, and no OpenReview record with this title; "
+    "check these by hand:\n    nguyen2026fisherrao\n"
+)
+
+
 def test_openreview_title_search_never_picks_a_different_paper(dk, tmp_path, monkeypatch, capsys):
     # No forum id: the search returns papers with nearby titles, none of them this one. The
     # entry is unresolved; it is never matched to a neighbour (verified or drifted).
@@ -3529,7 +3535,7 @@ def test_openreview_title_search_never_picks_a_different_paper(dk, tmp_path, mon
     assert dk.verify(dk.load_config(tmp_path), use_cache=False) == 0
     out = capsys.readouterr().out
     assert "verified 0, exempt 0, unresolved 0, unverifiable 1, drift 0" in out
-    assert "nguyen2026fisherrao (no OpenReview record by title)" in out
+    assert UNFOUND in out and "verify can never check" not in out
 
 
 def test_dblp_corr_import_never_stands_in_for_an_anonymous_pending_submission(
@@ -3569,7 +3575,7 @@ def test_openreview_review_round_three_cases(dk, tmp_path, monkeypatch, capsys):
     assert dk.verify(dk.load_config(tmp_path), use_cache=False) == 0
     out = capsys.readouterr().out
     assert "unresolved 0, unverifiable 1" in out
-    assert "nguyen2026fisherrao (no OpenReview record by title)" in out
+    assert UNFOUND in out and "verify can never check" not in out
 
     # A note that merely mentions the challenge URL is a record, not a refusal.
     payload = json.loads(_or_fixture("openreview_iclr2026_poster.json"))
