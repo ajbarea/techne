@@ -19,7 +19,8 @@ markdown and a ledger of sources, and photographs it.
 
 ## Next
 
-- Review rounds 1 to 3 are fixed with a test each; round 4 next, then the pull request.
+- Review rounds 1 to 4 are fixed with a test each; round 5 (the last) next, then the pull request.
+- Drafts for the pull request and the schedule job: `~/.cache/mentor-641/`.
 
 ## Verify
 

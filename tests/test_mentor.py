@@ -268,6 +268,10 @@ def test_a_quote_is_looked_up_in_its_file(desk):
         ("12-22", "12/22"),
         ("44%", "44 %"),
         ("the 14B model", "14B"),
+        ("1.5M rows", "1.5 million rows"),
+        ("down 3%", "a change of -3%"),
+        ("\u22120.07 (-0.10)", "[\u22120.07, \u22120.10]"),
+        ("0.5-2.5, 3 - 4", "0.5, 2.5, 3 and 4"),
         ("5min", "5 minutes"),
         ("Qwen3 and v2.1", "nothing"),
     ],
@@ -286,6 +290,10 @@ def test_one_number_written_two_ways_matches(page, quote):
         ("3:15", "3 of 15"),
         (".7", "nothing"),
         ("10x", "nothing"),
+        ("1.5B rows", "1.5M rows"),
+        ("212k crabs", "212 crabs"),
+        ("2 million", "2 billion"),
+        ("-3%", "3%"),
     ],
 )
 def test_a_different_number_does_not_match(page, quote):
@@ -323,6 +331,7 @@ def test_every_page_ends_with_what_might_come_up(desk):
 
 def test_a_page_has_one_title(desk):
     assert "title" in blocks(desk.build(PAGE + "\n# Another\n"))
+    assert "title" in blocks(desk.build(PAGE.replace("# Kelp Lab call, 10:00 to 10:45", "#")))
     assert "title" in blocks(desk.build(PAGE.replace("# Kelp Lab call", "Kelp Lab call")))
 
 
@@ -695,14 +704,13 @@ CLINIC = {"visibility": "private", "start": SECRET["start"]}
     [
         CLINIC,
         {**CLINIC, "iCalUID": "u1"},
-        {"visibility": "private", "iCalUID": "u1"},
-        {"visibility": "private", "iCalUID": "u1", "start": "soon"},
+        {"visibility": "private", "iCalUID": "u1", "start": "2031-03-04T09:45:00-05:00"},
+        {"visibility": "private", "id": "e1", "start": "2031-03-03"},
         {**CLINIC, "summary": "secret  biopsy"},
         {**CLINIC, "summary": "Busy"},
         {**CLINIC, "summary": "Hold (synced)", "id": "x9", "iCalUID": "u9"},
-        {"visibility": "private", "id": "e1"},
     ],
-    ids="bare uid uid-no-start uid-bad-start title placeholder other-ids id-no-start".split(),
+    ids="bare uid uid-other-start id-other-day title placeholder other-ids".split(),
 )
 @pytest.mark.parametrize("first", [True, False])
 def test_a_private_copy_hides_the_open_one_however_little_it_says(hidden, first):
@@ -783,11 +791,73 @@ def test_a_skip_word_is_found_wherever_it_stands(fields):
     assert found["skipped"] == {mentor.SILENT if "title" in fields else mentor.ASIDE: 1}
 
 
-def test_a_broken_hidden_event_neither_stops_the_pick_nor_names_its_calendar():
-    broken = event(start="2031-03-04T10:00:00-05:00")
-    broken["start"] = {"dateTime": "soon"}
-    found = mentor.pick([{"summary": "Therapy", "events": [broken]}], ["therapy"])
-    assert found["skipped"] == {"on your skip list": 1}
+@pytest.mark.parametrize(
+    "start",
+    [
+        {},
+        {"dateTime": "soon"},
+        {"dateTime": "2031-03-04T10:00:00"},
+        {"dateTime": "2031-03-04T10:00:00", "timeZone": "Eastern Standard Time"},
+    ],
+    ids=str,
+)
+def test_a_hidden_event_at_no_known_time_stops_the_pick_unnamed(start):
+    """It could not hide its copies on another calendar."""
+    broken = event("Dr. Hale", visibility="private") | {"start": start}
+    with pytest.raises(mentor.Unreadable, match="event 1 of calendar 1 has no start") as said:
+        mentor.pick([{"summary": "Therapy", "events": [broken]}], ["therapy"])
+    assert "Hale" not in str(said.value)
+    assert pick([broken | {"status": "cancelled"}])["skipped"] == {"private": 1}
+
+
+def test_the_days_of_a_series_stay_apart_and_a_whole_series_stops_the_pick():
+    days = [event(iCalUID="u"), event(iCalUID="u", start="2031-03-11T10:00:00-05:00")]
+    assert len(pick(days)["meetings"]) == 2
+    weekly = {"recurrence": ["RRULE:FREQ=WEEKLY"]}
+    with pytest.raises(mentor.Unreadable, match="single instances"):
+        pick([event(**weekly)])
+    assert pick([event(**weekly, recurringEventId="e")])["meetings"]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"attendees": [{"email": "Me@example.org", "responseStatus": "declined"}]},
+        {"attendees": [{"self": True, "responseStatus": "DECLINED"}]},
+        {"status": "CANCELLED"},
+    ],
+    ids=["by-address", "capitals", "cancelled-capitals"],
+)
+def test_a_declined_or_cancelled_meeting_is_found_however_it_is_marked(fields):
+    assert not pick([event(**fields)], me=["me@example.org"])["meetings"]
+    assert not pick([event(**fields)], me=["me@example.org"])["unsure"]
+
+
+def test_an_event_gmail_made_hides_nothing_and_is_not_printed():
+    """Google marks these private by itself, beside the meeting the message was about."""
+    made = event("Kelp Lab", eventType="FROM_GMAIL", visibility="private", attendees=[])
+    made["availability"], alone = "AVAILABILITY_FREE", event("Flight to Hale", attendees=[])
+    alone |= {"eventType": "fromGmail", "visibility": "private"}
+    found = pick([made, alone], [event()])
+    assert [m["people"] for m in found["meetings"]] == [["Dr. Okafor"]]
+    assert found["skipped"] == {mentor.GMAIL: 1} and "Hale" not in json.dumps(found)
+    assert pick([event(eventType="fromGmail")])["meetings"]  # the user opened this one
+    listed = pick([alone, event()], skip=["flight"])
+    assert listed["skipped"] == {mentor.SILENT: 1, mentor.UNTOLD: 1}
+
+
+def test_an_empty_calendar_is_read_and_half_of_one_is_not(tmp_path):
+    """Google's connector leaves `events` out when there are none."""
+    file = tmp_path / "work.json"
+    file.write_text('{"accessRole": "owner", "summary": "work"}')
+    assert mentor.read_calendar(file)["events"] == []
+    file.write_text('{"accessRole": "owner", "events": [], "nextPageToken": "x"}')
+    with pytest.raises(mentor.Unreadable, match="first page"):
+        mentor.read_calendar(file)
+    for text in ('{"summary": "work"}', "3", '"x"'):
+        file.write_text(text)
+        with pytest.raises(mentor.Unreadable, match="not a calendar"):
+            mentor.read_calendar(file)
 
 
 def test_two_webex_meetings_at_once_stay_two_and_one_invited_twice_is_one():
@@ -1139,10 +1209,11 @@ def test_a_page_cannot_be_written_over_a_folder_or_a_broken_link(desk):
     [
         ("- Nothing yet", []),
         ("- None of the tanks drain", ["None of the tanks drain"]),
+        ("- Tank leak\n    - since May\n- 2.5 m tank. Dry.", ["Tank leak", "2.5 m tank"]),
         ("### The **big** tank\n\nLeaks.", ["The big tank"]),
         ("Paint order\n:   Two days.\n\n**Tank**\n:   Leaks.", ["Paint order", "Tank"]),
     ],
-    ids=["none", "starts-with-none", "bold-heading", "terms"],
+    ids=["none", "starts-with-none", "nested", "bold-heading", "terms"],
 )
 def test_only_the_topics_are_carried(listed, topics):
     assert mentor.Reader(mentor.render(f"## Might come up\n\n{listed}\n")).topics == topics
@@ -1153,7 +1224,9 @@ def test_a_bad_target_blocks_and_a_missing_folder_is_made(desk):
     out = desk.folder / "kelp-lab" / "page.html"
     assert blocks(mentor.build(desk.source, out, now=NOW)) == {} and out.is_file()
     under = desk.out / "page.html"  # a file stands where the folder should be
-    assert "cannot write" in blocks(mentor.build(desk.source, under, now=NOW))["overwrite"]
+    long = desk.folder / f"{'a' * 300}.html"
+    for bad in (under, long):
+        assert "cannot read or write" in blocks(mentor.build(desk.source, bad, now=NOW))["files"]
     assert "links" in blocks(desk.build(f"{PAGE}\n[x]({'a' * 300}.html)\n"))
 
 
@@ -1221,6 +1294,27 @@ def test_any_character_prints_on_a_narrow_console(tmp_path):
     )
     title = json.loads(done.stdout.decode("utf-8"))["meetings"][0]["title"]
     assert title == "Kelp \U0001f33f \ud83c"
+
+
+@needs_browser
+def test_screenshots_into_a_file_block(desk):
+    desk.build()
+    done = run("shots", desk.out, desk.source)
+    assert done.returncode == 1 and "BLOCK files" in done.stdout
+
+
+def test_a_page_between_the_previous_one_and_this_is_named(desk):
+    ledger = previous(desk, "# Old\n\n## Might come up\n\nNothing yet.\n")
+    day = '[meeting]\nkind = "call"\nstart = 2031-02-{}T10:00:00-05:00\n'
+    (desk.folder / "before.toml").write_text(day.format(18))
+    (desk.folder / "2031-02-25-kelp.toml").write_text(day.format(25))
+    (desk.folder / "index.toml").write_text(day.format(27).replace("call", "home"))
+    found = desk.build(ledger=ledger).findings
+    assert [f.severity for f in found if "2031-02-25-kelp.md" in f.message] == ["REVIEW"]
+    (desk.folder / "index.html").write_text(mentor.MARK.format(kind="home"))
+    assert "2031-02-25-kelp.md" in blocks(desk.build(ledger=ledger))["carried"]
+    (desk.folder / "before.toml").write_text(day.format(25))
+    assert blocks(desk.build(ledger=ledger)) == {}
 
 
 def test_screenshots_of_no_page_block(tmp_path):

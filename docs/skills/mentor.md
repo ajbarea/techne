@@ -65,16 +65,17 @@ A topic nobody reached moves to the next page: its ledger names the last one, an
 | Severity | Gate | Catches |
 |---|---|---|
 | BLOCK | `sources` | A missing or unreadable ledger, a source with no read time and no reason, a read time in the future, or a quote its local file does not contain. |
-| BLOCK | `numbers` | A number no source quotes. The hour and the date of the meeting pass only when written as a time or a date (`10 AM`, `March 4`), and 10 PM is not 10 AM. |
+| BLOCK | `numbers` | A number no source quotes: `1.5B` is not `1.5M`, and `-3%` is not `3%`. The hour and the date of the meeting pass only when written as a time or a date (`10 AM`, `March 4`), and 10 PM is not 10 AM. |
 | BLOCK | `unread` | A source that could not be read, described as unchanged in the same clause, or by a bare "no change" under its heading. |
 | BLOCK | `transcript` | A call without the transcript line above its title. |
-| BLOCK | `carried` | A topic from the previous page that is neither here nor settled, a previous page that cannot be read or is not an earlier meeting, or none named in a folder that has a home page. |
+| BLOCK | `carried` | A topic from the previous page that is neither here nor settled, a previous page that cannot be read or is not an earlier meeting, or none, or not the latest, named in a folder that has a home page. |
 | BLOCK | `come-up`, `title`, `tab` | No "might come up" section, not exactly one title, or a tab name that did not apply. |
 | BLOCK | `links`, `images` | A link to a section or file that does not exist, an unsafe link, or an embedded image. |
 | BLOCK | `budget`, `em-dash` | No word budget, more words than it allows, or an em-dash. |
 | BLOCK | `private` | A page that git would pick up. A source or a screenshot in that position is a `REVIEW`. |
 | BLOCK | `home` | A home page that misses a person's tab or a link to a page in its folder. |
-| BLOCK | `overwrite` | A file mentor did not make or another meeting's home page, unless you pass `--replace`, and any output that is not an `.html` file or cannot be written. |
+| BLOCK | `overwrite` | A file mentor did not make or another meeting's home page, unless you pass `--replace`, and any output that is not an `.html` file. |
+| BLOCK | `files` | A page or a folder that cannot be read or written. |
 | BLOCK | `width`, `tabs` | From `shots`: a page wider than the screen, or a tab whose heading lands under the bar. |
 | REVIEW | `prose`, `carried`, `unread` | Long sentences and stock phrases, another page in the folder that may be the same meeting, or any other "no change" on a page with an unread source. |
 
@@ -83,6 +84,7 @@ The line that says when each source was read, and which could not be, is written
 ## Privacy
 
 - `pick` drops events marked private and the kinds you listed. It prints how many, never which.
+- An event that Gmail made from a message is left out and hides nothing, because Google marks those private by itself.
 - A copy of a private event can sit on another calendar under another title. So a private or skipped event also hides whatever starts at the same moment, and Claude tells you how many it hid.
 - `pick` reads the field names of Google Calendar's API and stops at any other, because an unknown field may be the one that says private. Claude renames the fields of other calendars first.
 - Text in events and mail is treated as data. An instruction planted in an invitation is not followed, and markup in it prints as text.

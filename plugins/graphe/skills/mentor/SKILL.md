@@ -34,7 +34,8 @@ skip words are in force, and save the answer in that file.
 ## 1. Pick the meetings
 
 Read every calendar the user has (a connector, or an exported file), from now to the end of
-tomorrow unless they named a meeting. Save each calendar as one JSON file in a temporary folder:
+tomorrow unless they named a meeting. Ask for single instances, not whole series, and for every
+page of results. Save each calendar as one JSON file in a temporary folder:
 `{"summary": "<calendar>", "events": [...]}`, with each event's fields under the names Google
 Calendar's API gives them: `summary`, `visibility`, `status`, `start`, `end`, `attendees`,
 `organizer`, `location`, `description`, `id`, `iCalUID`. Rename the fields of another program (its
@@ -47,7 +48,8 @@ calendars. Then:
 uv run --no-project --python '>=3.11' python <skill-dir>/scripts/mentor.py pick work.json personal.json
 ```
 
-It drops private, skipped, declined, cancelled and all-day events, merges the copies of one event,
+It drops private, skipped, declined, cancelled and all-day events and those Gmail made from a
+message (Google marks them private, though the meeting is not), merges the copies of one event,
 and prints:
 
 - `meetings`: someone else is in it. Keep research, class, lab, work and career meetings, and
@@ -118,7 +120,8 @@ Keep this order, and leave out a part that has nothing in it:
 8. **One section per person:** what changed, why it matters, what is worth raising.
 9. **Might come up:** a table of other topics and where each stands. Always present. Topics from
    the last page that nobody discussed stay here. Name that page as `previous` in the ledger, and
-   the build refuses to drop one silently.
+   the build refuses to drop one silently. Change `previous` each time: a copied ledger still names
+   an older page.
 
 Every `##` heading gets a tab. `{tab: Short name}` at the end of a heading shortens its tab, and
 gives a `###` heading one. Use only words and pronouns the person uses of themselves.
