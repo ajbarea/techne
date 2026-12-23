@@ -430,7 +430,8 @@ def refused(root: Path, home: Path) -> str:
     assert out.returncode == 1, out.stdout
     after = (root / "ROADMAP.md").read_text() if (root / "ROADMAP.md").exists() else None
     assert before == after
-    return out.stdout
+    assert out.stdout == ""
+    return out.stderr
 
 
 def test_prune_refuses_an_untracked_roadmap(tmp_path):
@@ -798,7 +799,7 @@ def test_prune_refuses_when_the_file_changes_mid_prune(tmp_path, monkeypatch, ca
 
     monkeypatch.setattr(mod, "read_text", moving)
     assert mod.prune(root, True) == 1
-    assert "changed during the prune" in capsys.readouterr().out
+    assert "changed during the prune" in capsys.readouterr().err
     assert (root / "ROADMAP.md").read_text() == ROADMAP
 
 
@@ -816,7 +817,7 @@ def test_prune_refuses_when_git_status_fails(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(mod, "git_out", failing)
     assert mod.prune(root, True) == 1
-    assert "uncommitted changes" in capsys.readouterr().out
+    assert "uncommitted changes" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -1150,7 +1151,7 @@ def test_done_log_output_and_codes(tmp_path):
     assert (out.returncode, out.stdout) == (0, "empty: ROADMAP.md keeps no done-log ✓\n")
     os.mkfifo(empty / "ROADMAP.md")
     out = run("done-log", str(empty), home=tmp_path)
-    assert (out.returncode, out.stdout) == (1, "empty: ROADMAP.md is not a regular file\n")
+    assert (out.returncode, out.stderr) == (1, "empty: ROADMAP.md is not a regular file\n")
 
 
 def test_prune_output_dry_and_applied(tmp_path):
@@ -1851,7 +1852,7 @@ def test_prune_refuses_when_the_roadmap_vanishes_mid_run(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(mod, "prune_refusal", vanish)
     assert mod.prune(root, True) == 1
-    assert capsys.readouterr().out == "repo: refused: ROADMAP.md is gone\n"
+    assert capsys.readouterr().err == "repo: refused: ROADMAP.md is gone\n"
 
 
 # --- clone case, unclosed fences, rules globs ---------------------------------------------
