@@ -467,11 +467,12 @@ def synced_copy(root: Path, path: str) -> bool:
 
 
 NODE_SCRIPT = re.compile(
-    r"\A#!.*\bnode\b|^\s*(?:import|export)\b[^;\"']*[\"']node:"
+    r"\A#!.*\bnode\b|^[ \t]*(?:import|export)\b[^;\"']{0,2000}[\"']node:"
     r"|^[^/\n]*\b(?:require|import)\s*\(\s*[\"']node:",
     re.M,
 )
-CONSOLE_LOG = re.compile(r"\bconsole\s*(?:\?\.|\.)?\s*(?:\[|(?!(?:error|warn)\b)[a-z]\w*\s*\()")
+# Any use of console but its error and warn: a call, a callback, an alias.
+CONSOLE_LOG = re.compile(r"\bconsole\b(?!\s*\??\.\s*(?:error|warn)\b)")
 
 
 def quiet_node_script(root: Path, path: str) -> bool:
@@ -1191,6 +1192,9 @@ WORK = {
 # Parts of those modules that only read or build text.
 HARMLESS = {"urllib.parse", "urllib.error", "http.HTTPStatus", "http.cookies"}
 CONFIGURES = {"basicConfig", "dictConfig", "fileConfig"}
+# The MCP SDK's servers call basicConfig in their constructor unless log_level is None: FastMCP in
+# mcp 1.x, MCPServer in 2.x. The separate fastmcp package sets up its own logger only.
+MCP_SERVERS = {"FastMCP", "MCPServer"}
 # Folders beside a package: what they set up is not the installed command's logging.
 SIDE_DIRS = {"scripts", "examples", "docs", "benchmarks", "bench", "eval", "tools"}
 
@@ -1220,6 +1224,7 @@ def python_file(path: str, text: str) -> PythonFile | None:
     if tree is None:
         return None
     loaded: list[tuple[int, str]] = []
+    servers: set[str] = set()
     shared, shared_setup = {"applog"}, set()  # the names the shared logger goes by here
     calls: list[ast.Call] = []
     loggers: list[int] = []
@@ -1237,9 +1242,8 @@ def python_file(path: str, text: str) -> PythonFile | None:
             shared |= {a.asname or a.name for a in node.names if a.name == "applog"}
             if module.rsplit(".", 1)[-1] == "applog":
                 shared_setup |= {a.asname or a.name for a in node.names if a.name == "setup"}
-            if module == "mcp.server.fastmcp":  # this FastMCP's constructor calls basicConfig;
-                # the separate fastmcp package's sets up its own logger only
-                shared_setup |= {a.asname or a.name for a in node.names if a.name == "FastMCP"}
+            if module == "mcp.server" or module.startswith("mcp.server."):
+                servers |= {a.asname or a.name for a in node.names if a.name in MCP_SERVERS}
             sets_up |= module == "loguru"  # it writes to stderr as soon as it is imported
         elif isinstance(node, ast.Compare):
             sides = [node.left, *node.comparators]
@@ -1261,6 +1265,15 @@ def python_file(path: str, text: str) -> PythonFile | None:
             or (owner == "structlog" and name == "configure")
             or (owner in shared and name == "setup")
             or (owner is None and name in shared_setup)
+            or (
+                name in servers
+                and not any(
+                    k.arg == "log_level"
+                    and isinstance(k.value, ast.Constant)
+                    and k.value.value is None
+                    for k in call.keywords
+                )
+            )
         )
     work = sorted(
         (line, name.split(".")[0])

@@ -35,6 +35,8 @@ limits are in log_schema.json; log_samples.jsonl holds what a writer in any lang
 - A value under a name that looks secret is masked, in nested objects, raw header lists and the text
   of other objects too. Message text, exception text and command lines are not searched.
 - A field that breaks the schema's type for its name (outcome="allow") is written as field.outcome.
+- The exit code is not logged, since Python does not tell it to an exit handler. A program that ends
+  with sys.exit("why") logs the reason itself.
 - A forked child keeps its parent's run_id and says no goodbye. A child that starts afresh (a
   spawned worker) calls setup itself.
 
@@ -55,7 +57,7 @@ import threading
 import time
 import traceback
 from collections import deque
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Set, ValuesView
 from functools import lru_cache
 from itertools import islice
 
@@ -138,22 +140,37 @@ def _text(value: object) -> str:
         return f"[{type(value).__name__}: str() raised {type(e).__name__}]"
 
 
-# In the text of an object, a secret's name and what follows it: password='...', "token": ...
-_IN_TEXT = re.compile(
-    r"""(?<![\w-])([\w-]+)(["']?\s*(?::|=)\s*)
-    ([bBuUrR]{0,2}(?:'(?:[^'\\]|\\.)*(?:'|\\?\Z)|"(?:[^"\\]|\\.)*(?:"|\\?\Z))
-    |(?<==)[^,)\]}(\[{\n]*(?:[(\[{].*)?|[^\n]*)""",
-    re.X | re.S,
+# In the text of an object, a name and what stands between it and its value: password=, "token":
+_NAME_IN_TEXT = re.compile(r"""(?<![\w-])([\w-]+)["']?\s*([:=])\s*""")
+_QUOTED = re.compile(
+    r"""[bBuUrR]{0,2}(?:'(?:[^'\\]|\\.)*(?:'|\\?\Z)|"(?:[^"\\]|\\.)*(?:"|\\?\Z))""", re.S
 )
+_BARE = {  # name=value ends at a comma or a bracket, name: value at the end of the line
+    "=": re.compile(r"[^,)\]}(\[{\n]*(?:[(\[{].*)?", re.S),
+    ":": re.compile(r"[^\n(\[{]*(?:[(\[{].*)?", re.S),
+}
 
 
-def _hidden(found: re.Match) -> str:
-    kind, shown = secret_name(found.group(1)), found.group(3).strip()
-    if not kind or shown in ("", "None", "True", "False", "''", '""'):
-        return found.group()
-    if kind == "many" and re.fullmatch(r"-?\d+(?:\.\d+)?", shown):
-        return found.group()
-    return f"{found.group(1)}{found.group(2)}{MASK}"
+def _scrubbed(text: str) -> str:
+    """text with what follows a secret-looking name masked. A value that opens a bracket is masked
+    to the end of the text, since where it closes is not certain."""
+    out, done, at = [], 0, 0
+    while True:
+        found = _NAME_IN_TEXT.search(text, at)
+        if found is None:
+            return "".join(out) + text[done:]
+        at = found.end()  # after a plain name, go on inside its value
+        kind = secret_name(found.group(1))
+        if not kind:
+            continue
+        value = _QUOTED.match(text, at) or _BARE[found.group(2)].match(text, at)
+        shown = value.group().strip() if value else ""
+        if shown in ("", "None", "True", "False", "''", '""') or (
+            kind == "many" and re.fullmatch(r"-?\d+(?:\.\d+)?", shown)
+        ):
+            continue
+        out += [text[done:at], MASK]
+        done = at = value.end() if value else at
 
 
 def _object(value: object) -> str:
@@ -161,7 +178,7 @@ def _object(value: object) -> str:
     with the values it gives under secret-looking names masked."""
     try:
         text = str(value)
-        head = _IN_TEXT.sub(_hidden, text[:MAX_TEXT])
+        head = _scrubbed(text[:MAX_TEXT])
     except Exception:
         return _text(value)  # it says what str() raised
     return _cut(head, 2 * MAX_TEXT) + (
@@ -171,6 +188,9 @@ def _object(value: object) -> str:
 
 def _key(name: object) -> str:
     return _text(name.decode("latin-1") if isinstance(name, bytes) else name)
+
+
+_LISTS = (list, tuple, deque, Set, ValuesView)
 
 
 def _pairs(value: object) -> Iterable | None:
@@ -187,6 +207,17 @@ def _pairs(value: object) -> Iterable | None:
     return None
 
 
+def _items(pairs: Iterable, value: object, one: Callable[[object, object], object]) -> dict:
+    """An object's entries, each made by one(name, value), and how many were left out."""
+    first = list(islice(pairs, MAX_ITEMS + 1))
+    out = {_key(k): one(k, v) for k, v in first[:MAX_ITEMS]}
+    if len(first) > MAX_ITEMS:
+        # Only a real mapping's length is sure to be the number of its names.
+        count = len(value) if isinstance(value, (Mapping, tuple)) else "more"
+        out["[cut]"] = f"{MAX_ITEMS} of {count} items"
+    return out
+
+
 def _masked(value: object, many: bool, depth: int) -> object:
     """What may be shown of a value under a secret-looking name: that it is unset, and under a
     plural a count (tokens: 512), alone or by name."""
@@ -194,13 +225,12 @@ def _masked(value: object, many: bool, depth: int) -> object:
         return value
     if many and isinstance(value, (int, float)):
         return _clean(value)
-    pairs = _pairs(value) if many and depth < MAX_DEPTH else None
-    if pairs is not None:
-        return {
-            _key(k): _masked(v, secret_name(_key(k)) != "one", depth + 1)
-            for k, v in islice(pairs, MAX_ITEMS)
-        }
-    return MASK
+    pairs = _pairs(value) if many else None
+    if pairs is None:
+        return MASK
+    if depth >= MAX_DEPTH:
+        return "[too deep]"
+    return _items(pairs, value, lambda k, v: _masked(v, secret_name(_key(k)) != "one", depth + 1))
 
 
 def _named(name: object, value: object, depth: int) -> object:
@@ -238,12 +268,10 @@ def _clean(value: object, depth: int = 0) -> object:
     if pairs is not None:
         if depth >= MAX_DEPTH:
             return "[too deep]"
-        out = {_key(k): _named(k, v, depth + 1) for k, v in islice(pairs, MAX_ITEMS)}
-        count = len(value)  # ty: ignore[invalid-argument-type]
-        if count > MAX_ITEMS:
-            out["[cut]"] = f"{MAX_ITEMS} of {count} items"
-        return out
-    if isinstance(value, (list, tuple, set, frozenset)):
+        return _items(pairs, value, lambda k, v: _named(k, v, depth + 1))
+    if isinstance(value, _LISTS):
+        if isinstance(value, tuple) and _secret_pair(value):
+            return _item(value, depth + 1)
         if depth >= MAX_DEPTH:
             return "[too deep]"
         items = [_item(v, depth + 1) for v in islice(value, MAX_ITEMS)]
@@ -258,13 +286,20 @@ def _clean(value: object, depth: int = 0) -> object:
     return _text(date()) if callable(date) else _object(value)
 
 
+def _secret_pair(value: object) -> bool:
+    return (
+        isinstance(value, (tuple, list))
+        and len(value) == 2
+        and isinstance(value[0], (str, bytes))
+        and secret_name(_key(value[0])) != ""
+    )
+
+
 def _item(value: object, depth: int) -> object:
     """One entry of a list. A pair with a secret's name first, as HTTP libraries keep raw
     headers, is masked like a field."""
-    if isinstance(value, (tuple, list)) and len(value) == 2 and isinstance(value[0], (str, bytes)):
-        name = _key(value[0])
-        if secret_name(name):
-            return [name, _named(name, value[1], depth)]
+    if isinstance(value, (tuple, list)) and _secret_pair(value):
+        return [_key(value[0]), _named(value[0], value[1], depth)]
     return _clean(value, depth)
 
 
@@ -331,6 +366,8 @@ def _entry(record: logging.LogRecord, log: Log) -> dict:
         "run_id": log.run_id,
         **log.trace,
     }
+    if _HEX["trace_id"].fullmatch(str(fields.get("trace_id"))):
+        line.pop("span_id", None)  # ours is no span of that trace
     for key in ("run_id", "trace_id", "span_id"):  # a line about another run or span names it
         value = fields.get(key)
         fits = _HEX[key].fullmatch(str(value)) if key in _HEX else value not in (None, "")
@@ -344,9 +381,15 @@ def _entry(record: logging.LogRecord, log: Log) -> dict:
         value = _named(key, value, 0)
         if shown in _TYPED and not _TYPED[shown](value):
             shown = f"field.{shown}"
+        while shown in line:
+            shown = f"field.{shown}"
         line[shown] = value
     line.update(failure)
     return line
+
+
+def _tail(text: str, limit: int) -> str:
+    return f"[cut, last {limit} of {len(text)} characters]{text[-limit:]}"
 
 
 def _exception(record: logging.LogRecord) -> dict:
@@ -362,7 +405,7 @@ def _exception(record: logging.LogRecord) -> dict:
             stack = f"[the traceback could not be read: {type(e).__name__}]"
     if stack:
         if len(stack) > MAX_STACK:
-            stack = f"[cut, last {MAX_STACK} of {len(stack)} characters]{stack[-MAX_STACK:]}"
+            stack = _tail(stack, MAX_STACK)
         found["exception.stacktrace"] = _cut(stack, MAX_STACK + 100)
     if record.stack_info:
         found["code.stacktrace"] = _cut(record.stack_info, MAX_STACK)
@@ -382,8 +425,11 @@ def _json(line: dict) -> bytes:
         keep = {k: line[k] for k in (*_CORE, "run_id", *_HEX, *_TYPED) if k in line}
         data = _dump({**keep, "log_error": said})
         if len(data) > MAX_LINE:  # long texts outside ASCII, at up to 12 bytes a character
-            keep = {k: v[-1000:] if isinstance(v, str) else v for k, v in keep.items()}
-            data = _dump({**keep, "log_error": f"{said}, and its texts cut to their last 1000"})
+            keep = {k: _cut(v, 1000) if isinstance(v, str) else v for k, v in keep.items()}
+            stack = line.get("exception.stacktrace")
+            if stack:
+                keep["exception.stacktrace"] = _tail(stack, 1000)
+            data = _dump({**keep, "log_error": f"{said}, and its texts cut to 1000 characters"})
     return data
 
 
@@ -426,9 +472,13 @@ def _say(text: str) -> None:
     if stream is None:
         return
     try:
-        stream.write(text)
+        try:
+            stream.write(text)
+        except UnicodeEncodeError:  # a redirect to a file in a narrower encoding
+            coding = getattr(stream, "encoding", None) or "ascii"
+            stream.write(text.encode(coding, "backslashreplace").decode(coding))
         stream.flush()
-    except Exception:
+    except OSError:
         _discard(stream)
         raise
 
@@ -512,8 +562,12 @@ class _File(logging.Handler):
         self._patience = LOCK_WAIT
         self._waiting: deque[bytes] = deque()
         self._writer = 0  # the thread that is writing now
+        self._held: int | None = None  # the lock file's descriptor, from opening to unlocking
+        self._pid = os.getpid()
 
     def emit(self, record: logging.LogRecord) -> None:
+        if os.getpid() != self._pid:
+            self._forked()
         try:
             self._waiting.append(_json(_entry(record, self.log)))
         except Exception as e:
@@ -529,7 +583,16 @@ class _File(logging.Handler):
             except Exception as e:
                 self.log.problem(e, lost=True)
             finally:
+                self._release()  # an interrupt can land between taking the lock and any other try
                 self._writer = 0
+
+    def _forked(self) -> None:
+        """In a forked child: what the parent's threads were in the middle of is theirs."""
+        self._pid, self._writer = os.getpid(), 0
+        self._waiting.clear()
+        held, self._held = self._held, None
+        if held is not None:
+            os.close(held)  # closed, not unlocked: the lock is the parent's
 
     def _put(self, data: bytes) -> None:
         if self.lock_writes:
@@ -602,10 +665,9 @@ class _File(logging.Handler):
         """Rename the full file unless another process is doing so; True when the path may now
         be a new file."""
         try:
-            lock = self._lock(0)
+            if not self._lock(0):
+                return False
         except _Busy:
-            lock = None
-        if lock is None:
             return False  # this line goes to the file as it is
         try:
             found = os.stat(self.path)
@@ -618,7 +680,7 @@ class _File(logging.Handler):
             self.log.problem(e, lost=False, what="the full log was not rotated")
             return False
         finally:
-            self._unlock(lock)
+            self._release()
 
     def _shift(self) -> None:
         for n in range(self.keep, 0, -1):
@@ -632,14 +694,14 @@ class _File(logging.Handler):
         """Open, rotate, write and close under the lock. The file is not held open between lines,
         since Windows refuses to rename an open one."""
         try:
-            lock = self._lock(self._patience)
+            locked = self._lock(self._patience)
         except _Busy:
             self._patience = 0.05  # its holder hangs: do not stop the program at every line
             raise
         self._patience = LOCK_WAIT
         try:
             found = self._open()
-            if lock is not None and self._full(found, len(data)):
+            if locked and self._full(found, len(data)):
                 self._drop()
                 try:
                     self._shift()
@@ -650,8 +712,7 @@ class _File(logging.Handler):
             self._write(self._fd, data)
         finally:
             self._drop()
-            if lock is not None:
-                self._unlock(lock)
+            self._release()
 
     @staticmethod
     def _write(fd: int, data: bytes) -> None:
@@ -660,33 +721,32 @@ class _File(logging.Handler):
             os.write(fd, b"\n")
             raise OSError(f"only {written} of {len(data)} bytes fit")
 
-    def _lock(self, wait: float) -> int | None:
-        """The lock file's descriptor once it is locked. None when this folder or file system has
-        no lock to give, which is said once; _Busy when another process keeps it."""
+    def _lock(self, wait: float) -> bool:
+        """Take the lock, until _release. False when this folder or file system has none to give,
+        which is said once; _Busy when another process keeps it."""
         until = time.monotonic() + wait
-        fd = None
         try:
-            fd = self._lock_file()
+            fd = self._held = self._lock_file()
             while True:
                 try:
                     if sys.platform == "win32":
                         msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
                     else:
                         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    return fd
+                    return True
                 except OSError as e:
                     if e.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
                         raise
                     if time.monotonic() >= until:
                         raise _Busy("another process keeps the log's lock") from None
                 time.sleep(0.001 + os.urandom(1)[0] / 128000)  # 1 to 3 ms, so no two keep step
-        except (OSError, _Busy) as e:
-            if fd is not None:
-                os.close(fd)
-            if isinstance(e, _Busy):
-                raise
+        except OSError as e:
+            self._release()
             self.log.problem(e, lost=False, what="the log has no lock, so it is not rotated")
-            return None
+            return False
+        except BaseException:
+            self._release()
+            raise
 
     def _lock_file(self) -> int:
         flags = os.O_RDWR | os.O_CREAT
@@ -696,17 +756,19 @@ class _File(logging.Handler):
             os.makedirs(os.path.dirname(self.lock_path), mode=0o700, exist_ok=True)
             return os.open(self.lock_path, flags, 0o600)
 
-    @staticmethod
-    def _unlock(fd: int) -> None:
+    def _release(self) -> None:
+        fd = self._held
+        if fd is None:
+            return
         try:
             if sys.platform == "win32":
                 msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(fd, fcntl.LOCK_UN)  # by hand: a child forked meanwhile shares the lock
         except OSError:
-            pass
-        finally:
-            os.close(fd)
+            pass  # it was never locked
+        self._held = None
+        os.close(fd)
 
 
 class _Tally(logging.Handler):
@@ -737,7 +799,7 @@ class Log:
     """What setup made: where the lines go (path, None without a file) and this start's run_id."""
 
     def __init__(self, service: str, version: str, run_id: str | None) -> None:
-        self.service, self.version = _text(service), _text(version)
+        self.service, self.version = _text(service) or "unknown", _text(version) or "unknown"
         # Twelve hex digits, the first a letter, so no reader takes it for a number.
         self.run_id = (
             _text(run_id) if run_id else "abcdef"[os.urandom(1)[0] % 6] + os.urandom(6).hex()[1:]
@@ -830,7 +892,7 @@ class Log:
             uncaught=self.uncaught,
             warnings=tally.warnings,
             errors=tally.errors,
-            **({"warned_about": dict(about)} if about else {}),
+            **({"warned_about": [{"what": w, "count": n} for w, n in about]} if about else {}),
             **({"lines_lost": self.lost} if self.lost else {}),
         )
 

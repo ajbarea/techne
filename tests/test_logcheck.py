@@ -323,6 +323,8 @@ NODE = 'import { readFileSync } from "node:fs";\n'
         (NODE + "console . debug(1);\n", ["lint-js"]),
         (NODE + 'console["log"](1);\n', ["lint-js"]),
         (NODE + "console.table(x);\n", ["lint-js"]),
+        (NODE + "work().then(console.log);\n", ["lint-js"]),
+        (NODE + "const { log } = console;\n", ["lint-js"]),
         (NODE + "console.error(1); console.warn(2);\n", []),
         ('import {\n  a,\n  b,\n} from "node:fs";\n', []),
         ('export { a } from "node:fs";\n', []),
@@ -332,8 +334,8 @@ NODE = 'import { readFileSync } from "node:fs";\n'
     ],
     ids=[
         "technes-own", "import", "shebang", "require", "logs", "logs-spaced", "logs-by-key",
-        "table", "errors-only", "import-over-lines", "export-from", "import-call", "comment",
-        "browser",
+        "table", "callback", "alias", "errors-only", "import-over-lines", "export-from",
+        "import-call", "comment", "browser",
     ],
 )  # fmt: skip
 def test_lint_js_leaves_a_node_script_that_never_logs_to_the_console(
@@ -376,6 +378,14 @@ APPLOG = (LOGCHECK_SCRIPT.parents[1] / "templates/shared/applog.py").read_text(e
         ({"src/app/cli.py": "import structlog, httpx\nstructlog.configure()\n"}, 0),
         ({"src/app/cli.py": "import httpx\nfrom loguru import logger\n"}, 0),
         ({"src/app/cli.py": LOGS + "from mcp.server.fastmcp import FastMCP\nFastMCP('x')\n"}, 0),
+        ({"src/app/cli.py": LOGS + "from mcp.server import MCPServer\nMCPServer('x')\n"}, 0),
+        (
+            {
+                "src/app/cli.py": LOGS
+                + "from mcp.server import MCPServer\nMCPServer('x', log_level=None)\n"
+            },
+            1,
+        ),
         ({"src/app/cli.py": LOGS + "from fastmcp import FastMCP\nFastMCP('x')\n"}, 1),
         ({"src/app/cli.py": LOGS, "src/app/applog.py": APPLOG}, 1),
         ({"src/app/cli.py": LOGS + "from app import applog\napplog.setup('x', '1')\n"}, 0),
@@ -388,7 +398,7 @@ APPLOG = (LOGCHECK_SCRIPT.parents[1] / "templates/shared/applog.py").read_text(e
     ids=[
         "loggers", "child-process", "network-inside-a-function", "module", "prints-only",
         "basic-config", "handler", "null-handler", "dict-config", "structlog", "loguru",
-        "sdk-fastmcp", "fastmcp-package",
+        "sdk-fastmcp", "sdk-2", "sdk-2-off", "fastmcp-package",
         "copied-not-set-up", "applog-module", "applog-name", "another-setup", "set-up-in-a-script",
         "set-up-in-a-test", "work-in-a-script",
     ],

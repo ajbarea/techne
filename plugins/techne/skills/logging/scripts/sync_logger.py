@@ -45,7 +45,7 @@ def git_files(repo: Path, *how: str) -> list[str]:
         env=without_repo_overrides(),
         check=False,
     )
-    if done.returncode > 1 or done.stderr:  # git grep exits 1 when it finds nothing
+    if done.returncode > 1:  # git grep exits 1 when it finds nothing
         said = done.stderr.decode(errors="replace").strip().splitlines()
         raise NoRepo(f"{repo}: {said[0] if said else f'git {how[0]} failed'}")
     return [n for n in done.stdout.decode("utf-8", errors="surrogateescape").split("\0") if n]
@@ -66,6 +66,7 @@ def copies(repo: Path) -> tuple[list[Path], list[str]]:
         n
         for n in marked
         if n not in found
+        and Path(n).suffix in {".py", ".json", ".jsonl"}  # not a page that names the folder
         and not canonical(repo, n)
         and HOME in (repo / n).read_text(encoding="utf-8", errors="replace")[:1000]
     ]

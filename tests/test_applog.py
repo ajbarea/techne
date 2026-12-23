@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import ast
 import collections
+import contextlib
 import dataclasses
 import datetime
 import email.message
@@ -222,6 +223,33 @@ def test_a_value_reaches_json(al, value: object, expected: object) -> None:
     assert json.loads(json.dumps(al._clean(value), allow_nan=False)) == expected
 
 
+def test_a_number_of_a_numeric_library_stays_a_number(al) -> None:
+    def scalar(self: object) -> float:
+        return 0.5
+
+    single = type("float32", (), {"__module__": "numpy", "ndim": 0, "item": scalar})()
+    assert al._clean(single) == 0.5
+
+
+def test_what_is_left_out_is_said(al) -> None:
+    assert al._masked(dict.fromkeys(range(150), 1), True, 0)["[cut]"] == "100 of 150 items"
+    assert al._masked({"a": 1}, True, al.MAX_DEPTH) == "[too deep]"
+    many = Headers(*((f"k{n}", "v") for n in range(150)))
+    assert al._clean(many)["[cut]"] == "100 of more items"
+    assert al._clean(set(range(50, 0, -1))) == sorted(range(1, 51), key=str)
+
+
+def test_a_traceback_that_cannot_be_read_still_names_the_error(al, monkeypatch) -> None:
+    monkeypatch.setattr(al.traceback, "format_exception", lambda *a: 1 / 0)
+    record = logging.makeLogRecord({"exc_info": (ValueError, ValueError("x"), None)})
+    record.stack_info = "Stack (most recent call last)"
+    found = al._exception(record)
+    assert (
+        found["exception.message"] == "x" and "ZeroDivisionError" in found["exception.stacktrace"]
+    )
+    assert found["code.stacktrace"] == record.stack_info
+
+
 def test_a_numpy_number_stays_a_number(al) -> None:
     np = pytest.importorskip("numpy")
     assert al._clean(np.int64(3)) == 3 and al._clean(np.float32(0.5)) == 0.5
@@ -321,6 +349,14 @@ MAIL["Authorization"] = "Bearer s3cr3t"
         Login("ann", Login("x", "y, s3cr3t")),
         Login("ann", "x" * 5000 + "s3cr3t"),
         types.SimpleNamespace(api_key="s3cr3t", n=1),
+        types.SimpleNamespace(db=Login("ann", "s3cr3t"), n=1),
+        types.SimpleNamespace(url="u", headers={"Authorization": "Bearer s3cr3t"}),
+        types.SimpleNamespace(files=["a.txt"], api_key="s3cr3t"),
+        types.SimpleNamespace(size=(1, 2), password="s3cr3t"),
+        types.SimpleNamespace(raw="password=s3cr3t"),
+        ("Authorization", "Bearer s3cr3t"),
+        collections.deque([("token", "s3cr3t")]),
+        {"password": "s3cr3t"}.items(),
         argparse.Namespace(token="a) s3cr3t"),
     ],
     ids=lambda v: type(v).__name__,
@@ -338,6 +374,8 @@ def test_the_text_of_an_object_keeps_what_is_no_secret(al) -> None:
     assert al._clean(Pair("ann", "")) == {"user": "ann", "token": ""}
     assert al._clean(["password", "user"]) == ["password", "user"]  # names, not a pair
     assert al._clean([("size", 3), (1, 2)]) == [["size", 3], [1, 2]]
+    mixed = types.SimpleNamespace(tokens="x", at=(1, 2), secret=None, n=3)
+    assert al._clean(mixed) == "namespace(tokens=[masked], at=(1, 2), secret=None, n=3)"
     long = types.SimpleNamespace(a="b" * 5000)
     assert al._clean(long).endswith("[cut, 4096 of 5015 characters]")
 
@@ -413,7 +451,9 @@ def test_an_oversized_line_keeps_the_error(al, tmp_path: Path) -> None:
     except ValueError:
         log.exception(huge)
     row = read(path)[-1]
-    assert len(row["message"]) == 1000 and "last 1000" in row["log_error"]
+    assert row["message"] == huge[:1000] + "[cut, 1000 of 4126 characters]"
+    assert row["exception.stacktrace"].startswith("[cut, last 1000 of ")
+    assert "texts cut to 1000" in row["log_error"]
 
 
 @pytest.mark.parametrize(
@@ -574,12 +614,15 @@ def test_a_forked_child_says_no_goodbye(tmp_path: Path) -> None:
 
 def test_start_and_stop_are_kept_at_any_level_and_the_goodbye_counts(tmp_path: Path) -> None:
     body = (
-        "for i in range(3): log.warning('slow %d', i)\n"
+        "for i in range(3): log.warning('token expired for %d', i)\n"
         "log.error('x', extra={'event': 'a.b'})\nlog.info('no')"
     )
     _, rows = program(tmp_path, body, "level=logging.WARNING")
     assert [r["event"] for r in rows] == ["process.start", None, None, None, "a.b", "process.stop"]
-    assert rows[-1]["warned_about"] == {"slow %d": 3, "a.b": 1}
+    assert rows[-1]["warned_about"] == [
+        {"what": "token expired for %d", "count": 3},
+        {"what": "a.b", "count": 1},
+    ]
     assert (rows[-1]["warnings"], rows[-1]["errors"], rows[-1]["uncaught"]) == (3, 1, False)
 
 
@@ -814,6 +857,21 @@ def test_a_stderr_that_cannot_be_written_leaves_the_exit_code_alone(
     assert len(lines_of(read(tmp_path / "c.log"))) == 2
 
 
+def test_a_redirect_in_a_narrower_encoding_loses_nothing(al, tmp_path: Path) -> None:
+    out = tmp_path / "err.txt"
+    al.setup("demo", "1", file=False)
+    with out.open("w", encoding="cp1252") as f, contextlib.redirect_stderr(f):
+        print("the program's own text", file=sys.stderr)
+        logging.getLogger("demo").info("done \u2713")
+    text = out.read_text(encoding="cp1252")
+    assert text.startswith("the program's own text\n") and "demo: done \\u2713" in text
+
+
+def test_an_empty_service_or_version_still_fits_the_schema(al, tmp_path: Path) -> None:
+    al.setup("", "", file=tmp_path / "e.log", stderr=False)
+    assert read(tmp_path / "e.log")[0]["version"] == "unknown"
+
+
 def test_a_program_that_logs_to_a_broken_stderr_can_still_use_it_later(al, tmp_path, capfd) -> None:
     class Once(io.TextIOWrapper):
         broken = True
@@ -984,13 +1042,87 @@ def test_a_linked_log_rotates_in_the_folder_it_is_in(al, tmp_path: Path) -> None
     assert sorted(p.name for p in tmp_path.iterdir()) == ["l.log", "real"]
 
 
+def another(al, log):
+    """The same file as a second process has it."""
+    return al._File(log, log.path, log._file.max_bytes, 4, log._file.lock_writes)
+
+
+def test_an_interrupt_never_leaves_the_lock_held(al, tmp_path: Path, monkeypatch) -> None:
+    log = al.setup("demo", "1", file=tmp_path / "i.log", stderr=False, lock_writes=True)
+    file, other = log._file, another(al, log)
+    for step in ("_lock_file", "_lock", "_open", "_write"):
+        real = getattr(file, step)
+
+        def interrupted(*args: object, real=real) -> None:
+            real(*args)
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(file, step, interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            logging.getLogger("demo").info("x")
+        monkeypatch.setattr(file, step, real)
+        assert other._lock(0), step
+        other._release()
+
+
+@posix
+def test_a_forked_child_starts_its_own_queue_and_leaves_the_parents_lock(
+    al, tmp_path: Path, monkeypatch
+) -> None:
+    """As fork leaves it when another thread is writing, whose number the child may reuse."""
+    path = tmp_path / "f.log"
+    log = al.setup("demo", "1", file=path, stderr=False, lock_writes=False)
+    file = log._file
+    file._lock(0)
+    parents = os.dup(file._held)
+    file._writer = threading.get_ident()
+    file._waiting.append(b"the parent writes this one\n")
+    pid = os.getpid()
+    monkeypatch.setattr(al.os, "getpid", lambda: pid + 1)
+    logging.getLogger("demo").info("from the child")
+    assert [r["message"] for r in read(path)] == ["started", "from the child"]
+    with pytest.raises(al._Busy):
+        another(al, log)._lock(0)
+    os.close(parents)
+
+
+@posix
+@pytest.mark.parametrize("locked", [False, True])
+def test_forks_beside_writing_threads_lose_and_repeat_nothing(tmp_path: Path, locked: bool) -> None:
+    done, rows = program(
+        tmp_path,
+        "import time\n"
+        "stop = False\n"
+        "def busy(t):\n"
+        "    n = 0\n"
+        "    while not stop: log.info('p%d-%d', t, n); n += 1\n"
+        "    print(n)\n"
+        "ask = [threading.Thread(target=busy, args=(t,)) for t in range(3)]\n"
+        "for t in ask: t.start()\n"
+        "for c in range(40):\n"
+        "    pid = os.fork()\n"
+        "    if not pid:\n"
+        "        t = threading.Thread(target=lambda: log.info('c%d', c)); t.start(); t.join()\n"
+        "        log.info('d%d', c); os._exit(0)\n"
+        "    os.waitpid(pid, 0)\n"
+        "stop = True\n"
+        "for t in ask: t.join()\n",
+        setup=f"stderr=False, lock_writes={locked}, max_bytes=1 << 30",
+    )
+    assert done.returncode == 0, done.stderr
+    said = collections.Counter(r["message"] for r in lines_of(rows))
+    assert set(said.values()) == {1}
+    assert len(said) == sum(map(int, done.stdout.split())) + 80
+
+
 @posix
 def test_a_log_far_past_its_limit_says_so_once(al, tmp_path: Path, capsys) -> None:
     log = al.setup("demo", "1", file=tmp_path / "g.log", stderr=False, max_bytes=200)
-    holder = log._file._lock(0)
+    holder = another(al, log)
+    assert holder._lock(0)
     for _ in range(30):
         logging.getLogger("demo").info("x")
-    log._file._unlock(holder)
+    holder._release()
     assert capsys.readouterr().err.count("past ten times its size limit") == 1 and log.lost == 0
 
 
@@ -1033,13 +1165,12 @@ def test_nothing_a_caller_passes_raises_into_it(al, tmp_path: Path, monkeypatch)
 
 
 def test_two_threads_that_set_up_at_once_get_one_setup(al, tmp_path: Path, monkeypatch) -> None:
-    real = al._start
+    class Slow(al.Log):
+        def __init__(self, *args: object) -> None:
+            time.sleep(0.05)
+            super().__init__(*args)
 
-    def slow(*args: object) -> None:
-        time.sleep(0.05)
-        real(*args)
-
-    monkeypatch.setattr(al, "_start", slow)
+    monkeypatch.setattr(al, "Log", Slow)
     got: list = []
     ask = [
         threading.Thread(target=lambda: got.append(al.setup("demo", "1", file=tmp_path / "t.log")))
@@ -1109,13 +1240,14 @@ def test_a_line_that_cannot_have_the_lock_is_counted_never_written_over(
     path = tmp_path / "w.log"
     log = al.setup("demo", "1", file=path, stderr=False, lock_writes=True)
     monkeypatch.setattr(log._file, "_patience", 0.6)
-    holder = log._file._lock(0)
+    holder = another(al, log)
+    assert holder._lock(0)
     began = time.monotonic()
     for _ in range(5):
         logging.getLogger("demo").info("no")
     assert 0.6 <= time.monotonic() - began < 2  # the first waits, the rest hardly
     assert len(read(path)) == 1 and log.lost == 5
-    log._file._unlock(holder)
+    holder._release()
     logging.getLogger("demo").info("yes")
     assert read(path)[-1]["message"] == "yes" and log._file._patience == al.LOCK_WAIT
     assert capsys.readouterr().err.count("keeps the log's lock") == 1
@@ -1124,11 +1256,10 @@ def test_a_line_that_cannot_have_the_lock_is_counted_never_written_over(
 @posix
 def test_the_lock_is_given_back_though_a_forked_child_still_holds_a_copy(al, tmp_path) -> None:
     log = al.setup("demo", "1", file=tmp_path / "u.log", stderr=False)
-    lock = log._file._lock(0)
-    childs = os.dup(lock)
-    log._file._unlock(lock)
-    again = log._file._lock(0)
-    log._file._unlock(again)
+    log._file._lock(0)
+    childs = os.dup(log._file._held)
+    log._file._release()
+    assert another(al, log)._lock(0)
     os.close(childs)
 
 

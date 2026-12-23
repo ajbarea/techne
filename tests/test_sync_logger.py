@@ -123,6 +123,22 @@ def test_a_deleted_or_renamed_copy_does_not_pass(repo: Path) -> None:
     assert "src/jsonlog.py is a copy under another name" in done.stdout
 
 
+def test_a_page_that_names_the_folder_is_no_copy(repo: Path) -> None:
+    run("--add", "applog.py", repo)
+    said = "The canonical copy is in techne (plugins/techne/skills/logging/templates/shared/)."
+    (repo / "README.md").write_text(said)
+    assert run("--check", repo).stdout == "shared logger copies match\n"
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs a folder it cannot read")
+def test_a_folder_git_cannot_read_does_not_stop_the_check(repo: Path) -> None:
+    run("--add", "applog.py", repo)
+    (repo / "closed").mkdir(mode=0)
+    done = run("--check", repo)
+    (repo / "closed").chmod(0o700)
+    assert (done.returncode, done.stdout) == (0, "shared logger copies match\n")
+
+
 def test_a_dangling_link_and_a_folder_in_the_way_are_refused(repo: Path) -> None:
     (repo / "applog.py").symlink_to("nowhere")
     assert "symlink, refused" in run("--check", repo).stdout
