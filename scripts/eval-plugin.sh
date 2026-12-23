@@ -29,8 +29,8 @@ for root in "$plugins"/*/; do
         for dir in skills _shared eval-fixtures/rival-skills/skills; do
             if [ -d "$src/$dir" ]; then
                 case "$dir" in
-                _shared) cp -r "$src/$dir/." "$out/_shared/" ;;
-                *) cp -r "$src/$dir/." "$out/skills/" ;;
+                _shared) cp -R "$src/$dir/." "$out/_shared/" ;;
+                *) cp -R "$src/$dir/." "$out/skills/" ;;
                 esac
             fi
         done
