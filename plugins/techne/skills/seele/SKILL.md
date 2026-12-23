@@ -97,7 +97,7 @@ Do both of these at once:
   Write your answer to: <answer>
   ```
 
-  Send the Agent calls in one message so the seats answer at the same time, unless this session's rules cap how many subagents run at once. If the `techne:seele-seat` agent type is not available, use `general-purpose` with the same model and add one line to the prompt: `Read only the first file. Write your answer to the second file with the Write tool, in the form your paper asks for, then reply done.`
+  Send the Agent calls in one message so the seats answer at the same time, unless this session caps how many subagents run at once. Other helpers already running count toward that cap. An Agent call refused with `Concurrent subagent limit reached` never started its seat, so the seat is not `NO SIGNAL`: dispatch it again, with the same prompt, when you are notified that a helper you started has finished, and do not poll. If none you started is still running, tell the user the panel has no free slot and stop. The same holds in round 2 and for the chair: a refused slot is not a failed try, and no reason to change the model. If the `techne:seele-seat` agent type is not available, use `general-purpose` with the same model and add one line to the prompt: `Read only the first file. Write your answer to the second file with the Write tool, in the form your paper asks for, then reply done.`
 
 Wait for every seat and for `ask` to finish. Do not read the answers aloud or comment on them; the next command reads them.
 

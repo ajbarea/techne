@@ -92,20 +92,24 @@ TOO_DEEP = (
     f"the command nests code (substitutions, bash -c, eval) more than {MAX_DEPTH} deep, past "
     "what this check reads"
 )
+READ_LIST = (
+    "A `while read` loop needs no timeout when its `done` reads a file, so save the list first: "
+    "`LIST > f`, then `while read -r x; do ...; done < f`."
+)
 LOOP_DENY = (
     "phylax: this background command runs a `while` or `until` loop that no `timeout` bounds, "
     "so it can wait for hours: a network error reads as pending, and a removed worktree leaves "
     "it running. Bound the wait: `timeout 1800 bash -c 'until CHECK; do sleep 30; done'`, or "
     "for CI `gh pr checks N --watch --fail-fast`, or end the loop on a clock: "
-    "`until CHECK || [ $SECONDS -gt 1800 ]; do sleep 30; done`."
+    "`until CHECK || [ $SECONDS -gt 1800 ]; do sleep 30; done`. " + READ_LIST
 )
 LOOP_DENY_AMP = (
     "phylax: this command backgrounds something (a `&` or `setsid -f`), so every `while` or "
     "`until` loop in it counts as a background loop, and none here is bounded. Bound the loop "
     "itself: wrap only the loop in "
     "`timeout 1800 bash -c 'until CHECK; do sleep 30; done'`, or end it on a clock "
-    "(`until CHECK || [ $SECONDS -gt 1800 ]; do sleep 30; done`). Or start the background job "
-    "in its own call and wait in the next."
+    "(`until CHECK || [ $SECONDS -gt 1800 ]; do sleep 30; done`). "
+    "Or start the background job in its own call and wait in the next. " + READ_LIST
 )
 FULL_DENY = {
     "pkill": (
