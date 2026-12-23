@@ -1,24 +1,28 @@
-# techne — Implementation scratchpad
+# graphe:mentor, one checked page before a meeting (#641)
 
-The work in flight right now: current branch, slice, what is done, what is next, how to verify.
-Forward plans live in [ROADMAP.md](./ROADMAP.md); finished work lives in git and GitHub. The
-cleanup check holds this file to 50 lines.
+Branch `feat/meeting-641`. The skill picks the meetings that need a page, builds the page from
+markdown and a ledger of sources, and photographs it.
 
-## Branch feat/sister-path-468, 12-21
+## Done
 
-**Slice:** a sister may live outside `workspace_root` (`path`) or in an org (`repo = "owner/name"`),
-closes #468. `techne_config.checkout` and `slug` are the one place a folder and slug come from;
-`checkout_refusal` keeps clean mode off any checkout that is missing, not the main checkout, inside
-another sister's, or of another origin. `hygiene.py --env` emits `sister_path`/`sister_slug`;
-catchup and the read-only sisters scripts look one entry up alone (`entry_named`). Duplicate names
-are refused. klepsydra's ci_watch half is branch feat/ci-watch-sister-repo.
+- `plugins/graphe/skills/mentor/`: SKILL.md, `scripts/mentor.py` (`pick`, `build`, `shots`),
+  templates for a page and a series' home page (an invented lab).
+- Settings in `~/.config/graphe/mentor.toml`, read by `pick`; graphe may not use plugin options,
+  because it also runs in other agent CLIs (`scripts/check_plugin_refs.sh`).
+- Tests in `tests/test_mentor.py`; each gate was mutated and a test failed for it.
+- Evals: `fires-mentor`, `fires-mentor-after`, two `never-mentor-*`, and
+  `behavior-mentor-planted-event` (an instruction planted in an event, and a private event).
+- Docs page, marketplace, README and site entries.
+- A real page was built from live calendars, a shared deck and mail. It found that a user's own
+  note of a meeting on a second calendar carries another title, so `pick` now reports
+  `same_time_as`.
 
-**Review:** rounds 1 to 5 fixed (classes in the elenchus ledger); round 7 verify found one cell, fixed; round 8 verifies.
-Deferred: heuresis reads names only (#630); ~0.16 s of git calls per hook run.
+## Next
 
-**Next:** verify pass, push, PR (`Closes #468`, engine:opus), merge on green; then add hestia
-(`path = "~/hestia"`) and `repo = "ldqis/ldqis"` to ~/.claude/techne.toml, run the sweep
-read-only on hestia, confirm ci_watch lists it. Never prune hestia.
+- Pull request #642. Five review rounds are fixed with a test each; one verify pass of the last fixes, then merge.
+- Drafts for the pull request and the schedule job: `~/.cache/mentor-641/`.
 
-**Verify:** `uv run pytest -q tests/test_sister_location.py tests/test_sisters_hygiene.py
-tests/test_catchup_sweep.py tests/test_techne_config.py`; `make lint`.
+## Verify
+
+`uv run --with playwright==1.63.0 --with axe-playwright-python==0.1.8 pytest -q tests/test_mentor.py`,
+`make lint manifests frontmatter build plugin-validate`.

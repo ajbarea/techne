@@ -172,8 +172,8 @@ evals:                  ## Routing + behavior evals (claude plugin eval; runs on
 			--no-publish -j 2 --threshold 0.9) || failed="$$failed $$p"; \
 	done; \
 	[ -z "$$failed" ] || { echo "FAIL: routing evals below threshold in:$$failed" >&2; exit 1; }
-	@cd plugins/techne && claude plugin eval . --tag behavior --ablation none --trust-plugin \
-		--no-publish -j 2 --threshold 0.9 --scaffold
+	@for p in techne graphe; do (cd plugins/$$p && claude plugin eval . --tag behavior \
+		--ablation none --trust-plugin --no-publish -j 2 --threshold 0.9 --scaffold) || exit 1; done
 
 # The budget-mode quality trial (quality/PREREGISTRATION.md): the task replays and the skill
 # suites run on your login and draw on your plan's usage, so they stay out of validate.

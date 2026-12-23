@@ -24,7 +24,7 @@
 | Plugin | For | Runs in |
 | --- | --- | --- |
 | `techne` | Work in a code repo: audits, CI review, pre-merge review, commit plans, GitHub catch-up, a cross-repo project board, cross-repo drift, slop and doc drift | Claude Code, Codex, Copilot CLI, Antigravity CLI |
-| `graphe` | Documents: LaTeX papers, markdown-to-PDF, talk decks, paper scaffolds and novelty review | Claude Code, Codex, Copilot CLI, Antigravity CLI |
+| `graphe` | Documents: LaTeX papers, markdown-to-PDF, talk decks, meeting prep, paper scaffolds and novelty review | Claude Code, Codex, Copilot CLI, Antigravity CLI |
 | `dokimasia` | Bibliography verification for LaTeX projects: lint a `.bib` or hand-written reference list, verify it against arXiv and Crossref, check every cited key rendered | Claude Code, Codex, Copilot CLI, Antigravity CLI, or one standalone Python file |
 | `heuresis` | Idea triage: capture an idea, search papers, patents, products and your own work for anything like it, and file it with a verdict grounded in checked records | Claude Code (needs `uv` and git; `gh` for GitHub search and the private remote) |
 | `phylax` | Opt-in git and PR guards (a mod), a model on every subagent call, restart onto an updated Claude Code, budget mode | Claude Code |
@@ -62,6 +62,7 @@ Install only the ones you use: every enabled plugin's skill list sits in the age
 | Skill | What it does |
 | --- | --- |
 | `graphe:latex` | Builds a LaTeX document and gates it on its log, its PDF, and the assignment it answers; a clean `latexmk` exit is not the signal. |
+| `graphe:mentor` | Prepares you for a meeting or talk with one checked local page: what to ask, what to say first, answers to likely questions, each person's news, and every number traced to its source. |
 | `graphe:paper` | Scaffolds a new paper dir (LaTeX + results-harvest + shared bib + portfolio row) in a papers-style monorepo so it builds on day one. |
 | `graphe:paper-review` | Pre-submission novelty + reviewer pass for a draft paper: grounds every novelty/claim verdict in retrieved prior work, flags related-work gaps, and surfaces lab-overlap for disclosure. |
 | `graphe:pdf` | Renders markdown to print-quality PDFs through a Typst template, then verifies fonts and content against the source. |
@@ -202,6 +203,7 @@ techne (marketplace: ajbarea/techne)
 │   └── setup             ── checks prerequisites, prints each fix
 ├── graphe (plugin, plugins/graphe)
 │   ├── latex             ── builds LaTeX and gates the PDF on its log
+│   ├── mentor            ── one checked page before a meeting or talk
 │   ├── paper             ── scaffolds a new paper dir (LaTeX + harvest)
 │   ├── paper-review      ── grounded novelty + reviewer pass for a draft
 │   ├── pdf               ── markdown to print PDF via Typst, verified

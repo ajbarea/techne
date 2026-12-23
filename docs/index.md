@@ -44,7 +44,7 @@ hide:
       </div>
       <div class="skill-card">
         <div class="skill-name"><a href="plugins/graphe/">graphe</a></div>
-        <p>Documents: build and check LaTeX papers, render markdown to PDF, make talk decks, scaffold a paper, review it before submission.</p>
+        <p>Documents: build and check LaTeX papers, render markdown to PDF, make talk decks, prepare for a meeting, scaffold a paper, review it before submission.</p>
         <code class="plugin-install">/plugin install graphe@techne</code>
       </div>
       <div class="skill-card">

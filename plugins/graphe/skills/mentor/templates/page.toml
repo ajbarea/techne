@@ -1,0 +1,32 @@
+# Where every statement on the page came from. Same name as the page, beside it.
+
+[meeting]
+kind = "call"                        # call, room, both, or home for a series' home page
+start = 2031-03-04T10:00:00-05:00
+# previous = "2031-02-25-kelp-lab.md"  # the last page of this meeting, or "none" for the first
+
+[[source]]
+name = "the calendar"
+checked = 2031-03-04T08:05:00-05:00
+quotes = ["Kelp Lab call, 10:00 to 10:45"]
+
+[[source]]
+name = "your survey sheet"
+checked = 2031-03-04T08:10:00-05:00
+# file = "survey.csv"                # with a local copy, build looks the quotes up in it
+quotes = ["next survey: May 6"]
+counted = ["faster growth at 11 of 14 sites: rows where the column diff is above 0"]
+
+[[source]]
+name = "Marco's write-up"
+checked = 2031-03-04T08:20:00-05:00
+quotes = ["We counted 212 crabs at 14 sites."]
+
+[[source]]
+name = "Priya's notes"
+unread = "the shared folder asks for access"
+
+# A topic from the previous page that needs no more talk:
+# [[settled]]
+# topic = "Poster title"
+# how = "picked on February 25"
