@@ -40,6 +40,11 @@ LOCATION = re.compile(
 )
 STAMP = re.compile(r"^\ufeff?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z ?")
 VOLATILE = re.compile(r"\d{4}-\d\d-\d\dT[\d:.]+Z|/home/runner/work/[^/]+/[^/]+/|\b\d+(\.\d+)?s\b")
+# A terminal's control (CSI) and command (OSC) sequences, any other escape, and a stray ESC.
+ESCAPE = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b[ -/]*[0-~]?"
+)
+ESCAPES_FLAG = "--allow-escape-sequences"
 TAIL = 30
 MAX_LINE = 400
 
@@ -48,30 +53,43 @@ class GhError(Exception):
     pass
 
 
-def gh(path: str) -> str:
-    """One read-only GitHub API call; GhError carries gh's own words."""
-    got = subprocess.run(["gh", "api", path], capture_output=True, text=True, errors="replace")
-    if got.returncode:
-        raise GhError(f"gh api {path}: {got.stderr.strip()[:300] or f'exit {got.returncode}'}")
-    return got.stdout
-
-
 def gh_bytes(path: str) -> bytes:
+    """One read-only GitHub API call; GhError carries gh's own words.
+
+    gh 2.97 and newer refuse an answer holding terminal escape sequences, as most
+    job logs do, unless given a flag that older versions do not know. So the flag
+    goes only to a gh that asks for it, and `plain` takes the sequences out.
+    """
     got = subprocess.run(["gh", "api", path], capture_output=True)
+    if got.returncode and ESCAPES_FLAG.encode() in got.stderr:
+        got = subprocess.run(["gh", "api", ESCAPES_FLAG, path], capture_output=True)
     if got.returncode:
-        raise GhError(f"gh api {path}: {got.stderr.decode(errors='replace').strip()[:300]}")
+        said = got.stderr.decode(errors="replace").strip()[:300]
+        raise GhError(f"gh api {path}: {said or f'exit {got.returncode}'}")
     return got.stdout
+
+
+def plain(text: str) -> str:
+    """`text` with no terminal escape sequence, which could act on the terminal
+    that shows it and hides words like "error:" from a search."""
+    return ESCAPE.sub("", text)
+
+
+def gh(path: str) -> str:
+    text = gh_bytes(path).decode("utf-8", errors="replace")
+    return plain(text.replace("\r\n", "\n").replace("\r", "\n"))
 
 
 def split_archive(data: bytes, jobs: list[dict]) -> dict[int, dict[int, str]]:
     """The run's log archive as {job id: {step number: text}}. The archive holds
-    "<job name>/<n>_<step name>.txt" per step; a job whose name is shared or
-    absent is left out, and falls back to its whole log."""
+    "<job name>/<n>_<step name>.txt" per step, with a "/" in the job's name
+    written "_"; a job whose name is shared or absent is left out, and falls back
+    to its whole log."""
     import io
 
     by_name: dict[str, list[dict]] = {}
     for j in jobs:
-        by_name.setdefault(j["name"], []).append(j)
+        by_name.setdefault(j["name"].replace("/", "_"), []).append(j)
     out: dict[int, dict[int, str]] = {}
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         for info in z.infolist():
@@ -80,7 +98,7 @@ def split_archive(data: bytes, jobs: list[dict]) -> dict[int, dict[int, str]]:
             owners = by_name.get(folder, [])
             if not m or len(owners) != 1 or info.file_size > 50 << 20:
                 continue
-            text = z.read(info).decode("utf-8", errors="replace")
+            text = plain(z.read(info).decode("utf-8", errors="replace"))
             out.setdefault(owners[0]["id"], {})[int(m.group(1))] = text
     return out
 

@@ -491,6 +491,52 @@ def test_the_log_archive_splits_each_job_by_step_file():
     )
 
 
+def test_the_archive_writes_a_slash_in_a_job_name_as_an_underscore():
+    """As in run 51453718520, whose "mutants 3/3" job is the folder "mutants 3_3"."""
+    import io
+    import zipfile
+
+    def archive(*names: str) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            for n in names:
+                z.writestr(n, "\x1b[31merror: a mutant survived\x1b[0m\n")
+        return buf.getvalue()
+
+    jobs = [{"id": 1, "name": "mutants 3/3"}, {"id": 2, "name": "checks"}]
+    got = ci_report.split_archive(archive("mutants 3_3/5_Run.txt", "checks/5_Run.txt"), jobs)
+    assert got == {i: {5: "error: a mutant survived\n"} for i in (1, 2)}
+    twins = [{"id": 1, "name": "a/b"}, {"id": 2, "name": "a_b"}]
+    assert ci_report.split_archive(archive("a_b/5_Run.txt"), twins) == {}, (
+        "two jobs with one folder are never told apart by guess"
+    )
+
+
+@pytest.mark.parametrize("version", ["old", "new"])
+def test_a_log_with_escape_sequences_is_fetched_and_stripped(tmp_path, monkeypatch, version):
+    """gh 2.97 and newer refuse one without their flag, which older versions refuse."""
+    refusal = "terminal escape sequences; pass --allow-escape-sequences to output it anyway"
+    log = r"printf '\033[36;1mmake test\033[0m\r\n\033]0;title\007error: x\r\n'"
+    asked = tmp_path / "asked"
+    answers = {
+        "old": f"[[ $* == *--allow* ]] && {{ echo 'unknown flag' >&2; exit 1; }}; {log}",
+        "new": f"[[ $* == *--allow-escape* ]] || {{ echo '{refusal}' >&2; exit 1; }}; {log}",
+    }
+    stub(tmp_path, "gh", f'echo "$*" >>{asked}\n{answers[version]}\n')
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    assert ci_report.gh("repos/a/b/actions/jobs/1/logs") == "make test\nerror: x\n"
+    assert len(asked.read_text().splitlines()) == {"old": 1, "new": 2}[version]
+
+
+def test_another_refusal_is_not_asked_again(tmp_path, monkeypatch):
+    asked = tmp_path / "asked"
+    stub(tmp_path, "gh", f'echo "$*" >>{asked}; echo "HTTP 410: Gone" >&2; exit 1\n')
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    with pytest.raises(ci_report.GhError, match="410"):
+        ci_report.gh("repos/a/b/actions/jobs/1/logs")
+    assert len(asked.read_text().splitlines()) == 1
+
+
 def test_facts_read_the_step_files_before_the_whole_log(tmp_path):
     d = tmp_path / "r"
     (d / "steps/1").mkdir(parents=True)
