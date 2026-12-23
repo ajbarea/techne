@@ -59,7 +59,7 @@ call, a log file without a cap, or a program that sets up no logging.
   An exception is logged once, where it is handled, as `exception.type`, `exception.message` and
   `exception.stacktrace` (OpenTelemetry, Stable); a function that re-raises does not log it. To cut
   volume, drop DEBUG, never WARNING or above (OpenTelemetry severity: INFO 9, WARN 13). `# research(2026-12)`
-- **Never log a secret.** Passwords, tokens, API keys, auth session tokens, connection strings,
+- **Never log a secret.** Passwords, tokens, API keys, session tokens, connection strings,
   keys and cookies are removed, masked or hashed before they reach a log call (OWASP; CWE-532).
   A run or Claude Code session id is a correlation id, not a credential, and is logged. Log a
   length, a fingerprint or `set`/`unset` instead. Personal data (names, email addresses, file
@@ -70,16 +70,15 @@ call, a log file without a cap, or a program that sets up no logging.
   to a child process in the `TRACEPARENT` environment variable (OpenTelemetry's environment
   carrier spec, Stable), and each line carries `trace_id` and `span_id` in hex; an exception
   is a log record, since span events are deprecated. Without it, the entry point passes its
-  `run_id` down in an environment variable named after the repo (`KLEPSYDRA_RUN_ID`), and a child
-  that gets one logs it as its own `run_id`. A Claude Code hook already has `session_id` in its input; log that.
+  `run_id` in an environment variable named after the repo (`KLEPSYDRA_RUN_ID`), and a child
+  that gets one logs it as its own `run_id`. A Claude Code hook logs its input's `session_id`.
 - **A unit of work is one trace.** A job, a worker or a delegated call starts a new trace; a job
   or a delegate names the trace that started it as `parent_trace`, and a worker's launch line
   names the worker's trace. Each process under it logs its own `span_id` and its parent's
   (`parent_span_id`), so a merged timeline shows what started what; a process that starts no
   span of its own (a hook) logs the span it runs under as `span_id`.
-  A query for a PR or a commit joins by their own ids, not by trace: a worker's trace is its
-  whole life. A long-lived parent (a tmux server, a service manager)
-  copies the environment of whatever starts it into every later child, so the launcher drops
+  A query for a PR or a commit joins by their own ids, not by trace.
+  A long-lived parent (a tmux server, a service manager) copies the environment of whatever starts it into every later child, so the launcher drops
   `TRACEPARENT` before it, or every child shares one trace. A tool that runs on a session's
   behalf logs that session as `caller_session`; `session_id` stays the session the line is
   about. An agent harness may ignore an incoming `TRACEPARENT` for its own spans (interactive
@@ -113,12 +112,13 @@ days by `make clean`.
 
 - **The shared logger**, [`applog.py`](../templates/shared/applog.py), does this for one process on
   stdlib `logging`; the program hands ids on (`setup(run_id=...)`, `TRACEPARENT`).
+  It masks values under a secret's name, and searches a string or bytes field only when its
+  first non-space character is `{` or `[`.
   `scripts/sync_logger.py --add <path> <repo>` places a copy, and `--check` fails when one drifts.
   A program that logs, starts processes or uses the network sets logging up at its entry point.
   → `no-log-setup`.
 - **structlog when a service needs bound context** (a request id carried into every line). structlog 26.1
-  recommends JSON in production, pretty output when stderr is a terminal, and stdout or stderr
-  for a supervisor to collect.
+  recommends JSON in production and pretty output when stderr is a terminal.
 - `logger = logging.getLogger(__name__)` in every module. A library adds only a `NullHandler`
   and never logs to the root logger; the application configures handlers once.
 - Pass values as arguments, `logger.info("synced %d repos", n)`, so formatting is deferred and
@@ -144,7 +144,7 @@ days by `make clean`.
 
 - `tracing` with `tracing-subscriber` (0.3.23): an `EnvFilter` read from `RUST_LOG`, a
   plain-text layer on stderr and a JSON layer for the file.
-- Files through `tracing-appender` (0.2.6): `RollingFileAppender::builder()` with a rotation and
+- Files through `tracing-appender` (0.2.6): `RollingFileAppender::builder()` with
   `.max_log_files(n)` and a rotation other than `Rotation::NEVER`. The `rolling::daily()` style
   constructors keep every file, and there is no size-based rotation (tracing#1940). Keep the
   non-blocking writer's guard alive until exit, or the last lines are lost. → `unbounded-log-file`.

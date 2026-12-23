@@ -382,6 +382,18 @@ MAIL["Authorization"] = "Bearer s3cr3t"
         Shown("Cfg(password=a,s3cr3t)"),
         Shown("Cfg(password=None s3cr3t)"),
         Shown("Cfg(password=true s3cr3t=)"),
+        types.SimpleNamespace(body=json.dumps([["Authorization", "Bearer s3cr3t"]], indent=2)),
+        types.SimpleNamespace(body=json.dumps([["Authorization", "Bearer s3cr3t"]], indent="\t")),
+        types.SimpleNamespace(body='{"password"\n: "s3cr3t"}'),
+        types.SimpleNamespace(body='{"password"\t:\n"s3cr3t"}'),
+        types.SimpleNamespace(raw="host: h\r\nauthorization: Bearer s3cr3t\r\n"),
+        types.SimpleNamespace(raw="A=1\napi_key=s3cr3t"),
+        types.SimpleNamespace(body=json.dumps({"h": json.dumps({"API key": "s3cr3t"})})),
+        json.dumps({"password": "s3cr3t"}),
+        json.dumps([["Authorization", "Bearer s3cr3t"]], indent=2),
+        " \n" + json.dumps({"password": 'a", s3cr3t'}),
+        json.dumps({"password": "s3cr3t"}).encode(),
+        bytearray(json.dumps([{"api_key": "s3cr3t"}]).encode()),
         Shown("Cfg(password='a's3cr3t)"),
         Shown(json.dumps({"h": f"C(password={BOTH_QUOTES!r})"})),
         Shown("Cfg(tokens=12 s3cr3t==, n=1)"),
@@ -423,6 +435,8 @@ def test_no_secret_shows_in_quoted_text_whatever_it_holds(al) -> None:
         lambda row: str([(k.encode(), str(v).encode()) for k, v in row]),
         lambda row: json.dumps(dict(row)),
         lambda row: json.dumps(row),
+        lambda row: json.dumps(dict(row), indent=2),
+        lambda row: json.dumps(row, indent="\t"),
     )
     around = (lambda t: str(types.SimpleNamespace(raw=t)), lambda t: json.dumps({"h": t}))
     for _ in range(4000):
@@ -434,9 +448,39 @@ def test_no_secret_shows_in_quoted_text_whatever_it_holds(al) -> None:
         for _ in range(pick.randint(0, 2)):
             text = pick.choice(around)(text)
         assert "s3cr3t" not in al._clean(Shown(text)), text
+        if text[0] in "{[":
+            assert "s3cr3t" not in al._clean(text) + al._clean(text.encode()), text
+
+
+def test_a_string_is_searched_only_when_it_opens_like_json(al) -> None:
+    for whole in (
+        "the secret: be kind",
+        "password=x",
+        " password=x",
+        "",
+        " ",
+        'say {"password": "x"}',
+    ):
+        assert al._clean(whole) == whole and al._clean(whole.encode()) == whole
+    body = json.dumps({"user": "ann", "password": "x", "tokens": 5, "token": None, "n": [1]})
+    shown = body.replace('"x"', al.MASK)
+    assert al._clean(body) == al._clean(body.encode()) == shown
+    assert al._clean({"in": [body]}) == {"in": [shown]}
+    long = '{"token": "x", "a": "' + "b" * 5000
+    kept = long[: al.MAX_TEXT].replace('"x"', al.MASK)
+    assert al._clean(long) == f"{kept}[cut, 4096 of {len(long)} characters]"
+    assert al._clean(long.encode()) == f"{kept}[cut, 4096 of {len(long)} bytes]"
+    assert al._clean('["\ud800"') == '["\\ud800"'  # still valid text
 
 
 def test_the_text_of_an_object_keeps_what_is_no_secret(al) -> None:
+    for body in (json.dumps({"token": None, "tokens": 5, "n": 1}, indent=2), "a\nnote: b\nn: 1"):
+        held = types.SimpleNamespace(body=body)
+        assert al._clean(held) == str(held)
+    nested = json.dumps({"h": json.dumps([["token", ""], ["n", "x"]], indent=2)})
+    assert al._clean(nested) == nested
+    pretty = types.SimpleNamespace(body=json.dumps({"token": "x", "n": 1}, indent=2))
+    assert al._clean(pretty) == str(pretty).replace('"x"', al.MASK)
     pairs = types.SimpleNamespace(rows=[("tokens", 5), ("user", "ann"), ("token_count", 3)])
     assert al._clean(pairs) == str(pairs)
     assert al._clean(Shown("Cfg(password=a,b, n=1)")) == "Cfg(password=[masked], n=1)"
@@ -479,9 +523,28 @@ def test_a_long_text_is_read_in_linear_time(al) -> None:
         "password='" * 10**5,
         "password=(" * 10**5,
         " " * 10**6,
+        "password='" + "\\" * 10**6,
+        "\\" * 10**6,
+        "\\n" * 10**6,
+        "a\\n" * 10**6,
+        "[\\n" * 10**6,
+        "'" + "a " * 10**6,
     ):
         al._clean(Text(text))
     assert time.monotonic() - began < 1
+
+
+@pytest.mark.serial
+@pytest.mark.parametrize(
+    "text", ["password='" + "\\" * 4086, 'token="' + "\\" * 4089, "\\n" * 2048]
+)
+def test_an_event_with_a_hundred_awkward_objects_is_quick(al, tmp_path: Path, text: str) -> None:
+    """Each was slow with the square of its length: 0.05 s for one, 18 s for the event."""
+    al.setup("demo", "1", file=tmp_path / "q.log", stderr=False)
+    began = time.process_time()
+    al.event(logging.getLogger("demo"), "INFO", "x", many=[Shown(text) for _ in range(100)])
+    assert time.process_time() - began < 1
+    assert len(read(tmp_path / "q.log")) == 2
 
 
 @pytest.mark.parametrize("name", PLURALS)

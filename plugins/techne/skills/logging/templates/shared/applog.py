@@ -33,7 +33,9 @@ limits are in log_schema.json; log_samples.jsonl holds what a writer in any lang
 - process.start and process.stop always reach the file, whatever the level. A run with a start and
   no stop was killed, or left through os._exit or exec, or is still running.
 - A value under a name that looks secret is masked, in nested objects, raw header lists and the text
-  of other objects too. Message text, exception text and command lines are not searched.
+  of other objects too. A string or bytes value is searched when its first character that is not a
+  space is { or [, as a JSON body's is. Other strings, message text, exception text and command
+  lines are not searched.
 - A field that breaks the schema's type for its name (outcome="allow") is written as field.outcome.
 - The exit code is not logged, since Python does not tell it to an exit handler. A program that ends
   with sys.exit("why") logs the reason itself.
@@ -143,23 +145,25 @@ def _text(value: object) -> str:
         return f"[{type(value).__name__}: str() raised {type(e).__name__}]"
 
 
-# In the text of an object, a name and what stands between it and its value: password=, "token":
-# and, as raw headers are kept, ('Authorization',
+# In a text, a name and what stands between it and its value: password=, "token": and, as raw
+# headers are kept, ('Authorization', with any spaces and line ends, which a string inside a
+# string holds as a backslash and a letter. Their number is bounded to keep the search linear.
+_GAP = r"\s*(?:\\+[nrt]\s*){0,8}"
 _NAME_IN_TEXT = re.compile(
-    r"""(?:(?<![\w.-])([\w.-]+)(?:\\*["'])?|(["'])([\w .-]+)\2)\s*([:=])\s*"""
-    r"""|[(\[]\s*[bBuU]?(\\*["'])([\w .-]+)\5\s*(,)\s*"""
+    rf"""(?:(?<![\w.-])([\w.-]+)(?:\\*["'])?|(["'])([\w .-]+)\\*\2){_GAP}([:=]){_GAP}"""
+    rf"""|[(\[]{_GAP}[bBuU]?(\\*["'])([\w .-]+)\5{_GAP}(,){_GAP}"""
 )
 _NEXT = r"[ \t]+[\w.-]+=[^\s=,)\]}>]"  # name=value after a space; s3cr3t== is no name
-_ENDS = rf"(?=[ \t]*(?:[,)\]}}>\n]|\Z)|{_NEXT})"
+_ENDS = rf"(?=[ \t]*(?:[,)\]}}>\n]|\\+[nr]|\Z)|{_NEXT})"
 # A quoted value counts as one only when it surely ends: in a string inside a string (JSON in a
 # field) a quote may belong to the secret, and then all that follows is taken.
 _QUOTED = re.compile(
-    r"""[bBuUrR]{0,2}(?:(?:'(?:[^'\\]|\\(?!\\+["']).)*(?:'|\\?\Z)"""
-    r"""|"(?:[^"\\]|\\(?!\\+["']).)*(?:"|\\?\Z))"""
+    r"""[bBuUrR]{0,2}(?:(?:'(?:[^'\\]|\\[^\\]|\\{2,}(?![\\"']))*(?:'|\\?\Z)"""
+    r"""|"(?:[^"\\]|\\[^\\]|\\{2,}(?![\\"']))*(?:"|\\?\Z))"""
     rf"""{_ENDS}|\\*["'].*)""",
     re.S,
 )
-_UNSET = r"""None|null|[Tt]rue|[Ff]alse|''|\"\""""
+_UNSET = r"""None|null|[Tt]rue|[Ff]alse|(\\*["'])\1"""
 _SHOWN = {  # values that hide nothing: an unset one, and under a plural a count
     "one": re.compile(f"(?:{_UNSET}){_ENDS}"),
     "many": re.compile(rf"(?:{_UNSET}|-?\d+(?:\.\d+)?){_ENDS}"),
@@ -183,6 +187,13 @@ def _scrubbed(text: str) -> str:
         at = found.end()  # after a plain name, go on inside its value
         bare, _, quoted, mark, _, first, comma = found.groups()
         kind = secret_name(bare or quoted or first)
+        if (
+            not kind
+            and bare
+            and bare[0] in "nrt"
+            and text[found.start() - 1 : found.start()] == "\\"
+        ):
+            kind = secret_name(bare[1:])  # its first letter ends an escaped line end: \\ncookie:
         if not kind or _SHOWN[kind].match(text, at):
             continue
         value = _QUOTED.match(text, at) or _BARE[mark or comma].match(text, at)
@@ -192,17 +203,24 @@ def _scrubbed(text: str) -> str:
         done = at = value.end()
 
 
+def _searched(text: str, length: int = 0, unit: str = "characters") -> str:
+    """text cut as any value is, with the values under secret-looking names in it masked. length
+    is that of the whole value, when text is only its start."""
+    length = length or len(text)
+    return _cut(_scrubbed(text[:MAX_TEXT]), 2 * MAX_TEXT) + (
+        f"[cut, {MAX_TEXT} of {length} {unit}]" if length > MAX_TEXT else ""
+    )
+
+
 def _object(value: object) -> str:
-    """The text of an object this module has no JSON for, such as a dataclass or a namespace,
-    with the values it gives under secret-looking names masked."""
+    """The text of an object this module has no JSON for, such as a dataclass or a namespace."""
     try:
-        text = str(value)
-        head = _scrubbed(text[:MAX_TEXT])
+        return _searched(str(value))
     except Exception:
         return _text(value)  # it says what str() raised
-    return _cut(head, 2 * MAX_TEXT) + (
-        f"[cut, {MAX_TEXT} of {len(text)} characters]" if len(text) > MAX_TEXT else ""
-    )
+
+
+_JSON_TEXT = re.compile(r"[ \t\r\n]*[{\[]")  # what a JSON body starts with, and prose does not
 
 
 def _key(name: object) -> str:
@@ -266,6 +284,9 @@ def _clean(value: object, depth: int = 0) -> object:
     if value is None or isinstance(value, bool):
         return value
     if isinstance(value, str):
+        # The first test alone settles almost every string, and costs less than the pattern.
+        if value[:1] in "{[ \t\r\n" and _JSON_TEXT.match(value):
+            return _searched(str.__str__(value))
         return _text(value)
     scalar = getattr(value, "item", None) if type(value).__module__ == "numpy" else None
     if callable(scalar) and getattr(value, "ndim", None) == 0:
@@ -278,6 +299,8 @@ def _clean(value: object, depth: int = 0) -> object:
         return number if number - number == 0 else str(number)  # JSON has no nan or inf
     if isinstance(value, (bytes, bytearray)):
         shown = bytes(value[: MAX_TEXT + 1]).decode("utf-8", "backslashreplace")
+        if _JSON_TEXT.match(shown):
+            return _searched(shown, len(value), "bytes")
         return (
             shown
             if len(value) <= MAX_TEXT

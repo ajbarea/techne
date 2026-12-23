@@ -22,7 +22,9 @@ Branch `feat/shared-logger`, one PR to techne ("Part of #654"). No other repo ch
 ## Known gaps
 
 - `multiprocessing` prints a worker's crash itself and calls no hook, so the worker's work belongs in
-  `applog.unit`. Message text, exception text and command lines are not searched for secrets.
+  `applog.unit`. Message text, exception text, command
+  lines and strings that do not open with `{` or `[` are not searched for secrets, nor is a header
+  kept as `{"name": ..., "value": ...}`.
 - Nothing runs `sync_logger.py --check` by itself yet.
 
 ## Next
