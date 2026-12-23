@@ -6,8 +6,8 @@ requires-python = ">=3.12"
 dependencies = [
     "mcp>=2.3,<3",
     "google-api-python-client>=2.204.1",
-    "google-auth>=2.63.5",
-    "google-auth-oauthlib>=1.2",
+    "google-auth>=2.63.7",
+    "google-auth-oauthlib>=1.6.0",
 ]
 
 [tool.uv]

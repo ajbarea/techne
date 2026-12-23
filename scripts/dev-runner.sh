@@ -27,7 +27,7 @@ fi
 get_ns() {
   if command -v python3 >/dev/null 2>&1; then
     python3 -c 'import time; print(time.time_ns())'
-  elif date +%s%N 2>/dev/null | grep -qE '^[0-9]+$'; then
+  elif [[ "$(date +%s%N 2>/dev/null)" =~ ^[0-9]+$ ]]; then
     date +%s%N
   else
     printf '%s000000000\n' "$(date +%s)"
