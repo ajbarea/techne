@@ -84,7 +84,8 @@ jobs:
             echo "::error::analyze asked to file an issue but returned no title or body."
             exit 1
           fi
-          gh label list --search freshness --json name --jq '.[].name' | grep -qx freshness ||
+          labels="$(gh label list --search freshness --json name --jq '.[].name')"
+          grep -qx freshness <<<"$labels" ||
             gh label create freshness --color 0e8a16 \
               --description "Upstream Claude Code and skills changes to act on"
           gh issue create --label freshness --title "$title" --body-file body.md
