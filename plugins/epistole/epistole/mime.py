@@ -121,6 +121,14 @@ def _signature_text(signature: str) -> str:
         return _html_to_text(signature)
 
 
+def shows_nothing(signature: str) -> bool:
+    """Whether a signature is empty to a reader, as one cleared in Gmail's settings can be."""
+    try:
+        return not visible.html_text(signature)
+    except visible.Unreadable:
+        return False
+
+
 def sign(body: str, html: str | None, signature: str) -> tuple[str, str | None]:
     """body and html with a Gmail signature (HTML) appended, as Gmail's composer adds it: the
     HTML part in a gmail_signature block, the plain part after a "-- " line. With no html, the
@@ -133,7 +141,7 @@ def sign(body: str, html: str | None, signature: str) -> tuple[str, str | None]:
     body = body.replace("\r\n", "\n").rstrip()
     # A body read back from a signed draft; before #658 its signature left out link targets.
     for signed in (sig_text, _html_to_text(signature)):
-        if signed and (body + "\n").endswith(f"\n-- \n{signed}\n"):
+        if signed and re.search(r"\n--[ \t]*\n\Z", body.removesuffix(signed)):
             body = body.removesuffix(signed).rstrip().removesuffix("--").rstrip()
             break
     text = f"{body}\n\n-- \n{sig_text}\n" if sig_text else f"{body}\n"

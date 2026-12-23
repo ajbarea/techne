@@ -221,7 +221,7 @@ def _check_text(draft_id: str, message: EmailMessage, approved: str) -> str:
             "Nothing was sent."
         )
     try:
-        wanted = visible.canonical(approved)
+        visible.canonical(approved)
     except visible.Unreadable as exc:
         raise ValueError(f"body cannot be checked: {exc}. Nothing was sent.") from None
     ask = (
@@ -238,12 +238,11 @@ def _check_text(draft_id: str, message: EmailMessage, approved: str) -> str:
             blocks.append(_block("Plain text in the draft", exc.plain, REFUSED_CHARS))
     else:
         if not text.says(approved):
-            why = f"its text is not the approved text: {visible.difference(wanted, text.shown)}"
+            why = f"its text is not the approved text: {text.difference(approved)}"
         elif not text.agrees():
-            plain = visible.canonical(text.plain)
             why = (
                 "its plain text and its HTML differ, so two readers would see two texts: "
-                f"{visible.difference(wanted, plain)}"
+                f"{text.difference()}"
             )
         else:
             return text.plain
@@ -491,7 +490,8 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
     def _signature(mb: Mailbox, wanted: bool | None, reply: mime.Reply | None) -> str:
         """The Gmail signature to append: by default on new drafts and not on replies, the way
         Gmail adds its signature for new emails."""
-        return mb.signature() if (reply is None if wanted is None else wanted) else ""
+        sig = mb.signature() if (reply is None if wanted is None else wanted) else ""
+        return "" if mime.shows_nothing(sig) else sig
 
     def _signed_note(sig: str, sender: str) -> str:
         if sig:

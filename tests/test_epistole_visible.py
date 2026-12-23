@@ -352,6 +352,14 @@ def test_a_signature_gmail_marks_reads_like_its_plain_form():
         assert not sendable("Hi", "Hi", html)
         assert not sendable("Hi\n\n-- \nSam", "Hi", html)
     assert seen('foo<span class="gmail_signature">bar</span>') == "foobar"
+    # The HTML shows no "--", so a text without it is no difference.
+    bare = '<div>Hi</div><div><br></div><div class="gmail_signature"><b>Sam</b></div>'
+    assert seen(bare) == "Hi\n\nSam"
+    assert sendable("Hi\n\nSam", "Hi\n\n-- \nSam", bare)
+    assert not sendable("Hi\n\n-\n\nSam", "Hi\n\nSam", bare)
+    quoted = f"<div>Hi</div><blockquote>{bare}</blockquote>"
+    assert sendable("Hi\n\n> Hi\n>\n> Sam", "Hi\n\n> Hi\n>\n> --\n> Sam", quoted)
+    assert seen('Hi<div class="gmail_signature"><br></div>') == "Hi"
 
 
 # --- words the reader would not see as approved ---
@@ -463,6 +471,21 @@ SHOWN_OTHERWISE = [
     'yes<blockquote style="margin:0;padding:0">old</blockquote>',
     'yes<ol style="padding:0"><li>x</li></ol>',
     '<a href="https://x.example/?a=1&copy=2">x</a>',
+    '<a href="https://x.example/?a=1&copyx;">x</a>',
+    '<ol start="1500" style="font-size:48px"><li>x</li></ol>',
+    '<ol start="150000" style="padding-left:16px"><li>x</li></ol>',
+    'a<table><tr><td valign="bottom">b</td><td>' + "<br>" * 90 + "</td></tr></table>",
+    "<table><tr><td>a</td><td>" + '<div style="padding-top:48px"></div>' * 6 + "</td></tr></table>",
+    "a" + '<hr style="border:5px solid #fff">' * 100 + "b",
+    'yes<blockquote style="margin:0;border-left:1px solid #fff">old</blockquote>',
+    'yes<blockquote style="margin:0;border:0 solid">old</blockquote>',
+    'yes<blockquote style="margin:0;border-left-width:1px">old</blockquote>',
+    'yes<blockquote style="margin:0;margin:initial 40px">old</blockquote>',
+    '<p style="margin:0;margin:20px initial">x</p>',
+    '<div style="padding:auto">x</div>',
+    "not&#11;able",
+    "not&#xFFFE;able",
+    '<a href="https://x.example/a&#11;b">x</a>',
     "a\x0cb",
 ]
 
@@ -665,6 +688,10 @@ def test_an_encoding_that_cannot_be_read_is_refused(encoding, data, charset):
 
 
 def test_the_first_difference_is_shown_and_look_alikes_are_spelled_out():
-    assert "'a big cat'" in visible.difference("a big cat", "a big dog")
-    assert "\\u0430" in visible.difference("pay", "p\u0430y")
-    assert visible.difference("a", "a b") == "approved 'a', draft 'a b'"
+    text = read(raw("a big dog", '<b>a</b> <a href="https://x.example">x.example</a> big cat'))
+    assert text.difference("*a* x.example <https://x.example> big cow") == (
+        "approved 's://x.example> big cow', HTML 'a x.example big cat'"
+    )
+    assert text.difference() == "plain text 'a big dog', HTML 'a x.example big cat'"
+    assert "\\u0430" in read(raw("x", "p\u0430y")).difference("pay")
+    assert read(raw("x", "a b")).difference("a") == "approved 'a', HTML 'a b'"

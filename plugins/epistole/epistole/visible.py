@@ -22,6 +22,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from email.message import EmailMessage
 from html import unescape
+from html.entities import html5
 from html.parser import HTMLParser
 from typing import NamedTuple
 
@@ -76,9 +77,10 @@ def _paragraphs(text: str) -> str:
         m = _QUOTED.fullmatch(line)
         assert m  # both groups can be empty
         depth, words = m[1].count(">"), m[2].split()
-        if not _MARKS.sub("", "".join(words)):
+        shown = _MARKS.sub("", "".join(words))
+        if not shown:
             current = None
-        elif words == ["--"]:  # the line above a signature stands alone
+        elif shown == "--":  # the line above a signature stands alone
             paragraphs.append((depth, words))
             current = None
         elif current == depth:
@@ -87,6 +89,8 @@ def _paragraphs(text: str) -> str:
             paragraphs.append((depth, list(words)))
             current = depth
     text = "\n\n".join("> " * depth + " ".join(words) for depth, words in paragraphs)
+    # A "--" that may be left out goes with the break below it.
+    text = re.sub(f"{_SPARE}--{_END_SPARE}(\n\n(?:> )*)", rf"{_SPARE}--\1{_END_SPARE}", text)
     return re.sub(r"<mailto:([^\s@:/?#<>]+@[^\s@:/?#<>]+)>", r"<\1>", text)
 
 
@@ -365,6 +369,7 @@ class _Box:
     framed: bool = False  # it has a border
     painted: bool = False  # it has a background
     height: float = 0.0
+    room: float = 0.0  # on its left
     children: int = 0
     number: int = 1  # the next item's, in an ordered list
     target: str | None = None  # a link's
@@ -373,6 +378,8 @@ class _Box:
     after: tuple[str, float] | None = None  # a row's last text so far, and the room after it
     due: tuple[str, float] | None = None  # the same, for a cell that has not shown text yet
     last: str = ""  # a cell's last text
+    signs: bool = False  # a signature that has not shown text yet
+    bar: _Rgb | None = None  # the line down a quote's left side
 
 
 def _bad_style(name: str, value: str) -> Unreadable:
@@ -399,6 +406,8 @@ class _Page:
         self.narrowest = 2 * MAX_INDENT_PX  # the least width a column is held to
         self.deepest = 0.0  # the largest indent of any text
         self.blank_lines = 0  # the most in a row
+        self.markers = 0.0  # the widest list marker, in font sizes per pixel of its room
+        self.bars: set[_Rgb] = set()  # the colours of the lines beside quotes
         self.blank_ems = 0.0  # the widest run of spaces, in font sizes
 
     def check(self) -> None:
@@ -416,6 +425,11 @@ class _Page:
             raise Unreadable("its HTML could set lines on top of each other (line-height)")
         if min(self.cell_gaps, default=99) < largest / 4:
             raise Unreadable("its HTML has table cells that touch, so two words read as one")
+        if self.markers * max(self.sizes) > 1:
+            raise Unreadable("its HTML cuts off the number of a list item")
+        for bar in self.bars:
+            if min(_contrast(bar, behind) for behind in self.behind) < 1.2:
+                raise Unreadable("its HTML has a <blockquote> that does not look like one")
         if {"top", "bottom"} <= self.cell_edges:
             raise Unreadable("its HTML sets the cells of a table at different heights")
         if self.deepest > min(MAX_INDENT_PX, self.narrowest / 2):
@@ -465,6 +479,11 @@ class _Page:
             return value in ("inherit", "100%", "1em") or self._sized(value)
         if name == "line-height":
             return self._line_height(value)
+        if name.startswith(("margin", "padding", "border")):
+            # Of these, "initial" stands only by itself, and only a margin can be "auto".
+            words = value.split()
+            if ("initial" in words and words[1:]) or ("auto" in words and name[0] != "m"):
+                return False
         if name.startswith("margin"):
             return self._spacing(box.margin, name.removeprefix("margin"), value)
         if name.startswith("padding"):
@@ -545,6 +564,12 @@ class _Page:
             if not known and (size is None or size > 5):
                 return False
             box.framed = box.framed or line or bool(size)
+        if part in ("", "-left") or part.startswith(("-width", "-style", "-color", "-left-")):
+            box.bar = None
+            if len(words) == 3 and part in ("", "-left"):
+                width, style, colour = words
+                if style in ("solid", "dotted", "dashed") and (_fixed_px(width) or 0) >= 1:
+                    box.bar = _colour(colour)
         return len(words) <= 4
 
     def _extent(self, box: _Box, name: str, value: str) -> bool:
@@ -608,7 +633,7 @@ _PAGE = {"html": {""}, "head": {"", "html"}, "body": {"", "html"}}
 # are refused rather than believed.
 _ANYWHERE = {"class", "id", "style", "dir", "lang"}
 _ATTRS = {
-    "a": {"href", "target", "rel", "name"},
+    "a": {"href", "target", "rel", "name", "tabindex"},
     "blockquote": {"type", "cite"},
     "body": {"link", "vlink"},
     "br": {"clear"},
@@ -637,6 +662,7 @@ _ATTR_VALUES = {
     "role": re.compile(r"presentation"),
     "size": re.compile(r"[1-7]"),
     "start": re.compile(r"[0-9]{1,6}"),
+    "tabindex": re.compile(r"-?[0-9]"),
     "type": re.compile(r"1|cite"),
     "valign": re.compile(r"top|middle|bottom|baseline", re.IGNORECASE),
     "width": re.compile(r"[0-9]{1,3}|100%"),
@@ -645,7 +671,8 @@ MAX_DEPTH = 200
 MAX_ROOM_PX = 2000  # that could be left empty before the next words
 _SPACES = re.compile(r"[^\S\n]+")
 # "&copy=" in an address: Python before 3.13 reads a sign there, and a browser does not.
-_LOOSE_ENTITY = re.compile(r"&[a-zA-Z][a-zA-Z0-9]*(?![a-zA-Z0-9;])")
+_LOOSE_ENTITY = re.compile(r"&[a-zA-Z][a-zA-Z0-9]*(?![a-zA-Z0-9]);?")
+_NUMBER = re.compile(r"&#(?:[0-9]+|[xX][0-9a-fA-F]+);?")
 # What HTML and Python take for white space, or for the end of a name, in different ways.
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _DOCTYPE = re.compile(r"\A\s*<!doctype html\b[^<>]*>", re.IGNORECASE)
@@ -671,6 +698,7 @@ class _Reader(HTMLParser):
         self.space = 0.0  # pixels of padding between the last words and the next
         self.margin = 0.0  # the largest margin there; a browser does not add them up
         self.room = 0.0  # the same, with all that could be empty beside them
+        self.drop = 0.0  # the part of it that is above or below
         self.blank_lines = 0  # since the last words
         self.item = ""  # a list item's marker, due before its first text
         self.closed = False  # </body> or </html> has passed
@@ -686,19 +714,28 @@ class _Reader(HTMLParser):
         """Add TEXT to the line, after whatever is due before the next words."""
         words = _MARKS.sub("", text).strip()
         if words:
-            if self.room > MAX_ROOM_PX:
-                raise Unreadable("its HTML pushes text far away from the rest")
+            if any(b.signs for b in self.boxes):
+                self._sign()
             parts = "".join(self._part(b, words) for b in self.boxes if b.tag in ("td", "th"))
             broken = self.gap or self.space + self.margin >= MIN_BREAK_PX
             if broken and self.lines and not parts:
                 self.lines.append("")
-            self.gap, self.space, self.margin, self.room = False, 0.0, 0.0, 0.0
-            self.page.blank_lines = max(self.page.blank_lines, self.blank_lines)
+            self.gap, self.space, self.margin = False, 0.0, 0.0
+            self.room = self.drop = 0.0
             self.blank_lines = 0
             start = len(self.line.rstrip(_BOLD + _LINKED))
             self.line = self.line[:start] + parts + self.item + self.line[start:]
             self.item = ""
         self.line += text
+
+    def _sign(self) -> None:
+        """Set a Gmail signature off as its plain text does, with a "-- " line. The HTML does
+        not show that line unless it is written there, so the approved text may leave it out."""
+        for box in self.boxes:
+            box.signs = False
+        above = next((ln for ln in reversed(self.lines) if ln.strip("> ")), "")
+        if above.strip("> ") != "--":
+            self.lines.append(f"{self._quote()}{_SPARE}--{_END_SPARE}")
 
     def _part(self, cell: _Box, words: str) -> str:
         """What parts a cell's text from that of the cell before it in the row."""
@@ -715,7 +752,10 @@ class _Reader(HTMLParser):
         """End the line. A block edge ends only a line that shows something; <br> always does."""
         marks = "".join(_MARKS.findall(self.line))
         shown = _MARKS.sub("", self.line).strip(" \t\n")
-        self.blank_lines += bool(forced or shown) and not shown.strip()
+        if (forced or shown) and not shown.strip():
+            self.blank_lines += 1
+            self.page.blank_lines = max(self.page.blank_lines, self.blank_lines)
+            self._empty(0, 0)
         if shown:
             way = self.boxes[-1].way
             way.other = way.other or not _right_to_left(shown)
@@ -727,6 +767,17 @@ class _Reader(HTMLParser):
             self.line = marks
         else:
             self.line = marks
+
+    def _empty(self, beside: float, above: float) -> None:
+        """Count room that shows no words. Text in a table row moves down with the emptiest of
+        its cells, whether that stands before or after it, so a cell may hold little."""
+        self.room += beside + above
+        self.drop += above
+        in_cell = any(b.tag in ("td", "th") for b in self.boxes)
+        if self.room > MAX_ROOM_PX or (in_cell and self.drop > 4 * MAX_CELL_PX):
+            raise Unreadable("its HTML pushes text far away from the rest")
+        if in_cell and self.blank_lines > 3:
+            raise Unreadable("its HTML pushes text far away with blank lines in a table")
 
     def _set_off(self, box: _Box, side: int) -> None:
         """Count the room above (0) or below (2) a block; a table row takes none."""
@@ -832,11 +883,17 @@ class _Reader(HTMLParser):
         if tag != "img" and box.height > MAX_CELL_PX:
             raise Unreadable("its HTML has a tall table cell, whose text could stand anywhere")
         sides = [m + p for m, p in zip(box.margin, box.padding, strict=True)]
-        if tag in _LISTS | {"blockquote"} and sides[3] < 16 and not box.framed:
-            raise Unreadable(f"its HTML has a <{tag}> that does not look like one")
+        if tag in _LISTS | {"blockquote"} and sides[3] < 16:
+            if tag != "blockquote" or box.bar is None:
+                raise Unreadable(f"its HTML has a <{tag}> that does not look like one")
+            page.bars.add(box.bar)
+        box.room = sides[3]
         box.indent = parent.indent + sides[1] + sides[3]
-        self.room += sum(sides) + box.height + 10 * (box.block or tag == "tr")
-        self.room += box.spacing + float(a.get("width", "0").rstrip("%")) * (tag in ("td", "th"))
+        beside = sides[1] + sides[3]
+        if tag in ("td", "th"):
+            beside += float(a.get("width", "0").rstrip("%"))
+        above = sides[0] + sides[2] + box.height + (30 if tag == "hr" else 0)
+        self._empty(beside + 10 * box.block, above + box.spacing)
         return box
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -850,7 +907,8 @@ class _Reader(HTMLParser):
         self._place(tag)
         a = self._attributes(tag, attrs)
         for name in _LOOSE_ENTITY.findall(self.get_starttag_text() or ""):
-            if unescape(name) != name:
+            whole = name.endswith(";") and name[1:] in html5
+            if not whole and unescape(name) != name:
                 raise Unreadable(f"its HTML has {name} in <{tag}>, which should be &amp;{name[1:]}")
         parent = self.boxes[-1]
         parent.children += 1
@@ -866,13 +924,12 @@ class _Reader(HTMLParser):
                 self.gap, self.space, self.margin = False, 0.0, 0.0
             self.space += _tall(box.padding[0], box.height)
         if tag in _BLOCKS and "gmail_signature" in a.get("class", "").split():
-            # Gmail shows a signature apart; its plain text sets it off with a "-- " line.
-            above = next((ln for ln in reversed(self.lines) if ln.strip("> ")), "")
-            if above.strip("> ") != "--":
-                self.lines.append(f"{self._quote()}-- ")
+            box.signs = True
         self.boxes.append(box)
         if tag == "li":
             self.item += f"{parent.number}. " if parent.tag == "ol" else "- "
+            digits = len(str(parent.number)) if parent.tag == "ol" else 1
+            self.page.markers = max(self.page.markers, (0.56 * digits + 0.28) / parent.room)
             parent.number += 1
         if tag in _EMPHASIS:
             self._write(_BOLD)
@@ -1038,6 +1095,8 @@ def _render(html: str) -> str:
     html = _DOCTYPE.sub("", html.replace("\r\n", "\n"), count=1)
     if _CONTROL.search(html):
         raise Unreadable("its HTML holds a control character")
+    if any(not unescape(number) for number in _NUMBER.findall(html)):  # Python drops these
+        raise Unreadable("its HTML holds a control character")
     if re.search(r"<[!?]|</(?![a-zA-Z])", html):
         raise Unreadable("its HTML has a comment or declaration, which readers do not see")
     reader = _Reader()
@@ -1071,8 +1130,9 @@ def html_text(html: str) -> str:
 # --- the comparison ---
 
 
-def _follows(text: str, seen: str, plain_part: bool) -> bool:
-    """Whether TEXT, in canonical form, says what SEEN, the marked HTML text, shows.
+def _parting(text: str, seen: str, plain_part: bool) -> tuple[int, int] | None:
+    """Where TEXT, in canonical form, first departs from SEEN, the marked text the HTML shows,
+    as a place in each; None if it says the same.
 
     Gmail writes bold and italic text as *text* or _text_ in the plain part it derives, so a
     pair of those is accepted around text the HTML emphasises, and nowhere else. It also writes
@@ -1101,7 +1161,7 @@ def _follows(text: str, seen: str, plain_part: bool) -> bool:
                 j, i = j + 2, i + 1  # "*Note: *text", with the space inside
             elif mark:
                 if here != mark or word(j + 1):
-                    return False
+                    return j, i
                 j += 1
         elif c in (_SOURCE, _SPARE):
             end = seen.index(_END_SOURCE if c == _SOURCE else _END_SPARE, i)
@@ -1109,7 +1169,7 @@ def _follows(text: str, seen: str, plain_part: bool) -> bool:
             if text.startswith(source, j):
                 j += len(source)
             elif c == _SOURCE and not plain_part:
-                return False
+                return j, i
             i = end
         elif c == here:
             j += 1
@@ -1119,12 +1179,18 @@ def _follows(text: str, seen: str, plain_part: bool) -> bool:
             assert gap
             again = f"{here}{gap[0]}{here}"
             if not text.startswith(again, j):
-                return False
+                return j, i
             j, i = j + len(again), gap.end() - 1
         else:
-            return False
+            return j, i
         i += 1
-    return j == len(text)
+    return None if j == len(text) else (j, i)
+
+
+def _around(text: str, at: int, width: int = 40) -> str:
+    """The text on either side of a place, with any letter that is not ASCII spelled out."""
+    near = _unmarked(text[:at])[-width // 2 :] + _unmarked(text[at:])[:width]
+    return repr(near) if near.isascii() else ascii(near)
 
 
 class Text(NamedTuple):
@@ -1140,11 +1206,18 @@ class Text(NamedTuple):
 
     def says(self, text: str) -> bool:
         """Whether TEXT is what the HTML part shows."""
-        return _follows(canonical(text), self.seen, plain_part=False)
+        return _parting(canonical(text), self.seen, plain_part=False) is None
 
     def agrees(self) -> bool:
         """Whether the plain part says what the HTML part shows."""
-        return _follows(canonical(self.plain), self.seen, plain_part=True)
+        return _parting(canonical(self.plain), self.seen, plain_part=True) is None
+
+    def difference(self, approved: str | None = None) -> str:
+        """Where the HTML first departs from APPROVED, or from the plain part."""
+        text = canonical(self.plain if approved is None else approved)
+        j, i = _parting(text, self.seen, plain_part=approved is None) or (0, 0)
+        name = "plain text" if approved is None else "approved"
+        return f"{name} {_around(text, j)}, HTML {_around(self.seen, i)}"
 
 
 def read(msg: EmailMessage) -> Text:
@@ -1157,15 +1230,3 @@ def read(msg: EmailMessage) -> Text:
         exc.plain = plain.rstrip()
         raise
     return Text(plain.rstrip(), re.sub(" {2,}", " ", seen))
-
-
-def difference(approved: str, other: str, width: int = 40) -> str:
-    """Where OTHER first departs from APPROVED, both in canonical form."""
-    i = next(
-        (i for i, (a, b) in enumerate(zip(approved, other, strict=False)) if a != b),
-        min(len(approved), len(other)),
-    )
-    start = max(0, i - width // 2)
-    a, b = approved[start : i + width], other[start : i + width]
-    show = repr if (a + b).isascii() else ascii
-    return f"approved {show(a)}, draft {show(b)}"

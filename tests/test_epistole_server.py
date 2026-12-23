@@ -1859,6 +1859,14 @@ def test_send_requires_the_approved_text(env):
     assert svc.sent == [] and "drafts.send" not in svc.calls
 
 
+def test_a_signature_that_shows_nothing_is_not_appended(env):
+    app, svc, _, _ = env
+    svc.send_as = [{**SIGNED[0], "signature": '<div dir="ltr"><br></div>'}]
+    assert drafted(app) == APPROVED
+    out = text(call(app, "update_draft", draft_id="school:d1", body="Hi", **TO_B))
+    assert "Signature: none appended" in out and "will refuse" not in out
+
+
 @pytest.mark.parametrize("signed", [False, True])
 def test_the_text_a_draft_prints_is_the_text_that_sends_it(env, signed):
     app, svc, _, base = env
@@ -1875,7 +1883,7 @@ def test_a_signature_left_out_of_the_approved_text_is_refused(env):
     svc.send_as = SIGNED
     drafted(app)
     out = expect_error(app, "send_draft", "not sent", draft_id="school:d1", body=APPROVED, **TO_B)
-    assert "-- AJ Barea" in out.replace("\n\n", " ") and svc.sent == []
+    assert "AJ Barea" in out and svc.sent == []
 
 
 def test_an_older_version_put_back_after_the_update_is_refused(env):
