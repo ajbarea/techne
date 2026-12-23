@@ -3,8 +3,9 @@
 Every client in this repo that calls a scholarly or search host goes through `fetch`:
 
 - Requests to one host are spaced by a minimum interval (INTERVALS), across processes. A short
-  file lock in a per-user cache folder guards a per-host state file. A caller reserves its
-  slot under the lock, releases it, sleeps, then sends, so a long backoff never blocks others.
+  file lock in a per-user cache folder guards a per-host state file. A caller waits for the
+  host's next free slot without the lock, then holds it while it sends, so one request per host
+  is in flight and a long backoff never holds the lock.
 - A host that refuses us stays refused, across processes. A 403, retries that ran out on 429
   or 503 (or 406 from the arXiv API), and a spent GitHub rate limit write a "stopped until"
   time. `fetch` then raises HostStopped at once instead of asking again.

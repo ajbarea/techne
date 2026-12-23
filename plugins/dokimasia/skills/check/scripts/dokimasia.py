@@ -18,9 +18,10 @@ are true of the files alone -- every entry reachable, every identifier well form
 duplicate keys, no citation without an entry, no entry nothing accounts for, and no document
 citing a paper an optional reading log still stages as unread.
 
-`verify` resolves those identifiers against arXiv and Crossref and compares what comes back to
-what the file claims -- title, first-author surname, and year. Title alone is not enough: a
-wrong or missing author list passes any title comparison.
+`verify` resolves those identifiers against arXiv and Crossref, and an entry that lives only on
+OpenReview against OpenReview, and compares what comes back to what the file claims -- title,
+first-author surname, and year, plus venue and decision status for an OpenReview record. Title
+alone is not enough: a wrong or missing author list passes any title comparison.
 
 It is also the pass that depends on third-party APIs being reachable. Gating a push on that
 would buy drift detection at the cost of a bibliography check that fails for reasons having
@@ -38,12 +39,14 @@ compares it only where it quotes its title, the one field printed styles mark.
 
 Verify outcomes are deliberately distinct, because conflating them is how a blind spot goes
 quiet. **verified** resolved and matched. **unresolved** carried an identifier that the API did
-not answer for -- transient, says nothing about the entry. **unverifiable** carries no `eprint`
-and no `doi` at all, so there is nothing to resolve and no run will ever check it. `lint`
-accepts those entries because `url` and `howpublished` are resolvable-by-a-human; `verify`
-cannot follow them, and prints them by name every run so the set stays visible rather than
-hiding inside a count. **uncompared** is a hand-written entry whose identifier resolved but
-which does not quote its title: the work exists, and nothing printed can be matched to it.
+not answer for -- transient, says nothing about the entry. **unverifiable** carries no `eprint`,
+no `doi` and nothing that points at OpenReview, so there is nothing to resolve and no run will
+ever check it; an entry that names an OpenReview venue but no forum id joins it when the title
+search finds no record. `lint` accepts those entries because `url` and `howpublished` are
+resolvable-by-a-human; `verify` cannot follow them, and prints them by name every run so the set
+stays visible rather than hiding inside a count. **uncompared** is a hand-written entry whose
+identifier resolved but which does not quote its title: the work exists, and nothing printed can
+be matched to it.
 
 Year is compared only where the comparison is sound. An entry whose `journal` says it is an
 arXiv preprint is checked against the arXiv posting year, and a DOI entry against the Crossref
