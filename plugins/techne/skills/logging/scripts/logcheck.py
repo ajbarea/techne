@@ -1224,7 +1224,7 @@ def python_file(path: str, text: str) -> PythonFile | None:
     if tree is None:
         return None
     loaded: list[tuple[int, str]] = []
-    servers, setters = set(), set(CONFIGURES)
+    servers, setters, structlogs = set(), set(CONFIGURES), {"structlog"}
     shared, shared_setup = {"applog"}, set()  # the names the shared logger goes by here
     calls: list[ast.Call] = []
     loggers: list[int] = []
@@ -1235,7 +1235,10 @@ def python_file(path: str, text: str) -> PythonFile | None:
             continue
         if isinstance(node, ast.Import):
             loaded += [(node.lineno, a.name) for a in node.names]
-            shared |= {a.asname for a in node.names if a.asname and a.name.endswith(".applog")}
+            shared |= {
+                a.asname for a in node.names if a.asname and a.name.rsplit(".", 1)[-1] == "applog"
+            }
+            structlogs |= {a.asname for a in node.names if a.asname and a.name == "structlog"}
             if any(a.name.startswith("mcp.server") for a in node.names):
                 servers |= MCP_SERVERS
         elif isinstance(node, ast.ImportFrom):
@@ -1246,6 +1249,8 @@ def python_file(path: str, text: str) -> PythonFile | None:
                 shared_setup |= {a.asname or a.name for a in node.names if a.name == "setup"}
             if module == "mcp.server" or module.startswith("mcp.server."):
                 servers |= {a.asname or a.name for a in node.names if a.name in MCP_SERVERS}
+                if any(a.name in {"fastmcp", "mcpserver"} for a in node.names):
+                    servers |= MCP_SERVERS
             if module in {"logging", "logging.config"}:
                 setters |= {a.asname for a in node.names if a.asname and a.name in CONFIGURES}
             sets_up |= module == "loguru"  # it writes to stderr as soon as it is imported
@@ -1266,7 +1271,7 @@ def python_file(path: str, text: str) -> PythonFile | None:
             or (
                 name == "addHandler" and bool(call.args) and terminal(call.args[0]) != "NullHandler"
             )
-            or (owner == "structlog" and name == "configure")
+            or (owner in structlogs and name == "configure")
             or (owner in shared and name == "setup")
             or (owner is None and name in shared_setup)
             or (

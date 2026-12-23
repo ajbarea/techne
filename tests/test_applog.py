@@ -231,6 +231,13 @@ def test_a_number_of_a_numeric_library_stays_a_number(al) -> None:
     assert al._clean(single) == 0.5
 
 
+def test_anything_that_holds_a_row_of_values_is_a_list(al) -> None:
+    held = {"a": 1}
+    for value in (collections.deque([1]), {1}, held.values(), (1,)):
+        assert al._clean(value) == [1]
+    assert al._clean(held.keys()) == ["a"] and al._clean(held.items()) == [["a", 1]]
+
+
 def test_what_is_left_out_is_said(al) -> None:
     assert al._masked(dict.fromkeys(range(150), 1), True, 0)["[cut]"] == "100 of 150 items"
     assert al._masked({"a": 1}, True, al.MAX_DEPTH) == "[too deep]"
@@ -369,6 +376,8 @@ MAIL["Authorization"] = "Bearer s3cr3t"
         types.SimpleNamespace(conf={b"api key": b"s3cr3t"}),
         types.SimpleNamespace(raw='{"a": "it\'s", "token": "s3cr3t"}'),
         Shown("Cfg(password=a,s3cr3t)"),
+        Shown("Cfg(password=None s3cr3t)"),
+        types.SimpleNamespace(body='{"h": "[[\\"Authorization\\", \\"s3cr3t\\"]]"}'),
         Shown("Cfg(smtp.api.key=s3cr3t)"),
         Shown("Cfg(password=a, s3cr3t, n=1)"),
         ("Authorization", "Bearer s3cr3t"),
@@ -387,6 +396,14 @@ def test_the_text_of_an_object_keeps_what_is_no_secret(al) -> None:
     pairs = types.SimpleNamespace(rows=[("tokens", 5), ("user", "ann"), ("token_count", 3)])
     assert al._clean(pairs) == str(pairs)
     assert al._clean(Shown("Cfg(password=a,b, n=1)")) == "Cfg(password=[masked], n=1)"
+    reply = types.SimpleNamespace(usage={"input_tokens": 512, "output_tokens": 4.5}, cost=0.02)
+    assert al._clean(reply) == str(reply)
+    unset = types.SimpleNamespace(env={"API_KEY": None, "TOKEN": "", "HOST": "h"}, port=80)
+    assert al._clean(unset) == str(unset)
+    assert al._clean(Shown('{"token": null, "secret": true}')) == '{"token": null, "secret": true}'
+    assert al._clean(Shown("token: None\nhost: h")) == "token: None\nhost: h"
+    assert al._clean(Shown("{'token': 1234, 'n': 1}")) == "{'token': [masked]"
+    assert al._clean(Shown("tokens: 512x, n")) == "tokens: [masked]"
     assert al._clean(Login("ann", None)) == "Login(user='ann', password=None)"
     assert al._clean(Login("ann", "x")) == "Login(user='ann', password=[masked])"
     seen = types.SimpleNamespace(tokens=512, token_count=3, raw="a=b")
@@ -1157,6 +1174,18 @@ def test_a_run_id_that_is_true_is_no_id(al, tmp_path: Path) -> None:
     al.event(logging.getLogger("demo"), "INFO", "x", run_id=True)
     row = read(tmp_path / "r.log")[-1]
     assert (row["run_id"], row["field.run_id"]) == (log.run_id, True)
+
+
+def test_an_event_named_by_a_str_enum_is_its_value(al, tmp_path: Path) -> None:
+    al.setup("demo", "1", file=tmp_path / "n.log", stderr=False)
+    log = logging.getLogger("demo")
+    al.event(log, "INFO", Color.RED, run_id=Color.RED)
+    with al.unit(log, Color.RED):
+        pass
+    log.info("m", extra={"event": Color.RED})
+    rows = read(tmp_path / "n.log")[1:]
+    assert [r["event"] for r in rows] == ["red"] * 3
+    assert [r["message"] for r in rows] == ["red", "red", "m"] and rows[0]["run_id"] == "red"
 
 
 def another(al, log):

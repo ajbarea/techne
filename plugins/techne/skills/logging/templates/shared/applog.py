@@ -137,7 +137,8 @@ def _cut(text: str, limit: int = MAX_TEXT) -> str:
 
 def _text(value: object) -> str:
     try:
-        return _cut(str(value))
+        # str() of a str Enum is its member's name; what it stands for is its value.
+        return _cut(str.__str__(value) if isinstance(value, str) else str(value))
     except Exception as e:
         return f"[{type(value).__name__}: str() raised {type(e).__name__}]"
 
@@ -145,12 +146,18 @@ def _text(value: object) -> str:
 # In the text of an object, a name and what stands between it and its value: password=, "token":
 # and, as raw headers are kept, ('Authorization',
 _NAME_IN_TEXT = re.compile(
-    r"""(?:(?<![\w.-])([\w.-]+)(?:\\?["'])?|(["'])([\w .-]+)\2)\s*([:=])\s*"""
-    r"""|[(\[]\s*[bBuU]?(["'])([\w .-]+)\5\s*(,)\s*"""
+    r"""(?:(?<![\w.-])([\w.-]+)(?:\\*["'])?|(["'])([\w .-]+)\2)\s*([:=])\s*"""
+    r"""|[(\[]\s*[bBuU]?(\\*["'])([\w .-]+)\5\s*(,)\s*"""
 )
 _QUOTED = re.compile(
     r"""[bBuUrR]{0,2}(?:'(?:[^'\\]|\\.)*(?:'|\\?\Z)|"(?:[^"\\]|\\.)*(?:"|\\?\Z))""", re.S
 )
+_ENDS = r"(?=[ \t]*(?:[,)\]}>\n]|\Z))"
+_UNSET = r"""None|null|[Tt]rue|[Ff]alse|''|\"\""""
+_SHOWN = {  # values that hide nothing: an unset one, and under a plural a count
+    "one": re.compile(f"(?:{_UNSET}){_ENDS}"),
+    "many": re.compile(rf"(?:{_UNSET}|-?\d+(?:\.\d+)?){_ENDS}"),
+}
 _BARE = {
     # name=value ends at the next name or a bracket
     "=": re.compile(r"(?:(?!,\s*[\w.-]+\s*=)[^)\]}(\[{\n])*(?:[(\[{].*)?", re.S),
@@ -170,16 +177,13 @@ def _scrubbed(text: str) -> str:
         at = found.end()  # after a plain name, go on inside its value
         bare, _, quoted, mark, _, first, comma = found.groups()
         kind = secret_name(bare or quoted or first)
-        if not kind:
+        if not kind or _SHOWN[kind].match(text, at):
             continue
         value = _QUOTED.match(text, at) or _BARE[mark or comma].match(text, at)
-        shown = value.group().strip() if value else ""
-        if shown in ("", "None", "True", "False", "''", '""') or (
-            kind == "many" and re.fullmatch(r"-?\d+(?:\.\d+)?", shown)
-        ):
+        if value is None or not value.group().strip():
             continue
         out += [text[done:at], MASK]
-        done = at = value.end() if value else at
+        done = at = value.end()
 
 
 def _object(value: object) -> str:
@@ -256,7 +260,7 @@ def _clean(value: object, depth: int = 0) -> object:
     if value is None or isinstance(value, bool):
         return value
     if isinstance(value, str):
-        return _cut(str.__str__(value))  # a str Enum's value, not its name
+        return _text(value)
     scalar = getattr(value, "item", None) if type(value).__module__ == "numpy" else None
     if callable(scalar) and getattr(value, "ndim", None) == 0:
         return _clean(scalar(), depth + 1) if depth <= MAX_DEPTH else _text(value)
@@ -1085,7 +1089,7 @@ def _emit(
         number = _number(level)
         level = logging.ERROR if number is None else number  # no level at all: be sure it is seen
         if logger.isEnabledFor(level):
-            message = message or name
+            message = message or _text(name)
             bound: dict = {}
             while isinstance(logger, logging.LoggerAdapter):  # its log() would replace our extra
                 message, kept = logger.process(message, {"extra": {}})

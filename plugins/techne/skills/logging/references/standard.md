@@ -111,15 +111,16 @@ days by `make clean`.
 
 ## Python
 
-- **The shared logger**, [`applog.py`](../templates/shared/applog.py), does all of the above on
-  stdlib `logging`: `scripts/sync_logger.py --add <path> <repo>` places a copy, and `--check`
-  fails when one drifts. A program that logs, starts processes or uses the network sets logging
-  up at its entry point. → `no-log-setup`.
-- **structlog when a service needs bound context** (a request id carried into every line). structlog 26.1 recommends JSON in production and pretty
-  output when stderr is a terminal, and logging to stdout or stderr for a supervisor to collect.
+- **The shared logger**, [`applog.py`](../templates/shared/applog.py), does this for one process on
+  stdlib `logging`; the program hands ids on (`setup(run_id=...)`, `TRACEPARENT`).
+  `scripts/sync_logger.py --add <path> <repo>` places a copy, and `--check` fails when one drifts.
+  A program that logs, starts processes or uses the network sets logging up at its entry point.
+  → `no-log-setup`.
+- **structlog when a service needs bound context** (a request id carried into every line). structlog 26.1
+  recommends JSON in production, pretty output when stderr is a terminal, and stdout or stderr
+  for a supervisor to collect.
 - `logger = logging.getLogger(__name__)` in every module. A library adds only a `NullHandler`
-  and never logs to the root logger; the application configures handlers once, at its entry
-  point.
+  and never logs to the root logger; the application configures handlers once.
 - Pass values as arguments, `logger.info("synced %d repos", n)`, so formatting is deferred and
   a structured handler keeps the fields apart. Use `logger.exception` inside `except`.
 - ruff selects `G` and `LOG`: they reject f-strings and `.format` in log calls (G001 to G004),
