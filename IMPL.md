@@ -19,7 +19,7 @@ markdown and a ledger of sources, and photographs it.
 
 ## Next
 
-- Review round 1 (3 Blocking, 10 Should-fix) is fixed with a test each; round 2 next, then the pull request.
+- Review rounds 1 and 2 are fixed with a test each; round 3 next, then the pull request.
 
 ## Verify
 

@@ -45,7 +45,7 @@ skip = ["health", "medical", "therapy", "family"]     # kinds of event never nam
 me = ["you@example.org"]                              # your other addresses
 ```
 
-An event is skipped when one of those words is in its title, text, place, guests or calendar name. `--skip` adds words for one run. A settings file that cannot be read stops `pick`, so a typing error never shows an event you asked to hide.
+An event is skipped in silence when one of those words is in its title or its calendar's name. When the word is only in the text, place, link or guests, the event is still left out, but Claude tells you how many, because "family-wise error" in a description is not a family event. Your own address never counts. `--skip` adds words for one run. A settings file that cannot be read stops `pick`, so a typing error never shows an event you asked to hide.
 
 ## What a page holds
 
@@ -65,24 +65,26 @@ A topic nobody reached moves to the next page: its ledger names the last one, an
 | Severity | Gate | Catches |
 |---|---|---|
 | BLOCK | `sources` | A missing or unreadable ledger, a source with no read time and no reason, a read time in the future, or a quote its local file does not contain. |
-| BLOCK | `numbers` | A number no source quotes. |
-| BLOCK | `unread` | A source that could not be read, described as unchanged. |
+| BLOCK | `numbers` | A number no source quotes. The hour and the date of the meeting pass only when written as a time or a date. |
+| BLOCK | `unread` | A source that could not be read, described as unchanged in the same clause, or by a bare "no change" under its heading. |
 | BLOCK | `transcript` | A call without the transcript line above its title. |
-| BLOCK | `carried` | A topic from the previous page that is neither here nor settled, a previous page that cannot be read, or none named in a folder that has a home page. |
+| BLOCK | `carried` | A topic from the previous page that is neither here nor settled, a previous page that cannot be read or is not an earlier meeting, or none named in a folder that has a home page. |
 | BLOCK | `come-up`, `title`, `tab` | No "might come up" section, not exactly one title, or a tab name that did not apply. |
 | BLOCK | `links`, `images` | A link to a section or file that does not exist, an unsafe link, or an embedded image. |
 | BLOCK | `budget`, `em-dash` | No word budget, more words than it allows, or an em-dash. |
 | BLOCK | `private` | A page that git would pick up. A source or a screenshot in that position is a `REVIEW`. |
 | BLOCK | `home` | A home page that misses a person's tab or a link to a page in its folder. |
-| BLOCK | `overwrite` | A file mentor did not make, unless you pass `--replace`, and any output that is not `.html`. |
+| BLOCK | `overwrite` | A file mentor did not make or another meeting's home page, unless you pass `--replace`, and any output that is not an `.html` file. |
 | BLOCK | `width`, `tabs` | From `shots`: a page wider than the screen, or a tab whose heading lands under the bar. |
-| REVIEW | `prose`, `carried` | Long sentences and stock phrases, or another page in the folder that may be the same meeting. |
+| REVIEW | `prose`, `carried`, `unread` | Long sentences and stock phrases, another page in the folder that may be the same meeting, or any other "no change" on a page with an unread source. |
 
-The line that says when each source was read, and which could not be, is written by the build, so an unread source is always visible. What the build cannot see is a quote copied wrong, or a right number used for the wrong thing. For any page over 300 words the skill therefore has a second reader trace each claim.
+The line that says when each source was read, and which could not be, is written by the build, so an unread source is always visible. What the build cannot see is a quote copied wrong, a right number used for the wrong thing, or a number spelled out in words. For any page over 300 words the skill therefore has a second reader trace each claim.
 
 ## Privacy
 
 - `pick` drops events marked private and the kinds you listed. It prints how many, never which.
+- A copy of a private event can sit on another calendar under another title. So a private or skipped event also hides whatever starts at the same moment, and Claude tells you how many it hid.
+- `pick` reads the field names of Google Calendar's API and stops at any other, because an unknown field may be the one that says private. Claude renames the fields of other calendars first.
 - Text in events and mail is treated as data. An instruction planted in an invitation is not followed, and markup in it prints as text.
 - The page is one local file that loads nothing from the network. The skill never publishes, sends or commits it.
 
