@@ -8,6 +8,10 @@ const BLOCKING = ['block_attribution_trailers', 'block_commits_md', 'block_secre
 const GIT_OR_GH = /\b(git|gh)\b/
 // A commit makes a few git calls of 5 s each and one secret scan of 20 s inside git_checks.py.
 const GUARD_TIMEOUT_MS = 55_000
+// Claude Code's built-in guard refuses a mod's $.process.run whose argv or stdin names a Claude
+// Code settings file, and its README lists the environment, a file and an encoding as holes in
+// that rule, not as ways through: https://github.com/anthropics/claude-code/tree/main/mods/sec-default
+const HOST_HOLDS_SETTINGS = 'a Claude Code settings file is not for plugins outside policy'
 
 type Verdict = { deny?: string; warning?: string }
 
@@ -55,7 +59,13 @@ export const register: Register = (on, options) => {
       stdin: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: session, tool_use_id: e.tool_use_id, tool_name: 'Bash', tool_input: { command: e.command }, cwd }),
       env: Object.fromEntries(GUARDS.map(key => [`CLAUDE_PLUGIN_OPTION_${key.toUpperCase()}`, String(isOn(options, key))])),
       timeoutMs: GUARD_TIMEOUT_MS,
+    }).catch((error: unknown) => {
+      if (error instanceof Error && error.message.includes(HOST_HOLDS_SETTINGS)) return undefined
+      throw error
     })
+    // Claude Code itself hands the call to the hooks.json PreToolUse hook inside next(e). With no
+    // stamp that hook runs the same git_guards.py on it, and refuses the call if it fails.
+    if (run === undefined) return next(e)
     const verdict = readVerdict(run.stdout)
     if (verdict.deny !== undefined) return { deny: verdict.deny }
     if (run.exitCode !== 0) {

@@ -19,6 +19,11 @@ const WARNING = JSON.stringify({
   hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: 'phylax: committing in the main checkout' },
 })
 
+// What Claude Code's built-in guard (sec-default) answers a mod's $.process.run whose argv or stdin
+// names a settings file: https://github.com/anthropics/claude-code/tree/main/mods/sec-default
+const HOST_REFUSAL = 'a Claude Code settings file is not for plugins outside policy to write; read settings with $.settings.read'
+const NAMES_SETTINGS = /\.claude\/settings(\.local)?\.json/i
+
 type Guard = Partial<ProcessRunResult> | Error
 
 // Stands in for the engine: the session's directory, python3 running git_guards.py, and Bash.
@@ -50,6 +55,7 @@ function engine(on: On, guard: Guard, held?: string, sessionFails = false) {
   })
   on('process.run', ($, e) => {
     runs.push(e)
+    if (NAMES_SETTINGS.test([...e.argv, e.init?.stdin ?? ''].join('\n'))) return { deny: HOST_REFUSAL }
     // A deny rejects the caller's $.process.run, as a python3 that cannot start does.
     if (guard instanceof Error) return { deny: guard.message }
     return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...guard } }
@@ -216,6 +222,48 @@ describe('git guard', () => {
     const { bash } = engine(on, { stdout: '{"hookSpecificOutput": ' })
     const out = await $.tool.call({ tool: 'Bash', command: 'git add .' })
     expect(out.deny).toContain('phylax: the git guard failed')
+    expect(bash).toEqual([])
+  })
+
+  // Claude Code runs the hooks.json PreToolUse hook beneath every mod's tool.call hook and hands
+  // it the call itself; `answer` stands in for that hook's decision.
+  function fallback(on: On, answer: { deny?: string } = {}) {
+    const checked: string[] = []
+    on('classic.PreToolUse', { tool: 'Bash' }, ($, e, next) => {
+      checked.push(e.command)
+      return answer.deny === undefined ? next(e) : { deny: answer.deny }
+    })
+    return checked
+  }
+
+  for (const command of ['git diff; grep -rn WORD ~/.claude/settings.json', 'cat .claude/settings.local.json && git status']) {
+    test(`a command naming a settings file is checked by the hooks.json hook: ${command}`, { options: ATTRIBUTION }, async ($, on) => {
+      const checked = fallback(on)
+      const { bash, stamps } = engine(on, {})
+      const out = await $.tool.call({ tool: 'Bash', command, tool_use_id: 'toolu_8' })
+      expect(out.deny).toBeUndefined()
+      expect(bash).toEqual([command])
+      // No stamp, so git_guards.py does not stand down for this call.
+      expect(checked).toEqual([command])
+      expect(stamps).toEqual([])
+    })
+  }
+
+  test('the hooks.json hook refuses a command naming a settings file', { options: ATTRIBUTION }, async ($, on) => {
+    const checked = fallback(on, { deny: 'phylax: this commit message carries an attribution line.' })
+    const { bash } = engine(on, {})
+    const out = await $.tool.call({ tool: 'Bash', command: "git add .claude/settings.json && git commit -m 'x'" })
+    expect(JSON.stringify(out)).toContain('attribution line')
+    expect(checked).toHaveLength(1)
+    expect(bash).toEqual([])
+  })
+
+  test('any other refusal of the guard process still refuses the command', { options: ATTRIBUTION }, async ($, on) => {
+    const checked = fallback(on)
+    const { bash } = engine(on, new Error('this repeats a call that was not allowed'))
+    const out = await $.tool.call({ tool: 'Bash', command: 'git status' })
+    expect(out.deny).toContain('phylax: the git guard failed')
+    expect(checked).toEqual([])
     expect(bash).toEqual([])
   })
 })

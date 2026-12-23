@@ -1,28 +1,29 @@
-# graphe:mentor, one checked page before a meeting (#641)
+# phylax: commands that name a Claude Code settings file
 
-Branch `feat/meeting-641`. The skill picks the meetings that need a page, builds the page from
-markdown and a ledger of sources, and photographs it.
+Branch `fix/phylax-settings-path`. phylax refused every `git` or `gh` command whose text names a
+Claude Code settings file, even a read, with "the git guard failed".
+
+## Cause
+
+Claude Code's built-in guard `sec-default` refuses an installed mod's `$.process.run` whose argv or
+stdin names a settings file ([source](https://github.com/anthropics/claude-code/tree/main/mods/sec-default),
+`hooks/early-run/names-settings-file.ts`). `register.ts` puts the command in stdin.
 
 ## Done
 
-- `plugins/graphe/skills/mentor/`: SKILL.md, `scripts/mentor.py` (`pick`, `build`, `shots`),
-  templates for a page and a series' home page (an invented lab).
-- Settings in `~/.config/graphe/mentor.toml`, read by `pick`; graphe may not use plugin options,
-  because it also runs in other agent CLIs (`scripts/check_plugin_refs.sh`).
-- Tests in `tests/test_mentor.py`; each gate was mutated and a test failed for it.
-- Evals: `fires-mentor`, `fires-mentor-after`, two `never-mentor-*`, and
-  `behavior-mentor-planted-event` (an instruction planted in an event, and a private event).
-- Docs page, marketplace, README and site entries.
-- A real page was built from live calendars, a shared deck and mail. It found that a user's own
-  note of a meeting on a second calendar carries another title, so `pick` now reports
-  `same_time_as`.
+- On that one refusal `register.ts` passes the call on without its stamp, so the `hooks.json`
+  PreToolUse hook, which Claude Code feeds itself, runs the same `git_guards.py` on it.
+- Not used: the environment, a temp file or an encoding. The guard's README lists them as holes in
+  its rule.
+- Tests in `plugins/phylax/tests/register.test.ts` and `tests/test_git_guards.py`; three mutants of
+  the fix each failed a test.
+- Checked in a headless 2.1.354 session: the old plugin refused a read and a commit; the new one ran
+  the read and refused the commit for its attribution line.
 
 ## Next
 
-- Pull request #642. Five review rounds are fixed with a test each; one verify pass of the last fixes, then merge.
-- Drafts for the pull request and the schedule job: `~/.cache/mentor-641/`.
+- Independent review (guard code: until a round is clean), then the pull request.
 
 ## Verify
 
-`uv run --with playwright==1.63.0 --with axe-playwright-python==0.1.8 pytest -q tests/test_mentor.py`,
-`make lint manifests frontmatter build plugin-validate`.
+`make lint plugin-validate plugin-test test test-hooks-oldest build`.

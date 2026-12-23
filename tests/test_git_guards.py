@@ -427,6 +427,17 @@ def test_fallback_checks_every_call_the_mod_did_not(repo, fields):
     )
 
 
+@pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
+def test_fallback_judges_a_command_naming_a_settings_file(repo, name):
+    # Claude Code lets no mod hand such a command to a process, so register.ts leaves it here.
+    (handler,) = _handlers()
+    on = [ATTRIBUTION]
+    read = f"grep -rn WORD ~/.claude/{name}; git status"
+    assert run_handler(handler, read, repo, on=on, tool_use_id="toolu_1") is None
+    commit = f"cat .claude/{name} && git commit -m x -m '{TRAILER}'"
+    assert denied(run_handler(handler, commit, repo, on=on, tool_use_id="toolu_1"))
+
+
 def run_raw(command: str, cwd: pathlib.Path, *, on, path_prefix: pathlib.Path | None = None):
     env = hook_env(on, drop=("PHYLAX_",))
     if path_prefix:
