@@ -694,6 +694,8 @@ def test_both_loop_refusals_say_how_to_read_a_list(cs):
         ("while :; do x && break; [ $SECONDS -gt 90 ] && exit 1; sleep 2; done", False),
         ("for ((;;)); do [ $SECONDS -gt 9 ] && break; sleep 1; done", False),
         ("for ((;;)); do x && break; done", False),
+        ("timeout 60 bash -c 'for ((;;)); do sleep 1; done'", False),
+        ("for ((;;)); do x; sleep 1; done; for ((;;)); do y; done", True),
         ("for ((i=0;i<3;i++)); do sleep 1; done", False),
         ("for i in 1 2 3; do x && break; sleep 5; done", False),
         # bounded by the time since a start
@@ -703,6 +705,7 @@ def test_both_loop_refusals_say_how_to_read_a_list(cs):
         ('while :; do if [ "$((SECONDS-s))" -gt 60 ]; then break; fi; sleep 1; done', False),
         ("while :; do echo $((SECONDS-s)); sleep 1; done", True),  # printed, not tested
         ("while (( MY_SECONDS-s < 9 )); do sleep 1; done", True),
+        ("while [ $((MY_SECONDS-s)) -lt 9 ]; do sleep 1; done", True),
         ("while echo SECONDS; do sleep 1; done", True),
         ("until x || (((s + 60) < SECONDS)); do sleep 1; done", False),
         ("until x || [ $(( $s + 60 - SECONDS )) -lt 0 ]; do sleep 1; done", False),
@@ -718,6 +721,9 @@ def test_both_loop_refusals_say_how_to_read_a_list(cs):
         ("while :; do case $(x) in a) ;; b|done) break ;; esac; sleep 5; done", True),
         ("while :; do case $(x) in a) ;; (done) break ;; esac; sleep 5; done", True),
         ("while :; do\ncase $s in\ndone)\nbreak ;;\nesac\nsleep 5\ndone", True),
+        ("while :; do case $s in\ndone)\nbreak ;;\nesac\nsleep 5\ndone", True),
+        ("while :; do case $s in a) x ;& done) y ;; esac; sleep 5; done", True),
+        ("while :; do case $s in a) x ;&\ndone) y ;; esac; sleep 5; done", True),
         ("while :; do\ncase $s in\na)\n:\n;;\ndone)\nbreak ;;\nesac\nsleep 5\ndone", True),
         ("while :; do case $s in a) ;; do) ;; esac; y; done; sleep 5", False),
         ("while case $s in a) ;; do) ;; esac; do sleep 5; done", True),

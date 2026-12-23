@@ -19,14 +19,10 @@ background, where a local session sets no limit
 - Live on 2.1.354, headless: the bare loop was refused, the `timeout` form and the Monitor call
   ran, and a Monitor call with an `&` was refused.
 
-- Review r1 (fresh Opus, on 966d99d8): nothing Blocking; 2 Should-fix, both older misreads that now
-  reached foreground calls (`$((SECONDS - start))` not read as the clock; a `done)` case arm taken for
-  the loop's end), fixed with tests and mutants. Its differential of 31,917 generated commands found no
-  background verdict changed by the first commit.
-- Review r2 (fresh Opus, on 2d03e274): 1 Should-fix (two nested subshells read as `(( ))`, so a message
-  holding `$SECONDS` passed for a clock test), 2 Nits.
-- Review r3 (fresh Opus, on ff02364f): 3 Should-fix, all in that fix's new reading of `(( ))`. The
-  reading is gone: `(( ))` is judged as on main, and only `$((SECONDS - start))` in a `[ ]` test is new.
+- Review r1 to r3 (fresh Opus each): 6 Should-fix in how the check reads `$SECONDS` tests and `case`
+  arms, all fixed. A new reading of `(( ))` kept failing review and was removed: `(( ))` is judged as
+  on main, and only `$((SECONDS - start))` in a `[ ]` test is new.
+- Review r4 (on 69ad1919): clean, 4 Nits: test rows added, the rest listed below.
 
 ## Known gaps
 
@@ -36,6 +32,9 @@ background, where a local session sets no limit
   missed and a bounded loop is refused (older than this branch).
 - `(( SECONDS-start > 60 ))` without spaces, and `(( $SECONDS > 60 ))`, are not read as the clock, as
   on main; `(( SECONDS - start > 60 ))` is.
+- A clock test is missed when its value goes through a variable (`e=$((SECONDS-s)); [ $e -gt 60 ]`) or
+  its way out is a function's `return`: the loop is refused. A subshell written `$((cmd SECONDS) )` in
+  a test passes for the clock.
 - A bound read from `$(date +%s)` is not seen (6 of 116 real background refusals).
 - The denial log names a Monitor call that follows a refusal `Bash`.
 - A wait that uses `read -t` or `timeout N tail -f` in place of `sleep` passes in the foreground.
