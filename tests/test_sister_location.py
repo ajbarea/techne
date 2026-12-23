@@ -499,8 +499,11 @@ def test_prune_finds_a_registered_report_by_path_or_repo(tmp_path, folder, origi
         f'[[sisters]]\nname = "papers"\nregistered_report = true\n{extra.format(out=out)}',
     )
     proc = prune(out, home)
-    assert proc.returncode == 1, proc.stdout
-    assert "registered_report" in proc.stdout
+    # A refusal goes to stderr: only a person or an agent at a terminal reads it, no caller
+    # captures stdout alone, and stdout stays the list of what prune would delete.
+    assert proc.returncode == 1, proc.stderr
+    assert "registered_report" in proc.stderr
+    assert proc.stdout == ""
 
 
 # --- catchup: a bare name ----------------------------------------------------------------------

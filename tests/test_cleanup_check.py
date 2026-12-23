@@ -1151,7 +1151,8 @@ def test_done_log_output_and_codes(tmp_path):
     assert (out.returncode, out.stdout) == (0, "empty: ROADMAP.md keeps no done-log ✓\n")
     os.mkfifo(empty / "ROADMAP.md")
     out = run("done-log", str(empty), home=tmp_path)
-    assert (out.returncode, out.stderr) == (1, "empty: ROADMAP.md is not a regular file\n")
+    assert (out.returncode, out.stdout) == (1, "")
+    assert out.stderr == "empty: ROADMAP.md is not a regular file\n"
 
 
 def test_prune_output_dry_and_applied(tmp_path):
