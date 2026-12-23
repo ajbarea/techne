@@ -21,7 +21,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from epistole import audit, auth, config, ids, mime, net
+from epistole import audit, auth, config, ids, mime, net, visible
 from epistole.gmail import DraftOutcomeUnknown, Mailbox, SendOutcomeUnknown, is_known_network
 from epistole.gmail import service as _service
 
@@ -33,6 +33,7 @@ ATTACHMENT_CHARS_FULL = 30_000
 SEND_META = {"anthropic/requiresUserInteraction": True}
 TRUNCATED = "\n[truncated]"
 ERROR_CHARS = 1_500
+REFUSED_CHARS = 20_000  # of each text a refused send shows
 
 
 INSTRUCTIONS = (
@@ -160,13 +161,13 @@ _LONE_CR = re.compile(rb"\r(?!\n)")
 
 
 def _read_raw(raw: str) -> EmailMessage:
-    """Parse a draft's base64url RFC 822 bytes; a header section that ends early fails closed."""
+    """Parse a draft's base64url RFC 822 bytes; a header section that ends early fails closed,
+    and so does a lone CR, which not every parser takes for a line end."""
     data = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)) if raw else b""
     if not data:
         raise ValueError("the draft has no content to send; recreate the draft.")
-    ends = [i for i in (data.find(b"\r\n\r\n"), data.find(b"\n\n")) if i >= 0]
-    if _LONE_CR.search(data[: min(ends)] if ends else data):
-        raise ValueError("the draft's headers cannot be read; recreate the draft.")
+    if _LONE_CR.search(data):
+        raise ValueError("the draft holds a stray carriage return; recreate the draft.")
     msg = email.message_from_bytes(data, policy=policy.default)
     if any(isinstance(d, errors.MissingHeaderBodySeparatorDefect) for d in msg.defects):
         raise ValueError("the draft's headers cannot be read; recreate the draft.")
@@ -181,6 +182,76 @@ def _raw_headers(msg: EmailMessage) -> dict:
 
 def _raw_filenames(msg: EmailMessage) -> list[str]:
     return [name for part in msg.walk() if (name := part.get_filename())]
+
+
+def _block(title: str, text: str, clip: int | None = None) -> str:
+    if clip and len(text) > clip:
+        text = f"{text[:clip]}\n[{len(text) - clip} more characters not shown]"
+    return f"{title}:\n---\n{text}\n---"
+
+
+def _stored_text(msg: EmailMessage) -> str:
+    """The text a draft about to be stored holds, for the user to approve, and whether
+    send_draft will take it."""
+    try:
+        text = visible.read(_read_raw(mime.encode(msg)))
+    except visible.Unreadable as exc:
+        shown = _block("Text of its plain part", exc.plain or "")
+        return f"{shown}\nsend_draft will refuse this draft: {exc}. Write the html more simply."
+    shown = _block(
+        "Text of the draft (show it to the user; once they approve it, pass it as body to "
+        "send_draft)",
+        text.plain,
+    )
+    if text.agrees() and text.says(text.plain):
+        return shown
+    return (
+        f"{shown}\nsend_draft will refuse this draft: its HTML says something else. Make body "
+        f"and html say the same, writing a link in body as text <target>.\n"
+        f"{_block('Text of its HTML', text.shown)}"
+    )
+
+
+def _check_text(draft_id: str, message: EmailMessage, approved: str) -> str:
+    """The text that will go out, once it is the approved text in both of the draft's versions.
+    A refusal shows the approved text and the draft's, so the caller can ask the user."""
+    if not approved.strip():
+        raise ValueError(
+            "body is empty: pass the full text of the draft as the user approved it. "
+            "Nothing was sent."
+        )
+    try:
+        wanted = visible.canonical(approved)
+    except visible.Unreadable as exc:
+        raise ValueError(f"body cannot be checked: {exc}. Nothing was sent.") from None
+    ask = (
+        "Show the user both texts and ask which one they want. Do not send the draft's text "
+        "unless they approve it; to restore the approved text, call update_draft with it."
+    )
+    blocks = [_block("Approved text", approved, REFUSED_CHARS)]
+    try:
+        text = visible.read(message)
+    except visible.Unreadable as exc:
+        why = f"{exc}, so what a reader would see cannot be checked"
+        ask = "Call update_draft with the text the user approved; it writes the draft again."
+        if exc.plain is not None:
+            blocks.append(_block("Plain text in the draft", exc.plain, REFUSED_CHARS))
+    else:
+        if not text.says(approved):
+            why = f"its text is not the approved text: {visible.difference(wanted, text.shown)}"
+        elif not text.agrees():
+            plain = visible.canonical(text.plain)
+            why = (
+                "its plain text and its HTML differ, so two readers would see two texts: "
+                f"{visible.difference(wanted, plain)}"
+            )
+        else:
+            return text.plain
+        blocks.append(_block("Text a reader sees in the draft", text.shown, REFUSED_CHARS))
+        if not text.agrees():
+            blocks.append(_block("Plain text in the draft", text.plain, REFUSED_CHARS))
+    found = mime.escape_untrusted("\n".join([f"{why}.", *blocks]))
+    raise ToolError(f"draft {draft_id} was not sent: {found}\n{ask}")
 
 
 _ACTIVE: contextvars.ContextVar[str] = contextvars.ContextVar("epistole_alias", default="<alias>")
@@ -434,7 +505,7 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
         names = ", ".join(f.name for f in files)
         return (
             f"To: {to}; Cc: {cc}; Subject: {_subject(str(msg['Subject']))}; "
-            f"Attachments: {names}. Restate exactly these to send."
+            f"Attachments: {names}. Restate exactly these to send.\n{_stored_text(msg)}"
         )
 
     @app.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
@@ -457,8 +528,10 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
         attachments are absolute file paths inside the configured attach_dirs. The account's
         Gmail signature is appended to a new draft but not to a reply; signature=True or False
         overrides that. The result says whether a signature was appended (if so, leave any
-        sign-off name out of body) and lists the To, Cc, Subject and attachment names to
-        restate to send_draft."""
+        sign-off name out of body), lists the To, Cc, Subject and attachment names to restate
+        to send_draft, and prints the whole text of the draft, signature included: that is the
+        text the user approves and send_draft takes as body. With html, body must say the same
+        thing, a link as text <target> and a list item after "- " or "1. "."""
         c = cfg()
         reply_raw = None
         if reply_to:
@@ -492,6 +565,7 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
             "subject": str(msg["Subject"]),
             "attachments": [f.name for f in files],
         }
+        summary = _summary(msg, files)  # first, so it cannot fail once the draft exists
         try:
             d = mb.create_draft(mime.encode(msg), thread)
         except DraftOutcomeUnknown:
@@ -499,10 +573,7 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
             raise
         qid = ids.qualify(account, d["id"])
         audit.record(root, "draft", id=qid, **fields)
-        return (
-            f"Draft {qid} created in {account} ({sender}). "
-            f"{_signed_note(sig, sender)}{_summary(msg, files)}"
-        )
+        return f"Draft {qid} created in {account} ({sender}). {_signed_note(sig, sender)}{summary}"
 
     @app.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
     @_guard
@@ -523,7 +594,9 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
         Gmail threads on a matching Subject. body is the new text without any signature: the
         account's Gmail signature is appended again unless the draft is a reply, and
         signature=True or False overrides that. The result says whether a signature was
-        appended and lists what to restate to send_draft."""
+        appended, lists what to restate to send_draft, and prints the whole text of the draft
+        to approve and to pass to it as body. With html, body must say the same thing, as in
+        create_draft."""
         c = cfg()
         alias, raw = ids.parse(draft_id, c.accounts)
         to, cc = _check_recipients("To", to), _check_recipients("Cc", cc)
@@ -552,6 +625,7 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
             reply=reply,
             signature=sig,
         )
+        summary = _summary(msg, files)
         mb.update_draft(raw, mime.encode(msg), current.get("threadId"))
         audit.record(
             root,
@@ -563,7 +637,7 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
             subject=str(msg["Subject"]),
             attachments=[f.name for f in files],
         )
-        return f"Draft {draft_id} updated. {_signed_note(sig, sender)}{_summary(msg, files)}"
+        return f"Draft {draft_id} updated. {_signed_note(sig, sender)}{summary}"
 
     @app.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
     @_guard
@@ -609,6 +683,7 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
         draft_id: str,
         to: str | list[str],
         subject: str,
+        body: str,
         account: str | None = None,
         cc: str | list[str] | None = None,
         bcc: str | list[str] | None = None,
@@ -616,10 +691,17 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
     ) -> str:
         """Send an existing draft. account is optional (taken from draft_id; if given it must
         match). Restate its To, Cc and Bcc recipients (one bare address or a list; bare means
-        user@example.com, no names or comments), its subject and its attachment file names;
-        the send is refused if any differs from the draft. Always asks the user first.
+        user@example.com, no names or comments), its subject and its attachment file names.
+        body is the full text the user approved, word for word, as create_draft or
+        update_draft printed it: signature and any quoted reply included, a link as
+        text <target>. Take it from what the user approved, never from the draft as it is now.
+        The send is refused if any of these differs from the draft; line wrapping and spacing
+        do not count. After a refusal show the user both texts, and send only what they
+        approve. Claude Code asks the user before every call, in bypass-permissions mode too,
+        and refuses the call where nobody can answer.
         The draft is read once and exactly the message checked is sent, so an edit made
-        elsewhere after the check does not change what goes out."""
+        elsewhere after the check does not change what goes out. The result quotes the text
+        that went out."""
         c = cfg()
         account, raw = ids.resolve(draft_id, account, c.accounts)
         mb = box(c, account)
@@ -648,6 +730,7 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
                 f"draft {draft_id} does not match what you restated ({', '.join(wrong)}); "
                 "restate exactly what create_draft or update_draft reported."
             )
+        text = _check_text(draft_id, message, body)
         fields = {
             "account": account,
             "id": draft_id,
@@ -663,7 +746,10 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
             audit.record(root, "send_unknown", **fields)
             raise
         audit.record(root, "send", **fields)
-        return f"Sent {draft_id} from {sender} (message {ids.qualify(account, res['id'])})."
+        return (
+            f"Sent {draft_id} from {sender} (message {ids.qualify(account, res['id'])}).\n"
+            + mime.escape_untrusted(_block("Text that went out", text))
+        )
 
     return app
 

@@ -105,6 +105,6 @@ Run `!epistole-login <alias>` again when `--status` or a tool reports that the a
 
 ## Checking the result
 
-After `--status` shows every account signed in, call `search` with `account` set to one alias and a small query, to confirm Gmail answers. Drafts are created in Gmail, and the `send_draft` tool always asks the user first.
+After `--status` shows every account signed in, call `search` with `account` set to one alias and a small query, to confirm Gmail answers. Drafts are created in Gmail, and Claude Code asks the user before every `send_draft` call, in bypass-permissions mode too. `send_draft` takes the text the user approved as `body`, and refuses a draft whose text is anything else.
 
 Tell the user what the prompt covers. It gates the `send_draft` tool. The stored token can also send mail, so a script that reads it could send without a prompt. The controls for that are the `Read(~/.config/epistole/**)` deny rule in the README and Claude Code's sandbox. Claude can put any text it has read into a draft body.

@@ -775,9 +775,23 @@ def test_sign_does_not_sign_a_body_read_back_from_a_signed_draft():
     assert html is not None and html.count("AJ Barea") == 1
 
 
-def test_sign_image_only_signature_leaves_plain_part_unsigned():
+def test_sign_shows_a_link_target_the_text_does_not_name():
+    link = '<a href="https://x.example/me">my page</a>'
+    text, _ = mime.sign("hi", None, link)
+    assert text.endswith("\n-- \nmy page <https://x.example/me>\n")
+    # A draft signed before link targets were shown is still not signed twice.
+    again, html = mime.sign("hi\n\n-- \nmy page\n", None, link)
+    assert again == text and html is not None and html.count("my page") == 1
+
+
+def test_sign_falls_back_when_the_signature_cannot_be_read():
+    text, html = mime.sign("hi", None, "<s>old title</s>")
+    assert text == "hi\n\n-- \nold title\n" and html is not None
+
+
+def test_sign_names_an_image_only_signature_in_the_plain_part():
     text, html = mime.sign("hi", None, '<img src="https://x.example/logo.png">')
-    assert text == "hi\n"
+    assert text == "hi\n\n-- \n[image: <https://x.example/logo.png>]\n"
     assert html is not None and "logo.png" in html
 
 

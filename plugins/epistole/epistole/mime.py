@@ -14,6 +14,8 @@ from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
+from epistole import visible
+
 MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
 MAX_FILENAME_BYTES = 255
 MAX_HEADER_CHARS = 998
@@ -111,6 +113,14 @@ def _page(body: str) -> str:
     return "<br>".join(_space(line) for line in escape(text, quote=False).split("\n"))
 
 
+def _signature_text(signature: str) -> str:
+    """The signature as plain text, saying what its HTML shows, link targets included."""
+    try:
+        return visible.html_text(signature)
+    except visible.Unreadable:  # send_draft refuses such a draft and says why
+        return _html_to_text(signature)
+
+
 def sign(body: str, html: str | None, signature: str) -> tuple[str, str | None]:
     """body and html with a Gmail signature (HTML) appended, as Gmail's composer adds it: the
     HTML part in a gmail_signature block, the plain part after a "-- " line. With no html, the
@@ -119,10 +129,13 @@ def sign(body: str, html: str | None, signature: str) -> tuple[str, str | None]:
     twice."""
     if not signature:
         return body, html
-    sig_text = _html_to_text(signature)
+    sig_text = _signature_text(signature)
     body = body.replace("\r\n", "\n").rstrip()
-    if sig_text and (body + "\n").endswith(f"\n-- \n{sig_text}\n"):
-        body = body.rpartition("\n-- \n")[0].rstrip()  # body read back from a signed draft
+    # A body read back from a signed draft; before #658 its signature left out link targets.
+    for signed in (sig_text, _html_to_text(signature)):
+        if signed and (body + "\n").endswith(f"\n-- \n{signed}\n"):
+            body = body.removesuffix(signed).rstrip().removesuffix("--").rstrip()
+            break
     text = f"{body}\n\n-- \n{sig_text}\n" if sig_text else f"{body}\n"
     block = (
         '<br clear="all"><div dir="ltr" class="gmail_signature" '

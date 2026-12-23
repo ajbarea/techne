@@ -1,37 +1,30 @@
-# One shared logger: step 1 of #654
+# send_draft sends only the approved text (#658)
 
-Branch `feat/shared-logger`, one PR to techne ("Part of #654"). No other repo changes here.
+Branch `fix/send-draft-body`, one PR to techne that closes #658.
 
 ## Done
 
-- `plugins/techne/skills/logging/templates/shared/`: `applog.py` (the logger, one file, Python 3.9+),
-  `log_schema.json` and `log_samples.jsonl` (what a line must be, for writers in any language).
-- `scripts/sync_logger.py` places copies and checks them; `_shared/synced_copy.py` is the part it
-  shares with docs-site's `sync_shared.py`.
-- Eight processes writing and rotating at once: no line lost or split on ext4, on a Windows drive
-  mounted in WSL, and under Windows Python on NTFS. Without the lock the last two lose lines, so the
-  logger reads the file system's type and takes a lock for every write there.
-- Masking, rotation and lock guards each mutated by hand; every mutant fails a test.
-- `logcheck.py`: a Node script that never logs to the console needs no `no-console` rule;
-  `no-log-setup` finds an installed command that does outside work or logs, and sets nothing up.
-- The gaps in `references/standard.md`, SKILL.md and the docs page. CI runs `tests/test_applog.py`
-  on Windows and macOS.
-
-- Eight independent reviews; every Blocking and Should-fix finding is fixed with a test.
+- `plugins/epistole/epistole/visible.py`: what a reader of a draft sees, from its plain and its HTML
+  version, read by allow-list. Anything that could hide, strike out or reorder words is refused.
+- `send_draft` takes the approved text as `body`, a required argument, and refuses a draft unless both
+  versions say it. A refusal shows both texts; a send quotes the text that went out.
+- `create_draft` and `update_draft` print the whole text, signature included, and say when
+  `send_draft` would refuse the draft.
+- The plain signature names its link targets and images, as the HTML does.
+- Each check was broken once by hand and a test failed; random HTML read the same in Chromium.
 
 ## Known gaps
 
-- `multiprocessing` prints a worker's crash itself and calls no hook, so the worker's work belongs in
-  `applog.unit`. Message text, exception text, command
-  lines and strings that do not start as JSON does are not searched for secrets, nor is a header
-  kept as `{"name": ..., "value": ...}`.
-- Nothing runs `sync_logger.py --check` by itself yet.
+- Gmail's own plain version of lists, headings and emoji is not documented. A draft edited in Gmail
+  that holds them may be refused; `update_draft` with the approved text writes both versions again.
+- Attachments are checked by name, not by content.
 
 ## Next
 
-Green CI and the owner's merge. Steps 2 to 4 of #654 are other PRs.
+Independent review until a clean round, green CI, then the owner's merge. After the merge, one
+`create_draft` in each account shows whether its real signature can be read.
 
 ## Verify
 
-`uv run pytest tests/test_applog.py tests/test_sync_logger.py tests/test_logcheck.py`, then
-`make lint guards test-hooks-oldest`.
+`uv run pytest tests/test_epistole_visible.py tests/test_epistole_server.py tests/test_epistole_mime.py
+tests/test_epistole_packaging.py`, then `make lint`.
