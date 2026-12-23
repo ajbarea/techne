@@ -56,7 +56,7 @@ An event is skipped when one of those words is in its title, text, place, guests
 5. **Corrections,** and what not to claim.
 6. **A section per person,** and a table of topics that **might come up**.
 
-A topic nobody reached moves to the next page by itself, because the build refuses to drop one. A meeting that repeats also gets a home page, with a tab per person and links to every past page.
+A topic nobody reached moves to the next page: its ledger names the last one, and the build refuses to drop a topic silently. A meeting that repeats also gets a home page, with a tab per person and links to every past page.
 
 ## What it checks
 
@@ -68,13 +68,13 @@ A topic nobody reached moves to the next page by itself, because the build refus
 | BLOCK | `numbers` | A number no source quotes. |
 | BLOCK | `unread` | A source that could not be read, described as unchanged. |
 | BLOCK | `transcript` | A call without the transcript line above its title. |
-| BLOCK | `carried` | A topic from the previous page that is neither here nor settled. |
-| BLOCK | `come-up`, `title` | No "might come up" section, or not exactly one title. |
+| BLOCK | `carried` | A topic from the previous page that is neither here nor settled, a previous page that cannot be read, or none named in a folder that has a home page. |
+| BLOCK | `come-up`, `title`, `tab` | No "might come up" section, not exactly one title, or a tab name that did not apply. |
 | BLOCK | `links`, `images` | A link to a section or file that does not exist, an unsafe link, or an embedded image. |
 | BLOCK | `budget`, `em-dash` | No word budget, more words than it allows, or an em-dash. |
-| BLOCK | `private` | A page that git would pick up. A source in that position is a `REVIEW`. |
+| BLOCK | `private` | A page that git would pick up. A source or a screenshot in that position is a `REVIEW`. |
 | BLOCK | `home` | A home page that misses a person's tab or a link to a page in its folder. |
-| BLOCK | `overwrite` | A file mentor did not make, unless you pass `--replace`. |
+| BLOCK | `overwrite` | A file mentor did not make, unless you pass `--replace`, and any output that is not `.html`. |
 | BLOCK | `width`, `tabs` | From `shots`: a page wider than the screen, or a tab whose heading lands under the bar. |
 | REVIEW | `prose`, `carried` | Long sentences and stock phrases, or another page in the folder that may be the same meeting. |
 

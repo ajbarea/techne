@@ -36,7 +36,8 @@ the answer in that file.
 Read every calendar the user has (a connector, or an exported file), from now to the end of
 tomorrow unless they named a meeting. Save each calendar as one JSON file in a temporary folder:
 `{"summary": "<calendar>", "events": [...]}`, with the events' fields as the connector returned
-them. For an event already marked private keep only `visibility` and `start`. Then:
+them. Include the private ones: the script prints nothing about them, and needs their id, title
+and link to recognise a copy on another calendar. Then:
 
 ```
 uv run --no-project --python '>=3.11' python <skill-dir>/scripts/mentor.py pick work.json personal.json
@@ -52,7 +53,8 @@ and prints:
   by the title, and ask only if you cannot tell. `same_time_as` names a meeting in the same slot:
   usually the user's own note of it, so one page for both; if not, tell them the two clash.
 
-Delete the temporary folder. Check which account each calendar belongs to: a browser profile can
+If `skipped` counts an event "at the same time as a private event", tell the user one event was left
+out for that reason and ask whether it needs a page. Delete the temporary folder. Check which account each calendar belongs to: a browser profile can
 show the same account twice. A calendar you could not read goes on the page as unread, and you
 say so to the user, because a meeting may be missing.
 
@@ -105,8 +107,8 @@ Keep this order, and leave out a part that has nothing in it:
 7. **Correct these if they come up,** and what not to claim.
 8. **One section per person:** what changed, why it matters, what is worth raising.
 9. **Might come up:** a table of other topics and where each stands. Always present. Topics from
-   the last page that nobody discussed stay here; the build refuses to drop one silently (set
-   `previous` in the ledger).
+   the last page that nobody discussed stay here. Name that page as `previous` in the ledger, and
+   the build refuses to drop one silently.
 
 Every `##` heading gets a tab. `{tab: Short name}` at the end of a heading shortens its tab, and
 gives a `###` heading one. Use only words and pronouns the person uses of themselves.
@@ -155,8 +157,8 @@ Ask once how it went, while it is fresh, and look for a transcript or summary by
 `source/<date>-<meeting>-after.md`: the user's notes word for word, then decisions, promises (who,
 what, by when), what would convince people, and topics nobody reached. Mark what only one source
 says; automatic summaries get things wrong. Promises with dates go wherever the user tracks them.
-A topic that was settled goes in the next ledger as `[[settled]]`; one nobody reached needs
-nothing, because the next build carries it.
+A topic that was settled goes in the next ledger as `[[settled]]`; one nobody reached is copied to
+the next page.
 
 ## The home page of a recurring meeting
 

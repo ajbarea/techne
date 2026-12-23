@@ -19,7 +19,7 @@ markdown and a ledger of sources, and photographs it.
 
 ## Next
 
-- Independent review until a round is clean, then the pull request and its checks.
+- Review round 1 (3 Blocking, 10 Should-fix) is fixed with a test each; round 2 next, then the pull request.
 
 ## Verify
 

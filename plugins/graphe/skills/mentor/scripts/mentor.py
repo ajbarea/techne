@@ -27,6 +27,7 @@ import html
 import json
 import os
 import pathlib
+import posixpath
 import re
 import subprocess
 import sys
@@ -88,6 +89,9 @@ class Unreadable(Exception):
     """An event or calendar that cannot be read; the message never quotes the event."""
 
 
+OPEN = {"", "default", "public", "normal"}  # any other visibility or sensitivity is private
+NOISE = {"pwd", "from", "authuser", "hs", "uuid", "omn", "tk"}  # parameters that name no meeting
+UNTOLD = "at the same time as a private event, so it may be a copy of it"
 NOT_MEETINGS = {"focustime", "outofoffice", "workinglocation", "birthday"}
 
 
@@ -96,7 +100,7 @@ class Copy(NamedTuple):
 
     event: dict
     calendar: str
-    when: object  # the start as an instant, or the date of an all-day event
+    when: object  # the start as an instant, the date of an all-day event, or None if hidden
     join: str
     title: str
     hidden: str  # why nothing about it may be printed, or ""
@@ -110,7 +114,20 @@ def _instant(value: dict, where: str) -> dt.datetime:
             moment = moment.replace(tzinfo=zoneinfo.ZoneInfo(value["timeZone"]))
     except (KeyError, TypeError, ValueError, zoneinfo.ZoneInfoNotFoundError) as exc:
         raise Unreadable(f"{where} has no start or end time with a time zone") from exc
-    return moment
+    return moment.astimezone(dt.UTC)
+
+
+def _shaped(event: dict) -> dict:
+    """The event with people as dicts and its times as Google writes them; some connectors return
+    a plain address, or a plain time."""
+    people = [p if isinstance(p, dict) else {"email": str(p)} for p in event.get("attendees") or []]
+    times = {}
+    for key in ("start", "end"):
+        value = event.get(key) or {}
+        if isinstance(value, str):
+            value = {"date" if len(value) == 10 else "dateTime": value}
+        times[key] = value
+    return {**event, "attendees": people, **times}
 
 
 def _join_link(event: dict) -> str:
@@ -120,41 +137,63 @@ def _join_link(event: dict) -> str:
     return next(filter(None, [*video, event.get("hangoutLink"), *CALL_LINK.findall(text)]), "")
 
 
+def _room(link: str) -> str:
+    """What a join link points at, without the parameters that differ between two invitations."""
+    url = urllib.parse.urlsplit(link)
+    query = [(k, v) for k, v in urllib.parse.parse_qsl(url.query) if k.casefold() not in NOISE]
+    return f"{url.netloc.casefold()}{url.path}?{urllib.parse.urlencode(sorted(query))}"
+
+
+def _hidden(event: dict, calendar: str, join: str, skip: re.Pattern[str] | None) -> str:
+    if any(str(event.get(k) or "").casefold() not in OPEN for k in ("visibility", "sensitivity")):
+        return "private"
+    said = [event.get("summary"), event.get("description"), event.get("location"), calendar, join]
+    for person in (event.get("organizer") or {}, event.get("creator") or {}, *event["attendees"]):
+        said += [person.get("displayName"), person.get("email")]
+    listed = skip and any(skip.search(" ".join(str(text).split())) for text in said if text)
+    return "on your skip list" if listed else ""
+
+
 def _copy(event: dict, calendar: str, where: str, skip: re.Pattern[str] | None) -> Copy:
-    guests = event.get("attendees") or []
-    organizer = event.get("organizer") or {}
-    if event.get("visibility") in ("private", "confidential"):
-        hidden = "private"
-    else:
-        said = [event.get("summary"), event.get("description"), event.get("location"), calendar]
-        said += [p.get(k) for p in (organizer, *guests) for k in ("displayName", "email")]
-        listed = skip and any(skip.search(str(text)) for text in said if text)
-        hidden = "on your skip list" if listed else ""
-    start = event.get("start") or {}
+    event = _shaped(event)
+    start, join = event["start"], _join_link(event)
+    hidden = _hidden(event, calendar, join, skip)
     skipped, when = "", start.get("date")
     kind = str(event.get("eventType") or "").replace("_", "").lower()
     if event.get("status") == "cancelled":
         skipped = "cancelled"
-    elif any(g.get("self") and g.get("responseStatus") == "declined" for g in guests):
+    elif any(g.get("self") and g.get("responseStatus") == "declined" for g in event["attendees"]):
         skipped = "declined"
     elif kind in NOT_MEETINGS:
         skipped = "not a meeting"
     elif when:
         skipped = "all day"
-    if not when and (start or not hidden):
-        when = _instant(start, where).astimezone(dt.UTC)
+    if not when:
+        try:
+            when = _instant(start, where)
+        except Unreadable:
+            if not hidden:
+                raise
     title = " ".join(str(event.get("summary") or "").split())
-    return Copy(event, calendar, when or where, _join_link(event), title, hidden, skipped)
+    return Copy(event, calendar, when, join, title, hidden, skipped)
+
+
+def _bare(copy: Copy) -> bool:
+    """A hidden event with nothing to match its copies by, as a calendar that shares only
+    "busy" returns it."""
+    return bool(copy.hidden) and not (copy.title or copy.join or copy.event.get("iCalUID"))
 
 
 def _same(a: Copy, b: Copy) -> bool:
-    if a.when != b.when:
+    if a.when != b.when and a.when and b.when:
         return False
+    if a.when and b.when and (_bare(a) or _bare(b)):
+        return True
     uid = a.event.get("iCalUID")
     return bool(
         (uid and uid == b.event.get("iCalUID"))
         or (a.title and a.title.casefold() == b.title.casefold())
-        or (a.join and a.join.split("?")[0] == b.join.split("?")[0])
+        or (a.join and b.join and _room(a.join) == _room(b.join))
     )
 
 
@@ -193,18 +232,22 @@ def pick(calendars: list[dict], skip: list[str] | None = None, me: list[str] | N
     """The meetings that may need a page, those only a person can judge, and a count of the rest.
 
     A private event, and one of a kind in `skip`, is only counted, and hides its copies on other
-    calendars. An event that lists nobody else goes to `unsure`: a talk, or a call typed in by
-    hand, looks the same as an errand. When a meeting fills the same slot, `same_time_as` names
-    it: the user's own note of that meeting, or a clash.
+    calendars. One that gives nothing to match its copies by hides whatever starts with it.
+    An event that lists nobody else goes to `unsure`: a talk, or a call typed in by hand, looks
+    the same as an errand. When a meeting fills the same slot, `same_time_as` names it: the
+    user's own note of that meeting, or a clash.
     """
-    words = [w.strip() for w in skip or [] if w.strip()]
-    listed = re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, words))})(?!\w)", re.I)
+    words = [" ".join(w.split()) for w in skip or [] if w.strip()]
+    listed = re.compile(rf"(?<![^\W_])(?:{'|'.join(map(re.escape, words))})(?![^\W_])", re.I)
     copies = []
     for calendar in calendars:
         name = str(calendar.get("summary") or "calendar")
         for i, event in enumerate(calendar.get("events") or [], 1):
             where = f"event {i} of {name}"
-            copies.append(_copy(event, name, where, listed if words else None))
+            try:
+                copies.append(_copy(event, name, where, listed if words else None))
+            except (AttributeError, TypeError, ValueError) as exc:
+                raise Unreadable(f"{where} is not shaped like a calendar event") from exc
     found: dict[str, list[tuple[dt.datetime, dict]]] = {"meetings": [], "unsure": []}
     skipped: Counter[str] = Counter()
     mine = frozenset(address.strip().casefold() for address in me or [])
@@ -212,7 +255,8 @@ def pick(calendars: list[dict], skip: list[str] | None = None, me: list[str] | N
         live = [c for c in group if not c.skipped]
         hidden = next((c.hidden for c in group if c.hidden), "")
         if hidden or not live:
-            skipped[hidden or group[0].skipped] += 1
+            untold = any(not c.hidden for c in live) and all(_bare(c) for c in group if c.hidden)
+            skipped[UNTOLD if untold else hidden or group[0].skipped] += 1
             continue
         first, people = live[0].event, _people(live, mine)
 
@@ -265,7 +309,9 @@ def settings() -> dict:
         if not isinstance(found.get("folder", ""), str):
             raise ValueError("`folder` must be a text")
         lists = {key: _texts(found, key) for key in ("skip", "me") if key in found}
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
+        if path.is_symlink():
+            raise Unreadable(f"{path} points at a file that is not there") from exc
         return chosen
     except (OSError, ValueError) as exc:
         raise Unreadable(f"{path}: {exc}") from exc
@@ -292,8 +338,12 @@ def numbers(text: str) -> set[str]:
 
 
 def recorded(quote: str) -> set[str]:
-    """The numbers a quote stands for, with each clock time also written the 12-hour way."""
+    """The numbers a quote stands for, with each clock time in both the 12 and 24-hour way. The
+    offset of a timestamp is not a number anyone counted."""
+    quote = re.sub(r"(T\d\d:\d\d(?::\d\d(?:\.\d+)?)?)(?:[+-]\d\d:?\d\d|Z)", r"\1", quote)
     found = numbers(quote)
+    for hour, minute, half in re.findall(r"(?i)\b(\d{1,2})(?::(\d\d))?\s*([ap])\.?m\b", quote):
+        found.add(f"{int(hour) % 12 + 12 * (half in 'pP')}:{minute or '00'}")
     for token in list(found):
         clock = re.fullmatch(r"(\d{1,2}):(\d\d)(?::\d\d)?", token)
         if clock and int(clock[1]) < 24:
@@ -333,7 +383,17 @@ def _texts(table: dict, key: str) -> list[str]:
 
 
 def _flat(text: str) -> str:
-    return " ".join(text.split()).casefold()
+    return " ".join(text.replace("\u2019", "'").split()).casefold()
+
+
+def _says(text: str, phrase: str) -> bool:
+    """`phrase` stands in `text` whole: not 12 inside 212 or 1.12, nor mail inside emailed."""
+    whole = rf"(?<!\w)(?<!\d[.,:]){re.escape(_flat(phrase))}(?!\w)(?![.,:]\d)"
+    if not re.match(r"\w", _flat(phrase)):
+        whole = whole.replace(r"(?<!\w)(?<!\d[.,:])", "", 1)
+    if not re.search(r"\w$", _flat(phrase)):
+        whole = whole.replace(r"(?!\w)(?![.,:]\d)", "", 1)
+    return bool(re.search(whole, _flat(text)))
 
 
 def _source(table: dict, folder: pathlib.Path, now: dt.datetime) -> Source:
@@ -356,13 +416,17 @@ def _source(table: dict, folder: pathlib.Path, now: dt.datetime) -> Source:
         raise ValueError(f"{name}: `checked` is in the future")
     if file := table.get("file"):
         try:
-            held = _flat((folder / file).read_text(encoding="utf-8", errors="replace"))
-        except OSError as exc:
+            held = (folder / file).read_text(encoding="utf-8", errors="replace")
+        except (OSError, TypeError) as exc:
             raise ValueError(f"{name}: cannot read {file}") from exc
         for quote in quotes:
-            if _flat(quote) not in held:
+            if not _says(held, quote):
                 raise ValueError(f"{name}: {file} does not say {quote!r}")
     return Source(name, checked, "", quotes, counted)
+
+
+def _tables(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(v, dict) for v in value)
 
 
 def read_ledger(path: pathlib.Path, now: dt.datetime) -> Ledger:
@@ -380,11 +444,12 @@ def read_ledger(path: pathlib.Path, now: dt.datetime) -> Ledger:
     if start is not None and not isinstance(start, dt.datetime):
         raise ValueError("[meeting] start needs a date and a time")
     tables = data.get("source")
-    if not isinstance(tables, list) or not tables:
+    if not _tables(tables) or not tables:
         raise ValueError("no [[source]] is recorded")
     settled = []
-    for item in data.get("settled", []):
-        if not (item.get("topic") and item.get("how")):
+    done = data.get("settled", [])
+    for item in done if _tables(done) else [{}]:
+        if not all(isinstance(item.get(k), str) and item[k].strip() for k in ("topic", "how")):
             raise ValueError("each [[settled]] needs a `topic` and `how` it was settled")
         settled.append(_flat(item["topic"]))
     return Ledger(
@@ -465,7 +530,7 @@ class Heading(NamedTuple):
     text: str
 
 
-_BLOCKS = {"p", "li", "dt", "dd", "th", "td", "tr", "pre", "blockquote", "h1", "h2", "h3", "h4"}
+_BLOCKS = {"p", "li", "dt", "dd", "tr", "pre", "blockquote", "h1", "h2", "h3", "h4"}
 
 
 class Reader(HTMLParser):
@@ -480,6 +545,11 @@ class Reader(HTMLParser):
         self.headings: list[Heading] = []
         self.topics: list[str] = []
         self.sections: dict[str, str] = {"the top": ""}
+        self.claims: list[tuple[str, str]] = []  # each line, with what it stands under
+        self._under: dict[int, str] = {}  # the open headings by level; a <dt> or lead-in is 9
+        self._line = 0
+        self._item = 0  # how many <li> and <dd> are open
+        self._head = ""  # an h2's own text, held until its section opens
         self._open: tuple[int, str, str, int] | None = None
         self._section = "the top"
         self._skip = ""  # the element whose text is not the page's own
@@ -492,7 +562,24 @@ class Reader(HTMLParser):
 
     def _add(self, text: str) -> None:
         self.text += text
-        self.sections[self._section] += text
+        self._put(text)
+
+    def _put(self, text: str) -> None:
+        if self._open and self._open[0] == 2:
+            self._head += text
+        else:
+            self.sections[self._section] += text
+
+    def _claim(self, tag: str) -> None:
+        line = " ".join(self.text[self._line :].split())
+        self._line = len(self.text)
+        if not line:
+            return
+        if tag == "dt" or (tag == "p" and not self._item):
+            self._under.pop(9, None)
+        self.claims.append((" / ".join(self._under.values()), line))
+        if tag == "dt" or (tag == "p" and line.endswith(":")):
+            self._under[9] = line
 
     def handle_starttag(self, tag, attrs):
         a = {k: v or "" for k, v in attrs}
@@ -502,14 +589,17 @@ class Reader(HTMLParser):
             self._skip = tag
         if tag == "a" and "href" in a:
             self.links.append(a["href"])
-            self.sections[self._section] += f"[{a['href']}]"
+            self._put(f"[{a['href']}]")
         self.images += tag == "img"
+        self._item += tag in ("li", "dd")
         if re.fullmatch(r"h[1-4]", tag):
             self._open = (int(tag[1]), a.get("id", ""), a.get("data-tab", ""), len(self.text))
         elif tag == "tr":
             self._cell = 0
-        elif tag == "li":
+        elif tag in ("li", "p"):
             self._bold = False
+            if tag == "li" and self._come_up:
+                self._topic = ("li", len(self.text))
         elif tag == "td":
             self._cell += 1
             if self._cell == 1 and self._come_up:
@@ -519,23 +609,34 @@ class Reader(HTMLParser):
 
     def handle_endtag(self, tag):
         if self._topic and self._topic[0] == tag:
-            if topic := " ".join(self.text[self._topic[1] :].split()).strip(" .:"):
+            topic = " ".join(self.text[self._topic[1] :].split())
+            if tag == "li":  # no bold name, so the words before the first stop
+                topic = re.split(r"[:;.,(]", topic, maxsplit=1)[0]
+            if topic := topic.strip(" .:"):
                 self.topics.append(topic)
             self._topic = None
         if self._open and tag == f"h{self._open[0]}":
             self._heading(*self._open)
+        self._item -= tag in ("li", "dd")
         if tag == "table":
             self._cell = 0
         if tag == self._skip:
             self._skip = ""
+        elif tag in ("td", "th"):
+            self._add(" ")
         elif tag in _BLOCKS:
             self._add("\n")
+            self._claim(tag)
 
     def _heading(self, level: int, slug: str, tab: str, at: int) -> None:
         self._open = None
         heading = Heading(level, slug, tab, " ".join(self.text[at:].split()))
         self.headings.append(heading)
-        if COME_UP.search(heading.text):
+        self._under = {n: said for n, said in self._under.items() if n < level}
+        self._under[level] = heading.text
+        if self._come_up and level > self._come_up:
+            self.topics.append(heading.text)
+        elif COME_UP.search(heading.text):
             self._come_up = level
         elif self._come_up and level <= self._come_up:
             self._come_up = 0
@@ -544,7 +645,7 @@ class Reader(HTMLParser):
             while name in self.sections:
                 name, n = f"{label(heading)} ({n})", n + 1
             self._section = name
-            self.sections[name] = heading.text
+            self.sections[name], self._head = self._head, ""
 
     def handle_data(self, data):
         if not self._skip:
@@ -562,7 +663,7 @@ def render(source: str) -> str:
     return _markdown().convert(re.sub(r"<!--.*?-->", "", source, flags=re.S).strip())
 
 
-def _tables(body: str) -> str:
+def _scrolling(body: str) -> str:
     """A wide table scrolls inside itself, by keyboard too, so the page never does."""
     return re.sub(
         r"(<table>.*?</table>)",
@@ -589,7 +690,7 @@ def _page(body: str, read: Reader, kind: str) -> str:
         f"{MARK.format(kind='home' if kind == 'home' else 'meeting')}"
         f"<title>{html.escape(title)}</title>\n<style>\n{css}</style></head>\n"
         f'<body><nav aria-label="Sections"{" class=many" if rows > 2 else ""}>{links}</nav>\n'
-        f"<main>\n{_tables(body)}\n</main></body></html>\n"
+        f"<main>\n{_scrolling(body)}\n</main></body></html>\n"
     )
 
 
@@ -628,7 +729,11 @@ def _prose(source: str) -> list[Finding]:
 def _links(read: Reader, folder: pathlib.Path) -> list[Finding]:
     bad = []
     for link in dict.fromkeys(read.links):
-        url = urllib.parse.urlsplit(link)
+        try:
+            url = urllib.parse.urlsplit(link)
+        except ValueError:
+            bad.append(f"{link} (not a web address)")
+            continue
         anchor = urllib.parse.unquote(url.fragment)
         if url.scheme in ("http", "https", "mailto") and (url.netloc or url.scheme == "mailto"):
             continue
@@ -641,8 +746,9 @@ def _links(read: Reader, folder: pathlib.Path) -> list[Finding]:
             target = folder / urllib.parse.unquote(url.path)
             if not target.is_file():
                 bad.append(f"{link} (no such file)")
-            elif anchor and anchor not in Reader(target.read_text(encoding="utf-8")).ids:
-                bad.append(f"{link} (no such section in that file)")
+            elif anchor and target.suffix.lower() in (".html", ".htm"):
+                if anchor not in Reader(target.read_text(encoding="utf-8", errors="replace")).ids:
+                    bad.append(f"{link} (no such section in that file)")
     found = [Finding("BLOCK", "links", "; ".join(bad))] if bad else []
     if read.images:
         found.append(Finding("BLOCK", "images", "a page holds no images; link the file instead"))
@@ -654,7 +760,7 @@ def _numbers(read: Reader, ledger: Ledger) -> list[Finding]:
     for source in ledger.sources:
         for text in (*source.quotes, *source.counted):
             known |= recorded(text)
-    text, missing = read.text, {}
+    text, missing = "\n".join([read.text, *(h.tab for h in read.headings)]), {}
     for token, match in _tokens(text):
         if token not in known:
             around = text[max(0, match.start() - 25) : match.end() + 25]
@@ -666,14 +772,24 @@ def _numbers(read: Reader, ledger: Ledger) -> list[Finding]:
 
 
 def _unread(read: Reader, ledger: Ledger) -> list[Finding]:
-    """An unread source next to "no change" tells the user something nobody knows."""
-    names = [s.name for s in ledger.sources if s.unread]
-    return [
-        Finding("BLOCK", "unread", f"{name} was not read, but the page says “{line.strip()}”")
-        for line in read.text.splitlines()
-        for name in names
-        if _flat(name) in _flat(line) and NO_CHANGE.search(line)
-    ]
+    """An unread source next to "no change" tells the user something nobody knows. The name may
+    stand in the line, or in the heading, term or lead-in the line sits under."""
+
+    def named(sources: list[Source], text: str) -> list[str]:
+        short = {s.name: re.sub(r"^(?:the|my|your) ", "", s.name, flags=re.I) for s in sources}
+        return [name for name, said in short.items() if _says(text, said)]
+
+    unread = [s for s in ledger.sources if s.unread]
+    known = [s for s in ledger.sources if s.checked]
+    found = []
+    for under, line in read.claims:
+        if NO_CHANGE.search(_flat(line)):
+            names = named(unread, line) or (not named(known, line) and named(unread, under)) or []
+            found += [
+                Finding("BLOCK", "unread", f"{name} was not read, but the page says “{line}”")
+                for name in names
+            ]
+    return found
 
 
 def _parts(read: Reader, ledger: Ledger, body: str) -> list[Finding]:
@@ -683,10 +799,15 @@ def _parts(read: Reader, ledger: Ledger, body: str) -> list[Finding]:
         found.append(Finding("BLOCK", "title", f"a page has one `# title`; this has {titles}"))
     if not any(COME_UP.search(h.text) for h in read.headings):
         found.append(Finding("BLOCK", "come-up", "add a `## Might come up` section"))
+    if "{tab:" in read.text:
+        said = "a {tab: name} did not apply; put it last in a ## or ### heading, as plain text"
+        found.append(Finding("BLOCK", "tab", said))
     called = ledger.kind in ("call", "both") or any(CALL_LINK.match(u) for u in read.links)
     if called and ledger.kind != "home":
         first = Reader(body.split("<h1", 1)[0]).text
-        asks = re.search(r"\b(?:transcript|summary)\b", first, re.I)
+        asks = re.search(
+            r"\b(?:turn|switch|start|enable)\b.*\b(?:transcript\w*|summary)\b", first, re.I | re.S
+        )
         checks = re.search(r"\b(?:running|is on|it's on)\b", first, re.I)
         if not (asks and checks):
             line = "ask the host to turn on the transcript or AI summary, and check it is running"
@@ -695,20 +816,30 @@ def _parts(read: Reader, ledger: Ledger, body: str) -> list[Finding]:
 
 
 def _carried(read: Reader, ledger: Ledger, source: pathlib.Path, out: pathlib.Path):
-    if ledger.kind == "home":
+    """A topic nobody reached moves to the next page, or is said to be settled."""
+    if ledger.kind == "home" or ledger.previous == "none":
         return []
+    pages = _pages(out.parent)
     if not ledger.previous:
-        others = [p for p, kind in _pages(out.parent) if kind == "meeting" and p != out]
+        others = [p for p, kind in pages if kind == "meeting" and p != out]
         if not others:
             return []
-        said = f"{others[-1].name} is here too; set `previous` if it is the same meeting"
-        return [Finding("REVIEW", "carried", said)]
+        series = any(kind == "home" for _, kind in pages)
+        said = f"{others[-1].name} is here too; set `previous` to the last page of this meeting"
+        said += ', or to "none" if this is its first'
+        return [Finding("BLOCK" if series else "REVIEW", "carried", said)]
+    path = source.parent / ledger.previous
     try:
-        old = Reader(render((source.parent / ledger.previous).read_text(encoding="utf-8")))
-    except OSError:
-        return [Finding("BLOCK", "carried", f"cannot read the previous page {ledger.previous}")]
-    text = _flat(read.text)
-    lost = [t for t in old.topics if _flat(t) not in text and _flat(t) not in ledger.settled]
+        if path.resolve() == source.resolve():
+            raise ValueError("that is this page")
+        old = Reader(render(path.read_text(encoding="utf-8")))
+        if not any(COME_UP.search(h.text) for h in old.headings):
+            raise ValueError("no “Might come up” section")
+    except (OSError, ValueError) as exc:
+        why = "no such file" if isinstance(exc, FileNotFoundError) else exc
+        said = f"cannot use {ledger.previous} as the previous page: {why}"
+        return [Finding("BLOCK", "carried", said)]
+    lost = [t for t in old.topics if not _says(read.text, t) and _flat(t) not in ledger.settled]
     if not lost:
         return []
     said = f"{', '.join(lost)}: keep under “Might come up”, or add a [[settled]] entry"
@@ -728,7 +859,7 @@ def _pages(folder: pathlib.Path) -> list[tuple[pathlib.Path, str]]:
 def _home(read: Reader, ledger: Ledger, out: pathlib.Path) -> list[Finding]:
     if ledger.kind != "home":
         return []
-    linked = {urllib.parse.unquote(link.split("#")[0]) for link in read.links}
+    linked = {posixpath.normpath(urllib.parse.unquote(link.split("#")[0])) for link in read.links}
     lost = [p.name for p, kind in _pages(out.parent) if kind == "meeting" and p.name not in linked]
     tabs = {_flat(label(h)) for h in read.headings if h.level == 2}
     people = [name for name in ledger.people if _flat(name) not in tabs]
@@ -740,23 +871,22 @@ def _home(read: Reader, ledger: Ledger, out: pathlib.Path) -> list[Finding]:
     return found
 
 
-def _private(source: pathlib.Path, out: pathlib.Path) -> list[Finding]:
+def _private(path: pathlib.Path, severity: str = "BLOCK") -> list[Finding]:
     """The page holds other people's unpublished work, so git must not pick it up."""
-    found = []
-    for path, severity in ((out, "BLOCK"), (source, "REVIEW")):
-        path = path.resolve()
-        repo = next((p for p in path.parents if (p / ".git").exists()), None)
-        if repo is None:
-            continue
-        try:
-            asked = ["git", "-C", str(repo), "check-ignore", "-q", "--", str(path)]
-            ignored = subprocess.run(asked, capture_output=True, check=False).returncode == 0
-        except OSError:
-            ignored = False
-        if not ignored:
-            said = f"{path.name} is inside the git repository {repo}, which does not ignore it"
-            found.append(Finding(severity, "private", said))
-    return found
+    path = path.resolve()
+    repo = next((p for p in path.parents if (p / ".git").exists()), None)
+    if repo is None:
+        return []
+    try:
+        asked = ["git", "-C", str(repo), "check-ignore", "-q", "--", str(path)]
+        ignored = subprocess.run(asked, capture_output=True, check=False).returncode == 0
+    except OSError:
+        ignored = False
+    said = f"{path.name} is inside the git repository {repo}, which does not ignore it"
+    return [] if ignored else [Finding(severity, "private", said)]
+
+
+_UNREAD = re.compile(r'<p class="checked">[^<]*?(Not read, so unknown: [^<]*)</p>')
 
 
 def build(
@@ -768,12 +898,20 @@ def build(
 ) -> Result:
     """Check the source and its ledger, and write the page unless something blocks."""
     now = now or dt.datetime.now(dt.UTC)
-    text = source.read_text(encoding="utf-8")
+    if out.suffix != ".html":
+        said = f"write the page to a .html file, not {out.name}"
+        return Result([Finding("BLOCK", "overwrite", said)], "blocked", [], 0)
+    try:
+        text = source.read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        said = f"cannot read {source.name}: {exc}"
+        return Result([Finding("BLOCK", "sources", said)], "blocked", [], 0)
     plain = re.sub(r"[ \t]*\{tab:[^{}\n]*\}", "", text)
     body = render(text)
     read = Reader(body)
     found, words = _budget(plain)
-    found += _prose(plain) + _links(read, out.parent) + _private(source, out)
+    found += _prose(html.unescape("\n\n".join([plain, *(h.tab for h in read.headings)])))
+    found += _links(read, out.parent) + _private(out) + _private(source, "REVIEW")
     try:
         ledger = read_ledger(source.with_suffix(".toml"), now)
     except ValueError as exc:
@@ -797,6 +935,8 @@ def build(
         before, after = Reader(old).sections, Reader(page).sections
         changed = [name for name, words_ in after.items() if before.get(name) != words_]
         changed += [f"{name} (removed)" for name in before if name not in after]
+        if _UNREAD.findall(old) != _UNREAD.findall(page):
+            changed.append("which sources could not be read")
         state = "changed" if changed else "unchanged"
     out.write_text(page, encoding="utf-8")
     return Result(found, state, changed, words)
@@ -816,7 +956,7 @@ def shots(page: pathlib.Path, folder: pathlib.Path) -> list[Finding]:
     except ImportError:
         sys.exit(f"screenshots need Playwright: run this through `{WITH}`")
     folder.mkdir(parents=True, exist_ok=True)
-    found = []
+    found = _private(folder / f"{page.stem}.png", "REVIEW")
     with sync_playwright() as pw:
         try:
             browser = pw.chromium.launch()

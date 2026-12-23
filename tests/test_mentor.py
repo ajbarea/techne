@@ -677,6 +677,290 @@ def test_the_command_builds_and_blocks(desk):
     assert done.returncode == 1 and "BLOCK numbers" in done.stdout and "9,999" in done.stdout
 
 
+# ---- what the first review found ----
+
+
+UNREAD_NOTES = """
+[[source]]
+name = "Priya's notes"
+unread = "the folder asks for access"
+"""
+SECRET = event("SECRET biopsy", iCalUID="u1", location="Clinic")
+CLINIC = {"visibility": "private", "start": SECRET["start"]}
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        CLINIC,
+        {**CLINIC, "iCalUID": "u1"},
+        {"visibility": "private", "iCalUID": "u1"},
+        {"visibility": "private", "iCalUID": "u1", "start": "soon"},
+        {**CLINIC, "summary": "secret  biopsy"},
+    ],
+    ids=["bare", "uid", "uid-no-start", "uid-bad-start", "title"],
+)
+@pytest.mark.parametrize("first", [True, False])
+def test_a_private_copy_hides_the_open_one_however_little_it_says(hidden, first):
+    found = pick(*([[hidden], [SECRET]] if first else [[SECRET], [hidden]]))
+    assert found["meetings"] == found["unsure"] == [] and "SECRET" not in json.dumps(found)
+    assert sum(found["skipped"].values()) == 1
+
+
+def test_a_bare_private_event_says_why_it_took_a_meeting_with_it():
+    assert "may be a copy" in next(iter(pick([CLINIC], [SECRET])["skipped"]))
+
+
+@pytest.mark.parametrize(
+    "mark",
+    [{"visibility": v} for v in ("PRIVATE", "Private", "CONFIDENTIAL", "secret")]
+    + [{"sensitivity": "private"}, {"sensitivity": "Personal"}],
+    ids=str,
+)
+def test_any_spelling_of_private_is_private(mark):
+    assert pick([event(**mark)])["skipped"] == {"private": 1}
+
+
+def test_an_open_visibility_is_not_private():
+    assert len(pick([event(visibility="public", sensitivity="normal")])["meetings"]) == 1
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"title": "my_therapy_session"},
+        {"title": "Eye   exam"},
+        {"creator": {"displayName": "Therapy Desk"}},
+        {
+            "conferenceData": {
+                "entryPoints": [{"entryPointType": "video", "uri": "https://therapy.zoom.us/j/1"}]
+            }
+        },
+        {"attendees": ["desk@therapy.example.org"]},
+    ],
+    ids=["underscore", "spaces", "creator", "link", "plain-address"],
+)
+def test_a_skip_word_is_found_wherever_it_stands(fields):
+    found = pick([event(**fields)], skip=["therapy", "eye exam"])
+    assert found["skipped"] == {"on your skip list": 1}
+
+
+def test_a_broken_hidden_event_neither_stops_the_pick_nor_names_its_calendar():
+    broken = event(start="2031-03-04T10:00:00-05:00")
+    broken["start"] = {"dateTime": "soon"}
+    found = mentor.pick([{"summary": "Therapy", "events": [broken]}], ["therapy"])
+    assert found["skipped"] == {"on your skip list": 1}
+
+
+def test_two_webex_meetings_at_once_stay_two_and_one_invited_twice_is_one():
+    link = "https://lab.webex.com/lab/j.php?MTID="
+    pair = [event("A", location=f"{link}m1"), event("B", location=f"{link}m2")]
+    assert len(pick(pair)["meetings"]) == 2
+    zoom = "https://x.zoom.us/j/5"
+    pair = [event("A", location=zoom), event("B", location=f"{zoom}?pwd=abc")]
+    assert len(pick(pair)["meetings"]) == 1
+
+
+def test_plain_addresses_and_times_are_read_and_nonsense_is_named_by_position():
+    plain = event(attendees=["okafor@example.org"])
+    plain["start"], plain["end"] = plain["start"]["dateTime"], plain["end"]["dateTime"]
+    assert pick([plain])["meetings"][0]["people"] == ["okafor@example.org"]
+    with pytest.raises(mentor.Unreadable, match="event 1 of cal0"):
+        pick([event(conferenceData="none")])
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "| Source | State |\n|---|---|\n| Priya's notes | no change |",
+        "## Priya's notes\n\nNo change since last week.",
+        "Priya's notes hasn\u2019t changed.",
+        "Priya\u2019s notes: no change.",
+        "Priya's notes\n:   Nothing new.",
+        "Priya's notes:\n\n- nothing new",
+    ],
+    ids=["row", "heading", "curly-claim", "curly-name", "term", "lead-in"],
+)
+def test_no_change_is_caught_wherever_the_source_is_named(desk, said):
+    ledger = LEDGER + UNREAD_NOTES
+    assert "unread" in blocks(desk.build(page=f"{PAGE}\n\n{said}\n", ledger=ledger))
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Priya's notes could not be read.\n\nThe site map is unchanged.",
+        "Priya's notes:\n\n- not read\n\nThe site map is unchanged.",
+        "Marco noted it; the site map is unchanged.",
+        "## Priya's notes\n\nNot read. Marco's draft is unchanged.",
+    ],
+)
+def test_no_change_about_something_else_is_allowed(desk, said):
+    ledger = LEDGER + UNREAD_NOTES + UNREAD_NOTES.replace("Priya's notes", "note")
+    assert "unread" not in blocks(desk.build(page=f"{PAGE}\n\n{said}\n", ledger=ledger))
+
+
+def test_a_source_that_can_no_longer_be_read_is_a_change(desk):
+    readable = UNREAD_NOTES.replace(
+        'unread = "the folder asks for access"', "checked = 2031-03-04T09:05:00-05:00"
+    )
+    assert desk.build(ledger=LEDGER + readable).state == "new"
+    assert desk.build(ledger=LEDGER + UNREAD_NOTES).state == "changed"
+    assert desk.build(ledger=LEDGER + UNREAD_NOTES).state == "unchanged"
+
+
+@pytest.mark.parametrize(
+    ("quote", "yes", "no"),
+    [
+        ("2031-03-04T10:00:00-07:00", {"10", "10:00"}, {"7", "7:00"}),
+        ("open 10:00-11:30", {"10:00", "11:30"}, set()),
+        ("at 2:00 PM", {"2:00", "14:00"}, {"02:00"}),
+        ("at 12 a.m.", {"12", "0:00"}, {"24:00"}),
+    ],
+)
+def test_the_numbers_a_time_stands_for(quote, yes, no):
+    assert yes <= mentor.recorded(quote) and not no & mentor.recorded(quote)
+
+
+@pytest.mark.parametrize(
+    ("held", "quote", "whole"),
+    [
+        ("counted 212 crabs", "12 crabs", False),
+        ("1,212 crabs", "212 crabs", False),
+        ("0.12 of it", "12 of it", False),
+        ("up 12.5", "up 12", False),
+        ("up 12.", "up 12", True),
+        ("(12 crabs)", "(12 crabs)", True),
+        ("he emailed me", "email", False),
+        ("Dr. Okafor\u2019s  Map", "okafor's map", True),
+    ],
+)
+def test_a_quote_or_name_must_stand_whole(held, quote, whole):
+    assert mentor._says(held, quote) is whole
+
+
+@pytest.mark.parametrize(("tab", "gate"), [("999 crabs", "numbers"), ("a \u2014 b", "em-dash")])
+def test_a_tab_label_passes_the_gates_its_page_does(desk, tab, gate):
+    assert gate in blocks(desk.build(page=f"{PAGE}\n\n## Crabs {{tab: {tab}}}\n\nMany.\n"))
+
+
+@pytest.mark.parametrize("heading", ["#### Crabs {tab: C}", "## Crabs {tab: *C*}"])
+def test_a_tab_name_that_did_not_apply_blocks(desk, heading):
+    assert "tab" in blocks(desk.build(page=f"{PAGE}\n\n{heading}\n\nMany.\n"))
+
+
+def previous(desk, text, name="before.md"):
+    (desk.source.parent / name).write_text(text)
+    return LEDGER.replace("[meeting]\n", f'[meeting]\nprevious = "{name}"\n')
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        "- Paint order: two days",
+        "### Paint order\n\nTwo days.",
+        "**Tank.** Done.\n\n**Paint order.** Two days.",
+        "1. **Paint order** is booked",
+    ],
+    ids=["list", "heading", "second-bold", "numbered"],
+)
+def test_an_open_topic_is_seen_however_it_was_listed(desk, listed):
+    ledger = previous(desk, f"# Old\n\n## Might come up\n\n{listed}\n")
+    assert "Paint order" in blocks(desk.build(ledger=ledger))["carried"]
+
+
+def test_a_topic_inside_another_word_is_not_carried(desk):
+    ledger = previous(desk, "# Old\n\n## Might come up\n\n- AI\n")
+    assert "AI" in blocks(desk.build(page=f"{PAGE}\n\nMarco said so.\n", ledger=ledger))["carried"]
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [("old.html", "<h2>Might come up</h2>"), ("old-after.md", "# After\n\nWe talked.\n")],
+)
+def test_a_previous_page_that_holds_no_topics_list_blocks(desk, name, text):
+    assert name in blocks(desk.build(ledger=previous(desk, text, name)))["carried"]
+
+
+def test_a_page_is_not_its_own_previous_page(desk):
+    ledger = LEDGER.replace("[meeting]\n", f'[meeting]\nprevious = "{desk.source.name}"\n')
+    assert "carried" in blocks(desk.build(ledger=ledger))
+
+
+def test_a_series_must_name_its_previous_page(desk):
+    for name, kind in (("index", "home"), ("2031-02-25-kelp", "meeting")):
+        (desk.out.parent / f"{name}.html").write_text(mentor.MARK.format(kind=kind))
+    assert "2031-02-25-kelp.html" in blocks(desk.build())["carried"]
+    first = LEDGER.replace("[meeting]\n", '[meeting]\nprevious = "none"\n')
+    assert "carried" not in blocks(desk.build(ledger=first))
+
+
+def test_a_new_section_is_the_only_change_named(desk):
+    desk.build()
+    assert desk.build(page=f"{PAGE}\n\n## Priya\n\nBack on Monday.\n").changed == ["Priya"]
+
+
+def test_a_link_into_a_pdf_is_not_read_for_anchors(desk):
+    (desk.out.parent / "deck.pdf").write_bytes(b"%PDF \xff\xfe")
+    assert blocks(desk.build(page=f"{PAGE}\n\n[slides](deck.pdf#page=3)\n")) == {}
+
+
+def test_a_malformed_web_address_blocks(desk):
+    assert "links" in blocks(desk.build(page=f"{PAGE}\n\n[x](http://[::1)\n"))
+
+
+@pytest.mark.parametrize(
+    "extra", ['settled = ["x"]', 'source = ["x"]', "settled = 3", "[[settled]]\ntopic = 3"]
+)
+def test_a_ledger_of_the_wrong_shape_blocks_with_a_reason(desk, extra):
+    ledger = extra + "\n" + (LEDGER if "source" not in extra else '[meeting]\nkind = "call"\n')
+    assert "sources" in blocks(desk.build(ledger=ledger))
+
+
+def test_unreadable_files_block_with_a_reason(desk):
+    ledger = previous(desk, "")
+    (desk.source.parent / "before.md").write_bytes(b"\xff\xfe")
+    assert "carried" in blocks(desk.build(ledger=ledger))
+    desk.source.write_bytes(b"\xff\xfe")
+    assert "sources" in blocks(mentor.build(desk.source, desk.out))
+
+
+def test_a_miscopied_quote_is_not_found_in_its_file(desk):
+    (desk.source.parent / "draft.txt").write_text("We counted 212 crabs at 14 sites.")
+    ledger = LEDGER.replace('quotes = ["We counted 212', 'file = "draft.txt"\nquotes = ["12')
+    assert (
+        "draft.txt" in blocks(desk.build(page=PAGE.replace("212", "12"), ledger=ledger))["sources"]
+    )
+
+
+def test_a_settings_link_to_nothing_stops_the_pick(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    (tmp_path / "graphe").mkdir()
+    (tmp_path / "graphe" / "mentor.toml").symlink_to(tmp_path / "gone.toml")
+    with pytest.raises(mentor.Unreadable, match="not there"):
+        mentor.settings()
+
+
+def test_a_home_may_link_a_page_with_a_leading_dot(desk):
+    (desk.out.parent / "2031-02-25-kelp.html").write_text(mentor.MARK.format(kind="meeting"))
+    ledger = LEDGER.replace('kind = "call"', 'kind = "home"')
+    page = f"{PAGE}\n\n[Last week](./2031-02-25-kelp.html)\n"
+    assert "home" not in blocks(desk.build(page=page, ledger=ledger))
+
+
+def test_the_page_never_overwrites_its_source(desk):
+    desk.build()
+    before = desk.source.read_text()
+    assert "overwrite" in blocks(mentor.build(desk.source, desk.source, replace=True))
+    assert desk.source.read_text() == before
+
+
+def test_a_line_that_only_mentions_a_summary_is_not_the_transcript_line(desk):
+    head, rest = PAGE.split("# ", 1)
+    said = "**The summary of the boat trip is on the desk.**\n\n"
+    assert "transcript" in blocks(desk.build(page=head.split("**")[0] + said + "# " + rest))
+
+
 # ---- in a browser ----
 
 
@@ -690,6 +974,13 @@ def test_the_template_fits_both_widths_and_its_tabs_land(tmp_path):
     assert mentor.shots(out, tmp_path / "shots") == []
     names = sorted(p.name for p in (tmp_path / "shots").iterdir())
     assert names == [f"{out.stem}-{w}-{s}.png" for w in (400, 960) for s in ("dark", "light")]
+
+
+@needs_browser
+def test_screenshots_git_would_pick_up_are_pointed_out(desk):
+    desk.build()
+    subprocess.run(["git", "init", "-q", str(desk.folder)], check=True)
+    assert [f[:2] for f in mentor.shots(desk.out, desk.folder / "shots")] == [("REVIEW", "private")]
 
 
 @needs_browser
