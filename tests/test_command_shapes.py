@@ -656,6 +656,19 @@ def test_a_foreground_refusal_says_the_ampersand_is_why(cs):
     assert cs.check(retry, False, {LOOPS}) == []
 
 
+def test_both_loop_refusals_say_how_to_read_a_list(cs):
+    """A list piped into `while read` is refused; the form both messages name passes."""
+    piped = "git ls-files | while read -r x; do echo $x; done"
+    saved = "git ls-files > f; while read -r x; do echo $x; done < f"
+    for before, background, message in (
+        ("", True, cs.LOOP_DENY),
+        ("npm run dev & ", False, cs.LOOP_DENY_AMP),
+    ):
+        assert cs.check(before + piped, background, {LOOPS}) == [message]
+        assert "`while read -r x; do ...; done < f`" in message
+        assert cs.check(before + saved, background, {LOOPS}) == []
+
+
 def test_a_foreground_loop_passes(cs):
     assert cs.check("while true; do sleep 1; done", False, BOTH) == []
 
