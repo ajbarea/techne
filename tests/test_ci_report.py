@@ -491,8 +491,9 @@ def test_the_log_archive_splits_each_job_by_step_file():
     )
 
 
-def test_the_archive_writes_a_slash_in_a_job_name_as_an_underscore():
-    """As in run 51453718520, whose "mutants 3/3" job is the folder "mutants 3_3"."""
+def test_the_archive_changes_a_slash_and_a_colon_in_a_job_name():
+    """As ajbarea/klepsydra run 51453718520 ("mutants 3_3") and astral-sh/uv run 51400437388
+    ("python on debian12", the job "python on debian:12")."""
     import io
     import zipfile
 
@@ -503,13 +504,30 @@ def test_the_archive_writes_a_slash_in_a_job_name_as_an_underscore():
                 z.writestr(n, "\x1b[31merror: a mutant survived\x1b[0m\n")
         return buf.getvalue()
 
-    jobs = [{"id": 1, "name": "mutants 3/3"}, {"id": 2, "name": "checks"}]
-    got = ci_report.split_archive(archive("mutants 3_3/5_Run.txt", "checks/5_Run.txt"), jobs)
+    jobs = [{"id": 1, "name": "mutants 3/3"}, {"id": 2, "name": "on debian:12"}]
+    got = ci_report.split_archive(archive("mutants 3_3/5_Run.txt", "on debian12/5_Run.txt"), jobs)
     assert got == {i: {5: "error: a mutant survived\n"} for i in (1, 2)}
-    twins = [{"id": 1, "name": "a/b"}, {"id": 2, "name": "a_b"}]
-    assert ci_report.split_archive(archive("a_b/5_Run.txt"), twins) == {}, (
-        "two jobs with one folder are never told apart by guess"
-    )
+    for one, two, folder in (("a/b", "a_b", "a_b"), ("a: b", "a b", "a b")):
+        twins = [{"id": 1, "name": one}, {"id": 2, "name": two}]
+        assert ci_report.split_archive(archive(f"{folder}/5_Run.txt"), twins) == {}, (
+            "two jobs with one folder are never told apart by guess"
+        )
+
+
+@pytest.mark.parametrize(
+    ("raw", "want"),
+    [
+        ("\x1b[1;31merror:\x1b[0m x", "error: x"),
+        ("\x9b31merror:\x9b0m x", "error: x"),
+        ("\x1b]0;title\x1b\\error: x", "error: x"),
+        ("\x9d0;title\x9cerror: x", "error: x"),
+        ("\x1b]0;never ended\rerror: x\r\n", "\nerror: x\n"),
+        ("\x1b(Bok \x85\x1b", "ok "),
+        ("plain [31m caf\u00e9 \u2713", "plain [31m caf\u00e9 \u2713"),
+    ],
+)
+def test_plain_takes_out_the_sequences_and_nothing_else(raw, want):
+    assert ci_report.plain(raw) == want
 
 
 @pytest.mark.parametrize("version", ["old", "new"])

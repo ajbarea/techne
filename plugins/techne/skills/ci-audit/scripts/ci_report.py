@@ -40,9 +40,12 @@ LOCATION = re.compile(
 )
 STAMP = re.compile(r"^\ufeff?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z ?")
 VOLATILE = re.compile(r"\d{4}-\d\d-\d\dT[\d:.]+Z|/home/runner/work/[^/]+/[^/]+/|\b\d+(\.\d+)?s\b")
-# A terminal's control (CSI) and command (OSC) sequences, any other escape, and a stray ESC.
+# A terminal's control (CSI) and command (OSC) sequences, any other escape, a stray ESC, and
+# the one-character forms of the same (U+0080 to U+009F), which gh refuses too.
 ESCAPE = re.compile(
-    r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)?|\x1b[ -/]*[0-~]?"
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
+    r"|(?:\x1b\]|\x9d)[^\x07\x1b\x9c\n]*(?:\x07|\x1b\\|\x9c)?"
+    r"|\x1b[ -/]*[0-~]?|[\x80-\x9f]"
 )
 ESCAPES_FLAG = "--allow-escape-sequences"
 TAIL = 30
@@ -70,26 +73,25 @@ def gh_bytes(path: str) -> bytes:
 
 
 def plain(text: str) -> str:
-    """`text` with no terminal escape sequence, which could act on the terminal
-    that shows it and hides words like "error:" from a search."""
-    return ESCAPE.sub("", text)
+    """`text` with "\\n" line ends and no terminal escape sequence, which could act
+    on the terminal that shows it and hides words like "error:" from a search."""
+    return ESCAPE.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
 
 
 def gh(path: str) -> str:
-    text = gh_bytes(path).decode("utf-8", errors="replace")
-    return plain(text.replace("\r\n", "\n").replace("\r", "\n"))
+    return plain(gh_bytes(path).decode("utf-8", errors="replace"))
 
 
 def split_archive(data: bytes, jobs: list[dict]) -> dict[int, dict[int, str]]:
     """The run's log archive as {job id: {step number: text}}. The archive holds
     "<job name>/<n>_<step name>.txt" per step, with a "/" in the job's name
-    written "_"; a job whose name is shared or absent is left out, and falls back
+    written "_" and a ":" dropped; a job whose name is shared or absent is left out, and falls back
     to its whole log."""
     import io
 
     by_name: dict[str, list[dict]] = {}
     for j in jobs:
-        by_name.setdefault(j["name"].replace("/", "_"), []).append(j)
+        by_name.setdefault(j["name"].replace("/", "_").replace(":", ""), []).append(j)
     out: dict[int, dict[int, str]] = {}
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         for info in z.infolist():
