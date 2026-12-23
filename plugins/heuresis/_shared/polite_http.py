@@ -2,7 +2,7 @@
 
 Every client in this repo that calls a scholarly or search host goes through `fetch`:
 
-- Requests to one host are spaced by a minimum interval (INTERVALS), across processes. A short
+- Requests to one host are spaced by a minimum interval (INTERVALS), across processes. A
   file lock in a per-user cache folder guards a per-host state file. A caller waits for the
   host's next free slot without the lock, then holds it while it sends, so one request per host
   is in flight and a long backoff never holds the lock.

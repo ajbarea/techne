@@ -41,7 +41,7 @@ Verify outcomes are deliberately distinct, because conflating them is how a blin
 quiet. **verified** resolved and matched. **unresolved** carried an identifier that the API did
 not answer for -- transient, says nothing about the entry. **unverifiable** carries no `eprint`,
 no `doi` and nothing that points at OpenReview, so there is nothing to resolve and no run will
-ever check it; an entry that names an OpenReview venue but no forum id joins it when the title
+ever check it; an entry with an OpenReview link or venue but no forum id joins it when the title
 search finds no record. `lint` accepts those entries because `url` and `howpublished` are
 resolvable-by-a-human; `verify` cannot follow them, and prints them by name every run so the set
 stays visible rather than hiding inside a count. **uncompared** is a hand-written entry whose
