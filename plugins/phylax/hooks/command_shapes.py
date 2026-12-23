@@ -27,6 +27,7 @@ Runs on the system python3, so it stays compatible with 3.9 (macOS's).
 
 from __future__ import annotations
 
+import itertools
 import math
 import re
 from collections.abc import Sequence
@@ -420,28 +421,24 @@ def loops(command: list[str]) -> str:
     return "read" if tok == "while" and rest and rest[0] == "read" else "wait"
 
 
-def _loop_word(command: list[str]) -> str:
-    """The `do` or `done` COMMAND starts with, else "". After `;;`, `(` or `|` the word is a
-    `case` arm's pattern (`done)`), never the keyword."""
-    pattern = getattr(command, "sep", "") in (";;", ";&", "(", "|")
-    return command[0] if command[0] in ("do", "done") and not pattern else ""
+def _loop_step(command: Group) -> int:
+    """How many loops deeper the code after COMMAND's first word is: 1 for `do`, -1 for `done`,
+    else 0. After `;;`, `(` or `|` the word is a `case` arm's pattern (`done)`), no keyword."""
+    if command.sep in (";;", ";&", "(", "|"):
+        return 0
+    return (command[0] == "do") - (command[0] == "done")
 
 
-def loop_extent(commands: Sequence[list[str]], k: int) -> tuple[int | None, int | None]:
+def loop_extent(commands: Sequence[Group], k: int) -> tuple[int | None, int | None]:
     """Where the body of the loop COMMANDS[K] opens starts (its `do`) and ends (its `done`)."""
-    body = next((j for j in range(k + 1, len(commands)) if _loop_word(commands[j]) == "do"), None)
+    body = next((j for j in range(k + 1, len(commands)) if _loop_step(commands[j]) == 1), None)
     if body is None:
         return None, None
-    depth = 0
-    for j in range(body, len(commands)):
-        word = _loop_word(commands[j])
-        depth += (word == "do") - (word == "done")
-        if depth == 0:
-            return body, j
-    return body, None
+    depths = itertools.accumulate(_loop_step(c) for c in commands[body:])
+    return body, next((j for j, depth in enumerate(depths, body) if depth == 0), None)
 
 
-def sleeps(commands: Sequence[list[str]], k: int) -> bool:
+def sleeps(commands: Sequence[Group], k: int) -> bool:
     """Whether the loop COMMANDS[K] opens runs `sleep`, in its condition or its body: it waits
     for something, where a loop without one computes."""
     _, done = loop_extent(commands, k)
@@ -452,7 +449,7 @@ def sleeps(commands: Sequence[list[str]], k: int) -> bool:
     return False
 
 
-def reads_to_end(commands: Sequence[list[str]], k: int) -> bool:
+def reads_to_end(commands: Sequence[Group], k: int) -> bool:
     """Whether the `read` loop COMMANDS[K] opens takes its input from a file, a heredoc or a
     here-string on its `done`, which ends; a pipe or a process substitution may never end."""
     _, done = loop_extent(commands, k)
@@ -484,7 +481,7 @@ def _reads_clock(command: list[str]) -> bool:
     return any(SECONDS_RE.search(w) for w in words)
 
 
-def on_clock(commands: Sequence[list[str]], k: int) -> bool:
+def on_clock(commands: Sequence[Group], k: int) -> bool:
     """Whether bash's clock, `$SECONDS`, bounds the loop that COMMANDS[K] opens: read in its
     condition (the commands before the one that starts with `do`), or tested in its body with
     an `exit` or a `break` that leaves this loop as that test's own consequent (`[ $SECONDS
@@ -496,12 +493,11 @@ def on_clock(commands: Sequence[list[str]], k: int) -> bool:
     if body is None:
         return False
     end = len(commands) if done is None else done
-    own = getattr(commands[k], "parens", 0)
+    own = commands[k].parens
     level = 0  # how many loops deep, counting this one
     levels = []
     for j in range(body, end):
-        word = _loop_word(commands[j])
-        level += (word == "do") - (word == "done")
+        level += _loop_step(commands[j])
         levels.append(level)
     for j in range(body, end):
         if not _reads_clock(commands[j]):
@@ -520,7 +516,7 @@ def on_clock(commands: Sequence[list[str]], k: int) -> bool:
             if head == "then":
                 in_then = True
                 nxt = nxt[1:]
-            elif not (getattr(nxt, "sep", "") in ("&&", "||") or braces or in_then):
+            elif not (commands[m].sep in ("&&", "||") or braces or in_then):
                 break  # a `;` or a newline ends the test's own and-or list
             braces += nxt[: command_start(nxt)].count("{")
             if nxt[:1] == ["}"]:
@@ -528,7 +524,7 @@ def on_clock(commands: Sequence[list[str]], k: int) -> bool:
                 # the count stops at zero rather than going negative (and so truthy).
                 braces = max(0, braces - sum(w == "}" for w in nxt))
                 continue
-            if getattr(commands[m], "parens", 0) != own:
+            if commands[m].parens != own:
                 continue
             if _reads_clock(nxt) or _is_test(nxt):
                 break
@@ -758,9 +754,9 @@ class Scan:
     """What a command runs that these guards refuse, read through the nesting bash runs."""
 
     def __init__(self) -> None:
-        # One per loop: whether a `timeout` or a clock bounds it, and whether `&` detaches it.
-        self.loops: list[tuple[bool, bool]] = []
-        self.waits = False  # a loop nothing bounds runs `sleep`, and reads no input to its end
+        # One per loop: whether a `timeout`, a clock or the end of its input bounds it, whether
+        # `&` detaches it, and whether it is an unbounded wait: it runs `sleep` and reads no input.
+        self.loops: list[tuple[bool, bool, bool]] = []
         self.detached = False  # inside a command that `&` runs in the background
         self.full: list[str] = []  # each `pkill -f` or `pgrep -f`: its name
 
@@ -826,13 +822,12 @@ class Scan:
             if command[-1:] == ["for"] and command_start(command) == len(command) - 1:
                 if next(endless, False):  # an arithmetic for: its header's `;` split the group
                     ends = held or on_clock(found, k)
-                    self.loops.append((ends, outer or amp))
-                    self.waits = self.waits or (not ends and sleeps(found, k))
+                    self.loops.append((ends, outer or amp, not ends and sleeps(found, k)))
             kind = loops(command)
             if kind:
                 ends = held or (kind == "read" and reads_to_end(found, k)) or on_clock(found, k)
-                self.loops.append((ends, outer or amp))
-                self.waits = self.waits or (not ends and kind == "wait" and sleeps(found, k))
+                waits = not ends and kind == "wait" and sleeps(found, k)
+                self.loops.append((ends, outer or amp, waits))
             self.detached = outer or amp
             self.command(command, held, bodies, depth)
         self.detached = outer
@@ -900,10 +895,10 @@ def check(command: str, background: bool, on: set[str], deadline: bool = False) 
     denies: list[str] = []
     # A loop in a background call, or one `&` detaches in a foreground call, must be bounded.
     if BACKGROUND_LOOPS in on and any(
-        not bounded and (background or detached) for bounded, detached in scan.loops
+        not bounded and (background or detached) for bounded, detached, _ in scan.loops
     ):
         denies.append(LOOP_DENY if background else LOOP_DENY_AMP)
-    elif BACKGROUND_LOOPS in on and scan.waits and not deadline:
+    elif BACKGROUND_LOOPS in on and not deadline and any(waits for *_, waits in scan.loops):
         denies.append(LOOP_DENY_FG)
     if PKILL_FULL in on:
         denies.extend(FULL_DENY[name] for name in dict.fromkeys(scan.full))

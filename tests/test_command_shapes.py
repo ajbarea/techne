@@ -782,6 +782,8 @@ def test_a_loop_that_a_monitor_call_detaches_is_refused(cs):
         ("until a; do :; done && echo hi &", True),
         ("(sleep 1; while true; do sleep 1; done) &", True),
         ("for ((;;)); do sleep 1; done &", True),
+        ("for ((;;)); do x; done &", True),
+        ("bash -c 'for ((;;)); do x; done' &", True),  # detached only by the text around it
         ("for ((;;)); do [ $SECONDS -gt 9 ] && break; sleep 1; done &", False),
         ("for ((i=0;i<3;i++)); do sleep 1; done &", False),
         # a `&` anywhere backgrounds something, so the loop in the same text counts as detached
@@ -822,7 +824,8 @@ def test_a_loop_that_a_monitor_call_detaches_is_refused(cs):
     ],
 )
 def test_a_loop_that_ampersand_detaches_counts_as_background(cs, command, refused):
-    assert (cs.check(command, False, {LOOPS}) != []) is refused
+    # The whole list: a loop that sleeps would be refused as a foreground wait without its `&`.
+    assert cs.check(command, False, {LOOPS}) == ([cs.LOOP_DENY_AMP] if refused else [])
 
 
 @pytest.mark.parametrize(
