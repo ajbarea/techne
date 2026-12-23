@@ -1365,6 +1365,7 @@ def prune(root: Path, apply: bool) -> int:
         print(f"{root.name}: dry run; harvest first (cleanup.py done-log), then --apply")
         return 0
     if read_text(path) != text:  # moved while we worked
+        sys.stdout.flush()  # in one pipe, the refusal must not print before the lines above
         print(
             f"{root.name}: refused: ROADMAP.md changed during the prune; nothing written",
             file=sys.stderr,

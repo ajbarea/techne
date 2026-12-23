@@ -803,6 +803,36 @@ def test_prune_refuses_when_the_file_changes_mid_prune(tmp_path, monkeypatch, ca
     assert (root / "ROADMAP.md").read_text() == ROADMAP
 
 
+def test_a_late_refusal_prints_after_the_plan_when_both_streams_share_a_pipe(tmp_path):
+    root = make(tmp_path, {"ROADMAP.md": ROADMAP}, git=True)
+    code = (
+        "import importlib.util, pathlib, sys\n"
+        f"spec = importlib.util.spec_from_file_location('c', {str(CLEANUP_SCRIPT)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "sys.modules['c'] = mod\n"
+        "spec.loader.exec_module(mod)\n"
+        "real, reads = mod.read_text, []\n"
+        "def moving(path, *a, **k):\n"
+        "    text = real(path, *a, **k)\n"
+        "    if path.name != 'ROADMAP.md':\n"
+        "        return text\n"
+        "    reads.append(path)\n"
+        "    return text + '- added meanwhile\\n' * (len(reads) > 1)\n"
+        "mod.read_text = moving\n"
+        f"sys.exit(mod.prune(pathlib.Path({str(root)!r}), True))\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**env, "HOME": str(tmp_path)},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    assert out.returncode == 1, out.stdout
+    assert out.stdout.index("deleting ROADMAP.md") < out.stdout.index("refused:")
+
+
 def test_prune_refuses_when_git_status_fails(tmp_path, monkeypatch, capsys):
     mod = load_module()
     root = make(tmp_path, {"ROADMAP.md": ROADMAP}, git=True)
