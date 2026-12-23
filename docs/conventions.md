@@ -116,7 +116,7 @@ The [template](https://github.com/ajbarea/techne/blob/main/plugins/techne/skills
 | `## slop_ground_truth` | `deslop`, `reslop`, `docsync` | `authoritative_sources`, `test_locations`: what a claim is checked against. |
 | `## scan_scope` | `deslop` | `skip` paths, `areas` (how a wide scan is split), `pattern_sources` (files that quote slop on purpose). |
 | `## docs_site` | `docs-site`, `sisters` | `config`, `workflow`, `css_files`, `js_files`, `build_command`, `site_url`, `action_pins`. |
-| `## theoros` | `theoros`, `elenchus` (its run command) | `repl_command`, `session_name`, optional `ops_command` for a log pane. |
+| `## theoros` | `theoros`, `elenchus` (its run command) | `repl_command`, `session_name`, optional `ops_command` for a log pane, optional `prerequisites` (`command` and `message` pairs checked before the session starts). |
 | `## paper` | `paper` | `author`, `affiliation`, `email`, `bib`, `portfolio`. |
 | `## paper-review` | `paper-review` | `lab_line`, `retrieval`, `mailto`, `report`. |
 | `## latex` | `latex` | `markers`, `overfull_pt`, `engine`. |

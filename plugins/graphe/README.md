@@ -1,6 +1,6 @@
 # graphe
 
-Document skills: build and gate LaTeX papers, markdown-to-PDF renders and talk decks, prepare a checked page before a meeting, scaffold a research paper, and run a pre-submission novelty review.
+Document skills: build and gate LaTeX papers, markdown-to-PDF renders, talk decks and Google Vids videos, prepare a checked page before a meeting, scaffold a research paper, and run a pre-submission novelty review.
 
 ```
 /plugin marketplace add ajbarea/techne

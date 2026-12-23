@@ -25,7 +25,7 @@ Invoke by name in Claude Code:
 
 The skill reads the active sister list from `~/.claude/techne.toml`, runs every check in order, and outputs a single audit block grouped by category: merge settings, skill-context parity, action-pin drift, toolchain-pin drift, branch protection, Codecov config, log-retention policy, Dependabot coverage, README header convention, worktree ignore, docs-site shared files, agent instruction file, logging standard, security floor, citation metadata, cleanup, open PRs, branch and worktree hygiene, and local main sync.
 
-The audit report is read-only. It surfaces findings; it does not edit files, push branches, or change GitHub settings. Clean mode, below, is the only part that removes anything.
+The audit report is read-only. It surfaces findings; it does not edit files, push branches, or change GitHub settings. Only clean mode and the opt-in auto mode, below, remove anything.
 
 ## Clean mode
 

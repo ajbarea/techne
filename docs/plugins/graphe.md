@@ -1,10 +1,10 @@
 ---
-description: graphe plugin, the document skills for Claude Code. Build and gate LaTeX papers, render markdown to PDF, make talk decks, prepare a page before a meeting, scaffold a paper and review it before submission.
+description: graphe plugin, the document skills for Claude Code. Build and gate LaTeX papers, render markdown to PDF, make talk decks and Google Vids videos, prepare a page before a meeting, scaffold a paper and review it before submission.
 ---
 
 # graphe
 
-graphe builds and checks documents: LaTeX papers, markdown rendered to PDF, and talk decks. It also scaffolds a research paper and runs a pre-submission novelty review.
+graphe builds and checks documents: LaTeX papers, markdown rendered to PDF, talk decks, and a page to take into a meeting. It also makes Google Vids videos, scaffolds a research paper and runs a pre-submission novelty review.
 
 ## Use it when
 
@@ -12,6 +12,7 @@ graphe builds and checks documents: LaTeX papers, markdown rendered to PDF, and 
 - Markdown should become a print-quality PDF.
 - You are making or revising a talk deck.
 - A meeting or a talk is coming up and you want one page to walk in with.
+- You want a short Google Vids video with your AI avatar.
 - You are starting a paper in a papers-style monorepo, or want a novelty and reviewer pass on a draft.
 
 ## Install

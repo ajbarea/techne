@@ -94,7 +94,7 @@ Pick `techne:audit` and run it in a repo that has the [Makefile pattern](convent
 
 It runs the phases your `.claude/skill-context.md` lists, then prints one table row per command (terminal exit code, archive `SUMMARY` rc, steps, elapsed) and a one-line verdict such as `Full audit clean.` A failing row names the archive to open.
 
-Skills that change files show you the plan, report or diff before making changes. Review it, then say "go" or "apply" to execute it, or ask for changes.
+Most skills that change files show you the plan, report or diff first. Review it, then say "go" or "apply" to execute it, or ask for changes. `ci-audit`, and `docsync` in [a repo that is yours alone](conventions.md#solo-and-team-repos), edit the working tree directly and leave the commit to you.
 
 Once one skill is familiar, combine them:
 

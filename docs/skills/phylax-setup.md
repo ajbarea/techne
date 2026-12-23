@@ -26,11 +26,15 @@ The first lines are the options, one per option: `ok` is on, `n/a` is off or not
 
 | Check | Matters when |
 |---|---|
-| `mod` | A guard is on. Claude Code 2.1.287 or later runs the guards from a mod, and 2.1.288 fixed that mod breaking Bash in worktree subagents. Older versions run them from the command hook, so this line is optional. |
+| `mod` | A git guard is on (`block_attribution_trailers`, `block_commits_md`, `warn_main_checkout_commit`, `block_secrets` or `block_long_bodies`). Claude Code 2.1.287 or later runs the guards from a mod, and 2.1.288 fixed that mod breaking Bash in worktree subagents. Older versions run them from the command hook, so this line is optional. |
+| `fail-closed` | A guard that refuses is on. Claude Code 2.1.295 or later refuses the call when the guard itself crashes; older versions may let it run, so this line is optional. |
 | `python3` | Any option is on. 3.9 or newer. |
-| `git` | A guard is on. |
+| `git` | A git guard is on. |
+| `gitleaks` | `block_secrets` is on. 8.19 or newer. |
 | `proc`, `launcher`, `claude`, `state-dir` | `restart_on_update` is on: `/proc`, tmux or Windows Terminal, the `claude` on PATH, and a private state folder. |
+| `email-timezone` | `email_greeting` is on: the time zone it reads the clock in, and whether this system knows it. |
 | `budget` | `budget_mode` is on: the level it reads now and the usage file, whether this session is routed by it (background, interactive or opted in), and any running `/phylax:budget off` pause; or the status line step to add when no snapshot exists yet. |
+| `denied-calls` | A guard that refuses is on: how many calls it refused in the last 7 days, and the log's path. |
 
 ## Output
 

@@ -41,7 +41,7 @@ First run: `/heuresis:idea --now <your idea>`. Without `--now`, the idea is save
 
 ## Commands and tools
 
-The skill drives a `heuresis` command and five agents. The agents are `scout-papers`, `scout-patents`, `scout-products`, `scout-context` and `judge`; Claude dispatches them, and they are not for direct use. The `heuresis` subcommands are `init`, `capture` (with `--via terminal|phone|form|import`), `context`, `similar`, `restate`, `search`, `add-record`, `pool`, `verify`, `apply`, `override`, `board`, `publish` and `version`. Claude runs them through the skills: `/heuresis:setup` runs `init`, and `/heuresis:idea` runs `publish` when pushing your ideas repository failed. heuresis puts no command on your PATH.
+The skill drives a `heuresis` command and five agents. The agents are `scout-papers`, `scout-patents`, `scout-products`, `scout-context` and `judge`; Claude dispatches them, and they are not for direct use. The `heuresis` subcommands are `init`, `capture` (with `--via terminal|phone|form|import`), `context`, `similar`, `restate`, `search`, `add-record`, `pool`, `verify`, `apply`, `decline`, `override`, `board`, `publish` and `version`. Claude runs them through the skills: `/heuresis:setup` runs `init`, and `/heuresis:idea` runs `publish` when pushing your ideas repository failed. heuresis puts no command on your PATH.
 
 ## Configuration
 

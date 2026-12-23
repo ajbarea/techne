@@ -58,12 +58,13 @@ Skills ship as plugins: `techne` for work in a code repo, `graphe` for documents
 | [`graphe:latex`](latex.md) | Builds a LaTeX document and gates it on its log, its PDF, and the assignment it answers; a clean `latexmk` exit is not the signal. |
 | [`graphe:pdf`](pdf.md) | Renders markdown to print-quality PDFs through a Typst template, then verifies fonts and content against the source. |
 | [`graphe:slides`](slides.md) | Builds and gates a talk deck: an animated web deck on GitHub Pages from a starter, checked for titles, contrast, alt text, missing files and phone fit, then rendered and published. |
+| [`graphe:vids`](vids.md) | Makes a short video in Google Vids with your AI avatar: script and lint, one checked take per clip, animated overlays and word captions, a song, and a final mix gated on its transcript. |
 
 ## Bibliographies (dokimasia)
 
 | Skill | Purpose |
 |---|---|
-| [`dokimasia:check`](check.md) | Lints any `.bib` or hand-written `thebibliography` offline, verifies it against arXiv and Crossref telling a failed lookup from a wrong entry, and checks every cited key rendered. |
+| [`dokimasia:check`](check.md) | Lints any `.bib` or hand-written `thebibliography` offline, verifies it against arXiv, Crossref and OpenReview telling a failed lookup from a wrong entry, and checks every cited key rendered. |
 
 ## Ideas (heuresis)
 
@@ -84,6 +85,12 @@ Skills ship as plugins: `techne` for work in a code repo, `graphe` for documents
 |---|---|
 | [`schole:courses`](courses.md) | New announcements and content, what is due, and what came due unsubmitted on a Brightspace (D2L) course site. Read-only. |
 | [`schole:setup`](schole-setup.md) | Installs the browser and signs you in to the course site once. |
+
+## Usage budget (phylax)
+
+| Skill | Purpose |
+|---|---|
+| [`phylax:budget`](phylax-budget.md) | Pauses or resumes budget mode for interactive sessions, or shows where it stands. |
 
 ## Setup
 
