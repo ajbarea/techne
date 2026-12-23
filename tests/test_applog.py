@@ -377,6 +377,10 @@ MAIL["Authorization"] = "Bearer s3cr3t"
         types.SimpleNamespace(raw='{"a": "it\'s", "token": "s3cr3t"}'),
         Shown("Cfg(password=a,s3cr3t)"),
         Shown("Cfg(password=None s3cr3t)"),
+        types.SimpleNamespace(raw=str([("Authorization", 'Digest user="a", response="s3cr3t"')])),
+        types.SimpleNamespace(raw=str([("Authorization", "Digest user=a, response=s3cr3t's")])),
+        types.SimpleNamespace(body=json.dumps({"h": json.dumps([["password", "a,s3cr3t"]])})),
+        types.SimpleNamespace(body=json.dumps({"h": json.dumps({"password": "a\n,b=s3cr3t"})})),
         types.SimpleNamespace(body='{"h": "[[\\"Authorization\\", \\"s3cr3t\\"]]"}'),
         Shown("Cfg(smtp.api.key=s3cr3t)"),
         Shown("Cfg(password=a, s3cr3t, n=1)"),
@@ -401,6 +405,8 @@ def test_the_text_of_an_object_keeps_what_is_no_secret(al) -> None:
     unset = types.SimpleNamespace(env={"API_KEY": None, "TOKEN": "", "HOST": "h"}, port=80)
     assert al._clean(unset) == str(unset)
     assert al._clean(Shown('{"token": null, "secret": true}')) == '{"token": null, "secret": true}'
+    for text in ("input_tokens=12 output_tokens=5 tier='x'", "host='h' password=None port=5432"):
+        assert al._clean(Shown(text)) == text  # as pydantic prints a model
     assert al._clean(Shown("token: None\nhost: h")) == "token: None\nhost: h"
     assert al._clean(Shown("{'token': 1234, 'n': 1}")) == "{'token': [masked]"
     assert al._clean(Shown("tokens: 512x, n")) == "tokens: [masked]"

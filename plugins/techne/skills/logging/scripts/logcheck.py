@@ -1253,6 +1253,8 @@ def python_file(path: str, text: str) -> PythonFile | None:
                     servers |= MCP_SERVERS
             if module in {"logging", "logging.config"}:
                 setters |= {a.asname for a in node.names if a.asname and a.name in CONFIGURES}
+            if module == "structlog":
+                setters |= {a.asname or a.name for a in node.names if a.name == "configure"}
             sets_up |= module == "loguru"  # it writes to stderr as soon as it is imported
         elif isinstance(node, ast.Compare):
             sides = [node.left, *node.comparators]

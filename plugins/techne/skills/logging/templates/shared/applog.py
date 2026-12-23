@@ -150,9 +150,11 @@ _NAME_IN_TEXT = re.compile(
     r"""|[(\[]\s*[bBuU]?(\\*["'])([\w .-]+)\5\s*(,)\s*"""
 )
 _QUOTED = re.compile(
-    r"""[bBuUrR]{0,2}(?:'(?:[^'\\]|\\.)*(?:'|\\?\Z)|"(?:[^"\\]|\\.)*(?:"|\\?\Z))""", re.S
+    r"""[bBuUrR]{0,2}(?:'(?:[^'\\]|\\.)*(?:'|\\?\Z)|"(?:[^"\\]|\\.)*(?:"|\\?\Z))"""
+    r"""|\\+["'].*""",  # an escaped quote: where a string inside a string ends is not certain
+    re.S,
 )
-_ENDS = r"(?=[ \t]*(?:[,)\]}>\n]|\Z))"
+_ENDS = r"(?=[ \t]*(?:[,)\]}>\n]|\Z)|[ \t]+[\w.-]+=)"
 _UNSET = r"""None|null|[Tt]rue|[Ff]alse|''|\"\""""
 _SHOWN = {  # values that hide nothing: an unset one, and under a plural a count
     "one": re.compile(f"(?:{_UNSET}){_ENDS}"),

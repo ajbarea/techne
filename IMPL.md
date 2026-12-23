@@ -17,7 +17,7 @@ Branch `feat/shared-logger`, one PR to techne ("Part of #654"). No other repo ch
 - The gaps in `references/standard.md`, SKILL.md and the docs page. CI runs `tests/test_applog.py`
   on Windows and macOS.
 
-- Four independent review rounds; every Blocking and Should-fix finding is fixed with a test.
+- Five independent review rounds; every Blocking and Should-fix finding is fixed with a test.
 
 ## Known gaps
 
@@ -27,7 +27,7 @@ Branch `feat/shared-logger`, one PR to techne ("Part of #654"). No other repo ch
 
 ## Next
 
-Review round 5, green CI. Steps 2 to 4 of #654 are other PRs.
+Green CI and the owner's merge. Steps 2 to 4 of #654 are other PRs.
 
 ## Verify
 
