@@ -8,8 +8,8 @@ background, where a local session sets no limit
 ## Done
 
 - `command_shapes.py`: a foreground `while`, `until` or endless `for ((;;))` loop with no bound is
-  refused when it runs `sleep`. `Scan.waits` records it; `LOOP_DENY_FG` names the ways out. Loops
-  without a `sleep`, `while read` loops and bounded loops pass, as before.
+  refused when it runs `sleep`. The third field of `Scan.loops` records it; `LOOP_DENY_FG` names
+  the ways out. Loops without a `sleep`, `while read` loops and bounded loops pass, as before.
 - `hooks.json`: the matcher is `Bash|Monitor`. A `Bash` matcher gets a Monitor command as a Bash
   call; naming Monitor shows its real name, and a Monitor call passes because it has a deadline
   ([docs](https://code.claude.com/docs/en/hooks#match-monitor-commands)).
@@ -23,6 +23,8 @@ background, where a local session sets no limit
   arms, all fixed. A new reading of `(( ))` kept failing review and was removed: `(( ))` is judged as
   on main, and only `$((SECONDS - start))` in a `[ ]` test is new.
 - Review r4 (on 69ad1919): clean, 4 Nits: test rows added, the rest listed below.
+- CI's mutation job found one untested condition (a detached `for ((;;))`): rows added, and the code
+  behind five equivalent mutants removed. Review r5: no Should-fix.
 
 ## Known gaps
 

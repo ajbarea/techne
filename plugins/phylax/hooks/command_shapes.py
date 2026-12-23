@@ -755,7 +755,7 @@ class Scan:
 
     def __init__(self) -> None:
         # One per loop: whether a `timeout`, a clock or the end of its input bounds it, whether
-        # `&` detaches it, and whether it is an unbounded wait: it runs `sleep` and reads no input.
+        # `&` detaches it, and whether it is an unbounded wait: no `while read`, it runs `sleep`.
         self.loops: list[tuple[bool, bool, bool]] = []
         self.detached = False  # inside a command that `&` runs in the background
         self.full: list[str] = []  # each `pkill -f` or `pgrep -f`: its name
