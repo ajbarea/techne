@@ -23,11 +23,15 @@ background, where a local session sets no limit
   reached foreground calls (`$((SECONDS - start))` not read as the clock; a `done)` case arm taken for
   the loop's end), fixed with tests and mutants. Its differential of 31,917 generated commands found no
   background verdict changed by the first commit.
+- Review r2 (fresh Opus, on 2d03e274): 1 Should-fix (two nested subshells read as `(( ))`, so a message
+  holding `$SECONDS` passed for a clock test), 2 Nits; fixed but for the gaps below.
 
 ## Known gaps
 
 - A loop inside a script file, `python3 -c`, or an `ssh` string is not read, nor is a `sleep` inside
   `$(...)`, `bash -c` or a function that the loop calls.
+- Inside `( ... )`, a `case` arm lowers the count of open parentheses, so a clock test after it is
+  missed and a bounded loop is refused (older than this branch).
 - A bound read from `$(date +%s)` is not seen (6 of 116 real background refusals).
 - The denial log names a Monitor call that follows a refusal `Bash`.
 - A wait that uses `read -t` or `timeout N tail -f` in place of `sleep` passes in the foreground.

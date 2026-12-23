@@ -85,7 +85,7 @@ FLOCK_LONG = (
 )  # fmt: skip
 TIMEOUT_VALUE = {"-k", "-s", "--kill-after", "--signal"}
 # bash's clock in a test: `$SECONDS`, `${SECONDS}`, `$((SECONDS - start))`, or a bare `SECONDS`.
-SECONDS_RE = re.compile(r"^SECONDS$|\$\{?SECONDS\b|\$\(\(.*\bSECONDS\b")
+SECONDS_RE = re.compile(r"^SECONDS$|\$\{?SECONDS\b|\$\(\((?:[^)$]|\$(?!\())*\bSECONDS\b")
 
 UNCLOSED = (
     "a quote, substitution or ${...} in the command is never closed, so this check cannot tell "
@@ -141,6 +141,8 @@ FULL_DENY = {
 
 class Op(str):
     """A shell operator: a separator or a redirection."""
+
+    doubled = False  # a `(` right after another: `((` opens arithmetic, `( (` two subshells
 
 
 class Word(str):
@@ -240,7 +242,9 @@ class Lexer:
                     op = "".join(parts) + op  # `2>`: the fd is part of the redirection
                     parts, inword = [], False
                 end()
-                out.append(Op(op))
+                token = Op(op)
+                token.doubled = op == "(" and t[i - 1 : i] == "("
+                out.append(token)
                 self.i += width
         end()
         self.unclosed = self.unclosed or closer  # the text ended before the `)`
@@ -358,6 +362,7 @@ class Group(list):
     """One simple command's words and redirections, and how many `(` subshells it sits in."""
 
     parens = 0
+    arithmetic = False  # inside `(( ... ))`
     sep = ""  # the separator before it: `;`, `&&`, `|`, a newline and so on
 
 
@@ -365,7 +370,7 @@ def commands(tokens: list[str]) -> list[Group]:
     """Split at separators; each simple command keeps its redirections and the separator before
     it. A newline after `&&`, `||`, `|`, a `case` arm's `;;` or `case WORD in` changes nothing."""
     out: list[Group] = [Group()]
-    depth = 0
+    depth = arithmetic = 0  # how many parentheses are open, and at how many a `((` opened
     for tok in tokens:
         if isinstance(tok, Op) and "<" not in tok and ">" not in tok:
             last = out[-1]
@@ -375,8 +380,13 @@ def commands(tokens: list[str]) -> list[Group]:
                 continue
             # A `case` arm's `pattern)` has no `(`: it closes nothing.
             depth = max(0, depth + (tok == "(") - (tok == ")"))
+            if tok == "(" and tok.doubled:
+                arithmetic = depth
+            elif depth < arithmetic:
+                arithmetic = 0
             out.append(Group())
             out[-1].parens = depth
+            out[-1].arithmetic = arithmetic > 0
             out[-1].sep = str(tok)
         else:
             out[-1].append(tok)
@@ -479,7 +489,9 @@ def _reads_clock(command: list[str]) -> bool:
     if head in (["["], ["[["], ["test"]):
         return any(SECONDS_RE.search(w) for w in words)
     # Inside `(( ... ))` the name alone is the clock, also joined to an operator (`SECONDS-start`).
-    return getattr(command, "parens", 0) >= 2 and any(re.search(r"\bSECONDS\b", w) for w in words)
+    return getattr(command, "arithmetic", False) and any(
+        re.search(r"\bSECONDS\b", w) for w in words
+    )
 
 
 def on_clock(commands: Sequence[list[str]], k: int) -> bool:
