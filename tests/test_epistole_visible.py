@@ -64,6 +64,8 @@ def sendable(approved, plain, html):
         "- one\n- two\n\n1. first\n2. second\n\n  indented\ttab",
         "mail me <a@b.example>\r\n\r\ncaf\u00e9 \u4f60\u597d \U0001f642 5*3 _x_",
         "ends with dashes\n--\nSam",
+        "From: Ann <ann@x.example<mailto:ann@x.example>>",
+        "name" + " " * 40 + "amount\tdue",
     ],
 )
 def test_a_draft_epistole_builds_passes_with_the_text_it_printed(body, signature):
@@ -165,6 +167,7 @@ def test_a_link_shows_its_target_unless_its_text_does():
         ('pay.' + "<b>" * 60 + '<a href="https://x.example">x.example</a>' + "</b>" * 60,
          "pay.x.example <%s>"),
         ('<a href="https://here">here</a>', "here <%s>"),
+        ('<a href="https://https://x.example">https://x.example</a>', "https://x.example <%s>"),
         ('<a href="https://a@x.example">a@x.example</a>', "a@x.example <%s>"),
         ('<a href="mailto:https://x.example">https://x.example</a>', "https://x.example <%s>"),
         ('<a href="https://x.example/a/">https://x.example/a</a>', "https://x.example/a <%s>"),
@@ -179,6 +182,8 @@ def test_a_link_shows_its_target_unless_its_text_does():
 
 
 def test_a_link_target_is_part_of_the_text():
+    mail = '<a href="mailto:ann@x.example">Ann</a>'
+    assert sendable("Ann <ann@x.example>", "Ann <mailto:ann@x.example>", mail)
     html = '<div>The <a href="https://x.example/a">notes</a>.</div>'
     approved = "The notes <https://x.example/a>."
     assert sendable(approved, approved, html)
@@ -239,6 +244,7 @@ def test_a_name_ends_a_link_target_only_when_it_is_the_target():
         ("a" * 40_000, "a" * 40_000),
         ("<b>w</b> " * 20_000, "*w* " * 20_000),
         ("<b>" * 100 + "w" + "</b>" * 100, "*" * 99 + "w"),
+        ("w" + "<wbr>w" * 40_000, "w" * 40_001),
         ("<b>" * 100 + "w" + "</b>" * 100, "*" * 100 + "w" + "*" * 100),
     ],
 )
@@ -280,6 +286,7 @@ def test_the_cells_of_a_table_row_are_parted():
         ('<div>a</div><div style="margin-top:48px">b</div>', "a\n\nb"),
         ('<div style="padding:4px 0">a</div><div style="padding:4px 0">b</div>', "a\n\nb"),
         ('<div style="margin:0 0 7px">a</div><div>b</div>', "a b"),
+        ('<div style="margin:0 0 7px">a</div><div style="margin:7px 0 0">b</div>', "a b"),
         ('<p style="margin:0">a</p><p style="margin:0">b</p>', "a b"),
         ('<p style="margin:0in 0in 8pt">a</p><p style="margin:0in 0in 8pt">b</p>', "a\n\nb"),
         (
@@ -287,7 +294,7 @@ def test_the_cells_of_a_table_row_are_parted():
             "a\n\nb",
         ),
         ("<div>a</div><div><br></div><div>b</div>", "a\n\nb"),
-        ('<table><tr><td>a</td></tr><tr><td height="90">b</td></tr></table>', "a\n\nb"),
+        ('<table><tr><td>a</td></tr><tr><td height="60">b</td></tr></table>', "a\n\nb"),
     ],
 )
 def test_a_paragraph_break_is_a_gap_the_reader_sees(html, shown):
@@ -304,9 +311,22 @@ def test_quoted_mail_from_other_programs_is_read():
     outlook = (
         '<div lang="EN-US" link="#0563C1" vlink="#954F72" style="word-wrap:break-word">'
         '<p class="MsoNormal" style="margin:0in;line-height:107%;font-size:11pt;font-family:'
-        'Aptos,sans-serif">See x<wbr>y</p></div>'
+        'Aptos,sans-serif">See https://<wbr>x.example/<wbr>a-long-page</p></div>'
     )
-    assert seen(outlook) == "See xy"
+    assert seen(outlook) == "See https://x.example/a-long-page"
+
+
+def test_a_quote_keeps_its_own_signature():
+    html = (
+        '<div dir="ltr">Yes.</div><br><blockquote class="gmail_quote" style="margin:0px 0px 0px '
+        '0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><div>Coming?</div><br>'
+        '<span class="gmail_signature_prefix">-- </span><br><div class="gmail_signature">Ann</div>'
+        "</blockquote>"
+    )
+    plain = "Yes.\r\n\r\n> Coming?\r\n>\r\n> --\r\n> Ann\r\n"
+    assert sendable(plain, plain, html)
+    unprefixed = html.replace('<span class="gmail_signature_prefix">-- </span><br>', "")
+    assert sendable(plain, plain, unprefixed)
 
 
 def test_a_quoted_reply_is_part_of_the_text():
@@ -425,6 +445,24 @@ SHOWN_OTHERWISE = [
     '<img src="https://x.example/a" alt="a &lt;https://y.example&gt;] [image: b">',
     "not <wbr>able",
     "not<wbr> able",
+    "we-will-definitely-not-<wbr> pay",
+    '<table><tr><td width="1">not<wbr>able</td></tr></table>',
+    'We do<span style="font-size:48px">' + "&nbsp;" * 40 + "</span>not agree",
+    "We do" + "&#8199;" * 40 + "not agree",
+    "We agree." + "<br>&nbsp;" * 200 + "<br>Unless",
+    '<div style="font-size:48px;line-height:3">a' + "<br>" * 20 + "b</div>",
+    '<div style="font-size:40px;line-height:48px"><h1><span style="font-size:9px;line-height:1.2">'
+    'not</span><br><span style="background:#fff">agree</span></h1></div>',
+    '<div style="font-size:9px"><h6>not</h6></div>',
+    '<div style="font-size:9px"><code>not</code></div>',
+    '<div style="max-width:300px;overflow-wrap:break-word"><div style="margin:0 40px">'
+    '<div style="margin:0 40px">notable</div></div></div>',
+    '<table><tr><td height="300" valign="bottom">We do</td><td>not agree</td></tr></table>',
+    '<table><tr><td valign="bottom">We do</td><td style="vertical-align:top">not agree</td></tr>'
+    "</table>",
+    'yes<blockquote style="margin:0;padding:0">old</blockquote>',
+    'yes<ol style="padding:0"><li>x</li></ol>',
+    '<a href="https://x.example/?a=1&copy=2">x</a>',
     "a\x0cb",
 ]
 
