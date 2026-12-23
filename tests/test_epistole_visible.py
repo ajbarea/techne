@@ -479,6 +479,7 @@ SHOWN_OTHERWISE = [
     "a" + '<hr style="border:5px solid #fff">' * 100 + "b",
     'yes<blockquote style="margin:0;border-left:1px solid #fff">old</blockquote>',
     'yes<blockquote style="margin:0;border:0 solid">old</blockquote>',
+    'yes<blockquote style="margin:0;border-left:0 solid #000">old</blockquote>',
     'yes<blockquote style="margin:0;border-left-width:1px">old</blockquote>',
     'yes<blockquote style="margin:0;margin:initial 40px">old</blockquote>',
     '<p style="margin:0;margin:20px initial">x</p>',

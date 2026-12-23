@@ -1863,6 +1863,7 @@ def test_a_signature_that_shows_nothing_is_not_appended(env):
     app, svc, _, _ = env
     svc.send_as = [{**SIGNED[0], "signature": '<div dir="ltr"><br></div>'}]
     assert drafted(app) == APPROVED
+    draft_view(svc, "d1")
     out = text(call(app, "update_draft", draft_id="school:d1", body="Hi", **TO_B))
     assert "Signature: none appended" in out and "will refuse" not in out
 
