@@ -112,8 +112,8 @@ days by `make clean`.
 
 - **The shared logger**, [`applog.py`](../templates/shared/applog.py), does this for one process on
   stdlib `logging`; the program hands ids on (`setup(run_id=...)`, `TRACEPARENT`).
-  It masks values under a secret's name, and searches a string or bytes field only when its
-  first non-space character is `{` or `[`.
+  It masks values under a secret's name, and searches a string or bytes field only when it
+  starts as JSON does.
   `scripts/sync_logger.py --add <path> <repo>` places a copy, and `--check` fails when one drifts.
   A program that logs, starts processes or uses the network sets logging up at its entry point.
   → `no-log-setup`.

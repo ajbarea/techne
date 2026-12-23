@@ -473,6 +473,86 @@ def test_a_string_is_searched_only_when_it_opens_like_json(al) -> None:
     assert al._clean('["\ud800"') == '["\\ud800"'  # still valid text
 
 
+ERROR = {"error": "invalid_token", "error_description": "Invalid access token: expired"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        json.dumps({**ERROR, "code": 401, "request_id": "r-9"}),
+        "[ERROR] invalid token: unexpected end of input at line 3",
+        "[main 1a2b] Fix token: handle expiry",
+        json.dumps({"msg": "used tokens: 5", "code": 42, "file": "a.py"}),
+        json.dumps({"h": json.dumps(ERROR), "n": 1}),
+        json.dumps({"msg": "tokens: 5", "cmd": "run max_tokens=100", "code": 42}),
+        "[2026-12-23 10:00:00] Fix token: handle expiry",
+        json.dumps({"n": 1, "token": None}, indent=2).replace("\n", "\r\n"),
+        json.dumps({"n": 1, "tokens": 5}, indent=2).replace("\n", "\r\n"),
+        "{name}: password=x",
+        "[C:\\temp] password=x",
+    ],
+)
+def test_prose_beside_or_inside_json_stays_whole(al, text: str) -> None:
+    assert al._clean(text) == al._clean(text.encode()) == text
+
+
+@pytest.mark.parametrize(
+    ("said", "shown"),
+    [
+        ("https://h/?access_token=s3cr3t&n=1", "https://h/?access_token=[masked]"),
+        ("Authorization: Bearer s3cr3t", "Authorization: [masked]"),
+        ('Host: h\r\ncookie: a="s3cr3t", b', "Host: h\r\ncookie: [masked]"),
+        ("a:\n  api_key: s3cr3t", "a:\n  api_key: [masked]"),
+        ("C(password='s3cr3t', n=1)", "C(password=[masked]"),
+        ("{password: s3cr3t}", "{password: [masked]"),
+        ("a\t api_key: s3cr3t", "a\t api_key: [masked]"),
+        ("a\r api_key: s3cr3t", "a\r api_key: [masked]"),
+    ],
+)
+def test_a_secret_inside_a_json_string_is_masked_to_that_strings_end(
+    al, said: str, shown: str
+) -> None:
+    for depth in range(3):
+        body, seen = said, shown
+        for _ in range(depth):
+            body, seen = json.dumps({"h": body}), json.dumps({"h": seen})
+        text = json.dumps({"q": body, "status": 500})
+        got = al._clean(text)
+        assert "s3cr3t" not in got and got.endswith('", "status": 500}')
+        assert depth or got == json.dumps({"q": seen, "status": 500})
+
+
+def test_a_closing_quote_is_trusted_only_in_json(al) -> None:
+    for text in (
+        str({"h": 'password=a", s3cr3t'}),
+        '[1] password=a"s3cr3t',
+        '["a"] password=a"b, s3cr3t',
+        '[1] password=a", s3cr3t',
+        "[1]\npassword: s3cr3t",
+        "[1]\rpassword: s3cr3t",
+        str({"h": "password: s3cr3t"}),
+        '["password=s3cr3t", ' + "[" * 1500 + "]" * 1500 + "]",
+    ):
+        assert "s3cr3t" not in al._clean(text), text
+
+
+def test_a_body_is_known_by_what_follows_its_bracket(al) -> None:
+    for start in ('{"a": 1, ', "[null, ", "[ -1, ", "[[], ", "{\r\n", '\ufeff{"a": 1, '):
+        text = start + '"password": "s3cr3t"}'
+        assert al._clean(text) == al._clean(text.encode()) == text.replace('"s3cr3t"', al.MASK)
+    for name in ("aws:token", "svc/password"):  # a key's end is enough to know it by
+        assert al._clean(json.dumps({name: "s3cr3t", "n": 1})) == f'{{"{name}": {al.MASK}, "n": 1}}'
+    crlf = json.dumps({"a": {"password": "s3cr3t"}, "after": 1}, indent=2).replace("\n", "\r\n")
+    assert al._clean(crlf) == crlf.replace('"s3cr3t"', al.MASK)
+
+
+def test_bytes_that_grow_past_the_limit_say_they_were_cut(al) -> None:
+    for start in (b"x", b'["'):
+        got = al._clean(start + b"\xff" * 1100)
+        assert got.endswith(f"[cut, 4096 of {len(start) + 4400} characters]")
+        assert len(got) < 4200
+
+
 def test_the_text_of_an_object_keeps_what_is_no_secret(al) -> None:
     for body in (json.dumps({"token": None, "tokens": 5, "n": 1}, indent=2), "a\nnote: b\nn: 1"):
         held = types.SimpleNamespace(body=body)

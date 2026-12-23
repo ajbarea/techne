@@ -33,9 +33,11 @@ limits are in log_schema.json; log_samples.jsonl holds what a writer in any lang
 - process.start and process.stop always reach the file, whatever the level. A run with a start and
   no stop was killed, or left through os._exit or exec, or is still running.
 - A value under a name that looks secret is masked, in nested objects, raw header lists and the text
-  of other objects too. A string or bytes value is searched when its first character that is not a
-  space is { or [, as a JSON body's is. Other strings, message text, exception text and command
-  lines are not searched.
+  of other objects too. A string or bytes value is searched only when it starts as JSON does: { or
+  [, then a quote, another bracket, a number, null, true or false. In it a name counts as a key, as
+  the first of a list, before =, or before : where a string or a line starts; prose such as "bad
+  token: expired" stays. Other strings, message text, exception text and command lines are not
+  searched.
 - A field that breaks the schema's type for its name (outcome="allow") is written as field.outcome.
 - The exit code is not logged, since Python does not tell it to an exit handler. A program that ends
   with sys.exit("why") logs the reason itself.
@@ -150,11 +152,11 @@ def _text(value: object) -> str:
 # string holds as a backslash and a letter. Their number is bounded to keep the search linear.
 _GAP = r"\s*(?:\\+[nrt]\s*){0,8}"
 _NAME_IN_TEXT = re.compile(
-    rf"""(?:(?<![\w.-])([\w.-]+)(?:\\*["'])?|(["'])([\w .-]+)\\*\2){_GAP}([:=]){_GAP}"""
-    rf"""|[(\[]{_GAP}[bBuU]?(\\*["'])([\w .-]+)\5{_GAP}(,){_GAP}"""
+    rf"""(?:(?<![\w.-])([\w.-]+)(\\*["'])?|(["'])([\w .-]+)\\*\3){_GAP}([:=]){_GAP}"""
+    rf"""|[(\[]{_GAP}[bBuU]?(\\*["'])([\w .-]+)\6{_GAP}(,){_GAP}"""
 )
 _NEXT = r"[ \t]+[\w.-]+=[^\s=,)\]}>]"  # name=value after a space; s3cr3t== is no name
-_ENDS = rf"(?=[ \t]*(?:[,)\]}}>\n]|\\+[nr]|\Z)|{_NEXT})"
+_ENDS = rf"(?=[ \t]*(?:[,)\]}}>\r\n]|\\+[nr]|\Z)|{_NEXT})"
 # A quoted value counts as one only when it surely ends: in a string inside a string (JSON in a
 # field) a quote may belong to the secret, and then all that follows is taken.
 _QUOTED = re.compile(
@@ -176,16 +178,35 @@ _BARE = {
 }
 
 
-def _scrubbed(text: str) -> str:
+_IN_STRING = re.compile(r'(?:[^"\\]|\\.)*', re.S)  # the rest of the JSON string a value stands in
+
+
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+        return True
+    except (ValueError, RecursionError):
+        return False
+
+
+def _starts(before: str) -> bool:
+    """Whether a name after this text is the first of a string, a line or an object."""
+    before = before.rstrip(" \t")
+    return before[-1:] in tuple("\"'{\r\n\\") or before[-2:] in ("\\n", "\\r", "\\t")
+
+
+def _scrubbed(text: str, body: bool = False) -> str:
     """text with what follows a secret-looking name masked. A value that opens a bracket is masked
-    to the end of the text, since where it closes is not certain."""
-    out, done, at = [], 0, 0
+    to the end of the text, since where it closes is not certain. In a JSON body a name without
+    quotes is part of a string: before a colon it may be prose, and if the whole text is JSON its
+    value ends with that string."""
+    out, done, at, valid = [], 0, 0, None
     while True:
         found = _NAME_IN_TEXT.search(text, at)
         if found is None:
             return "".join(out) + text[done:]
         at = found.end()  # after a plain name, go on inside its value
-        bare, _, quoted, mark, _, first, comma = found.groups()
+        bare, quote, _, quoted, mark, _, first, comma = found.groups()
         kind = secret_name(bare or quoted or first)
         if (
             not kind
@@ -196,20 +217,29 @@ def _scrubbed(text: str) -> str:
             kind = secret_name(bare[1:])  # its first letter ends an escaped line end: \\ncookie:
         if not kind or _SHOWN[kind].match(text, at):
             continue
-        value = _QUOTED.match(text, at) or _BARE[mark or comma].match(text, at)
+        value = None
+        if body and bare and not quote:
+            if mark == ":" and not _starts(text[: found.start()]):
+                continue
+            valid = _is_json(text) if valid is None else valid
+            if valid:
+                value = _IN_STRING.match(text, at)
+                if value and _SHOWN[kind].match(value.group()):
+                    continue
+        value = value or _QUOTED.match(text, at) or _BARE[mark or comma].match(text, at)
         if value is None or not value.group().strip():
             continue
         out += [text[done:at], MASK]
         done = at = value.end()
 
 
-def _searched(text: str, length: int = 0, unit: str = "characters") -> str:
-    """text cut as any value is, with the values under secret-looking names in it masked. length
-    is that of the whole value, when text is only its start."""
-    length = length or len(text)
-    return _cut(_scrubbed(text[:MAX_TEXT]), 2 * MAX_TEXT) + (
-        f"[cut, {MAX_TEXT} of {length} {unit}]" if length > MAX_TEXT else ""
-    )
+def _searched(text: str, whole: str = "", body: bool = False) -> str:
+    """text cut as any value is, with the values under secret-looking names in it masked. whole is
+    the size of the value, when text is only its start."""
+    if len(text) > MAX_TEXT:
+        whole = whole or f"{len(text)} characters"
+    head = _cut(_scrubbed(text[:MAX_TEXT], body), 2 * MAX_TEXT)
+    return f"{head}[cut, {MAX_TEXT} of {whole}]" if whole else head
 
 
 def _object(value: object) -> str:
@@ -220,7 +250,11 @@ def _object(value: object) -> str:
         return _text(value)  # it says what str() raised
 
 
-_JSON_TEXT = re.compile(r"[ \t\r\n]*[{\[]")  # what a JSON body starts with, and prose does not
+# What a JSON body starts with, and a tag ([ERROR]), a template ({name}) or a path does not.
+_JSON_TEXT = re.compile(
+    rf"""\ufeff?[ \t\r\n]*[{{\[]{_GAP}(?:[bBuU]?\\*["']|[{{\[(\]}}]|-?\d"""
+    r"""|(?:null|true|false|None|True|False)\b)"""
+)
 
 
 def _key(name: object) -> str:
@@ -285,8 +319,8 @@ def _clean(value: object, depth: int = 0) -> object:
         return value
     if isinstance(value, str):
         # The first test alone settles almost every string, and costs less than the pattern.
-        if value[:1] in "{[ \t\r\n" and _JSON_TEXT.match(value):
-            return _searched(str.__str__(value))
+        if value[:1] in "{[ \t\r\n\ufeff" and _JSON_TEXT.match(value):
+            return _searched(str.__str__(value), body=True)
         return _text(value)
     scalar = getattr(value, "item", None) if type(value).__module__ == "numpy" else None
     if callable(scalar) and getattr(value, "ndim", None) == 0:
@@ -299,13 +333,10 @@ def _clean(value: object, depth: int = 0) -> object:
         return number if number - number == 0 else str(number)  # JSON has no nan or inf
     if isinstance(value, (bytes, bytearray)):
         shown = bytes(value[: MAX_TEXT + 1]).decode("utf-8", "backslashreplace")
+        whole = f"{len(value)} bytes" if len(value) > MAX_TEXT else ""
         if _JSON_TEXT.match(shown):
-            return _searched(shown, len(value), "bytes")
-        return (
-            shown
-            if len(value) <= MAX_TEXT
-            else (f"{_cut(shown[:MAX_TEXT])}[cut, {MAX_TEXT} of {len(value)} bytes]")
-        )
+            return _searched(shown, whole, body=True)
+        return f"{_cut(shown[:MAX_TEXT])}[cut, {MAX_TEXT} of {whole}]" if whole else _cut(shown)
     pairs = _pairs(value)
     if pairs is not None:
         if depth >= MAX_DEPTH:
