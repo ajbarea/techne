@@ -104,7 +104,9 @@ LOOP_DENY_AMP = (
     "`until` loop in it counts as a background loop, and none here is bounded. Bound the loop "
     "itself: wrap only the loop in "
     "`timeout 1800 bash -c 'until CHECK; do sleep 30; done'`, or end it on a clock "
-    "(`until CHECK || [ $SECONDS -gt 1800 ]; do sleep 30; done`). Or start the background job "
+    "(`until CHECK || [ $SECONDS -gt 1800 ]; do sleep 30; done`). A `while read` loop needs no "
+    "timeout when it reads a file, so save the list first: `LIST > f`, then "
+    "`while read -r x; do ...; done < f`. Or start the background job "
     "in its own call and wait in the next."
 )
 FULL_DENY = {
