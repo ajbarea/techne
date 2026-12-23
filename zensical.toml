@@ -53,6 +53,7 @@ nav = [
       ]},
       { "graphe" = [
         { "graphe:latex" = "skills/latex.md" },
+        { "graphe:mentor" = "skills/mentor.md" },
         { "graphe:paper" = "skills/paper.md" },
         { "graphe:paper-review" = "skills/paper-review.md" },
         { "graphe:pdf" = "skills/pdf.md" },
@@ -152,7 +153,7 @@ social = {}
 # repeats the page's `description:` front matter; tests/test_docs_coverage.py keeps the two equal.
 [project.plugins.llmstxt]
 full_output = "llms-full.txt"
-markdown_description = """techne is a Claude Code plugin marketplace (ajbarea/techne). Plugins: techne (code-repo skills: build audits, CI review, pre-merge review, commit plans, GitHub catch-up, a cross-repo project board, cross-repo drift), graphe (documents: LaTeX, markdown to PDF, talk decks, papers), dokimasia (bibliography verification), heuresis (idea triage against prior work), phylax (opt-in git guards and session restart), epistole (Gmail across accounts), schole (Brightspace course sites, read-only), keryx (spoken replies on WSL2). Install: /plugin marketplace add ajbarea/techne, then /plugin install <plugin>@techne, then run its setup step: /<plugin>:setup for most plugins, nothing for dokimasia (it needs only uv), and keryx status for keryx. Each plugin page lists its skills, commands, setup and troubleshooting. Per-plugin setup runbooks for agents are the AGENTS.md files under plugins/ in the repository."""
+markdown_description = """techne is a Claude Code plugin marketplace (ajbarea/techne). Plugins: techne (code-repo skills: build audits, CI review, pre-merge review, commit plans, GitHub catch-up, a cross-repo project board, cross-repo drift), graphe (documents: LaTeX, markdown to PDF, talk decks, meeting prep, papers), dokimasia (bibliography verification), heuresis (idea triage against prior work), phylax (opt-in git guards and session restart), epistole (Gmail across accounts), schole (Brightspace course sites, read-only), keryx (spoken replies on WSL2). Install: /plugin marketplace add ajbarea/techne, then /plugin install <plugin>@techne, then run its setup step: /<plugin>:setup for most plugins, nothing for dokimasia (it needs only uv), and keryx status for keryx. Each plugin page lists its skills, commands, setup and troubleshooting. Per-plugin setup runbooks for agents are the AGENTS.md files under plugins/ in the repository."""
 
 [project.plugins.llmstxt.sections]
 "Start" = [
@@ -161,7 +162,7 @@ markdown_description = """techne is a Claude Code plugin marketplace (ajbarea/te
 ]
 "Plugins" = [
   { "plugins/techne.md" = "techne plugin, the code-repo skills for Claude Code. Install it, run /techne:setup, then audit builds, review CI and changes, plan commits, catch up on GitHub and check docs against code." },
-  { "plugins/graphe.md" = "graphe plugin, the document skills for Claude Code. Build and gate LaTeX papers, render markdown to PDF, make talk decks, scaffold a paper and review it before submission." },
+  { "plugins/graphe.md" = "graphe plugin, the document skills for Claude Code. Build and gate LaTeX papers, render markdown to PDF, make talk decks, prepare a page before a meeting, scaffold a paper and review it before submission." },
   { "plugins/dokimasia.md" = "dokimasia plugin, bibliography verification for LaTeX projects. Lint a .bib offline, verify entries against arXiv and Crossref, and check every cited key rendered." },
   { "plugins/heuresis.md" = "heuresis plugin, idea triage. Capture an idea, search papers, patents, products and your own work, name the closest existing work, and file the idea as trash, later, do or merged." },
   { "plugins/phylax.md" = "phylax plugin, opt-in Claude Code hooks. Block attribution lines in commits and PRs, block staging COMMITS.md, warn on main-checkout commits, refuse subagent calls that would silently inherit the session's model, restart an idle session onto an updated Claude Code, and route work to cheaper models while usage burns too fast." },
@@ -190,6 +191,7 @@ markdown_description = """techne is a Claude Code plugin marketplace (ajbarea/te
   { "skills/sisters.md" = "Audit the linked repos listed in ~/.claude/techne.toml for drift in CI pins, settings, branches and conventions." },
   { "skills/theoros.md" = "Drive an interactive REPL in a named tmux session while you watch read-only with tmux attach -r." },
   { "skills/latex.md" = "Build a LaTeX document and gate the result on its log, its PDF and the assignment it answers." },
+  { "skills/mentor.md" = "Prepare for a meeting or talk with one checked local page: questions to ask, what to say first, likely questions, each person's news, and every number traced to its source." },
   { "skills/paper.md" = "Scaffold a research paper directory in a papers-style monorepo so it compiles on day one." },
   { "skills/paper-review.md" = "Run a pre-submission novelty and reviewer pass on a draft, with every verdict grounded in prior work retrieved this run." },
   { "skills/pdf.md" = "Render markdown to print-quality PDFs with a Typst template and verify the output against the source." },

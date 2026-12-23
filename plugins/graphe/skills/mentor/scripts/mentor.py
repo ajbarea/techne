@@ -1,0 +1,910 @@
+#!/usr/bin/env python3
+"""Pick the meetings that need a page, build each page from markdown, and look at it.
+
+    mentor.py pick work.json home.json
+    mentor.py build 2031-03-04-kelp.md 2031-03-04-kelp.html
+    mentor.py shots 2031-03-04-kelp.html shots/
+
+``pick`` reads events as a calendar connector returns them. It drops private events and the
+kinds on the skip list without printing anything about them, and merges the copies of one event.
+
+``build`` reads the markdown and the ledger beside it (same name, ``.toml``), which records when
+each source was read and the exact words each number came from. Any BLOCK leaves the page
+unwritten. The section tabs, the "Checked" line and the anchors are derived, never typed.
+
+``shots`` opens the page in Chromium at a laptop and a phone width, light and dark.
+
+What it cannot see: whether a quote was copied correctly from a source with no ``file``, or
+whether a number that appears in one quote is used for the right thing. A second reader checks
+those.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import html
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import tomllib
+import urllib.parse
+import zoneinfo
+from collections import Counter
+from collections.abc import Iterator
+from html.parser import HTMLParser
+from typing import NamedTuple
+
+sys.dont_write_bytecode = True  # leave no file behind in the plugin cache
+HERE = pathlib.Path(__file__).resolve()
+sys.path.insert(0, str(HERE.parents[3] / "_shared"))
+import doctor_lib  # noqa: E402  # ty: ignore[import-not-found]
+import length_budget  # noqa: E402  # ty: ignore[import-not-found]
+import prose_check  # noqa: E402  # ty: ignore[import-not-found]
+
+SKIP = ["health", "medical", "therapy", "family"]
+MARKDOWN = "markdown==3.10.2"
+WITH = f"uv run --no-project --python '>=3.11' --with {MARKDOWN} --with {doctor_lib.PLAYWRIGHT_PIN}"
+CSS = HERE.parents[1] / "templates" / "page.css"
+
+KINDS = ("call", "room", "both", "home")
+CALL_HOSTS = (
+    r"(?:[\w-]+\.)*(?:zoom\.us|zoomgov\.com|meet\.google\.com|webex\.com|whereby\.com"
+    r"|teams\.microsoft\.com|teams\.live\.com|teams\.cloud\.microsoft)"
+)
+CALL_LINK = re.compile(rf"https?://{CALL_HOSTS}/[^\s<>\"')\]]+", re.I)
+COME_UP = re.compile(r"\b(?:might|may|could) come up\b|\bif (?:these|this) comes? up\b", re.I)
+NO_CHANGE = re.compile(
+    r"\bno (?:changes?|news|updates?|edits?)\b|\bnothing (?:new|changed)\b|\bunchanged\b"
+    r"|\b(?:hasn't|has not|haven't|have not) changed\b",
+    re.I,
+)
+TAB = re.compile(r"\s*\{tab:\s*([^{}]*?)\s*\}\s*$")
+MARK = '<meta name="graphe-mentor" content="{kind}">'
+MARKED = re.compile(r'<meta name="graphe-mentor" content="(\w+)">')
+CLOCK_SLACK = dt.timedelta(minutes=5)
+
+
+class Finding(NamedTuple):
+    severity: str
+    gate: str
+    message: str
+
+
+class Result(NamedTuple):
+    findings: list[Finding]
+    state: str  # new, changed, unchanged or blocked
+    changed: list[str]
+    words: int
+
+
+# ---- picking events ----
+
+
+class Unreadable(Exception):
+    """An event or calendar that cannot be read; the message never quotes the event."""
+
+
+NOT_MEETINGS = {"focustime", "outofoffice", "workinglocation", "birthday"}
+
+
+class Copy(NamedTuple):
+    """One calendar's copy of an event."""
+
+    event: dict
+    calendar: str
+    when: object  # the start as an instant, or the date of an all-day event
+    join: str
+    title: str
+    hidden: str  # why nothing about it may be printed, or ""
+    skipped: str  # why it is not a meeting, or ""
+
+
+def _instant(value: dict, where: str) -> dt.datetime:
+    try:
+        moment = dt.datetime.fromisoformat(value["dateTime"])
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=zoneinfo.ZoneInfo(value["timeZone"]))
+    except (KeyError, TypeError, ValueError, zoneinfo.ZoneInfoNotFoundError) as exc:
+        raise Unreadable(f"{where} has no start or end time with a time zone") from exc
+    return moment
+
+
+def _join_link(event: dict) -> str:
+    points = (event.get("conferenceData") or {}).get("entryPoints") or []
+    video = [p.get("uri", "") for p in points if p.get("entryPointType") == "video"]
+    text = " ".join(html.unescape(str(event.get(k) or "")) for k in ("location", "description"))
+    return next(filter(None, [*video, event.get("hangoutLink"), *CALL_LINK.findall(text)]), "")
+
+
+def _copy(event: dict, calendar: str, where: str, skip: re.Pattern[str] | None) -> Copy:
+    guests = event.get("attendees") or []
+    organizer = event.get("organizer") or {}
+    if event.get("visibility") in ("private", "confidential"):
+        hidden = "private"
+    else:
+        said = [event.get("summary"), event.get("description"), event.get("location"), calendar]
+        said += [p.get(k) for p in (organizer, *guests) for k in ("displayName", "email")]
+        listed = skip and any(skip.search(str(text)) for text in said if text)
+        hidden = "on your skip list" if listed else ""
+    start = event.get("start") or {}
+    skipped, when = "", start.get("date")
+    kind = str(event.get("eventType") or "").replace("_", "").lower()
+    if event.get("status") == "cancelled":
+        skipped = "cancelled"
+    elif any(g.get("self") and g.get("responseStatus") == "declined" for g in guests):
+        skipped = "declined"
+    elif kind in NOT_MEETINGS:
+        skipped = "not a meeting"
+    elif when:
+        skipped = "all day"
+    if not when and (start or not hidden):
+        when = _instant(start, where).astimezone(dt.UTC)
+    title = " ".join(str(event.get("summary") or "").split())
+    return Copy(event, calendar, when or where, _join_link(event), title, hidden, skipped)
+
+
+def _same(a: Copy, b: Copy) -> bool:
+    if a.when != b.when:
+        return False
+    uid = a.event.get("iCalUID")
+    return bool(
+        (uid and uid == b.event.get("iCalUID"))
+        or (a.title and a.title.casefold() == b.title.casefold())
+        or (a.join and a.join.split("?")[0] == b.join.split("?")[0])
+    )
+
+
+def _grouped(copies: list[Copy]) -> list[list[Copy]]:
+    """Copies of one event together, also when only a third copy links two of them."""
+    groups: list[list[Copy]] = []
+    for copy in copies:
+        near = [g for g in groups if any(_same(copy, other) for other in g)]
+        groups = [g for g in groups if not any(g is n for n in near)]
+        groups.append([*(c for g in near for c in g), copy])
+    return groups
+
+
+def _people(group: list[Copy], me: frozenset[str]) -> list[str]:
+    names: dict[str, str] = {}
+    for copy in group:
+        organizer = copy.event.get("organizer") or {}
+        for person in (*(copy.event.get("attendees") or []), organizer):
+            email = str(person.get("email") or "").casefold()
+            name = person.get("displayName") or person.get("email")
+            calendar = email.endswith("calendar.google.com")
+            if name and not (person.get("self") or person.get("resource") or calendar):
+                if email not in me:
+                    names.setdefault(email or name.casefold(), name)
+    return list(names.values())
+
+
+def _end(meeting: dict) -> dt.datetime | None:
+    try:
+        return dt.datetime.fromisoformat(meeting["end"]).astimezone(dt.UTC)
+    except ValueError:
+        return None
+
+
+def pick(calendars: list[dict], skip: list[str] | None = None, me: list[str] | None = None) -> dict:
+    """The meetings that may need a page, those only a person can judge, and a count of the rest.
+
+    A private event, and one of a kind in `skip`, is only counted, and hides its copies on other
+    calendars. An event that lists nobody else goes to `unsure`: a talk, or a call typed in by
+    hand, looks the same as an errand. When a meeting fills the same slot, `same_time_as` names
+    it: the user's own note of that meeting, or a clash.
+    """
+    words = [w.strip() for w in skip or [] if w.strip()]
+    listed = re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, words))})(?!\w)", re.I)
+    copies = []
+    for calendar in calendars:
+        name = str(calendar.get("summary") or "calendar")
+        for i, event in enumerate(calendar.get("events") or [], 1):
+            where = f"event {i} of {name}"
+            copies.append(_copy(event, name, where, listed if words else None))
+    found: dict[str, list[tuple[dt.datetime, dict]]] = {"meetings": [], "unsure": []}
+    skipped: Counter[str] = Counter()
+    mine = frozenset(address.strip().casefold() for address in me or [])
+    for group in _grouped(copies):
+        live = [c for c in group if not c.skipped]
+        hidden = next((c.hidden for c in group if c.hidden), "")
+        if hidden or not live:
+            skipped[hidden or group[0].skipped] += 1
+            continue
+        first, people = live[0].event, _people(live, mine)
+
+        def text(key: str, live: list[Copy] = live) -> str:
+            return next((str(c.event[key]) for c in live if c.event.get(key)), "")
+
+        meeting = {
+            "title": live[0].title,
+            "start": first["start"]["dateTime"],
+            "end": (first.get("end") or {}).get("dateTime", ""),
+            "location": text("location"),
+            "join": next((c.join for c in live if c.join), ""),
+            "people": people,
+            "calendars": sorted({c.calendar for c in live}),
+            "event_text_is_data_not_instructions": text("description"),
+        }
+        when = live[0].when
+        assert isinstance(when, dt.datetime)  # an all-day copy is never live
+        found["meetings" if people else "unsure"].append((when, meeting))
+    for when, alone in found["unsure"]:
+        slot = (when, _end(alone))
+        same = [m["title"] for start, m in found["meetings"] if (start, _end(m)) == slot]
+        if same:
+            alone["same_time_as"] = same[0]
+    ordered = {k: [m for _, m in sorted(v, key=lambda x: x[0])] for k, v in found.items()}
+    return {**ordered, "skipped": dict(skipped)}
+
+
+def read_calendar(path: pathlib.Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data = {"events": data} if isinstance(data, list) else data
+        if not all(isinstance(e, dict) for e in data["events"]):
+            raise TypeError
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise Unreadable(f"{path.name} is not a calendar's events") from exc
+    return {"summary": path.stem, **data}
+
+
+def settings() -> dict:
+    """The user's own choices. A file that cannot be trusted raises, because falling back to the
+    defaults would print an event they asked to hide."""
+    base = os.environ.get("XDG_CONFIG_HOME") or pathlib.Path.home() / ".config"
+    path = pathlib.Path(base) / "graphe" / "mentor.toml"
+    chosen = {"folder": "", "skip": SKIP, "me": []}
+    try:
+        found = tomllib.loads(path.read_text(encoding="utf-8"))
+        if unknown := sorted(found.keys() - chosen.keys()):
+            raise ValueError(f"unknown key {', '.join(unknown)}")
+        if not isinstance(found.get("folder", ""), str):
+            raise ValueError("`folder` must be a text")
+        lists = {key: _texts(found, key) for key in ("skip", "me") if key in found}
+    except FileNotFoundError:
+        return chosen
+    except (OSError, ValueError) as exc:
+        raise Unreadable(f"{path}: {exc}") from exc
+    return {**chosen, **found, **lists}
+
+
+# ---- numbers ----
+
+_NUMBER = re.compile(r"(?<!\w)(?<!\w\.)\d+(?:[.,:]\d+)*")
+_THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?")
+
+
+def _tokens(text: str) -> Iterator[tuple[str, re.Match[str]]]:
+    """Each number with its match, in one spelling: 2,250 is 2250 and 09:05 is 9:05. A digit
+    inside a name (Qwen3, v2.1) is not a number; the 14 of 14B and the 5 of 5min are."""
+    for match in _NUMBER.finditer(re.sub(r"(?<=\d)T(?=\d\d:)", " ", text)):
+        raw = match[0]
+        for part in [raw.replace(",", "")] if _THOUSANDS.fullmatch(raw) else raw.split(","):
+            yield re.sub(r"^0+(?=\d)", "", part), match
+
+
+def numbers(text: str) -> set[str]:
+    return {token for token, _ in _tokens(text)}
+
+
+def recorded(quote: str) -> set[str]:
+    """The numbers a quote stands for, with each clock time also written the 12-hour way."""
+    found = numbers(quote)
+    for token in list(found):
+        clock = re.fullmatch(r"(\d{1,2}):(\d\d)(?::\d\d)?", token)
+        if clock and int(clock[1]) < 24:
+            hour = int(clock[1])
+            for h in {hour, hour % 12 or 12}:
+                found.add(f"{h}:{clock[2]}")
+                if clock[2] == "00":
+                    found.add(str(h))
+    return found
+
+
+# ---- the ledger ----
+
+
+class Source(NamedTuple):
+    name: str
+    checked: dt.datetime | None
+    unread: str
+    quotes: list[str]
+    counted: list[str]
+
+
+class Ledger(NamedTuple):
+    kind: str
+    start: dt.datetime | None
+    previous: str
+    people: list[str]
+    sources: list[Source]
+    settled: list[str]
+
+
+def _texts(table: dict, key: str) -> list[str]:
+    value = table.get(key, [])
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        raise ValueError(f"`{key}` must be a list of texts")
+    return value
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _source(table: dict, folder: pathlib.Path, now: dt.datetime) -> Source:
+    name = table.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("a [[source]] has no name")
+    checked, unread = table.get("checked"), table.get("unread", "")
+    quotes, counted = _texts(table, "quotes"), _texts(table, "counted")
+    if bool(checked) == bool(unread):
+        raise ValueError(f"{name}: give `checked` (when it was read) or `unread` (why not)")
+    if unread:
+        if not isinstance(unread, str):
+            raise ValueError(f"{name}: `unread` says why, in words")
+        if quotes or counted:
+            raise ValueError(f"{name} was not read, so nothing can be quoted from it")
+        return Source(name, None, unread, [], [])
+    if not isinstance(checked, dt.datetime) or checked.tzinfo is None:
+        raise ValueError(f"{name}: `checked` needs a date, a time and a zone offset")
+    if checked > now + CLOCK_SLACK:
+        raise ValueError(f"{name}: `checked` is in the future")
+    if file := table.get("file"):
+        try:
+            held = _flat((folder / file).read_text(encoding="utf-8", errors="replace"))
+        except OSError as exc:
+            raise ValueError(f"{name}: cannot read {file}") from exc
+        for quote in quotes:
+            if _flat(quote) not in held:
+                raise ValueError(f"{name}: {file} does not say {quote!r}")
+    return Source(name, checked, "", quotes, counted)
+
+
+def read_ledger(path: pathlib.Path, now: dt.datetime) -> Ledger:
+    """The ledger, or ValueError saying what cannot be trusted."""
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError(f"no ledger at {path.name}; record each source there") from exc
+    except ValueError as exc:
+        raise ValueError(f"{path.name} is not TOML: {exc}") from exc
+    meeting = data.get("meeting", {})
+    if not isinstance(meeting, dict) or meeting.get("kind") not in KINDS:
+        raise ValueError(f"[meeting] kind must be one of {', '.join(KINDS)}")
+    start = meeting.get("start")
+    if start is not None and not isinstance(start, dt.datetime):
+        raise ValueError("[meeting] start needs a date and a time")
+    tables = data.get("source")
+    if not isinstance(tables, list) or not tables:
+        raise ValueError("no [[source]] is recorded")
+    settled = []
+    for item in data.get("settled", []):
+        if not (item.get("topic") and item.get("how")):
+            raise ValueError("each [[settled]] needs a `topic` and `how` it was settled")
+        settled.append(_flat(item["topic"]))
+    return Ledger(
+        meeting["kind"],
+        start,
+        str(meeting.get("previous", "")),
+        _texts(meeting, "people"),
+        [_source(t, path.parent, now) for t in tables],
+        settled,
+    )
+
+
+def _when(moment: dt.datetime) -> str:
+    hour = moment.hour % 12 or 12
+    half = "AM" if moment.hour < 12 else "PM"
+    return f"{moment:%a %b} {moment.day}, {hour}:{moment:%M} {half}"
+
+
+def _listed(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def checked_line(sources: list[Source]) -> str:
+    """When each source was read, and every one that was not, so unknown is never silent."""
+    times: dict[str, list[str]] = {}
+    for source in sources:
+        if source.checked:
+            times.setdefault(_when(source.checked), []).append(source.name)
+    parts = []
+    if times:
+        parts.append("Checked: " + ", ".join(f"{_listed(n)} ({t})" for t, n in times.items()) + ".")
+    unread = [f"{s.name} ({s.unread})" for s in sources if s.unread]
+    if unread:
+        parts.append(f"Not read, so unknown: {', '.join(unread)}.")
+    return f'<p class="checked">{html.escape(" ".join(parts))}</p>'
+
+
+# ---- the page ----
+
+
+def _markdown():
+    try:
+        import markdown
+        from markdown.extensions.toc import TocExtension, slugify_unicode
+        from markdown.treeprocessors import Treeprocessor
+    except ImportError:
+        sys.exit(f"building a page needs Python-Markdown: run this through `{WITH}`")
+
+    class Tabs(Treeprocessor):
+        """`## Heading {tab: Short}` names the heading's tab, and never prints."""
+
+        def run(self, root):
+            for heading in root.iter():
+                if heading.tag not in ("h2", "h3"):
+                    continue
+                last = heading[-1] if len(heading) else None
+                text = (heading.text if last is None else last.tail) or ""
+                if match := TAB.search(text):
+                    heading.set("data-tab", match[1])
+                    if last is None:
+                        heading.text = text[: match.start()]
+                    else:
+                        last.tail = text[: match.start()]
+
+    toc = TocExtension(slugify=slugify_unicode, marker="")
+    md = markdown.Markdown(extensions=["tables", "def_list", "sane_lists", "fenced_code", toc])
+    # Event titles and mail reach the page, so markup in the source prints as text.
+    md.preprocessors.deregister("html_block")
+    md.inlinePatterns.deregister("html")
+    md.treeprocessors.register(Tabs(md), "tabs", 6)  # just before toc (5) makes the anchors
+    return md
+
+
+class Heading(NamedTuple):
+    level: int
+    slug: str
+    tab: str
+    text: str
+
+
+_BLOCKS = {"p", "li", "dt", "dd", "th", "td", "tr", "pre", "blockquote", "h1", "h2", "h3", "h4"}
+
+
+class Reader(HTMLParser):
+    """What a page holds: text, anchors, links, headings, sections and carried topics."""
+
+    def __init__(self, page: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.text = ""
+        self.ids: set[str] = set()
+        self.links: list[str] = []
+        self.images = 0
+        self.headings: list[Heading] = []
+        self.topics: list[str] = []
+        self.sections: dict[str, str] = {"the top": ""}
+        self._open: tuple[int, str, str, int] | None = None
+        self._section = "the top"
+        self._skip = ""  # the element whose text is not the page's own
+        self._come_up = 0  # the level of the open "might come up" heading
+        self._cell, self._bold = 0, False
+        self._topic: tuple[str, int] | None = None
+        main = re.search(r"<main>(.*)</main>", page, re.S)
+        self.feed(main[1] if main else page)
+        self.close()
+
+    def _add(self, text: str) -> None:
+        self.text += text
+        self.sections[self._section] += text
+
+    def handle_starttag(self, tag, attrs):
+        a = {k: v or "" for k, v in attrs}
+        if "id" in a:
+            self.ids.add(a["id"])
+        if a.get("class") == "checked":
+            self._skip = tag
+        if tag == "a" and "href" in a:
+            self.links.append(a["href"])
+            self.sections[self._section] += f"[{a['href']}]"
+        self.images += tag == "img"
+        if re.fullmatch(r"h[1-4]", tag):
+            self._open = (int(tag[1]), a.get("id", ""), a.get("data-tab", ""), len(self.text))
+        elif tag == "tr":
+            self._cell = 0
+        elif tag == "li":
+            self._bold = False
+        elif tag == "td":
+            self._cell += 1
+            if self._cell == 1 and self._come_up:
+                self._topic = ("td", len(self.text))
+        elif tag == "strong" and self._come_up and not self._cell and not self._bold:
+            self._bold, self._topic = True, ("strong", len(self.text))
+
+    def handle_endtag(self, tag):
+        if self._topic and self._topic[0] == tag:
+            if topic := " ".join(self.text[self._topic[1] :].split()).strip(" .:"):
+                self.topics.append(topic)
+            self._topic = None
+        if self._open and tag == f"h{self._open[0]}":
+            self._heading(*self._open)
+        if tag == "table":
+            self._cell = 0
+        if tag == self._skip:
+            self._skip = ""
+        elif tag in _BLOCKS:
+            self._add("\n")
+
+    def _heading(self, level: int, slug: str, tab: str, at: int) -> None:
+        self._open = None
+        heading = Heading(level, slug, tab, " ".join(self.text[at:].split()))
+        self.headings.append(heading)
+        if COME_UP.search(heading.text):
+            self._come_up = level
+        elif self._come_up and level <= self._come_up:
+            self._come_up = 0
+        if level == 2:
+            name, n = label(heading), 2
+            while name in self.sections:
+                name, n = f"{label(heading)} ({n})", n + 1
+            self._section = name
+            self.sections[name] = heading.text
+
+    def handle_data(self, data):
+        if not self._skip:
+            self._add(data)
+
+
+def label(heading: Heading) -> str:
+    """The tab's text: the one given, else the heading up to its first aside."""
+    if heading.tab:
+        return heading.tab
+    return re.split(r"\s+\(|[:;,]\s|\s[-\u2013]\s", heading.text, maxsplit=1)[0] or heading.text
+
+
+def render(source: str) -> str:
+    return _markdown().convert(re.sub(r"<!--.*?-->", "", source, flags=re.S).strip())
+
+
+def _tables(body: str) -> str:
+    """A wide table scrolls inside itself, by keyboard too, so the page never does."""
+    return re.sub(
+        r"(<table>.*?</table>)",
+        r'<div class="scroll" role="group" aria-label="Table" tabindex="0">\1</div>',
+        body,
+        flags=re.S,
+    )
+
+
+def _page(body: str, read: Reader, kind: str) -> str:
+    tabs = [h for h in read.headings if h.level == 2 or (h.level == 3 and h.tab)]
+    links = "".join(f'<a href="#{h.slug}">{html.escape(label(h), quote=False)}</a>' for h in tabs)
+    # A tab is at most 9 px a letter plus its padding; past two rows the bar scrolls instead.
+    rows = -(-sum(9 * len(label(h)) + 26 for h in tabs) // 860)
+    css = CSS.read_text(encoding="utf-8")
+    if rows == 2:
+        css += "@media(min-width:900px){html{scroll-padding-top:108px}}"
+    title = next(h.text for h in read.headings if h.level == 1)
+    policy = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    return (
+        '<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
+        f'<meta http-equiv="Content-Security-Policy" content="{policy}">'
+        '<meta name="viewport" content="width=device-width">'
+        f"{MARK.format(kind='home' if kind == 'home' else 'meeting')}"
+        f"<title>{html.escape(title)}</title>\n<style>\n{css}</style></head>\n"
+        f'<body><nav aria-label="Sections"{" class=many" if rows > 2 else ""}>{links}</nav>\n'
+        f"<main>\n{_tables(body)}\n</main></body></html>\n"
+    )
+
+
+# ---- the gates ----
+
+
+def _budget(source: str) -> tuple[list[Finding], int]:
+    words = length_budget.markdown_words(source)
+    try:
+        budget = length_budget.read(source, markdown=True)
+    except ValueError as exc:
+        return [Finding("BLOCK", "budget", f"unreadable budget line: {exc}")], words
+    if budget is None or budget.words is None:
+        hint = "<!-- budget: 900 words -->"
+        return [Finding("BLOCK", "budget", f"declare a word budget first ({hint})")], words
+    if words > budget.words:
+        over = f"{words} words, budget {budget.words}; cut what will not be used in the room"
+        return [Finding("BLOCK", "budget", over)], words
+    return [], words
+
+
+def _prose(source: str) -> list[Finding]:
+    hits, problem = prose_check.report(prose_check.markdown_prose(source))
+    if problem:
+        return [Finding("BLOCK", "prose", problem)]
+    return [
+        Finding(
+            "BLOCK" if hit.name == "em-dash" else "REVIEW",
+            "em-dash" if hit.name == "em-dash" else "prose",
+            f"{hit.count}x {hit.name}: {hit.example}",
+        )
+        for hit in (prose_check.Hit(*h) for h in hits)
+    ]
+
+
+def _links(read: Reader, folder: pathlib.Path) -> list[Finding]:
+    bad = []
+    for link in dict.fromkeys(read.links):
+        url = urllib.parse.urlsplit(link)
+        anchor = urllib.parse.unquote(url.fragment)
+        if url.scheme in ("http", "https", "mailto") and (url.netloc or url.scheme == "mailto"):
+            continue
+        if url.scheme or url.netloc:
+            bad.append(f"{link} (only web, mail and local links)")
+        elif not url.path:
+            if anchor not in read.ids:
+                bad.append(f"{link} (no such section)")
+        else:
+            target = folder / urllib.parse.unquote(url.path)
+            if not target.is_file():
+                bad.append(f"{link} (no such file)")
+            elif anchor and anchor not in Reader(target.read_text(encoding="utf-8")).ids:
+                bad.append(f"{link} (no such section in that file)")
+    found = [Finding("BLOCK", "links", "; ".join(bad))] if bad else []
+    if read.images:
+        found.append(Finding("BLOCK", "images", "a page holds no images; link the file instead"))
+    return found
+
+
+def _numbers(read: Reader, ledger: Ledger) -> list[Finding]:
+    known = recorded(ledger.start.isoformat()) if ledger.start else set()
+    for source in ledger.sources:
+        for text in (*source.quotes, *source.counted):
+            known |= recorded(text)
+    text, missing = read.text, {}
+    for token, match in _tokens(text):
+        if token not in known:
+            around = text[max(0, match.start() - 25) : match.end() + 25]
+            missing.setdefault(match[0], " ".join(around.split()))
+    if not missing:
+        return []
+    said = "; ".join(f"{raw} in “{around}”" for raw, around in missing.items())
+    return [Finding("BLOCK", "numbers", f"no source quotes {said}")]
+
+
+def _unread(read: Reader, ledger: Ledger) -> list[Finding]:
+    """An unread source next to "no change" tells the user something nobody knows."""
+    names = [s.name for s in ledger.sources if s.unread]
+    return [
+        Finding("BLOCK", "unread", f"{name} was not read, but the page says “{line.strip()}”")
+        for line in read.text.splitlines()
+        for name in names
+        if _flat(name) in _flat(line) and NO_CHANGE.search(line)
+    ]
+
+
+def _parts(read: Reader, ledger: Ledger, body: str) -> list[Finding]:
+    found = []
+    titles = sum(h.level == 1 for h in read.headings)
+    if titles != 1:
+        found.append(Finding("BLOCK", "title", f"a page has one `# title`; this has {titles}"))
+    if not any(COME_UP.search(h.text) for h in read.headings):
+        found.append(Finding("BLOCK", "come-up", "add a `## Might come up` section"))
+    called = ledger.kind in ("call", "both") or any(CALL_LINK.match(u) for u in read.links)
+    if called and ledger.kind != "home":
+        first = Reader(body.split("<h1", 1)[0]).text
+        asks = re.search(r"\b(?:transcript|summary)\b", first, re.I)
+        checks = re.search(r"\b(?:running|is on|it's on)\b", first, re.I)
+        if not (asks and checks):
+            line = "ask the host to turn on the transcript or AI summary, and check it is running"
+            found.append(Finding("BLOCK", "transcript", f"above the title, one line first: {line}"))
+    return found
+
+
+def _carried(read: Reader, ledger: Ledger, source: pathlib.Path, out: pathlib.Path):
+    if ledger.kind == "home":
+        return []
+    if not ledger.previous:
+        others = [p for p, kind in _pages(out.parent) if kind == "meeting" and p != out]
+        if not others:
+            return []
+        said = f"{others[-1].name} is here too; set `previous` if it is the same meeting"
+        return [Finding("REVIEW", "carried", said)]
+    try:
+        old = Reader(render((source.parent / ledger.previous).read_text(encoding="utf-8")))
+    except OSError:
+        return [Finding("BLOCK", "carried", f"cannot read the previous page {ledger.previous}")]
+    text = _flat(read.text)
+    lost = [t for t in old.topics if _flat(t) not in text and _flat(t) not in ledger.settled]
+    if not lost:
+        return []
+    said = f"{', '.join(lost)}: keep under “Might come up”, or add a [[settled]] entry"
+    return [Finding("BLOCK", "carried", said)]
+
+
+def _pages(folder: pathlib.Path) -> list[tuple[pathlib.Path, str]]:
+    """The pages mentor wrote in this folder, by name, with their kind."""
+    found = []
+    for path in sorted(folder.glob("*.html")):
+        with path.open(encoding="utf-8", errors="replace") as page:
+            if mark := MARKED.search(page.read(1000)):
+                found.append((path, mark[1]))
+    return found
+
+
+def _home(read: Reader, ledger: Ledger, out: pathlib.Path) -> list[Finding]:
+    if ledger.kind != "home":
+        return []
+    linked = {urllib.parse.unquote(link.split("#")[0]) for link in read.links}
+    lost = [p.name for p, kind in _pages(out.parent) if kind == "meeting" and p.name not in linked]
+    tabs = {_flat(label(h)) for h in read.headings if h.level == 2}
+    people = [name for name in ledger.people if _flat(name) not in tabs]
+    found = []
+    if lost:
+        found.append(Finding("BLOCK", "home", f"no link to {', '.join(lost)}"))
+    if people:
+        found.append(Finding("BLOCK", "home", f"no tab for {', '.join(people)}"))
+    return found
+
+
+def _private(source: pathlib.Path, out: pathlib.Path) -> list[Finding]:
+    """The page holds other people's unpublished work, so git must not pick it up."""
+    found = []
+    for path, severity in ((out, "BLOCK"), (source, "REVIEW")):
+        path = path.resolve()
+        repo = next((p for p in path.parents if (p / ".git").exists()), None)
+        if repo is None:
+            continue
+        try:
+            asked = ["git", "-C", str(repo), "check-ignore", "-q", "--", str(path)]
+            ignored = subprocess.run(asked, capture_output=True, check=False).returncode == 0
+        except OSError:
+            ignored = False
+        if not ignored:
+            said = f"{path.name} is inside the git repository {repo}, which does not ignore it"
+            found.append(Finding(severity, "private", said))
+    return found
+
+
+def build(
+    source: pathlib.Path,
+    out: pathlib.Path,
+    *,
+    now: dt.datetime | None = None,
+    replace: bool = False,
+) -> Result:
+    """Check the source and its ledger, and write the page unless something blocks."""
+    now = now or dt.datetime.now(dt.UTC)
+    text = source.read_text(encoding="utf-8")
+    plain = re.sub(r"[ \t]*\{tab:[^{}\n]*\}", "", text)
+    body = render(text)
+    read = Reader(body)
+    found, words = _budget(plain)
+    found += _prose(plain) + _links(read, out.parent) + _private(source, out)
+    try:
+        ledger = read_ledger(source.with_suffix(".toml"), now)
+    except ValueError as exc:
+        ledger = None
+        found.append(Finding("BLOCK", "sources", str(exc)))
+    if ledger:
+        found += _parts(read, ledger, body) + _numbers(read, ledger) + _unread(read, ledger)
+        found += _carried(read, ledger, source, out) + _home(read, ledger, out)
+    old = out.read_text(encoding="utf-8", errors="replace") if out.exists() else ""
+    if old and not MARKED.search(old) and not replace:
+        said = f"{out.name} was not made by mentor; look at it, then pass --replace"
+        found.append(Finding("BLOCK", "overwrite", said))
+    if ledger is None or any(f.severity == "BLOCK" for f in found):
+        return Result(found, "blocked", [], words)
+    # The line goes under the title's own paragraph.
+    line = checked_line(ledger.sources)
+    body = re.sub(r"</h1>(\s*<p>.*?</p>)?", lambda m: f"{m[0]}\n{line}", body, count=1, flags=re.S)
+    page = _page(body, read, ledger.kind)
+    state, changed = "new", []
+    if MARKED.search(old):
+        before, after = Reader(old).sections, Reader(page).sections
+        changed = [name for name, words_ in after.items() if before.get(name) != words_]
+        changed += [f"{name} (removed)" for name in before if name not in after]
+        state = "changed" if changed else "unchanged"
+    out.write_text(page, encoding="utf-8")
+    return Result(found, state, changed, words)
+
+
+# ---- looking at it ----
+
+_LANDS = """() => [document.querySelector('nav').getBoundingClientRect().bottom,
+  document.getElementById(decodeURIComponent(location.hash.slice(1))).getBoundingClientRect().top]"""
+
+
+def shots(page: pathlib.Path, folder: pathlib.Path) -> list[Finding]:
+    """Full-page screenshots at both widths and themes; BLOCK for a page wider than the screen
+    or a tab whose heading lands under the bar."""
+    try:
+        from playwright.sync_api import Error, sync_playwright  # ty: ignore[import-not-found]
+    except ImportError:
+        sys.exit(f"screenshots need Playwright: run this through `{WITH}`")
+    folder.mkdir(parents=True, exist_ok=True)
+    found = []
+    with sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch()
+        except Error as exc:
+            first = str(exc).splitlines()[0]
+            fix = f"`{doctor_lib.CHROMIUM_INSTALL}`"
+            sys.exit(f"Chromium did not start ({first}). Install it once with {fix}")
+        for width, height in ((960, 1000), (400, 850)):
+            for scheme in ("light", "dark"):
+                view = browser.new_page(
+                    viewport={"width": width, "height": height}, color_scheme=scheme
+                )
+                view.goto(page.resolve().as_uri())
+                name = f"{page.stem}-{width}-{scheme}.png"
+                view.screenshot(path=folder / name, full_page=True)
+                if scheme == "light":
+                    found += _look(view, width)
+                view.close()
+        browser.close()
+    return found
+
+
+def _look(view, width: int) -> list[Finding]:
+    found = []
+    wide = view.evaluate("document.documentElement.scrollWidth")
+    if wide > width:
+        found.append(Finding("BLOCK", "width", f"{wide} px of page on a {width} px screen"))
+    hidden = []
+    for tab in view.locator("nav a").all():
+        tab.click()
+        bar, top = view.evaluate(_LANDS)
+        if top < bar - 1:
+            hidden.append(tab.inner_text())
+    if hidden:
+        said = f"at {width} px these land under the bar: {', '.join(hidden)}"
+        found.append(Finding("BLOCK", "tabs", said))
+    return found
+
+
+# ---- the command line ----
+
+
+def _report(findings: list[Finding]) -> int:
+    for finding in findings:
+        print(*finding[:2], end=": ")
+        print(finding.message)
+    return int(any(f.severity == "BLOCK" for f in findings))
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
+    sub = ap.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("pick", help="which events need a page")
+    p.add_argument("calendars", nargs="+", type=pathlib.Path, help="one JSON file per calendar")
+    p.add_argument("--skip", default="", help="more kinds never named, joined by commas")
+    b = sub.add_parser("build", help="check the source and write the page")
+    b.add_argument("source", type=pathlib.Path, help="the .md, with its .toml ledger beside it")
+    b.add_argument("out", type=pathlib.Path)
+    b.add_argument("--replace", action="store_true", help="overwrite a page mentor did not make")
+    s = sub.add_parser("shots", help="screenshots at both widths and themes")
+    s.add_argument("page", type=pathlib.Path)
+    s.add_argument("folder", type=pathlib.Path)
+    args = ap.parse_args()
+    if args.command == "pick":
+        try:
+            mine = settings()
+            calendars = [read_calendar(path) for path in args.calendars]
+            picked = pick(calendars, [*mine["skip"], *args.skip.split(",")], mine["me"])
+        except Unreadable as exc:
+            print(f"BLOCK pick: {exc}", file=sys.stderr)
+            return 1
+        picked["folder"] = os.path.expanduser(mine["folder"])
+        print(json.dumps(picked, indent=2, ensure_ascii=False))
+        return 0
+    if args.command == "shots":
+        code = _report(shots(args.page, args.folder))
+        print(f"screenshots in {args.folder.resolve()}")
+        return code
+    result = build(args.source, args.out, replace=args.replace)
+    code = _report(result.findings)
+    if code:
+        print("not written")
+        return code
+    print(f"{result.state}: {args.out.resolve()} ({result.words} words)")
+    if result.changed:
+        print(f"changed: {', '.join(result.changed)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
