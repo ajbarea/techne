@@ -8,7 +8,10 @@ on, before its git checks. Two shapes are refused:
   `until` loop is bounded neither by a nonzero `timeout` around the shell that runs it nor by
   bash's clock, `$SECONDS`, in its condition or in a test that breaks out of its body. Such a
   wait can run for hours (a network error reads as "pending"). A `while read` loop whose input
-  is a file or a here-string ends with it and passes; one fed by a pipe may never end.
+  is a file or a here-string ends with it and passes; one fed by a pipe may never end. In the
+  foreground, such a loop is refused when it runs `sleep`: at the call's timeout Claude Code
+  moves it to the background, where a local session puts no time limit on it. A Monitor call
+  has a deadline of its own, so only a loop its `&` detaches is refused there.
 - `block_pkill_full`: `pkill -f` and `pgrep -f`. The pattern also matches the shell running the
   call, whose command line holds it, so pkill kills its own shell (exit 144).
 
@@ -110,6 +113,14 @@ LOOP_DENY_AMP = (
     "`timeout 1800 bash -c 'until CHECK; do sleep 30; done'`, or end it on a clock "
     "(`until CHECK || [ $SECONDS -gt 1800 ]; do sleep 30; done`). "
     "Or start the background job in its own call and wait in the next. " + READ_LIST
+)
+LOOP_DENY_FG = (
+    "phylax: this foreground command waits in a `while` or `until` loop that no `timeout` bounds. "
+    "At the call's timeout Claude Code moves it to the background, where it can poll for hours, "
+    "and asking again adds a second one. To wait for a job you start, run the job itself with "
+    "run_in_background and wait for its notification. Otherwise watch the condition with the "
+    "Monitor tool, which has a deadline, or bound the loop below the call's timeout (120 s unless "
+    "you set it, 600 s at most): `timeout 100 bash -c 'until CHECK; do sleep 5; done'`."
 )
 FULL_DENY = {
     "pkill": (
@@ -414,6 +425,17 @@ def loop_extent(commands: Sequence[list[str]], k: int) -> tuple[int | None, int 
         if depth == 0:
             return body, j
     return body, None
+
+
+def sleeps(commands: Sequence[list[str]], k: int) -> bool:
+    """Whether the loop COMMANDS[K] opens runs `sleep`, in its condition or its body: it waits
+    for something, where a loop without one computes."""
+    _, done = loop_extent(commands, k)
+    for command in commands[k:done]:
+        argv = peel(split_redirects(command)[0])[0]
+        if argv and wrapper_name(argv[0]) == "sleep":
+            return True
+    return False
 
 
 def reads_to_end(commands: Sequence[list[str]], k: int) -> bool:
@@ -724,6 +746,7 @@ class Scan:
     def __init__(self) -> None:
         # One per loop: whether a `timeout` or a clock bounds it, and whether `&` detaches it.
         self.loops: list[tuple[bool, bool]] = []
+        self.waits = False  # a loop nothing bounds runs `sleep`, and reads no input to its end
         self.detached = False  # inside a command that `&` runs in the background
         self.full: list[str] = []  # each `pkill -f` or `pgrep -f`: its name
 
@@ -788,11 +811,14 @@ class Scan:
         for k, command in enumerate(found):
             if command[-1:] == ["for"] and command_start(command) == len(command) - 1:
                 if next(endless, False):  # an arithmetic for: its header's `;` split the group
-                    self.loops.append((held or on_clock(found, k), outer or amp))
+                    ends = held or on_clock(found, k)
+                    self.loops.append((ends, outer or amp))
+                    self.waits = self.waits or (not ends and sleeps(found, k))
             kind = loops(command)
             if kind:
-                ends = kind == "read" and reads_to_end(found, k)
-                self.loops.append((held or ends or on_clock(found, k), outer or amp))
+                ends = held or (kind == "read" and reads_to_end(found, k)) or on_clock(found, k)
+                self.loops.append((ends, outer or amp))
+                self.waits = self.waits or (not ends and kind == "wait" and sleeps(found, k))
             self.detached = outer or amp
             self.command(command, held, bodies, depth)
         self.detached = outer
@@ -847,12 +873,12 @@ def may_hold(command: str) -> bool:
 
 def guard_of(deny: str) -> str:
     """The shape option a refusal from check() came from."""
-    return BACKGROUND_LOOPS if deny in (LOOP_DENY, LOOP_DENY_AMP) else PKILL_FULL
+    return BACKGROUND_LOOPS if deny in (LOOP_DENY, LOOP_DENY_AMP, LOOP_DENY_FG) else PKILL_FULL
 
 
-def check(command: str, background: bool, on: set[str]) -> list[str]:
+def check(command: str, background: bool, on: set[str], deadline: bool = False) -> list[str]:
     """The refusals for COMMAND under the options in ON; BACKGROUND is whether it runs in the
-    background."""
+    background, DEADLINE whether its tool ends it at a deadline (Monitor's)."""
     if not may_hold(command):
         return []
     scan = Scan()
@@ -863,6 +889,8 @@ def check(command: str, background: bool, on: set[str]) -> list[str]:
         not bounded and (background or detached) for bounded, detached in scan.loops
     ):
         denies.append(LOOP_DENY if background else LOOP_DENY_AMP)
+    elif BACKGROUND_LOOPS in on and scan.waits and not deadline:
+        denies.append(LOOP_DENY_FG)
     if PKILL_FULL in on:
         denies.extend(FULL_DENY[name] for name in dict.fromkeys(scan.full))
     return denies

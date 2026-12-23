@@ -90,7 +90,12 @@ def hook_handlers(plugin: str, event: str, matcher: str | None = None) -> list[d
     """The handlers PLUGIN's hooks/hooks.json registers for EVENT, in groups matching MATCHER."""
     config = json.loads((ROOT / "plugins" / plugin / "hooks" / "hooks.json").read_text())
     groups = config["hooks"].get(event, [])
-    return [h for g in groups if matcher in (None, g.get("matcher")) for h in g["hooks"]]
+    return [
+        h
+        for g in groups
+        if matcher in (None, g.get("matcher"), *g.get("matcher", "").split("|"))
+        for h in g["hooks"]
+    ]
 
 
 def hook_shell(

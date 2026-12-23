@@ -89,7 +89,8 @@ def check_shapes(payload: str, shapes: set[str]) -> tuple[dict, int | None]:
             hook_output.from_agy(data)
             or (data.get("tool_input") or {}).get("run_in_background") is True
         )
-        denies = command_shapes.check(command_of(data), background, shapes)
+        monitor = data.get("tool_name") == "Monitor"
+        denies = command_shapes.check(command_of(data), background, shapes, deadline=monitor)
     except Exception as exc:
         from git_options import off_switch
 

@@ -210,7 +210,9 @@ def test_the_never_refuses_exceptions_are_real_hooks():
 
 def test_phylax_registers_the_refusing_pre_tool_use_hooks():
     matchers = {m for p, m, h in pre_tool_use_handlers() if p == "phylax" and can_refuse(h)}
-    assert {"Bash", "run_command", "Agent|Task"} <= matchers
+    # Claude Code gives a matcher without Monitor a Monitor command as a Bash call, which the
+    # loop guard could not tell from a foreground wait.
+    assert {"Bash|Monitor", "run_command", "Agent|Task"} <= matchers
     assert any("epistole" in m for m in matchers)
 
 
@@ -246,7 +248,7 @@ def test_every_blocking_hook_with_its_options_off_exits_0_without_output(tmp_pat
     """Fail closed must never refuse a user who switched the guard off."""
     env = hook_env()
     payloads = {
-        "Bash": {"command": "git commit -m x"},
+        "Bash|Monitor": {"command": "git commit -m x"},
         "run_command": {"CommandLine": "git commit -m x"},
         "Agent|Task": {"description": "d", "prompt": "p"},
     }
@@ -271,7 +273,7 @@ HOOKS = ROOT / "plugins" / "phylax" / "hooks"
 EMAIL_TOOL = "mcp__plugin_epistole_epistole__create_draft"
 # option that arms each refusing matcher, and a call it would check
 ARMED = {
-    "Bash": ("block_secrets", {"command": "git commit -m x"}),
+    "Bash|Monitor": ("block_secrets", {"command": "git commit -m x"}),
     "run_command": ("block_secrets", {"command": "git commit -m x"}),
     "Agent|Task": ("require_subagent_model", {"description": "d", "prompt": "p"}),
     EMAIL_TOOL: ("email_greeting", {"body": "x"}),
@@ -312,14 +314,14 @@ def test_a_missing_python3_refuses_a_checkable_call_and_names_the_way_out(tmp_pa
     assert refused.returncode == 2
     assert "python3 is not on PATH" in refused.stderr
     assert "/phylax:setup" in refused.stderr and "/config" in refused.stderr
-    if key not in ("Bash", "run_command"):
+    if key not in ("Bash|Monitor", "run_command"):
         assert option in refused.stderr  # the Bash guards share one text for several options
     # a guard that is off never reaches python3
     off = run_without_python(tmp_path, handler, stdin, [])
     assert (off.returncode, off.stdout, off.stderr) == (0, "", "")
 
 
-@pytest.mark.parametrize("key", ["Bash", "run_command"])
+@pytest.mark.parametrize("key", ["Bash|Monitor", "run_command"])
 def test_a_bash_call_with_no_git_text_skips_python_even_when_a_guard_is_on(tmp_path, key):
     (handler,) = [h for _, m, h in pre_tool_use_handlers() if m == key]
     stdin = json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls -la"}})
@@ -373,7 +375,9 @@ def test_an_unhandled_crash_in_a_guard_script_exits_2_with_the_way_out(tmp_path,
 
 
 BASH_HANDLERS = [
-    pytest.param(h, id=m) for _, m, h in pre_tool_use_handlers() if m in ("Bash", "run_command")
+    pytest.param(h, id=m)
+    for _, m, h in pre_tool_use_handlers()
+    if m in ("Bash|Monitor", "run_command")
 ]
 
 
@@ -530,7 +534,7 @@ def test_the_guard_s_own_exit_passes_through(tmp_path, key, handler, rc):
 
 @pytest.mark.parametrize(
     ("key", "handler"),
-    [p for p in refusing_phylax_handlers() if p.values[0] not in ("Bash", "run_command")],
+    [p for p in refusing_phylax_handlers() if p.values[0] not in ("Bash|Monitor", "run_command")],
 )
 def test_a_failing_python3_refuses_the_model_and_greeting_guards_with_the_way_out(
     tmp_path, key, handler
