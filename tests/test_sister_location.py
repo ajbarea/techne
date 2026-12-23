@@ -139,9 +139,9 @@ def test_a_main_checkout_with_its_origin_is_accepted(tc, tmp_path):
 
 def test_a_path_outside_the_root_is_accepted(tc, tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    repo(tmp_path / "home" / "hestia", gh_url("Me", "Hestia"))
+    repo(tmp_path / "home" / "homerepo", gh_url("Me", "HomeRepo"))
     cfg = {"workspace_root": str(tmp_path / "ws"), "github_user": "me"}
-    assert refusal(tc, cfg, {"name": "hestia", "path": "~/hestia"}) is None
+    assert refusal(tc, cfg, {"name": "homerepo", "path": "~/homerepo"}) is None
 
 
 def test_an_org_repo_is_accepted_by_its_repo(tc, tmp_path):
@@ -176,11 +176,11 @@ def test_a_main_checkout_with_a_git_file_is_accepted(tc, tmp_path):
 
 
 def test_a_renamed_repo_is_accepted_through_canonical_only(tc, tmp_path):
-    path = repo(tmp_path / "hestia", gh_url("me", "claude-prefs"))
+    path = repo(tmp_path / "homerepo", gh_url("me", "old-name"))
     cfg = {"github_user": "me"}
-    sister = {"name": "hestia", "path": str(path)}
-    assert "has origin me/claude-prefs" in (refusal(tc, cfg, sister) or "")
-    renamed = {("me", "claude-prefs"): ("me", "hestia")}
+    sister = {"name": "homerepo", "path": str(path)}
+    assert "has origin me/old-name" in (refusal(tc, cfg, sister) or "")
+    renamed = {("me", "old-name"): ("me", "homerepo")}
     asked = []
 
     def canonical(pair):
@@ -403,15 +403,15 @@ def test_load_sisters_resolves_the_path_and_the_repo(hy, tmp_path, monkeypatch):
     home = roster_home(
         tmp_path, monkeypatch, hy,
         f'github_user = "me"\nworkspace_root = "{tmp_path / "ws"}"\n'
-        '[[sisters]]\nname = "hestia"\npath = "~/hestia"\n'
+        '[[sisters]]\nname = "homerepo"\npath = "~/homerepo"\n'
         '[[sisters]]\nname = "ldqis"\nrepo = "ldqis/ldqis"\n',
     )  # fmt: skip
-    repo(home / "hestia", gh_url("me", "hestia"))
+    repo(home / "homerepo", gh_url("me", "homerepo"))
     repo(tmp_path / "ws" / "ldqis", gh_url("ldqis", "ldqis"))
     targets, me = hy.load_sisters([])
     assert me == "me"
     assert targets == [
-        ("hestia", "me/hestia", str(home / "hestia")),
+        ("homerepo", "me/homerepo", str(home / "homerepo")),
         ("ldqis", "ldqis/ldqis", str(tmp_path / "ws" / "ldqis")),
     ]
 
@@ -669,10 +669,10 @@ def test_catchup_stops_on_the_sisters_own_malformed_entry(sw, tmp_path, monkeypa
 
 def test_an_entry_still_naming_the_old_repo_is_accepted_through_canonical(tc, tmp_path):
     """The repo was renamed on GitHub and the clone's origin updated; the entry was not."""
-    path = repo(tmp_path / "hestia", gh_url("me", "hestia"))
-    sister = {"name": "hestia", "path": str(path), "repo": "me/claude-prefs"}
-    renamed = {("me", "claude-prefs"): ("me", "hestia")}
-    assert "has origin me/hestia" in (refusal(tc, {}, sister) or "")
+    path = repo(tmp_path / "homerepo", gh_url("me", "homerepo"))
+    sister = {"name": "homerepo", "path": str(path), "repo": "me/old-name"}
+    renamed = {("me", "old-name"): ("me", "homerepo")}
+    assert "has origin me/homerepo" in (refusal(tc, {}, sister) or "")
     assert refusal(tc, {}, sister, canonical=lambda p: renamed.get(p, p)) is None
 
 
