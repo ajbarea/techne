@@ -29,7 +29,8 @@ type Guard = Partial<ProcessRunResult> | Error
 
 // Stands in for the engine: the session's directory, python3 running git_guards.py, and Bash.
 // `held` makes the engine hold the stamp's write, as an organization's settings can.
-// `settings` is what $.settings.read() resolves to, or the Error it rejects with.
+// `settings` is what $.settings.read() resolves to, or the Error it rejects with. A read of one
+// source gets {}, since only the merged settings say what Claude Code runs under.
 function engine(on: On, guard: Guard, held?: string, sessionFails = false, settings: unknown = {}) {
   const runs: { argv: readonly string[]; init?: ProcessRunInit }[] = []
   const bash: string[] = []
@@ -43,7 +44,8 @@ function engine(on: On, guard: Guard, held?: string, sessionFails = false, setti
     if (sessionFails) throw new Error('no session id here')
     return { value: SESSION }
   })
-  on('settings.read', () => {
+  on('settings.read', ($, e) => {
+    if (e.source !== undefined) return { value: {} }
     if (settings instanceof Error) return { deny: settings.message }
     return { value: settings as Record<string, unknown> }
   })
@@ -289,6 +291,7 @@ describe('git guard', () => {
       const out = await $.tool.call({ tool: 'Bash', command: READ })
       expect(out.deny).toContain(why)
       expect(out.deny).toContain('without naming the settings file')
+      expect(out.deny).toContain('git add -n')
       expect(out.deny).toContain(remedy)
       expect(checked).toEqual([])
       expect(bash).toEqual([])
@@ -298,7 +301,7 @@ describe('git guard', () => {
       const { bash, logs } = engine(on, {}, undefined, false, settings)
       expect((await $.tool.call({ tool: 'Bash', command: READ })).deny).toBeUndefined()
       expect(bash).toEqual([READ])
-      expect(logs.some(line => line.includes(why) && line.includes('ran unchecked'))).toBe(true)
+      expect(logs.some(line => line.includes(why) && line.includes('the main-checkout warning may not run'))).toBe(true)
     })
   }
 

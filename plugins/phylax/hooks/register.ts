@@ -39,7 +39,7 @@ export function readVerdict(stdout: string): Verdict {
 }
 
 const unreadable = (detail: string): Stopped => ({
-  why: `the settings that say whether that hook runs could not be read (${detail})`,
+  why: `the settings that say whether phylax's PreToolUse hook runs could not be read (${detail})`,
   remedy: 'restart Claude Code',
 })
 
@@ -49,7 +49,7 @@ export function hookStopped(settings: unknown): Stopped | undefined {
   if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) return unreadable('not an object')
   for (const [key, remedy] of Object.entries(STOPS_HOOKS)) {
     const value = (settings as Record<string, unknown>)[key]
-    if (value !== undefined && value !== false) return { why: `the ${key} setting is on, which can stop that hook`, remedy }
+    if (value !== undefined && value !== false) return { why: `the ${key} setting is on, which can stop phylax's PreToolUse hook`, remedy }
   }
   return undefined
 }
@@ -98,12 +98,13 @@ export const register: Register = (on, options) => {
       if (blocking) {
         return {
           deny:
-            "phylax: this command names a Claude Code settings file, so only phylax's PreToolUse hook may check it, and " +
-            `${stopped.why}. The command was not run. Run the git or gh part on its own, without naming the settings file; ` +
+            `phylax: this command names a Claude Code settings file, which only a hook may check, and ${stopped.why}. ` +
+            'The command was not run. Run the git or gh part on its own, without naming the settings file (to stage that ' +
+            'file, stage its folder, once `git add -n` on the folder lists nothing else, such as settings.local.json); ' +
             `or ask the user to ${stopped.remedy}, or to switch the guard off in /config.`,
         }
       }
-      $.ui.log(`phylax: ${stopped.why}; the command ran unchecked.`)
+      $.ui.log(`phylax: this command names a Claude Code settings file and ${stopped.why}, so the main-checkout warning may not run.`)
       return next(e)
     }
     const verdict = readVerdict(run.stdout)

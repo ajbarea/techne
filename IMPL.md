@@ -18,16 +18,19 @@ stdin names a settings file ([source](https://github.com/anthropics/claude-code/
   says why; with only the warning on, the command runs and the gap is logged.
 - Not used: the environment, a temp file or an encoding. The guard's README lists them as holes in
   its rule.
-- Tests in `plugins/phylax/tests/register.test.ts` and `tests/test_git_guards.py`; ten mutants of
-  the fix each failed a test.
+- Tests in `plugins/phylax/tests/register.test.ts` and `tests/test_git_guards.py`; twelve mutants
+  of the fix each failed a test.
 - Checked in a headless 2.1.354 session: the old plugin refused a read and a commit; the new one ran
   the read and refused the commit for its attribution line.
 - Review r1 (on 5afa029f): 1 Blocking (`disableAllHooks` written mid-session stops the hook, not the
   module, so an attribution commit passed), 1 Nit (a loosened match passed the tests); both fixed.
+- Review r2 (on 8f214351): nothing Blocking; 1 Should-fix (the tests passed a read of one settings
+  source), 2 Nits (the log line, the way out); all fixed.
 - Live, 2.1.354, written mid-session: `disableAllHooks` is refused now. `enabledPlugins: false` and a
   project's `allowManagedHooksOnly` do not stop the hook.
 - Known: `allowManagedHooksOnly` from real managed settings is untested. An organization's mod that
-  drops only phylax's hooks does not show in settings. With `disableAllHooks` on, subagents'
+  drops only phylax's hooks does not show in settings. A setting that changes between the read and
+  the hook is missed. With `disableAllHooks` on, subagents'
   commands and the shape guards go unchecked, as before this branch.
 
 ## Next
