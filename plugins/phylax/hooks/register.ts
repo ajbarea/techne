@@ -8,8 +8,21 @@ const BLOCKING = ['block_attribution_trailers', 'block_commits_md', 'block_secre
 const GIT_OR_GH = /\b(git|gh)\b/
 // A commit makes a few git calls of 5 s each and one secret scan of 20 s inside git_checks.py.
 const GUARD_TIMEOUT_MS = 55_000
+// Claude Code's built-in guard refuses a mod's $.process.run whose argv or stdin names a Claude
+// Code settings file, and its README lists the environment, a file and an encoding as holes in
+// that rule, not as ways through: https://github.com/anthropics/claude-code/tree/main/mods/sec-default
+const HOST_HOLDS_SETTINGS = 'a Claude Code settings file is not for plugins outside policy'
+// The settings that stop a plugin's hooks.json hooks, and what the user can do about each. Written
+// mid-session, disableAllHooks stops those hooks and leaves this module running (seen on 2.1.354).
+// Both spare a plugin the organization forces on, which these settings cannot show: refused too.
+// https://code.claude.com/docs/en/settings-reference#disableallhooks
+const STOPS_HOOKS = {
+  disableAllHooks: 'turn disableAllHooks off in their settings',
+  allowManagedHooksOnly: 'ask their administrator, who sets allowManagedHooksOnly',
+} as const
 
 type Verdict = { deny?: string; warning?: string }
+type Stopped = { why: string; remedy: string }
 
 const isOn = (options: PluginOptions, key: string): boolean => options[key] === true
 
@@ -23,6 +36,22 @@ export function readVerdict(stdout: string): Verdict {
   if (spec.permissionDecision === 'deny') return { deny: spec.permissionDecisionReason ?? 'phylax refused this command.' }
   if (spec.additionalContext) return { warning: spec.additionalContext }
   return {}
+}
+
+const unreadable = (detail: string): Stopped => ({
+  why: `the settings that say whether phylax's PreToolUse hook runs could not be read (${detail})`,
+  remedy: 'restart Claude Code',
+})
+
+// Why the hooks.json PreToolUse hook cannot be counted on under these merged settings, or
+// undefined when they let it run. A value that is not plainly off counts as on.
+export function hookStopped(settings: unknown): Stopped | undefined {
+  if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) return unreadable('not an object')
+  for (const [key, remedy] of Object.entries(STOPS_HOOKS)) {
+    const value = (settings as Record<string, unknown>)[key]
+    if (value !== undefined && value !== false) return { why: `the ${key} setting is on, which can stop phylax's PreToolUse hook`, remedy }
+  }
+  return undefined
 }
 
 export const register: Register = (on, options) => {
@@ -55,7 +84,29 @@ export const register: Register = (on, options) => {
       stdin: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: session, tool_use_id: e.tool_use_id, tool_name: 'Bash', tool_input: { command: e.command }, cwd }),
       env: Object.fromEntries(GUARDS.map(key => [`CLAUDE_PLUGIN_OPTION_${key.toUpperCase()}`, String(isOn(options, key))])),
       timeoutMs: GUARD_TIMEOUT_MS,
+    }).catch((error: unknown) => {
+      if (error instanceof Error && error.message.includes(HOST_HOLDS_SETTINGS)) return undefined
+      throw error
     })
+    // The hooks.json PreToolUse hook runs inside next(e), and Claude Code hands it the call itself.
+    // With no stamp it runs the same git_guards.py, and refuses the call if that fails. Settings
+    // can stop that hook while this module stays loaded, so step aside only while they let it run.
+    if (run === undefined) {
+      const unread = (error: unknown) => unreadable(error instanceof Error ? error.message : String(error))
+      const stopped = await $.settings.read().then(hookStopped, unread)
+      if (stopped === undefined) return next(e)
+      if (blocking) {
+        return {
+          deny:
+            `phylax: this command names a Claude Code settings file, which only a hook may check, and ${stopped.why}. ` +
+            'The command was not run. Run the git or gh part on its own, without naming the settings file (to stage that ' +
+            'file, stage its folder, once `git add -n` on the folder lists nothing else, such as settings.local.json); ' +
+            `or ask the user to ${stopped.remedy}, or to switch the guard off in /config.`,
+        }
+      }
+      $.ui.log(`phylax: this command names a Claude Code settings file and ${stopped.why}, so the main-checkout warning may not run.`)
+      return next(e)
+    }
     const verdict = readVerdict(run.stdout)
     if (verdict.deny !== undefined) return { deny: verdict.deny }
     if (run.exitCode !== 0) {

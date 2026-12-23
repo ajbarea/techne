@@ -5,8 +5,9 @@ for the command shapes command_shapes.py refuses.
 register.ts runs this from its tool.call hook on each main-thread Bash command
 that names git or gh, passing the PreToolUse JSON on stdin and each userConfig
 option as CLAUDE_PLUGIN_OPTION_<KEY>, and reads the decision from stdout. The
-hooks.json PreToolUse hook runs it too, for subagents' commands and for every
-command when the module did not load; mod_checks() stands it down for a command
+hooks.json PreToolUse hook runs it too, for subagents' commands, for a command that
+names a Claude Code settings file (which Claude Code lets no mod hand to a process) and
+for every command when the module did not load; mod_checks() stands it down for a command
 the module already checked. A repo turns an enabled guard off for itself with
 `git config phylax.<optionInCamelCase> false`.
 
@@ -45,7 +46,8 @@ def mod_checks(data: dict) -> bool:
 
     The mod names the one call its check passed in PHYLAX_GUARD_CHECKED while that call runs,
     and clears it after. Any other call (a subagent's, which the mod leaves here because only
-    this hook gets its cwd, or any call when the module did not load) is checked here.
+    this hook gets its cwd, one naming a Claude Code settings file, or any call when the module
+    did not load) is checked here.
     """
     checked = os.environ.get("PHYLAX_GUARD_CHECKED")
     return bool(checked) and checked == data.get("tool_use_id")

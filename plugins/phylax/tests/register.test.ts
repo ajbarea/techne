@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { On, ProcessRunInit, ProcessRunResult } from 'claude-code'
+import { hookStopped } from '../hooks/register'
 
 const ATTRIBUTION = { block_attribution_trailers: true }
 const COMMITS_MD = { block_commits_md: true }
@@ -19,11 +20,18 @@ const WARNING = JSON.stringify({
   hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: 'phylax: committing in the main checkout' },
 })
 
+// What Claude Code's built-in guard (sec-default) answers a mod's $.process.run whose argv or stdin
+// names a settings file: https://github.com/anthropics/claude-code/tree/main/mods/sec-default
+const HOST_REFUSAL = 'a Claude Code settings file is not for plugins outside policy to write; read settings with $.settings.read'
+const NAMES_SETTINGS = /\.claude\/settings(\.local)?\.json/i
+
 type Guard = Partial<ProcessRunResult> | Error
 
 // Stands in for the engine: the session's directory, python3 running git_guards.py, and Bash.
 // `held` makes the engine hold the stamp's write, as an organization's settings can.
-function engine(on: On, guard: Guard, held?: string, sessionFails = false) {
+// `settings` is what $.settings.read() resolves to, or the Error it rejects with. A read of one
+// source gets {}, since only the merged settings say what Claude Code runs under.
+function engine(on: On, guard: Guard, held?: string, sessionFails = false, settings: unknown = {}) {
   const runs: { argv: readonly string[]; init?: ProcessRunInit }[] = []
   const bash: string[] = []
   // Every write of the stamp, and what it held when Bash ran (where the fallback reads it).
@@ -35,6 +43,11 @@ function engine(on: On, guard: Guard, held?: string, sessionFails = false) {
   on('session.id', () => {
     if (sessionFails) throw new Error('no session id here')
     return { value: SESSION }
+  })
+  on('settings.read', ($, e) => {
+    if (e.source !== undefined) return { value: {} }
+    if (settings instanceof Error) return { deny: settings.message }
+    return { value: settings as Record<string, unknown> }
   })
   on('ui.log', ($, e) => {
     logs.push(e.text)
@@ -50,6 +63,7 @@ function engine(on: On, guard: Guard, held?: string, sessionFails = false) {
   })
   on('process.run', ($, e) => {
     runs.push(e)
+    if (NAMES_SETTINGS.test([...e.argv, e.init?.stdin ?? ''].join('\n'))) return { deny: HOST_REFUSAL }
     // A deny rejects the caller's $.process.run, as a python3 that cannot start does.
     if (guard instanceof Error) return { deny: guard.message }
     return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false, ...guard } }
@@ -218,4 +232,99 @@ describe('git guard', () => {
     expect(out.deny).toContain('phylax: the git guard failed')
     expect(bash).toEqual([])
   })
+
+  // Claude Code runs the hooks.json PreToolUse hook beneath every mod's tool.call hook and hands
+  // it the call itself; `answer` stands in for that hook's decision.
+  function fallback(on: On, answer: { deny?: string } = {}) {
+    const checked: string[] = []
+    on('classic.PreToolUse', { tool: 'Bash' }, ($, e, next) => {
+      checked.push(e.command)
+      return answer.deny === undefined ? next(e) : { deny: answer.deny }
+    })
+    return checked
+  }
+
+  for (const command of ['git diff; grep -rn WORD ~/.claude/settings.json', 'cat .claude/settings.local.json && git status']) {
+    test(`a command naming a settings file is checked by the hooks.json hook: ${command}`, { options: ATTRIBUTION }, async ($, on) => {
+      const checked = fallback(on)
+      const { bash, stamps } = engine(on, {})
+      const out = await $.tool.call({ tool: 'Bash', command, tool_use_id: 'toolu_8' })
+      expect(out.deny).toBeUndefined()
+      expect(bash).toEqual([command])
+      // No stamp, so git_guards.py does not stand down for this call.
+      expect(checked).toEqual([command])
+      expect(stamps).toEqual([])
+    })
+  }
+
+  test('the hooks.json hook refuses a command naming a settings file', { options: ATTRIBUTION }, async ($, on) => {
+    const checked = fallback(on, { deny: 'phylax: this commit message carries an attribution line.' })
+    const { bash } = engine(on, {})
+    const out = await $.tool.call({ tool: 'Bash', command: "git add .claude/settings.json && git commit -m 'x'" })
+    expect(JSON.stringify(out)).toContain('attribution line')
+    expect(checked).toHaveLength(1)
+    expect(bash).toEqual([])
+  })
+
+  const READ = 'cat .claude/settings.json; git status'
+  for (const settings of [{ disableAllHooks: false }, { allowManagedHooksOnly: false }, { permissions: {} }]) {
+    test(`plugin hooks on (${JSON.stringify(settings)}): the hooks.json hook gets the command`, { options: ATTRIBUTION }, async ($, on) => {
+      const checked = fallback(on)
+      const { bash } = engine(on, {}, undefined, false, settings)
+      expect((await $.tool.call({ tool: 'Bash', command: READ })).deny).toBeUndefined()
+      expect(checked).toEqual([READ])
+      expect(bash).toEqual([READ])
+    })
+  }
+
+  // A settings value Claude Code would drop as invalid still counts as on: the hook is not known to run.
+  const stopped: [string, unknown, string, string][] = [
+    ['disableAllHooks', { disableAllHooks: true }, 'the disableAllHooks setting is on', 'turn disableAllHooks off'],
+    ['a disableAllHooks that is no Boolean', { disableAllHooks: 'true' }, 'the disableAllHooks setting is on', 'turn disableAllHooks off'],
+    ['allowManagedHooksOnly', { allowManagedHooksOnly: true }, 'the allowManagedHooksOnly setting is on', 'ask their administrator'],
+    ['a settings read that fails', new Error('no settings here'), 'no settings here', 'restart Claude Code'],
+  ]
+  for (const [name, settings, why, remedy] of stopped) {
+    test(`${name}: a command naming a settings file is refused with the reason`, { options: ATTRIBUTION }, async ($, on) => {
+      const checked = fallback(on)
+      const { bash } = engine(on, {}, undefined, false, settings)
+      const out = await $.tool.call({ tool: 'Bash', command: READ })
+      expect(out.deny).toContain(why)
+      expect(out.deny).toContain('without naming the settings file')
+      expect(out.deny).toContain('git add -n')
+      expect(out.deny).toContain(remedy)
+      expect(checked).toEqual([])
+      expect(bash).toEqual([])
+    })
+
+    test(`${name}: with only the warning on, the command runs and the gap is logged`, { options: WARN_ONLY }, async ($, on) => {
+      const { bash, logs } = engine(on, {}, undefined, false, settings)
+      expect((await $.tool.call({ tool: 'Bash', command: READ })).deny).toBeUndefined()
+      expect(bash).toEqual([READ])
+      expect(logs.some(line => line.includes(why) && line.includes('the main-checkout warning may not run'))).toBe(true)
+    })
+  }
+
+  test('settings that are not an object count as unreadable', () => {
+    for (const settings of [undefined, null, 'x', []]) expect(hookStopped(settings)?.why).toContain('could not be read')
+    expect(hookStopped({})).toBeUndefined()
+  })
+
+  test('disableAllHooks leaves a command the mod can check to the mod', { options: ATTRIBUTION }, async ($, on) => {
+    const { runs, bash } = engine(on, {}, undefined, false, { disableAllHooks: true })
+    expect((await $.tool.call({ tool: 'Bash', command: 'git status' })).deny).toBeUndefined()
+    expect(runs).toHaveLength(1)
+    expect(bash).toEqual(['git status'])
+  })
+
+  for (const why of ['this repeats a call that was not allowed', 'the settings of this Claude Code sandbox refuse python3']) {
+    test(`any other refusal of the guard process still refuses the command: ${why}`, { options: ATTRIBUTION }, async ($, on) => {
+      const checked = fallback(on)
+      const { bash } = engine(on, new Error(why))
+      const out = await $.tool.call({ tool: 'Bash', command: 'git status' })
+      expect(out.deny).toContain('phylax: the git guard failed')
+      expect(checked).toEqual([])
+      expect(bash).toEqual([])
+    })
+  }
 })
