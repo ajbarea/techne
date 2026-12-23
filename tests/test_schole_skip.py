@@ -13,7 +13,7 @@ from test_schole_d2l import NOW, NY, SINCE, Site, course_pages, enrollments, iso
 ML = d2l.Course(11, "CSCI.739.01 - TopicsinArtificialIntelligence", "CSCI73901.2261")
 COLLOQ = d2l.Course(12, "CISC.896.01 - Colloquium", "CISC89601.2261")
 OTHER = d2l.Course(13, "CISC.820.01 - Quantitative Foundations", "CISC82001.2261")
-# AJ's own entries, as seeded in his schole.toml
+# Skip entries in the shape a schole.toml holds them
 SEED = """
 [[skip]]
 course = "CSCI.739*"
