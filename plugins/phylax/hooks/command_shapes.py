@@ -93,7 +93,7 @@ TOO_DEEP = (
     "what this check reads"
 )
 READ_LIST = (
-    "A `while read` loop needs no timeout when it reads a file, so save the list first: "
+    "A `while read` loop needs no timeout when its `done` reads a file, so save the list first: "
     "`LIST > f`, then `while read -r x; do ...; done < f`."
 )
 LOOP_DENY = (
