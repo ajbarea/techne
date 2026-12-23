@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "The canonical copy is in techne (plugins/techne/skills/logging/templates/shared/); edit it there and run sync_logger.py, never a copy.",
+  "title": "One log line",
+  "description": "One JSON object per physical line, in UTF-8, ending in LF. Every writer, in any language, writes these keys first and in this order, then the event's own fields with their real types. log_samples.jsonl holds what a writer must produce for given calls.",
+  "type": "object",
+  "required": ["ts", "level", "target", "event", "message", "service", "version", "run_id"],
+  "properties": {
+    "ts": {
+      "description": "When it happened: UTC, RFC 3339, always three digits of milliseconds and Z.",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+    },
+    "level": {
+      "description": "WARN, never WARNING.",
+      "enum": ["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "CRITICAL"]
+    },
+    "target": { "description": "The logger or module that wrote it.", "type": "string", "minLength": 1 },
+    "event": {
+      "description": "The event's stable name, or null for a plain log call that has none.",
+      "type": ["string", "null"],
+      "minLength": 1
+    },
+    "message": { "description": "What a person reads.", "type": "string" },
+    "service": { "description": "The program (service.name in OpenTelemetry).", "type": "string", "minLength": 1 },
+    "version": { "description": "Its version (service.version).", "type": "string", "minLength": 1 },
+    "run_id": {
+      "description": "New for each start (service.instance.id). A line about another run may name that run instead.",
+      "type": "string",
+      "minLength": 1
+    },
+    "trace_id": { "type": "string", "pattern": "^(?!0{32})[0-9a-f]{32}$" },
+    "span_id": { "type": "string", "pattern": "^(?!0{16})[0-9a-f]{16}$" },
+    "exception.type": { "type": "string", "minLength": 1 },
+    "exception.message": { "type": "string" },
+    "exception.stacktrace": { "type": "string" },
+    "outcome": {
+      "description": "On the one summary line of a unit of work.",
+      "enum": ["success", "failure", "cancelled"]
+    },
+    "duration_ms": { "type": "number", "minimum": 0 }
+  },
+  "dependentRequired": { "span_id": ["trace_id"], "outcome": ["duration_ms"] },
+  "x-limits": {
+    "description": "A longer value is cut to this many characters and ends in [cut, N of M characters]; a longer list or object keeps this many items; a deeper one reads [too deep].",
+    "text": 4096,
+    "items": 100,
+    "depth": 6
+  },
+  "x-masked": {
+    "description": "What the value under a secret-looking name (api_key, password, Authorization) becomes. null, true, false and an empty string stay, so a line can say a secret was missing; so does a number under a plural (tokens: 512).",
+    "text": "[masked]"
+  }
+}

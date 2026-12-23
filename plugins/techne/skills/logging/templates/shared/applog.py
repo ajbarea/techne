@@ -1,0 +1,871 @@
+# The canonical copy is in techne (plugins/techne/skills/logging/templates/shared/); edit it
+# there and run sync_logger.py, never a copy. The two switches below keep a repo's own ruff
+# from rewriting the copy; techne's tests lint and format-check the canonical file without them.
+# ruff: noqa
+# fmt: off
+"""One logger for every program: JSON lines in a private, rotated file, plain lines on stderr.
+
+It plugs into the standard library's logging, so `logging.getLogger(__name__).info(...)` in any
+module, and in any library, ends up in the same file. Only a program's entry point sets it up:
+
+    import applog
+    applog.setup("keryx", "1.4.0")
+
+    log = logging.getLogger(__name__)
+    log.info("listening on %s", path)                     # a plain call: event is null
+    applog.event(log, logging.WARNING, "pane.claim_refused",
+                 "the pane belongs to another session", pane="%1", owner="%7")
+    with applog.unit(log, "corpus.fetched", source=url) as facts:
+        facts["rows"] = fetch(url)                        # one line: outcome and duration_ms
+
+Every line holds ts, level, target, event, message, service, version and run_id, then trace_id
+and span_id when TRACEPARENT is valid, then its own fields with their real types. The keys and
+limits are in log_schema.json; log_samples.jsonl holds what a writer in any language must produce.
+
+- Logging never raises into the program, never writes to stdout and never changes an exit code. A
+  line that cannot be written is named once on stderr and counted in the goodbye line.
+- Several processes may share one file, which Python's own handlers do not support. Each line is one
+  O_APPEND write, which a local Linux or macOS file system keeps whole, and a lock is tried, never
+  waited for, to rotate. Windows, NFS and the Windows drives WSL mounts have no atomic append, so
+  there (and on any Linux file system not known to be local) every write takes the lock; a line that
+  does not get it in five seconds is given up and counted, never written over another. macOS network
+  drives are not recognised: pass lock_writes=True.
+- process.start and process.stop always reach the file, whatever the level. A run with a start and
+  no stop was killed, or left through os._exit or exec, or is still running.
+- Field names that look secret are masked. Message text and exception text are not searched.
+- A forked child keeps its parent's run_id and says no goodbye. A child that starts afresh (a
+  spawned worker) calls setup itself.
+
+Standard library only, Python 3.9 or newer.
+"""
+
+from __future__ import annotations
+
+import atexit
+import errno
+import json
+import logging
+import os
+import re
+import stat
+import sys
+import threading
+import time
+import traceback
+from functools import lru_cache
+from itertools import islice
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
+
+__all__ = ["Log", "event", "log_dir", "secret_name", "setup", "unit"]
+
+MAX_TEXT = 4096  # characters in one value
+MAX_STACK = 16384  # characters in a traceback; its end, which names the error, is kept
+MAX_ITEMS = 100  # entries in one list or object
+MAX_DEPTH = 6  # objects inside objects
+MAX_LINE = 131072  # bytes; past it the line's own fields go, and it says so
+MASK = "[masked]"
+LOCK_WAIT = 5.0  # seconds a write waits for the lock where every write takes it
+
+# --- values ----------------------------------------------------------------------------------
+
+_SECRET = {
+    "password", "passwd", "passphrase", "pwd", "secret", "token", "apikey", "authorization",
+    "cookie", "credential", "credentials", "bearer", "jwt", "accesskey", "secretkey",
+    "privatekey",
+}  # fmt: skip
+_SECRETS = {"passwords", "passphrases", "secrets", "tokens", "apikeys", "cookies"}
+_SECRET_PAIRS = {
+    ("api", "key"), ("private", "key"), ("access", "key"), ("secret", "key"),
+    ("client", "secret"), ("connection", "string"),
+}  # fmt: skip
+_SECRET_PAIRS |= {(first, second + "s") for first, second in _SECRET_PAIRS}
+# A name with one of these describes a secret and does not hold one: token_count.
+_DESCRIBES = {
+    "count", "counts", "len", "length", "size", "type", "types", "name", "names", "kind", "path",
+    "paths", "file", "files", "dir", "env", "var", "field", "label", "limit", "budget", "usage",
+    "total", "prefix", "hint", "present", "exists", "missing", "set", "ok", "is", "has", "expiry",
+    "expires", "ttl", "scope", "scopes", "id", "ids", "per", "char", "chars",
+}  # fmt: skip
+_WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
+
+
+@lru_cache(maxsize=4096)
+def secret_name(name: str) -> str:
+    """ "one" when a field of this name would hold a secret, "many" for a plural (tokens), which
+    may also be a count, and "" for any other name."""
+    words = [w.lower() for w in _WORD.findall(name)]
+    # The id of id_token and the set of Set-Cookie are part of the secret's name.
+    describing = {
+        w
+        for w, after in zip(words, [*words[1:], ""])
+        if (w, after) not in {("id", "token"), ("set", "cookie")}
+    }
+    if describing & _DESCRIBES:
+        return ""
+    if _SECRET & set(words):
+        return "one"
+    pairs = {p for p in zip(words, words[1:]) if p in _SECRET_PAIRS}
+    if any(not second.endswith("s") for _, second in pairs):
+        return "one"
+    return "many" if pairs or _SECRETS & set(words) else ""
+
+
+def _cut(text: str, limit: int = MAX_TEXT) -> str:
+    if len(text) > limit:
+        text = f"{text[:limit]}[cut, {limit} of {len(text)} characters]"
+    if not text.isascii():
+        # Half a surrogate pair (an undecodable file name) is no valid text to a JSON reader.
+        text = text.encode("utf-8", "backslashreplace").decode("utf-8")
+    return text
+
+
+def _text(value: object) -> str:
+    try:
+        return _cut(str(value))
+    except Exception as e:
+        return f"[{type(value).__name__}: str() raised {type(e).__name__}]"
+
+
+def _masked(value: object, many: bool, depth: int) -> object:
+    """What may be shown of a value under a secret-looking name: that it is unset, and under a
+    plural a count (tokens: 512), alone or by name."""
+    if value is None or isinstance(value, bool) or (isinstance(value, str) and not value):
+        return value
+    if many and isinstance(value, (int, float)):
+        return _clean(value)
+    if many and isinstance(value, dict) and depth < MAX_DEPTH:
+        return {
+            _text(k): _masked(v, not isinstance(k, str) or secret_name(k) != "one", depth + 1)
+            for k, v in islice(value.items(), MAX_ITEMS)
+        }
+    return MASK
+
+
+def _named(name: object, value: object, depth: int) -> object:
+    """A field's value, masked when its name looks secret."""
+    kind = secret_name(name) if isinstance(name, str) else ""
+    try:
+        return _masked(value, kind == "many", depth) if kind else _clean(value, depth)
+    except Exception as e:  # a value that changes while it is read, or whose methods raise
+        return f"[{type(value).__name__}: {type(e).__name__} while it was read]"
+
+
+def _clean(value: object, depth: int = 0) -> object:
+    """value as JSON holds it: numbers, booleans and null keep their type, the rest is text."""
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return _cut(str.__str__(value))  # a str Enum's value, not its name
+    scalar = getattr(value, "item", None) if type(value).__module__ == "numpy" else None
+    if callable(scalar) and getattr(value, "ndim", None) == 0:
+        return _clean(scalar(), depth + 1) if depth <= MAX_DEPTH else _text(value)
+    if isinstance(value, int):
+        number = int(value)
+        return number if -(2**63) <= number < 2**64 else _text(number)
+    if isinstance(value, float):
+        number = float(value)
+        return number if number - number == 0 else str(number)  # JSON has no nan or inf
+    if isinstance(value, (bytes, bytearray)):
+        shown = bytes(value[: MAX_TEXT + 1]).decode("utf-8", "backslashreplace")
+        return (
+            shown
+            if len(value) <= MAX_TEXT
+            else (f"{_cut(shown[:MAX_TEXT])}[cut, {MAX_TEXT} of {len(value)} bytes]")
+        )
+    if isinstance(value, dict):
+        if depth >= MAX_DEPTH:
+            return "[too deep]"
+        out = {_text(k): _named(k, v, depth + 1) for k, v in islice(value.items(), MAX_ITEMS)}
+        if len(value) > MAX_ITEMS:
+            out["[cut]"] = f"{MAX_ITEMS} of {len(value)} items"
+        return out
+    if isinstance(value, (list, tuple, set, frozenset)):
+        if depth >= MAX_DEPTH:
+            return "[too deep]"
+        items = [_clean(v, depth + 1) for v in islice(value, MAX_ITEMS)]
+        if isinstance(value, (set, frozenset)):
+            items.sort(key=str)  # a set has no order; the same set reads the same each run
+        if len(value) > MAX_ITEMS:
+            items.append(f"[cut, {MAX_ITEMS} of {len(value)} items]")
+        return items
+    if isinstance(value, BaseException):
+        return _cut(f"{_kind(type(value))}: {_text(value)}")
+    date = getattr(value, "isoformat", None)
+    return _text(date() if callable(date) else value)
+
+
+def _kind(cls: type) -> str:
+    """The class's name as an exception's type: ValueError, json.decoder.JSONDecodeError."""
+    where = cls.__module__
+    return cls.__qualname__ if where in ("builtins", "__main__") else f"{where}.{cls.__qualname__}"
+
+
+# --- one line --------------------------------------------------------------------------------
+
+# What the logging module itself keeps on a record, whatever this Python's version puts there.
+_RECORD = set(logging.makeLogRecord({}).__dict__) | {"message", "asctime", "taskName"}
+_CORE = ("ts", "level", "target", "event", "message", "service", "version")
+_HEX = {
+    "trace_id": re.compile(r"(?!0{32})[0-9a-f]{32}"),
+    "span_id": re.compile(r"(?!0{16})[0-9a-f]{16}"),
+}
+_TRACEPARENT = re.compile(r"00-((?!0{32})[0-9a-f]{32})-((?!0{16})[0-9a-f]{16})-[0-9a-f]{2}")
+
+
+def _level(number: int) -> str:
+    for least, name in ((50, "CRITICAL"), (40, "ERROR"), (30, "WARN"), (20, "INFO"), (10, "DEBUG")):
+        if number >= least:
+            return name
+    return "TRACE"
+
+
+def _entry(record: logging.LogRecord, log: Log) -> dict:
+    """The line for one record, as an object ready for JSON."""
+    fields = {k: v for k, v in record.__dict__.items() if k not in _RECORD and k[:1] != "_"}
+    name = fields.pop("event", None)
+    if isinstance(fields.get("fields"), dict):
+        fields.update(fields.pop("fields"))
+        if name is None:
+            name = fields.pop("event", None)
+    try:
+        message = record.getMessage()
+    except Exception as e:  # the arguments do not fit the text: the line is kept, and says why
+        message = _text(record.msg)
+        fields["log_error"] = f"{type(e).__name__}: {e}"
+        fields["log_args"] = record.args
+    seconds, ms = divmod(int(record.created * 1000), 1000)
+    line = {
+        "ts": f"{time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(seconds))}.{ms:03d}Z",
+        "level": _level(record.levelno),
+        "target": _text(record.name),
+        # null, not a name made from the message: a made-up name would change with the wording,
+        # and a filter could not tell it from one somebody chose.
+        "event": _text(name) if name not in (None, "") else None,
+        "message": _cut(message),
+        "service": log.service,
+        "version": log.version,
+        "run_id": log.run_id,
+        **log.trace,
+    }
+    for key in ("run_id", "trace_id", "span_id"):  # a line about another run or span names it
+        value = fields.get(key)
+        fits = _HEX[key].fullmatch(str(value)) if key in _HEX else value not in (None, "")
+        if fits:
+            line[key] = _text(fields.pop(key))
+    failure = _exception(record)
+    for key, value in fields.items():
+        shown = _text(key)
+        if shown in _CORE or shown in _HEX or shown == "run_id" or shown in failure:
+            shown = f"field.{shown}"
+        line[shown] = _named(key, value, 0)
+    line.update(failure)
+    return line
+
+
+def _exception(record: logging.LogRecord) -> dict:
+    found: dict = {}
+    info = record.exc_info
+    stack = record.exc_text or ""  # what a QueueHandler leaves of an exception
+    if isinstance(info, tuple) and info[0] is not None:
+        found["exception.type"] = _kind(info[0])
+        found["exception.message"] = _text(info[1]) if info[1] is not None else ""
+        try:
+            stack = "".join(traceback.format_exception(*info))
+        except Exception as e:
+            stack = f"[the traceback could not be read: {type(e).__name__}]"
+    if stack:
+        if len(stack) > MAX_STACK:
+            stack = f"[cut, last {MAX_STACK} of {len(stack)} characters]{stack[-MAX_STACK:]}"
+        found["exception.stacktrace"] = _cut(stack, MAX_STACK + 100)
+    if record.stack_info:
+        found["code.stacktrace"] = _cut(record.stack_info, MAX_STACK)
+    return found
+
+
+def _json(line: dict) -> bytes:
+    # ASCII only: a reader that splits on U+2028 or U+0085, as str.splitlines does, still gets
+    # one line.
+    data = json.dumps(line, separators=(",", ":"), allow_nan=False).encode("ascii") + b"\n"
+    if len(data) > MAX_LINE:
+        keep = {
+            k: v
+            for k, v in line.items()
+            if k in _CORE or k in _HEX or k in ("run_id", "exception.type")
+        }
+        keep["log_error"] = (
+            f"the line was {len(data)} bytes, over {MAX_LINE}; its own fields were left out"
+        )
+        data = json.dumps(keep, separators=(",", ":"), allow_nan=False).encode("ascii") + b"\n"
+    return data
+
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+_CONTROL_IN_STACK = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _escaped(found: re.Match) -> str:
+    return found.group().encode("unicode_escape").decode("ascii")
+
+
+def _plain(line: dict, record: logging.LogRecord) -> str:
+    """The same line for a person: local time, level, target, message, key=value. A control
+    character is escaped, so no logged text can start a line of its own or drive the terminal."""
+    parts = []
+    for key, value in line.items():
+        if key in _CORE[:3] or key in ("message", "service", "version", "run_id", *_HEX):
+            continue
+        if key.endswith(".stacktrace") or (key == "event" and value in (None, line["message"])):
+            continue
+        shown = value if isinstance(value, str) else json.dumps(value)
+        if isinstance(value, str) and (not value or re.search(r"[\s\"=]", value)):
+            shown = json.dumps(value, ensure_ascii=False)
+        parts.append(f" {_CONTROL.sub(_escaped, key)}={_CONTROL.sub(_escaped, shown)}")
+    when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(record.created))
+    text = f"{when} {line['level']:<5} {line['target']}: {line['message']}"
+    text = _CONTROL.sub(_escaped, text) + "".join(parts)
+    for key in ("exception.stacktrace", "code.stacktrace"):
+        for row in line.get(key, "").splitlines():
+            text += "\n  " + _CONTROL_IN_STACK.sub(_escaped, row)
+    return text
+
+
+# --- where lines go --------------------------------------------------------------------------
+
+
+class _Stderr(logging.Handler):
+    def __init__(self, log: Log) -> None:
+        super().__init__()
+        self.log = log
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            if sys.stderr is not None:  # looked up each time, so a redirect is followed
+                sys.stderr.write(_plain(_entry(record, self.log), record) + "\n")
+                sys.stderr.flush()
+        except Exception as e:
+            self.log.problem(e, lost=False)
+
+
+# Linux file systems on this machine's own disks or memory, where a write under O_APPEND lands whole
+# (open(2) says NFS does not do that; the 9p mount of a Windows drive in WSL was measured not to).
+_LOCAL = {
+    "ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "bcachefs", "tmpfs", "ramfs",
+    "overlay",
+}  # fmt: skip
+
+
+def _needs_lock(path: str) -> bool:
+    """Whether two processes appending to path at once can damage each other's lines."""
+    if sys.platform == "win32":
+        return True
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        where = os.path.realpath(path)
+        best, kind = "", ""
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as mounts:
+            for row in mounts:
+                left, _, right = row.partition(" - ")
+                point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), left.split()[4])
+                if (where + "/").startswith(point.rstrip("/") + "/") and len(point) >= len(best):
+                    best, kind = point, right.split()[0]
+        return kind not in _LOCAL
+    except (OSError, IndexError):
+        return True
+
+
+class _File(logging.Handler):
+    """JSON lines in one file, mode 0600, renamed to FILE.1 .. FILE.keep as it fills."""
+
+    def __init__(self, log: Log, path: str, max_bytes: int, keep: int, lock_writes: bool) -> None:
+        super().__init__()
+        self.log, self.path = log, path
+        self.max_bytes, self.keep, self.lock_writes = max(1, max_bytes), max(1, keep), lock_writes
+        self.lock_path = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.lock")
+        self._fd: int | None = None
+        self._id = (0, 0)
+        self._patience = LOCK_WAIT
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            data = _json(_entry(record, self.log))
+            if self.lock_writes:
+                self._write_locked(data)
+            else:
+                self._write(self._ready(len(data)), data)
+        except Exception as e:
+            self.log.problem(e, lost=True)
+
+    def close(self) -> None:
+        self._drop()
+        super().close()
+
+    def _drop(self) -> None:
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            os.close(fd)
+
+    def _open(self) -> os.stat_result:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        flags |= getattr(os, "O_BINARY", 0)  # Windows: no \r\n
+        try:
+            self._fd = os.open(self.path, flags, 0o600)
+        except FileNotFoundError:
+            os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+            self._fd = os.open(self.path, flags, 0o600)
+        found = os.fstat(self._fd)
+        if sys.platform != "win32" and stat.S_ISREG(found.st_mode) and found.st_mode & 0o077:
+            try:
+                os.fchmod(self._fd, 0o600)  # a file from before this logger
+            except OSError:
+                pass  # another user's file: it is theirs to close
+        self._id = (found.st_dev, found.st_ino)
+        return found
+
+    def _full(self, found: os.stat_result, size: int) -> bool:
+        return bool(found.st_size) and found.st_size + size > self.max_bytes
+
+    def _ready(self, size: int) -> int:
+        """The current file, opened again when another process has renamed it, rotated when full."""
+        try:
+            found = os.stat(self.path)
+        except FileNotFoundError:
+            found = None
+        if self._fd is None or found is None or (found.st_dev, found.st_ino) != self._id:
+            self._drop()
+            found = self._open()
+        if self._full(found, size) and self._rotate():
+            self._drop()
+            self._open()
+        assert self._fd is not None
+        return self._fd
+
+    def _rotate(self) -> bool:
+        """Rename the full file unless another process is doing so; True when the path may now
+        be a new file."""
+        try:
+            lock = self._lock(0)
+        except BlockingIOError:
+            lock = None
+        if lock is None:
+            return False  # this line goes to the file as it is
+        try:
+            found = os.stat(self.path)
+            if (found.st_dev, found.st_ino) == self._id:  # not renamed since it was found full
+                self._shift()
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError as e:
+            self.log.problem(e, lost=False, what="the full log was not rotated")
+            return False
+        finally:
+            self._unlock(lock)
+
+    def _shift(self) -> None:
+        for n in range(self.keep, 0, -1):
+            older = f"{self.path}.{n - 1}" if n > 1 else self.path
+            try:
+                os.replace(older, f"{self.path}.{n}")
+            except FileNotFoundError:
+                pass
+
+    def _write_locked(self, data: bytes) -> None:
+        """Open, rotate, write and close under the lock. The file is not held open between lines,
+        since Windows refuses to rename an open one."""
+        try:
+            lock = self._lock(self._patience)
+        except BlockingIOError:
+            self._patience = 0.05  # its holder hangs: do not stop the program at every line
+            raise
+        self._patience = LOCK_WAIT
+        try:
+            found = self._open()
+            if lock is not None and self._full(found, len(data)):
+                self._drop()
+                try:
+                    self._shift()
+                except OSError as e:  # a reader holds it open
+                    self.log.problem(e, lost=False, what="the full log was not rotated")
+                self._open()
+            assert self._fd is not None
+            self._write(self._fd, data)
+        finally:
+            self._drop()
+            if lock is not None:
+                self._unlock(lock)
+
+    @staticmethod
+    def _write(fd: int, data: bytes) -> None:
+        written = os.write(fd, data)  # one write: another process's line cannot land inside it
+        if written != len(data):  # the disk filled up: end the fragment, so the next line is whole
+            os.write(fd, b"\n")
+            raise OSError(f"only {written} of {len(data)} bytes fit")
+
+    def _lock(self, wait: float) -> int | None:
+        """The lock file's descriptor once it is locked. None when this folder or file system has
+        no lock to give, which is said once; BlockingIOError when another process keeps it."""
+        until = time.monotonic() + wait
+        fd = None
+        try:
+            fd = self._lock_file()
+            while True:
+                try:
+                    if sys.platform == "win32":
+                        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    else:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    return fd
+                except OSError as e:
+                    if e.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                        raise
+                    if time.monotonic() >= until:
+                        raise BlockingIOError(
+                            errno.EAGAIN, "another process keeps the log's lock"
+                        ) from None
+                time.sleep(0.001 + os.urandom(1)[0] / 128000)  # 1 to 3 ms, so no two keep step
+        except OSError as e:
+            if fd is not None:
+                os.close(fd)
+            if isinstance(e, BlockingIOError):
+                raise
+            self.log.problem(e, lost=False, what="the log has no lock, so it is not rotated")
+            return None
+
+    def _lock_file(self) -> int:
+        flags = os.O_RDWR | os.O_CREAT
+        try:
+            return os.open(self.lock_path, flags, 0o600)
+        except FileNotFoundError:
+            os.makedirs(os.path.dirname(self.lock_path), mode=0o700, exist_ok=True)
+            return os.open(self.lock_path, flags, 0o600)
+
+    @staticmethod
+    def _unlock(fd: int) -> None:
+        try:
+            if sys.platform == "win32":
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)  # by hand: a child forked meanwhile shares the lock
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
+
+
+class _Tally(logging.Handler):
+    """Counts warnings and errors by event, or by the text before its arguments go in, for the
+    goodbye line."""
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self.warnings = self.errors = 0
+        self.about: dict[str, int] = {}
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.levelno >= logging.ERROR:
+            self.errors += 1
+        else:
+            self.warnings += 1
+        what = _text(getattr(record, "event", None) or record.msg)[:200]
+        if what not in self.about and len(self.about) >= 1000:
+            what = "[other]"
+        self.about[what] = self.about.get(what, 0) + 1
+
+
+# --- one program -----------------------------------------------------------------------------
+
+
+class Log:
+    """What setup made: where the lines go (path, None without a file) and this start's run_id."""
+
+    def __init__(self, service: str, version: str, run_id: str | None) -> None:
+        self.service, self.version = _text(service), _text(version)
+        # Twelve hex digits, the first a letter, so no reader takes it for a number.
+        self.run_id = (
+            _text(run_id) if run_id else "abcdef"[os.urandom(1)[0] % 6] + os.urandom(6).hex()[1:]
+        )
+        parent = _TRACEPARENT.fullmatch(os.environ.get("TRACEPARENT", ""))
+        self.trace = {"trace_id": parent.group(1), "span_id": parent.group(2)} if parent else {}
+        self.path: str | None = None
+        self.lost = 0
+        self.uncaught = False
+        self._asked: tuple = ()
+        self._file: _File | None = None
+        self._tally = _Tally()
+        self._told: set[str] = set()
+        self._pid = os.getpid()
+        self._begun = time.perf_counter()
+
+    def problem(
+        self, error: Exception, lost: bool, what: str = "a log line was not written"
+    ) -> None:
+        """Say on stderr, once per kind of error, what the logger could not do."""
+        self.lost += lost
+        kind = f"{what}: {type(error).__name__} {getattr(error, 'errno', '')}"
+        if kind in self._told:
+            return
+        self._told.add(kind)
+        try:
+            sys.stderr.write(
+                f"{self.service}: {what}: {_text(f'{type(error).__name__}: {error}')}\n"
+            )
+        except Exception:
+            pass
+
+    def _direct(self, level: int, name: str, message: str, exc_info=None, **fields: object) -> None:
+        """A line about the process itself: to the file only, whatever the level."""
+        try:
+            record = logging.LogRecord(self.service, level, "", 0, message, None, exc_info)
+            record.__dict__.update(event=name, fields=fields)
+            if level >= logging.WARNING:
+                self._tally.handle(record)
+            if self._file is not None:
+                self._file.handle(record)
+        except Exception as e:
+            self.problem(e, lost=True)
+
+    def _watch(self) -> None:
+        """Log uncaught errors and the exit. The hooks that were there run after ours, and print
+        what they always printed, so ours stays out of stderr."""
+        before, thread_before = sys.excepthook, threading.excepthook
+
+        def uncaught(kind, value, tb) -> None:
+            try:
+                self.uncaught = True
+                if issubclass(kind, KeyboardInterrupt):
+                    self._direct(
+                        logging.WARNING, "process.interrupted", "interrupted", (kind, value, tb)
+                    )
+                else:
+                    self._direct(
+                        logging.CRITICAL, "exception", "uncaught exception", (kind, value, tb)
+                    )
+            finally:
+                before(kind, value, tb)
+
+        def thread_failed(args) -> None:
+            try:
+                if args.exc_type is not SystemExit:  # a thread's quiet way out
+                    info = (args.exc_type, args.exc_value, args.exc_traceback)
+                    name = args.thread.name if args.thread is not None else None
+                    self._direct(
+                        logging.ERROR,
+                        "exception",
+                        "a thread died of an uncaught exception",
+                        info,
+                        thread=name,
+                    )
+            finally:
+                thread_before(args)
+
+        sys.excepthook, threading.excepthook = uncaught, thread_failed
+        atexit.register(self._goodbye)
+
+    def _goodbye(self) -> None:
+        if os.getpid() != self._pid:  # a forked child: its parent is still running
+            return
+        tally = self._tally
+        about = sorted(tally.about.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
+        self._direct(
+            logging.INFO,
+            "process.stop",
+            "stopped",
+            duration_ms=_ms(self._begun),
+            uncaught=self.uncaught,
+            warnings=tally.warnings,
+            errors=tally.errors,
+            **({"warned_about": dict(about)} if about else {}),
+            **({"lines_lost": self.lost} if self.lost else {}),
+        )
+
+
+def _ms(since: float) -> float:
+    return round((time.perf_counter() - since) * 1000, 3)
+
+
+def log_dir(app: str) -> str:
+    """The user's log folder for app on this system."""
+    home = os.path.expanduser("~")
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
+        return os.path.join(local, app, "Logs")
+    if sys.platform == "darwin":
+        return os.path.join(home, "Library", "Logs", app)
+    state = os.environ.get("XDG_STATE_HOME", "")
+    if not os.path.isabs(state):  # the XDG spec: a relative path is ignored
+        state = os.path.join(home, ".local", "state")
+    return os.path.join(state, app, "log")
+
+
+_LEVELS = {
+    "TRACE": 5, "DEBUG": 10, "INFO": 20, "WARN": 30, "WARNING": 30, "ERROR": 40, "CRITICAL": 50,
+}  # fmt: skip
+_current: Log | None = None
+_setting_up = threading.Lock()
+
+
+def setup(
+    service: str,
+    version: str,
+    *,
+    file: str | os.PathLike | bool = True,
+    level: int = logging.INFO,
+    stderr: bool | int = True,
+    max_bytes: int = 1 << 20,
+    keep: int = 4,
+    run_id: str | None = None,
+    lock_writes: bool | None = None,
+) -> Log:
+    """Send every logger's lines to this program's file and to stderr. Call it once, first thing in
+    the entry point; a second call changes nothing and returns the first one's Log.
+
+    file: a path, True for log_dir(service)/service.log, or False for none.
+    level: the least level kept, unless SERVICE_LOG_LEVEL names another.
+    stderr: False for none (a hook, whose stderr is read by someone else), or a level of its own.
+    max_bytes, keep: the file is renamed before it passes max_bytes, and keep old ones stay.
+    lock_writes: every write takes a lock; None asks the file system whether it needs one.
+    run_id: only for a program that is handed the id of the run it belongs to.
+    """
+    global _current
+    asked = (service, version, str(file), level, stderr, max_bytes, keep, run_id, lock_writes)
+    with _setting_up:
+        log = _current
+        if log is None:
+            log = _current = Log(service, version, run_id)
+            log._asked = asked
+            _start(log, file, level, stderr, max_bytes, keep, lock_writes)
+        elif log._asked != asked:
+            event(
+                logging.getLogger(__name__),
+                logging.WARNING,
+                "log.setup_ignored",
+                "logging is already set up; the second setup changed nothing",
+                asked_service=service,
+                asked_file=str(file),
+                kept_file=log.path,
+            )
+    return log
+
+
+def _start(log, file, level, stderr, max_bytes, keep, lock_writes) -> None:
+    variable = re.sub(r"\W", "_", log.service).upper() + "_LOG_LEVEL"
+    wanted = os.environ.get(variable, "").strip()
+    level = _LEVELS.get(wanted.upper(), level)
+    root = logging.getLogger()
+    root.setLevel(level)
+    root.addHandler(log._tally)
+    if stderr is not False:
+        shown = _Stderr(log)
+        shown.setLevel(logging.NOTSET if stderr is True else stderr)
+        root.addHandler(shown)
+    if file is not False:
+        path = (
+            os.path.join(log_dir(log.service), f"{log.service}.log")
+            if file is True
+            else os.fspath(file)
+        )
+        log.path = os.path.abspath(path)
+        locked = _needs_lock(log.path) if lock_writes is None else lock_writes
+        log._file = _File(log, log.path, max_bytes, keep, locked)
+        root.addHandler(log._file)
+    log._watch()
+    log._direct(
+        logging.INFO,
+        "process.start",
+        "started",
+        pid=log._pid,
+        python=sys.version.split()[0],
+        platform=sys.platform,
+        log_level=_level(level),
+    )
+    if wanted and wanted.upper() not in _LEVELS:
+        event(
+            logging.getLogger(__name__),
+            logging.WARNING,
+            "log.bad_level",
+            f"{variable} is not a level; the level stays {_level(level)}",
+            value=wanted,
+            expected="trace, debug, info, warn, error, critical",
+        )
+
+
+# --- what a program calls --------------------------------------------------------------------
+
+
+def event(
+    logger: logging.Logger,
+    level: int,
+    name: str,
+    message: str = "",
+    /,
+    *,
+    exc_info=None,
+    **fields: object,
+) -> None:
+    """Log a named event with fields of any name, `name` and `level` included, which a plain
+    call's extra refuses. The name is fixed text (pane.claim_refused); what varies is a field."""
+    _emit(logger, level, name, message, fields, exc_info)
+
+
+def _emit(
+    logger: logging.Logger, level: int, name: str, message: str, fields: dict, exc_info=None
+) -> None:
+    try:
+        if logger.isEnabledFor(level):
+            extra = {"event": name, "fields": fields}
+            logger.log(level, message or name, exc_info=exc_info, extra=extra, stacklevel=3)
+    except Exception as e:
+        if _current is not None:
+            _current.problem(e, lost=True)
+
+
+class unit:
+    """A unit of work that ends in one line: INFO and outcome=success, or ERROR and
+    outcome=failure with the exception's type and message. The exception goes on to whoever
+    handles it, and is logged with its traceback there. Add to the dict it gives what would explain
+    the result; set its outcome to "failure" for one that raised nothing."""
+
+    def __init__(
+        self, logger: logging.Logger, name: str, message: str = "", /, **fields: object
+    ) -> None:
+        self._logger, self._name, self._message, self._facts = logger, name, message, fields
+
+    def __enter__(self) -> dict:
+        self._begun = time.perf_counter()
+        return self._facts
+
+    def __exit__(self, kind, value, tb) -> None:
+        try:
+            facts = dict(self._facts)
+            facts["duration_ms"] = _ms(self._begun)
+            code = (
+                getattr(value, "code", None)
+                if kind is not None and issubclass(kind, SystemExit)
+                else None
+            )
+            if kind is None or (issubclass(kind, SystemExit) and code in (None, 0)):
+                outcome = facts.get("outcome", "success")
+            elif issubclass(kind, Exception) and kind.__name__ != "CancelledError":
+                outcome = "failure"
+            else:
+                outcome = "failure" if issubclass(kind, SystemExit) else "cancelled"
+            if outcome not in ("success", "failure", "cancelled"):
+                facts["log_error"] = (
+                    f"outcome {_text(outcome)} is not success, failure or cancelled"
+                )
+                outcome = "failure"
+            facts["outcome"] = outcome
+            if kind is not None and outcome != "success":
+                facts["exception.type"], facts["exception.message"] = _kind(kind), _text(value)
+            level = {"success": logging.INFO, "cancelled": logging.WARNING}.get(
+                outcome, logging.ERROR
+            )
+            _emit(self._logger, level, self._name, self._message, facts)
+        except Exception as e:
+            if _current is not None:
+                _current.problem(e, lost=True)

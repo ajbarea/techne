@@ -1,0 +1,77 @@
+"""Copy techne's shared logger into a repo, or check that a repo's copies still match.
+
+    python3 sync_logger.py --add src/keryx/applog.py <repo>   # place a copy where there is none
+    python3 sync_logger.py <repo> [<repo> ...]                # bring every copy up to date
+    python3 sync_logger.py --check <repo> [<repo> ...]        # report drift, exit 1
+
+Standard library only, so it runs with any python3 >= 3.10 without the repo's environment.
+The canonical files live in ../templates/shared/: applog.py, the logger; log_schema.json and
+log_samples.jsonl, what a line must look like, for a repo that writes the same lines from Rust or
+shell and tests them. A copy keeps its file's name and may sit in any folder, so --check finds
+each one by name among the files git tracks or would add. A repo with no copy at all fails
+--check: a deleted copy would pass otherwise. A sync replaces only a file that names techne as its
+canonical home, unless --force is given.
+
+Exit status: 0 every copy matches, 1 drift, a refusal or no copy, 2 a usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True  # the plugin cache stays as installed
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "_shared"))
+from git_env import without_repo_overrides  # noqa: E402  # ty: ignore[import-not-found]
+from synced_copy import sync_file  # noqa: E402  # ty: ignore[import-not-found]
+
+SHARED = Path(__file__).resolve().parents[1] / "templates" / "shared"
+FILES = ("applog.py", "log_schema.json", "log_samples.jsonl")
+
+
+def copies(repo: Path) -> list[Path]:
+    """The repo's files named as a shared one, less techne's own canonical folder."""
+    done = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "-coz", "--exclude-standard"],
+        capture_output=True,
+        env=without_repo_overrides(),
+        check=False,
+    )
+    if done.returncode:
+        said = done.stderr.decode(errors="replace").strip().splitlines()
+        raise SystemExit(f"{repo}: {said[0] if said else 'git ls-files failed'}")
+    names = done.stdout.decode("utf-8", errors="surrogateescape").split("\0")
+    found = [repo / n for n in names if n.rsplit("/", 1)[-1] in FILES]
+    return sorted({p for p in found if p.parent.resolve() != SHARED and p.exists()})
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("repos", nargs="+", type=Path, metavar="repo")
+    how = parser.add_mutually_exclusive_group()
+    how.add_argument("--check", action="store_true", help="report drift, write nothing")
+    how.add_argument("--add", type=Path, metavar="PATH", help="place one copy at PATH in repo")
+    parser.add_argument("--force", action="store_true", help="also replace a repo's own version")
+    args = parser.parse_args()
+    if args.add and (args.add.is_absolute() or ".." in args.add.parts):
+        parser.error(f"--add takes a path inside the repo, not {args.add}")
+    if args.add and args.add.name not in FILES:
+        parser.error(f"--add {args.add}: a copy keeps its name, one of {', '.join(FILES)}")
+
+    wrong = False
+    for repo in (r.resolve() for r in args.repos):
+        found = [repo / args.add] if args.add else copies(repo)
+        if not found:
+            wrong = True
+            print(f"{repo.name}: no copy of the shared logger (place one with --add PATH)")
+        for dest in found:
+            wrong |= sync_file(repo, SHARED / dest.name, dest, check=args.check, force=args.force)
+    if args.check and not wrong:
+        print("shared logger copies match")
+    return 1 if wrong else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
