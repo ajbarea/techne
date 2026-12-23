@@ -21,9 +21,9 @@ call, a log file without a cap, or a program that sets up no logging.
 - **Every event says when, where, who and what** (OWASP): a UTC timestamp, the logger or module,
   the run or session id, the event and its outcome. A message names the value that was wrong and
   what was expected, not only that something failed.
-- **Each event has a stable name** beside the message, so a filter does not depend on wording
-  (OpenTelemetry's `EventName`): lowercase, a dotted namespace, snake_case words
-  (`fleet.delegate.refused`), never a value in the name. `EventName` is in the Stable log model;
+- **Each event has a stable name** beside the message, so filters outlive wording
+  (OpenTelemetry's `EventName`): lowercase, dotted namespace, snake_case words
+  (`fleet.delegate.refused`), never a value. `EventName` is in the Stable log model;
   the event conventions are still in Development. A plain log call has `event: null`. Fields take
   semantic convention names where one exists (`code.function.name`). `# research(2026-12)`
 - **Every line names the program and the start.** `service`, `version` and `run_id`, new at each
@@ -33,8 +33,9 @@ call, a log file without a cap, or a program that sets up no logging.
   [`log_samples.jsonl`](../templates/shared/log_samples.jsonl) tests a writer in any language.
   `# research(2026-12)`
 - **Start, stop and crash are lines** (OWASP lists start-ups and shut-downs). A start line, a line
-  at normal exit, and one for an uncaught exception, in a thread too. A log that ends with neither
-  was killed, left through `os._exit` or `exec`, or is still running. `# research(2026-12)`
+  at normal exit, and one for an uncaught exception, in a thread too. A log with neither was
+  killed, left through `os._exit` or `exec`, or still runs. A `multiprocessing` worker logs its own
+  end: no hook sees it crash. `# research(2026-12)`
 - **A unit of work ends in one summary line**: `outcome`, `duration_ms` as a number, and the counts
   that explain it. Common; no measured benefit found. `# research(2026-12)`
 - **A refusal names what it compared.** A guard or check that refuses logs, at warning, both
@@ -56,8 +57,8 @@ call, a log file without a cap, or a program that sets up no logging.
   | CRITICAL | The program cannot continue | the config does not parse |
 
   An exception is logged once, where it is handled, as `exception.type`, `exception.message` and
-  `exception.stacktrace` (OpenTelemetry, Stable); a function that re-raises does not also log it. To cut volume, drop DEBUG, never WARNING or above (OpenTelemetry
-  severity: INFO 9, WARN 13). `# research(2026-12)`
+  `exception.stacktrace` (OpenTelemetry, Stable); a function that re-raises does not log it. To cut
+  volume, drop DEBUG, never WARNING or above (OpenTelemetry severity: INFO 9, WARN 13). `# research(2026-12)`
 - **Never log a secret.** Passwords, tokens, API keys, auth session tokens, connection strings,
   keys and cookies are removed, masked or hashed before they reach a log call (OWASP; CWE-532).
   A run or Claude Code session id is a correlation id, not a credential, and is logged. Log a

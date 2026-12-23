@@ -320,6 +320,14 @@ class Headers:
         return len(self._all)
 
 
+class Shown:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    def __str__(self) -> str:
+        return self.text
+
+
 @dataclasses.dataclass
 class Login:
     user: str
@@ -354,6 +362,15 @@ MAIL["Authorization"] = "Bearer s3cr3t"
         types.SimpleNamespace(files=["a.txt"], api_key="s3cr3t"),
         types.SimpleNamespace(size=(1, 2), password="s3cr3t"),
         types.SimpleNamespace(raw="password=s3cr3t"),
+        types.SimpleNamespace(headers=[("Accept", "x"), ("Authorization", "Bearer s3cr3t")]),
+        types.SimpleNamespace(headers=[(b"accept", b"x"), (b"authorization", b"Bearer s3cr3t")]),
+        types.SimpleNamespace(headers=[["X-Api-Key", "s3cr3t"]], n=1),
+        types.SimpleNamespace(conf={"smtp.api.key": "s3cr3t", "n": 1}),
+        types.SimpleNamespace(conf={b"api key": b"s3cr3t"}),
+        types.SimpleNamespace(raw='{"a": "it\'s", "token": "s3cr3t"}'),
+        Shown("Cfg(password=a,s3cr3t)"),
+        Shown("Cfg(smtp.api.key=s3cr3t)"),
+        Shown("Cfg(password=a, s3cr3t, n=1)"),
         ("Authorization", "Bearer s3cr3t"),
         collections.deque([("token", "s3cr3t")]),
         {"password": "s3cr3t"}.items(),
@@ -367,6 +384,9 @@ def test_a_secret_is_masked_in_every_shape_a_name_can_have(al, value: object) ->
 
 
 def test_the_text_of_an_object_keeps_what_is_no_secret(al) -> None:
+    pairs = types.SimpleNamespace(rows=[("tokens", 5), ("user", "ann"), ("token_count", 3)])
+    assert al._clean(pairs) == str(pairs)
+    assert al._clean(Shown("Cfg(password=a,b, n=1)")) == "Cfg(password=[masked], n=1)"
     assert al._clean(Login("ann", None)) == "Login(user='ann', password=None)"
     assert al._clean(Login("ann", "x")) == "Login(user='ann', password=[masked])"
     seen = types.SimpleNamespace(tokens=512, token_count=3, raw="a=b")
@@ -1040,6 +1060,103 @@ def test_a_linked_log_rotates_in_the_folder_it_is_in(al, tmp_path: Path) -> None
         logging.getLogger("demo").info("line %d", n)
     assert (tmp_path / "l.log").is_symlink() and (tmp_path / "real" / "l.log.1").exists()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["l.log", "real"]
+
+
+def test_an_adapter_keeps_the_event_and_adds_its_own_fields(al, tmp_path: Path) -> None:
+    al.setup("demo", "1", file=tmp_path / "a.log", stderr=False)
+
+    class Prefixed(logging.LoggerAdapter):
+        def process(self, msg, kwargs):
+            return f"[job] {msg}", {**kwargs, "extra": self.extra}
+
+    other = logging.StreamHandler(shown := io.StringIO())
+    other.setFormatter(logging.Formatter("%(request_id)s %(message)s"))
+    logger = logging.getLogger("demo.part")
+    logger.addHandler(other)
+    try:
+        inner = Prefixed(logger, {"request_id": "r1", "rows": 1})
+        log = logging.LoggerAdapter(inner, {"user": "ann", "name": "a"})
+        with pytest.raises(TimeoutError), al.unit(log, "repos.sync", rows=3):
+            raise TimeoutError("no answer")
+        al.event(logging.LoggerAdapter(logger, None), "INFO", "bare")
+    finally:
+        logger.removeHandler(other)
+    line, bare = read(tmp_path / "a.log")[1:]
+    assert (line["event"], line["message"]) == ("repos.sync", "[job] repos.sync")
+    assert (line["outcome"], line["exception.type"]) == ("failure", "TimeoutError")
+    assert (line["request_id"], line["user"], line["name"], line["rows"]) == ("r1", "ann", "a", 3)
+    assert bare["event"] == "bare"
+    assert shown.getvalue().startswith("r1 [job] repos.sync\n")
+
+
+WORKER = """
+import logging, multiprocessing as mp, sys, applog
+def start(): applog.setup("w", "1", file=sys.argv[1], stderr=False)
+def work(own):
+    if own: start()
+    with applog.unit(logging.getLogger("w"), "part.done", part=7):
+        raise ValueError("the worker's own error")
+if __name__ == "__main__":
+    how, own = sys.argv[2], sys.argv[3] == "own"
+    if not own: start()
+    p = mp.get_context(how).Process(target=work, args=(own,))
+    p.start()
+    p.join()
+    print(p.exitcode)
+"""
+
+
+@pytest.mark.parametrize(
+    ("how", "who"),
+    [("spawn", "own")]
+    + ([] if os.name == "nt" else [("fork", "own"), ("forkserver", "own"), ("fork", "parent")]),
+)
+def test_a_unit_tells_how_a_multiprocessing_worker_failed(
+    tmp_path: Path, how: str, who: str
+) -> None:
+    """multiprocessing prints a worker's exception itself, so sys.excepthook never sees it."""
+    script, path = tmp_path / "w.py", tmp_path / "w.log"
+    script.write_text(WORKER)
+    done = subprocess.run(
+        [PY, str(script), str(path), how, who], capture_output=True, text=True, env=child_env()
+    )
+    assert done.stdout.split() == ["1"] and "the worker's own error" in done.stderr
+    rows = read(path)
+    assert [r["event"] for r in rows[:2]] == ["process.start", "part.done"]
+    assert (rows[1]["outcome"], rows[1]["part"]) == ("failure", 7)
+    assert rows[1]["exception.message"] == "the worker's own error"
+    if who == "parent":
+        assert rows[-1]["event"] == "process.stop" and rows[-1]["uncaught"] is False
+    else:  # Python 3.14 runs a forked worker's exit handlers, older ones do not
+        assert all("uncaught" not in r for r in rows)
+        assert how != "spawn" or rows[-1]["event"] == "process.stop"
+
+
+@posix
+def test_a_forked_child_that_closed_every_descriptor_can_still_log(
+    al, tmp_path: Path, monkeypatch
+) -> None:
+    path = tmp_path / "f.log"
+    file = al.setup("demo", "1", file=path, stderr=False)._file
+    pid = os.getpid()
+    for reused in (False, True):
+        file._lock(0)
+        os.close(file._held)
+        own = os.open(os.devnull, os.O_RDONLY) if reused else None  # given the same number
+        assert own in (None, file._held)
+        file._pid = pid
+        monkeypatch.setattr(al.os, "getpid", lambda: pid + 1)
+        logging.getLogger("demo").info("from the child")
+        if own is not None:
+            os.close(own)  # raises when the logger closed the program's file
+    assert len(read(path)) == 3
+
+
+def test_a_run_id_that_is_true_is_no_id(al, tmp_path: Path) -> None:
+    log = al.setup("demo", "1", file=tmp_path / "r.log", stderr=False)
+    al.event(logging.getLogger("demo"), "INFO", "x", run_id=True)
+    row = read(tmp_path / "r.log")[-1]
+    assert (row["run_id"], row["field.run_id"]) == (log.run_id, True)
 
 
 def another(al, log):

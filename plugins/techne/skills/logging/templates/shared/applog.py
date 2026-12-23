@@ -38,7 +38,9 @@ limits are in log_schema.json; log_samples.jsonl holds what a writer in any lang
 - The exit code is not logged, since Python does not tell it to an exit handler. A program that ends
   with sys.exit("why") logs the reason itself.
 - A forked child keeps its parent's run_id and says no goodbye. A child that starts afresh (a
-  spawned worker) calls setup itself.
+  spawned worker) calls setup itself. multiprocessing catches a worker's
+  exception and prints it, so no hook sees that crash: do a worker's work inside applog.unit, which
+  logs how it ended.
 
 Standard library only, Python 3.9 or newer.
 """
@@ -141,13 +143,19 @@ def _text(value: object) -> str:
 
 
 # In the text of an object, a name and what stands between it and its value: password=, "token":
-_NAME_IN_TEXT = re.compile(r"""(?<![\w-])([\w-]+)["']?\s*([:=])\s*""")
+# and, as raw headers are kept, ('Authorization',
+_NAME_IN_TEXT = re.compile(
+    r"""(?:(?<![\w.-])([\w.-]+)(?:\\?["'])?|(["'])([\w .-]+)\2)\s*([:=])\s*"""
+    r"""|[(\[]\s*[bBuU]?(["'])([\w .-]+)\5\s*(,)\s*"""
+)
 _QUOTED = re.compile(
     r"""[bBuUrR]{0,2}(?:'(?:[^'\\]|\\.)*(?:'|\\?\Z)|"(?:[^"\\]|\\.)*(?:"|\\?\Z))""", re.S
 )
-_BARE = {  # name=value ends at a comma or a bracket, name: value at the end of the line
-    "=": re.compile(r"[^,)\]}(\[{\n]*(?:[(\[{].*)?", re.S),
-    ":": re.compile(r"[^\n(\[{]*(?:[(\[{].*)?", re.S),
+_BARE = {
+    # name=value ends at the next name or a bracket
+    "=": re.compile(r"(?:(?!,\s*[\w.-]+\s*=)[^)\]}(\[{\n])*(?:[(\[{].*)?", re.S),
+    ":": re.compile(r"[^\n(\[{]*(?:[(\[{].*)?", re.S),  # name: value at the end of the line
+    ",": re.compile(r"[^,)\]}(\[{\n]*(?:[(\[{].*)?", re.S),
 }
 
 
@@ -160,10 +168,11 @@ def _scrubbed(text: str) -> str:
         if found is None:
             return "".join(out) + text[done:]
         at = found.end()  # after a plain name, go on inside its value
-        kind = secret_name(found.group(1))
+        bare, _, quoted, mark, _, first, comma = found.groups()
+        kind = secret_name(bare or quoted or first)
         if not kind:
             continue
-        value = _QUOTED.match(text, at) or _BARE[found.group(2)].match(text, at)
+        value = _QUOTED.match(text, at) or _BARE[mark or comma].match(text, at)
         shown = value.group().strip() if value else ""
         if shown in ("", "None", "True", "False", "''", '""') or (
             kind == "many" and re.fullmatch(r"-?\d+(?:\.\d+)?", shown)
@@ -338,6 +347,16 @@ def _level(number: int) -> str:
     return "TRACE"
 
 
+def _own(fields: dict, key: str) -> bool:
+    """A field of this name fits, so it stands in for the program's own id."""
+    value = fields.get(key)
+    if key in _HEX:
+        return isinstance(value, str) and _HEX[key].fullmatch(value) is not None
+    if isinstance(value, int):
+        return not isinstance(value, bool)  # a CI run's id is a number
+    return isinstance(value, str) and value != ""
+
+
 def _entry(record: logging.LogRecord, log: Log) -> dict:
     """The line for one record, as an object ready for JSON."""
     fields = {k: v for k, v in record.__dict__.items() if k not in _RECORD and k[:1] != "_"}
@@ -366,12 +385,10 @@ def _entry(record: logging.LogRecord, log: Log) -> dict:
         "run_id": log.run_id,
         **log.trace,
     }
-    if _HEX["trace_id"].fullmatch(str(fields.get("trace_id"))):
+    if _own(fields, "trace_id"):
         line.pop("span_id", None)  # ours is no span of that trace
     for key in ("run_id", "trace_id", "span_id"):  # a line about another run or span names it
-        value = fields.get(key)
-        fits = _HEX[key].fullmatch(str(value)) if key in _HEX else value not in (None, "")
-        if fits and (key != "span_id" or "trace_id" in line):
+        if _own(fields, key) and (key != "span_id" or "trace_id" in line):
             line[key] = _text(fields.pop(key))
     failure = _exception(record)
     for key, value in fields.items():
@@ -591,8 +608,13 @@ class _File(logging.Handler):
         self._pid, self._writer = os.getpid(), 0
         self._waiting.clear()
         held, self._held = self._held, None
-        if held is not None:
-            os.close(held)  # closed, not unlocked: the lock is the parent's
+        try:
+            # Closed, not unlocked: the lock is the parent's. A child that closed every descriptor
+            # may have been given the number again for a file of its own.
+            if held is not None and os.path.samestat(os.fstat(held), os.stat(self.lock_path)):
+                os.close(held)
+        except OSError:
+            pass
 
     def _put(self, data: bytes) -> None:
         if self.lock_writes:
@@ -744,7 +766,7 @@ class _File(logging.Handler):
             self._release()
             self.log.problem(e, lost=False, what="the log has no lock, so it is not rotated")
             return False
-        except BaseException:
+        except _Busy:
             self._release()
             raise
 
@@ -882,6 +904,10 @@ class Log:
     def _goodbye(self) -> None:
         if os.getpid() != self._pid:  # a forked child: its parent is still running
             return
+        # multiprocessing prints a worker's exception itself, so no hook here ever sees one: its
+        # goodbye does not say that there was none.
+        process = sys.modules.get("multiprocessing.process")
+        worker = process is not None and process.parent_process() is not None
         tally = self._tally
         about = sorted(tally.about.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
         self._direct(
@@ -889,7 +915,7 @@ class Log:
             "process.stop",
             "stopped",
             duration_ms=_ms(self._begun),
-            uncaught=self.uncaught,
+            **({} if worker and not self.uncaught else {"uncaught": self.uncaught}),
             warnings=tally.warnings,
             errors=tally.errors,
             **({"warned_about": [{"what": w, "count": n} for w, n in about]} if about else {}),
@@ -1033,7 +1059,7 @@ def _start(log, file, level, stderr, max_bytes, keep, lock_writes) -> None:
 
 
 def event(
-    logger: logging.Logger,
+    logger: logging.Logger | logging.LoggerAdapter,
     level: int | str,
     name: str,
     message: str = "",
@@ -1048,14 +1074,27 @@ def event(
 
 
 def _emit(
-    logger: logging.Logger, level: int | str, name: str, message: str, fields: dict, exc_info=None
+    logger: logging.Logger | logging.LoggerAdapter,
+    level: int | str,
+    name: str,
+    message: str,
+    fields: dict,
+    exc_info=None,
 ) -> None:
     try:
         number = _number(level)
         level = logging.ERROR if number is None else number  # no level at all: be sure it is seen
         if logger.isEnabledFor(level):
-            extra = {"event": name, "fields": fields}
-            logger.log(level, message or name, exc_info=exc_info, extra=extra, stacklevel=3)
+            message = message or name
+            bound: dict = {}
+            while isinstance(logger, logging.LoggerAdapter):  # its log() would replace our extra
+                message, kept = logger.process(message, {"extra": {}})
+                bound = {**(kept.get("extra") or {}), **bound}
+                logger = logger.logger
+            # What an adapter binds is an attribute too, for another handler's %(request_id)s.
+            extra = {k: v for k, v in bound.items() if k not in _RECORD}
+            extra.update(event=name, fields={**bound, **fields})
+            logger.log(level, message, exc_info=exc_info, extra=extra, stacklevel=3)
     except Exception as e:
         if _current is not None:
             _current.problem(e, lost=True)
@@ -1068,7 +1107,12 @@ class unit:
     the result; set its outcome to "failure" for one that raised nothing."""
 
     def __init__(
-        self, logger: logging.Logger, name: str, message: str = "", /, **fields: object
+        self,
+        logger: logging.Logger | logging.LoggerAdapter,
+        name: str,
+        message: str = "",
+        /,
+        **fields: object,
     ) -> None:
         self._logger, self._name, self._message, self._facts = logger, name, message, fields
 

@@ -1224,7 +1224,7 @@ def python_file(path: str, text: str) -> PythonFile | None:
     if tree is None:
         return None
     loaded: list[tuple[int, str]] = []
-    servers: set[str] = set()
+    servers, setters = set(), set(CONFIGURES)
     shared, shared_setup = {"applog"}, set()  # the names the shared logger goes by here
     calls: list[ast.Call] = []
     loggers: list[int] = []
@@ -1236,6 +1236,8 @@ def python_file(path: str, text: str) -> PythonFile | None:
         if isinstance(node, ast.Import):
             loaded += [(node.lineno, a.name) for a in node.names]
             shared |= {a.asname for a in node.names if a.asname and a.name.endswith(".applog")}
+            if any(a.name.startswith("mcp.server") for a in node.names):
+                servers |= MCP_SERVERS
         elif isinstance(node, ast.ImportFrom):
             module = "." * node.level + (node.module or "")
             loaded += [(node.lineno, f"{module}.{a.name}") for a in node.names]
@@ -1244,6 +1246,8 @@ def python_file(path: str, text: str) -> PythonFile | None:
                 shared_setup |= {a.asname or a.name for a in node.names if a.name == "setup"}
             if module == "mcp.server" or module.startswith("mcp.server."):
                 servers |= {a.asname or a.name for a in node.names if a.name in MCP_SERVERS}
+            if module in {"logging", "logging.config"}:
+                setters |= {a.asname for a in node.names if a.asname and a.name in CONFIGURES}
             sets_up |= module == "loguru"  # it writes to stderr as soon as it is imported
         elif isinstance(node, ast.Compare):
             sides = [node.left, *node.comparators]
@@ -1258,7 +1262,7 @@ def python_file(path: str, text: str) -> PythonFile | None:
         if name in {"getLogger", "get_logger"}:
             loggers.append(call.lineno)
         sets_up |= (
-            name in CONFIGURES
+            name in setters
             or (
                 name == "addHandler" and bool(call.args) and terminal(call.args[0]) != "NullHandler"
             )

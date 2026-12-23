@@ -17,9 +17,17 @@ Branch `feat/shared-logger`, one PR to techne ("Part of #654"). No other repo ch
 - The gaps in `references/standard.md`, SKILL.md and the docs page. CI runs `tests/test_applog.py`
   on Windows and macOS.
 
+- Three independent review rounds; every Blocking and Should-fix finding is fixed with a test.
+
+## Known gaps
+
+- `multiprocessing` prints a worker's crash itself and calls no hook, so the worker's work belongs in
+  `applog.unit`. Message text, exception text and command lines are not searched for secrets.
+- Nothing runs `sync_logger.py --check` by itself yet.
+
 ## Next
 
-One independent review, its fixes, green CI. Steps 2 to 4 of #654 are other PRs.
+Review round 4, green CI. Steps 2 to 4 of #654 are other PRs.
 
 ## Verify
 

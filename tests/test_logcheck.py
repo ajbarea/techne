@@ -386,6 +386,14 @@ APPLOG = (LOGCHECK_SCRIPT.parents[1] / "templates/shared/applog.py").read_text(e
             },
             1,
         ),
+        ({"src/app/cli.py": LOGS + "import mcp.server\nmcp.server.MCPServer('x')\n"}, 0),
+        (
+            {
+                "src/app/cli.py": LOGS
+                + "from logging.config import dictConfig as dc\ndc({'version': 1})\n"
+            },
+            0,
+        ),
         ({"src/app/cli.py": LOGS + "from fastmcp import FastMCP\nFastMCP('x')\n"}, 1),
         ({"src/app/cli.py": LOGS, "src/app/applog.py": APPLOG}, 1),
         ({"src/app/cli.py": LOGS + "from app import applog\napplog.setup('x', '1')\n"}, 0),
@@ -398,7 +406,7 @@ APPLOG = (LOGCHECK_SCRIPT.parents[1] / "templates/shared/applog.py").read_text(e
     ids=[
         "loggers", "child-process", "network-inside-a-function", "module", "prints-only",
         "basic-config", "handler", "null-handler", "dict-config", "structlog", "loguru",
-        "sdk-fastmcp", "sdk-2", "sdk-2-off", "fastmcp-package",
+        "sdk-fastmcp", "sdk-2", "sdk-2-off", "sdk-by-module", "alias", "fastmcp-package",
         "copied-not-set-up", "applog-module", "applog-name", "another-setup", "set-up-in-a-script",
         "set-up-in-a-test", "work-in-a-script",
     ],
