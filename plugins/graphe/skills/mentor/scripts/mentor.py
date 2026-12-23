@@ -370,11 +370,14 @@ def read_calendar(path: pathlib.Path) -> dict:
         data = {"events": data} if isinstance(data, list) else data
         if data.get("nextPageToken"):
             raise Unreadable(f"{path.name} is only the first page of its calendar; read the rest")
-        if "items" in data:  # as the API itself names them
-            data.setdefault("events", data["items"])
+        if "items" in data and "events" not in data:  # as the API itself names them
+            data["events"] = data.pop("items")
         elif "accessRole" in data:  # Google leaves the list out when it is empty
             data.setdefault("events", [])
-        if not all(isinstance(e, dict) for e in data["events"]):
+        events = data["events"]
+        if "items" in data or not isinstance(events, list):
+            raise TypeError
+        if not all(isinstance(e, dict) for e in events):
             raise TypeError
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         raise Unreadable(f"{path.name} is not a calendar's events") from exc
@@ -490,7 +493,8 @@ def _undated(text: str, start: dt.datetime) -> str:
         rf"(?<![\d/-]){y}-{m}-0?{start.day}(?![\d/-])",
         rf"(?<![\d/-]){m}/0?{start.day}/{y}(?![\d/-])",
     )
-    return re.sub("|".join(ways), lambda m_: " " * len(m_[0]), text)
+    # Ends in a bracket, so the dash of "March 4\u20136" is not read as a minus.
+    return re.sub("|".join(ways), lambda m_: " " * (len(m_[0]) - 1) + ")", text)
 
 
 # ---- the ledger ----
@@ -976,7 +980,11 @@ def _parts(read: Reader, ledger: Ledger, body: str) -> list[Finding]:
     found = []
     titles = sum(h.level == 1 for h in read.headings)
     if titles != 1 or not all(h.text for h in read.headings if h.level == 1):
-        found.append(Finding("BLOCK", "title", f"a page has one `# title`; this has {titles}"))
+        found.append(
+            Finding(
+                "BLOCK", "title", f"a page has one `# title`, with words in it; this has {titles}"
+            )
+        )
     if not any(COME_UP.search(h.text) for h in read.headings):
         found.append(Finding("BLOCK", "come-up", "add a `## Might come up` section"))
     if "{tab:" in read.text:
@@ -1044,6 +1052,8 @@ def _meeting(ledger: pathlib.Path) -> tuple[object, dt.date | None]:
 def _earlier(path: pathlib.Path, start: dt.datetime | None) -> dt.date | None:
     """The day of the previous page, or ValueError when it cannot be the last one."""
     kind, day = _meeting(path.with_suffix(".toml"))
+    if not day and (named := re.match(r"\d{4}-\d\d-\d\d", path.name)):
+        day = dt.date.fromisoformat(named[0])
     if kind == "home":
         raise ValueError("that is the home page; name the last meeting's page")
     if start and day and day > start.date():

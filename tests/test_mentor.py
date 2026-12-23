@@ -884,7 +884,8 @@ def test_an_empty_calendar_is_read_and_half_of_one_is_not(tmp_path):
     file.write_text('{"accessRole": "owner", "events": [], "nextPageToken": "x"}')
     with pytest.raises(mentor.Unreadable, match="first page"):
         mentor.read_calendar(file)
-    for text in ('{"summary": "work"}', "3", '"x"'):
+    odd = ('{"events": {}}', '{"items": {}}', '{"events": [], "items": [{}]}')
+    for text in ('{"summary": "work"}', "3", '"x"', *odd):
         file.write_text(text)
         with pytest.raises(mentor.Unreadable, match="not a calendar"):
             mentor.read_calendar(file)
@@ -1137,6 +1138,7 @@ def test_a_quote_from_a_table_file_may_be_any_of_its_cells(desk, quote):
         ("4 buoys", "4 in"),
         ("3 buoys", "3 in"),
         ("March 40", "40 in"),
+        ("March 4\u20136, or 4 March\u20136 April", "6 in"),
         ("we counted 2031 crabs", "2031 in"),
         ("the 4th buoy failed", "4 in"),
         ("only 3/4 of the sites grew", "4 in"),
@@ -1364,6 +1366,21 @@ def test_a_page_between_the_previous_one_and_this_is_named(desk):
     assert blocks(desk.build(ledger=ledger)) == {}
     (desk.folder / "before.toml").unlink()  # notes from before mentor
     assert "2031-02-25-kelp.md" in blocks(desk.build(ledger=ledger))["carried"]
+
+
+def test_a_dash_after_the_meetings_day_is_no_minus(desk):
+    ledger = LEDGER.replace('"Kelp Lab call,', '"March 4\u20136", "Kelp Lab call,')
+    assert blocks(desk.build(f"{PAGE}\nThe survey runs March 4\u20136.\n", ledger)) == {}
+
+
+def test_notes_with_no_ledger_are_dated_by_their_name(desk):
+    ledger = previous(desk, "# Old\n\n## Might come up\n\nNothing yet.\n", "2031-02-25-notes.md")
+    old = desk.folder / "2031-02-18-kelp.toml"
+    old.write_text('[meeting]\nkind = "call"\nstart = 2031-02-18T10:00:00-05:00\n')
+    (desk.folder / "index.html").write_text(mentor.MARK.format(kind="home"))
+    assert blocks(desk.build(ledger=ledger)) == {}
+    old.write_text(old.read_text().replace("02-18", "02-27"))
+    assert "carried" in blocks(desk.build(ledger=ledger))
 
 
 def test_a_meetings_ledger_says_when_it_starts(desk):
