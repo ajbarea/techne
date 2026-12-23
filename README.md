@@ -227,7 +227,7 @@ techne (marketplace: ajbarea/techne)
 └── keryx (plugin, ajbarea/keryx)    ── spoken gist of each reply
 ```
 
-Each skill is self-contained. Invoke one without pulling in the others. Most write a plan or a report for you to review before they change the repo. `ci-audit`, and `docsync` in [a repo that is yours alone](docs/conventions.md#solo-and-team-repos), edit the working tree directly and leave the commit to you.
+Each skill is self-contained. Invoke one without pulling in the others. Most write a plan or a report for you to review before they change the repo. `ci-audit`, and `docsync` and `logging` in [a repo that is yours alone](docs/conventions.md#solo-and-team-repos), edit the working tree directly and leave the commit to you. There `docsync` also updates the repo's GitHub description, homepage and topics.
 
 ## Why "techne"
 

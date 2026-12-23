@@ -53,7 +53,7 @@ gating. Open coverage gaps:
 Skills are added when a pattern proves itself across multiple sisters
 (n≥2). Skills are deleted or merged when their domain collapses into a
 larger sibling. `narrative-coherence` and `positioning` remain queued for
-when that drift class recurs.
+when the drift they would catch recurs.
 
 ---
 
