@@ -21,6 +21,7 @@ import io
 import json
 import logging
 import os
+import random
 import re
 import signal
 import stat
@@ -327,6 +328,9 @@ class Headers:
         return len(self._all)
 
 
+BOTH_QUOTES = "a', s3cr3t\""
+
+
 class Shown:
     def __init__(self, text: str) -> None:
         self.text = text
@@ -377,6 +381,17 @@ MAIL["Authorization"] = "Bearer s3cr3t"
         types.SimpleNamespace(raw='{"a": "it\'s", "token": "s3cr3t"}'),
         Shown("Cfg(password=a,s3cr3t)"),
         Shown("Cfg(password=None s3cr3t)"),
+        Shown("Cfg(password=true s3cr3t=)"),
+        Shown("Cfg(password='a's3cr3t)"),
+        Shown(json.dumps({"h": f"C(password={BOTH_QUOTES!r})"})),
+        Shown("Cfg(tokens=12 s3cr3t==, n=1)"),
+        types.SimpleNamespace(raw=str([(b"authorization", b'Digest u="a", response="s3cr3t"')])),
+        types.SimpleNamespace(
+            body=json.dumps({"Authorization": 'Digest u="a", response="s3cr3t"'})
+        ),
+        types.SimpleNamespace(body=json.dumps({"password": 'ab"s3cr3t'})),
+        types.SimpleNamespace(body=json.dumps({"password": 'ab", s3cr3t'})),
+        types.SimpleNamespace(body=json.dumps({"password": 'ab""s3cr3t'})),
         types.SimpleNamespace(raw=str([("Authorization", 'Digest user="a", response="s3cr3t"')])),
         types.SimpleNamespace(raw=str([("Authorization", "Digest user=a, response=s3cr3t's")])),
         types.SimpleNamespace(body=json.dumps({"h": json.dumps([["password", "a,s3cr3t"]])})),
@@ -394,6 +409,31 @@ MAIL["Authorization"] = "Bearer s3cr3t"
 def test_a_secret_is_masked_in_every_shape_a_name_can_have(al, value: object) -> None:
     for shown in (al._clean(value), al._clean({"in": [value]})):
         assert "s3cr3t" not in json.dumps(shown) and al.MASK in json.dumps(shown)
+
+
+def test_no_secret_shows_in_quoted_text_whatever_it_holds(al) -> None:
+    """Secrets of awkward pieces, in the text of the usual holders, up to two strings deep."""
+    pick = random.Random(7)
+    pieces = ["a", '"', "'", ", ", ", x=", " ", "\\", "\n", "]", "==", ": ", "None", "12"]
+    holders = (
+        lambda row: "C(" + ", ".join(f"{k}={v!r}" for k, v in row) + ")",
+        lambda row: " ".join(f"{k}={v!r}" for k, v in row),
+        lambda row: str(dict(row)),
+        str,
+        lambda row: str([(k.encode(), str(v).encode()) for k, v in row]),
+        lambda row: json.dumps(dict(row)),
+        lambda row: json.dumps(row),
+    )
+    around = (lambda t: str(types.SimpleNamespace(raw=t)), lambda t: json.dumps({"h": t}))
+    for _ in range(4000):
+        parts = pick.choices(pieces, k=pick.randint(0, 5))
+        parts.insert(pick.randint(0, len(parts)), "s3cr3t")
+        row = [("host", "h"), ("Authorization", "".join(parts)), ("tokens", 5), ("n", 1)]
+        pick.shuffle(row)
+        text = pick.choice(holders)(row)
+        for _ in range(pick.randint(0, 2)):
+            text = pick.choice(around)(text)
+        assert "s3cr3t" not in al._clean(Shown(text)), text
 
 
 def test_the_text_of_an_object_keeps_what_is_no_secret(al) -> None:

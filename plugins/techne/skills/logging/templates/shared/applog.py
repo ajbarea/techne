@@ -149,12 +149,16 @@ _NAME_IN_TEXT = re.compile(
     r"""(?:(?<![\w.-])([\w.-]+)(?:\\*["'])?|(["'])([\w .-]+)\2)\s*([:=])\s*"""
     r"""|[(\[]\s*[bBuU]?(\\*["'])([\w .-]+)\5\s*(,)\s*"""
 )
+_NEXT = r"[ \t]+[\w.-]+=[^\s=,)\]}>]"  # name=value after a space; s3cr3t== is no name
+_ENDS = rf"(?=[ \t]*(?:[,)\]}}>\n]|\Z)|{_NEXT})"
+# A quoted value counts as one only when it surely ends: in a string inside a string (JSON in a
+# field) a quote may belong to the secret, and then all that follows is taken.
 _QUOTED = re.compile(
-    r"""[bBuUrR]{0,2}(?:'(?:[^'\\]|\\.)*(?:'|\\?\Z)|"(?:[^"\\]|\\.)*(?:"|\\?\Z))"""
-    r"""|\\+["'].*""",  # an escaped quote: where a string inside a string ends is not certain
+    r"""[bBuUrR]{0,2}(?:(?:'(?:[^'\\]|\\(?!\\+["']).)*(?:'|\\?\Z)"""
+    r"""|"(?:[^"\\]|\\(?!\\+["']).)*(?:"|\\?\Z))"""
+    rf"""{_ENDS}|\\*["'].*)""",
     re.S,
 )
-_ENDS = r"(?=[ \t]*(?:[,)\]}>\n]|\Z)|[ \t]+[\w.-]+=)"
 _UNSET = r"""None|null|[Tt]rue|[Ff]alse|''|\"\""""
 _SHOWN = {  # values that hide nothing: an unset one, and under a plural a count
     "one": re.compile(f"(?:{_UNSET}){_ENDS}"),
