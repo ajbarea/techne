@@ -270,12 +270,16 @@ def test_the_cells_of_a_table_row_are_parted():
         "<table{}><tr><td>Pay 10</td><td> </td><td>5<br><b>now</b></td></tr>"
         "<tr><td>a</td></tr></table>"
     )
-    assert seen(row.format("")) == "Pay 10 | 5 now a"
-    assert seen(row.format("").replace("<br>", "<p>x</p>")) == "Pay 10 | 5\n\nx\n\nnow a"
+    assert seen(row.format("")) == "Pay 10 | | 5 now a"
+    assert seen(row.format("").replace("<br>", "<p>x</p>")) == "Pay 10 | | 5\n\nx\n\nnow a"
     for tight in (' cellpadding="0" cellspacing="0"', ' cellpadding="0"', ' cellspacing="1"'):
         with pytest.raises(visible.Unreadable, match="touch"):
             seen(row.format(tight))
-    assert not sendable("Pay 10 5 now a", "Pay 10 | 5 now a", row.format(""))
+    assert not sendable("Pay 10 5 now a", "Pay 10 | | 5 now a", row.format(""))
+    days = "<table><tr><td>Free</td><td>%s</td><td>%s</td></tr><tr><td></td><td>x</td></tr></table>"
+    assert seen(days % ("", "yes")) == "Free | | yes | x"
+    assert seen(days % ("yes", "")) == "Free | yes | | x"
+    assert seen(days % ("<p>yes</p>", "")) == "Free | yes | | x"
     listed = "<table><tr><td>a</td><td><ul><li><b>b</b></li></ul></td></tr></table>"
     assert sendable("a | - b", "a | - *b*", listed)
 
@@ -294,6 +298,10 @@ def test_the_cells_of_a_table_row_are_parted():
             "a\n\nb",
         ),
         ("<div>a</div><div><br></div><div>b</div>", "a\n\nb"),
+        ('<ol dir="rtl"><li>\u05e9\u05dc\u05d5\u05dd</li></ol>', "1. \u05e9\u05dc\u05d5\u05dd"),
+        ('a<table style="height:60px"><tr><td></td></tr></table>b', "a\n\nb"),
+        ('a<table><tr><td height="20"></td></tr></table>b', "a\n\nb"),
+        ("a" + '<div style="border-top:5px solid #fff">' * 2 + "b" + "</div>" * 2, "a\n\nb"),
         ('<table><tr><td>a</td></tr><tr><td height="60">b</td></tr></table>', "a\n\nb"),
     ],
 )
@@ -329,6 +337,25 @@ def test_a_quote_keeps_its_own_signature():
     assert sendable(plain, plain, unprefixed)
 
 
+@pytest.mark.parametrize(
+    "style",
+    [
+        "margin:0 0 0 .8ex;border-left:1px #ccc solid;padding-left:1ex",
+        "margin:0px 0px 0px 0.8ex;border-left-width:1px;border-left-style:solid;"
+        "border-left-color:rgb(204,204,204);padding-left:1ex",
+        "border:none;border-left:solid #CCCCCC 1.0pt;padding:0in 0in 0in 6.0pt;"
+        "margin-left:4.8pt;margin-right:0in",
+        "margin:0;border-width:0 0 0 1px;border-style:solid;border-color:#ccc",
+        "margin:0;border-style:solid;border-width:0 2px 0",  # the left takes the right one's
+        "margin:0;border:solid",
+        "margin:0;padding:0 1em",
+    ],
+)
+def test_the_ways_a_quote_is_set_off(style):
+    grey = '<table><tr><td bgcolor="#d9d9d9">x</td></tr></table>'
+    assert seen(f'{grey}yes<blockquote style="{style}">old</blockquote>') == "x yes\n\n> old"
+
+
 def test_a_quoted_reply_is_part_of_the_text():
     quote = (
         '<div dir="ltr">Yes.</div><br><div class="gmail_quote"><div dir="ltr" class="gmail_attr">'
@@ -360,6 +387,10 @@ def test_a_signature_gmail_marks_reads_like_its_plain_form():
     quoted = f"<div>Hi</div><blockquote>{bare}</blockquote>"
     assert sendable("Hi\n\n> Hi\n>\n> Sam", "Hi\n\n> Hi\n>\n> --\n> Sam", quoted)
     assert seen('Hi<div class="gmail_signature"><br></div>') == "Hi"
+    indented = 'Hi<br><div class="gmail_signature"><blockquote>Sam</blockquote></div>'
+    assert sendable("Hi\n\n> Sam", "Hi\n\n-- \n> Sam", indented)
+    twice = "Hi<br><br>--<br>" + '<div class="gmail_signature">Sam</div>'
+    assert sendable("Hi\n\n--\n\n-- \nSam", "Hi\n\n--\n\n-- \nSam", twice)
 
 
 # --- words the reader would not see as approved ---
@@ -463,8 +494,18 @@ SHOWN_OTHERWISE = [
     'not</span><br><span style="background:#fff">agree</span></h1></div>',
     '<div style="font-size:9px"><h6>not</h6></div>',
     '<div style="font-size:9px"><code>not</code></div>',
-    '<div style="max-width:300px;overflow-wrap:break-word"><div style="margin:0 40px">'
-    '<div style="margin:0 40px">notable</div></div></div>',
+    '<div style="max-width:300px;overflow-wrap:break-word"><div style="margin:0 48px">'
+    '<div style="margin:0 48px">notable</div></div></div>',
+    '<ol start="1000" style="font-size:9px;padding-left:3em"><li style="font-size:16px">x</li>'
+    "</ol>",
+    'yes<blockquote style="margin:0;border-left:1px solid #000;border-left-style:1px">old'
+    "</blockquote>",
+    'yes<blockquote style="margin:0;border-left:solid solid">old</blockquote>',
+    '<div dir="rtl"><ol style="padding-right:0"><li>\u05e9\u05dc\u05d5\u05dd</li></ol></div>',
+    'yes<blockquote style="margin:0;border-left:1px solid #000;border-width:1px 1px 1px 0">old'
+    "</blockquote>",
+    'yes<div style="background:#ddd"><blockquote style="margin:0;border-left:1px solid #ccc">old'
+    "</blockquote></div>",
     '<table><tr><td height="300" valign="bottom">We do</td><td>not agree</td></tr></table>',
     '<table><tr><td valign="bottom">We do</td><td style="vertical-align:top">not agree</td></tr>'
     "</table>",
@@ -485,6 +526,24 @@ SHOWN_OTHERWISE = [
     '<p style="margin:0;margin:20px initial">x</p>',
     '<div style="padding:auto">x</div>',
     "not&#11;able",
+    "$10&shy;50",
+    "yes<bloc\u212aquote>old</bloc\u212aquote>",
+    "yes<blockquote>old</bloc\u212aquote>",
+    'x</b title="y">',
+    '<h1><ol start="110"><li>copies</li></ol></h1>',
+    '<div style="max-width:300px;overflow-wrap:break-word">'
+    + '<div style="border-left:5px solid #fff">' * 40
+    + "notable"
+    + "</div>" * 41,
+    '<div style="max-width:300px;overflow-wrap:break-word;font-size:48px">'
+    + '<div style="margin-left:48px">' * 3
+    + "<h1>We are notable</h1>"
+    + "</div>" * 4,
+    '<div style="max-width:300px;overflow-wrap:break-word;font-size:48px">'
+    '<div style="margin-left:3em;margin-right:1.6em">notable</div></div>',
+    '<html style="font-size:9px"><body>a <span style="font-size:.5625rem">b</span></body></html>',
+    'yes<blockquote style="margin:0;border-style:none none none solid;border-width:0">old'
+    "</blockquote>",
     "not&#xFFFE;able",
     '<a href="https://x.example/a&#11;b">x</a>',
     "a\x0cb",
@@ -575,7 +634,7 @@ def test_ordinary_mail_styles_are_read():
 
 
 def test_invisible_characters_that_change_no_word_are_dropped():
-    assert sendable("not able", "not able", "\ufeffnot\u00a0ab\u2060le\u00ad")
+    assert sendable("not able", "not able", "\ufeffnot\u00a0ab\u2060le")
     assert sendable("not able", "not ab\u200ble", "not able")
     assert sendable("caf\u00e9", "cafe\u0301", "caf\u00e9")
     assert not sendable("pay", "pay", "p\u0430y")  # a Cyrillic letter
