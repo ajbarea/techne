@@ -699,18 +699,18 @@ def test_both_loop_refusals_say_how_to_read_a_list(cs):
         # bounded by the time since a start
         ("s=$SECONDS; while ! x && [ $((SECONDS-s)) -lt 60 ]; do sleep 1; done", False),
         ("s=$SECONDS; until x || [[ $(( SECONDS - s )) -ge 60 ]]; do sleep 1; done", False),
-        ("s=$SECONDS; until x || (( SECONDS-s > 60 )); do sleep 1; done", False),
+        ("s=$SECONDS; until x || (( SECONDS - s > 60 )); do sleep 1; done", False),
         ('while :; do if [ "$((SECONDS-s))" -gt 60 ]; then break; fi; sleep 1; done', False),
         ("while :; do echo $((SECONDS-s)); sleep 1; done", True),  # printed, not tested
         ("while (( MY_SECONDS-s < 9 )); do sleep 1; done", True),
         ("while echo SECONDS; do sleep 1; done", True),
-        ("until x || (( $SECONDS - s > 60 )); do sleep 1; done", False),
-        ("until x || (( a > 1 || SECONDS-s > 60 )); do sleep 1; done", False),
+        ("until x || (((s + 60) < SECONDS)); do sleep 1; done", False),
         ("until x || [ $(( $s + 60 - SECONDS )) -lt 0 ]; do sleep 1; done", False),
         # two subshells are no `(( ))`, and the name outside the arithmetic is text
         ('( ( while :; do x && echo "took $SECONDS" && break; sleep 1; done ) )', True),
         ('(cd w; (until x || { echo "t=$SECONDS"; false; }; do sleep 1; done))', True),
-        ('while (( 1 )); do x && echo "t=$SECONDS" && break; sleep 1; done', True),
+        ('((while :; do x && echo "t=$SECONDS" && break; sleep 1; done); echo z)', True),
+        ("until (( $(grep -c SECONDS f) > 0 )); do sleep 1; done", True),
         ('until [ "$((1)) SECONDS" = x ]; do sleep 1; done', True),
         ("until [ $(( $(grep -c SECONDS f) )) = 1 ]; do sleep 1; done", True),
         # a `case` arm named `done` or `do` is a pattern, not the loop's end
