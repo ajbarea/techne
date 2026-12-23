@@ -12,8 +12,17 @@ const GUARD_TIMEOUT_MS = 55_000
 // Code settings file, and its README lists the environment, a file and an encoding as holes in
 // that rule, not as ways through: https://github.com/anthropics/claude-code/tree/main/mods/sec-default
 const HOST_HOLDS_SETTINGS = 'a Claude Code settings file is not for plugins outside policy'
+// The settings that stop a plugin's hooks.json hooks, and what the user can do about each. Written
+// mid-session, disableAllHooks stops those hooks and leaves this module running (seen on 2.1.354).
+// Both spare a plugin the organization forces on, which these settings cannot show: refused too.
+// https://code.claude.com/docs/en/settings-reference#disableallhooks
+const STOPS_HOOKS = {
+  disableAllHooks: 'turn disableAllHooks off in their settings',
+  allowManagedHooksOnly: 'ask their administrator, who sets allowManagedHooksOnly',
+} as const
 
 type Verdict = { deny?: string; warning?: string }
+type Stopped = { why: string; remedy: string }
 
 const isOn = (options: PluginOptions, key: string): boolean => options[key] === true
 
@@ -27,6 +36,22 @@ export function readVerdict(stdout: string): Verdict {
   if (spec.permissionDecision === 'deny') return { deny: spec.permissionDecisionReason ?? 'phylax refused this command.' }
   if (spec.additionalContext) return { warning: spec.additionalContext }
   return {}
+}
+
+const unreadable = (detail: string): Stopped => ({
+  why: `the settings that say whether that hook runs could not be read (${detail})`,
+  remedy: 'restart Claude Code',
+})
+
+// Why the hooks.json PreToolUse hook cannot be counted on under these merged settings, or
+// undefined when they let it run. A value that is not plainly off counts as on.
+export function hookStopped(settings: unknown): Stopped | undefined {
+  if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) return unreadable('not an object')
+  for (const [key, remedy] of Object.entries(STOPS_HOOKS)) {
+    const value = (settings as Record<string, unknown>)[key]
+    if (value !== undefined && value !== false) return { why: `the ${key} setting is on, which can stop that hook`, remedy }
+  }
+  return undefined
 }
 
 export const register: Register = (on, options) => {
@@ -63,9 +88,24 @@ export const register: Register = (on, options) => {
       if (error instanceof Error && error.message.includes(HOST_HOLDS_SETTINGS)) return undefined
       throw error
     })
-    // Claude Code itself hands the call to the hooks.json PreToolUse hook inside next(e). With no
-    // stamp that hook runs the same git_guards.py on it, and refuses the call if it fails.
-    if (run === undefined) return next(e)
+    // The hooks.json PreToolUse hook runs inside next(e), and Claude Code hands it the call itself.
+    // With no stamp it runs the same git_guards.py, and refuses the call if that fails. Settings
+    // can stop that hook while this module stays loaded, so step aside only while they let it run.
+    if (run === undefined) {
+      const unread = (error: unknown) => unreadable(error instanceof Error ? error.message : String(error))
+      const stopped = await $.settings.read().then(hookStopped, unread)
+      if (stopped === undefined) return next(e)
+      if (blocking) {
+        return {
+          deny:
+            "phylax: this command names a Claude Code settings file, so only phylax's PreToolUse hook may check it, and " +
+            `${stopped.why}. The command was not run. Run the git or gh part on its own, without naming the settings file; ` +
+            `or ask the user to ${stopped.remedy}, or to switch the guard off in /config.`,
+        }
+      }
+      $.ui.log(`phylax: ${stopped.why}; the command ran unchecked.`)
+      return next(e)
+    }
     const verdict = readVerdict(run.stdout)
     if (verdict.deny !== undefined) return { deny: verdict.deny }
     if (run.exitCode !== 0) {

@@ -13,12 +13,22 @@ stdin names a settings file ([source](https://github.com/anthropics/claude-code/
 
 - On that one refusal `register.ts` passes the call on without its stamp, so the `hooks.json`
   PreToolUse hook, which Claude Code feeds itself, runs the same `git_guards.py` on it.
+- It steps aside only while the settings let that hook run. With `disableAllHooks` or
+  `allowManagedHooksOnly` on, or the settings unreadable, a blocking guard refuses the command and
+  says why; with only the warning on, the command runs and the gap is logged.
 - Not used: the environment, a temp file or an encoding. The guard's README lists them as holes in
   its rule.
-- Tests in `plugins/phylax/tests/register.test.ts` and `tests/test_git_guards.py`; three mutants of
+- Tests in `plugins/phylax/tests/register.test.ts` and `tests/test_git_guards.py`; ten mutants of
   the fix each failed a test.
 - Checked in a headless 2.1.354 session: the old plugin refused a read and a commit; the new one ran
   the read and refused the commit for its attribution line.
+- Review r1 (on 5afa029f): 1 Blocking (`disableAllHooks` written mid-session stops the hook, not the
+  module, so an attribution commit passed), 1 Nit (a loosened match passed the tests); both fixed.
+- Live, 2.1.354, written mid-session: `disableAllHooks` is refused now. `enabledPlugins: false` and a
+  project's `allowManagedHooksOnly` do not stop the hook.
+- Known: `allowManagedHooksOnly` from real managed settings is untested. An organization's mod that
+  drops only phylax's hooks does not show in settings. With `disableAllHooks` on, subagents'
+  commands and the shape guards go unchecked, as before this branch.
 
 ## Next
 
