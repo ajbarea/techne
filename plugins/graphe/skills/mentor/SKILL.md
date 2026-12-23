@@ -54,7 +54,7 @@ and prints:
   talks the user gives. Drop the rest (a webinar they only watch, a deadline, a maintenance
   window).
 - `unsure`: it lists nobody else. A talk or a call typed in by hand looks like this, so judge
-  by the title, and ask only if you cannot tell. `same_time_as` names a meeting in the same slot:
+  by the title, and ask only if you cannot tell. `same_time_as` names a meeting that starts at the same time:
   usually the user's own note of it, so one page for both; if not, tell them the two clash.
 
 Two counts in `skipped` may hold a real meeting, so tell the user the number and the reason, and
@@ -136,8 +136,8 @@ uv run --no-project --python '>=3.11' --with markdown==3.10.2 --with playwright=
 A `BLOCK` line means nothing was written: fix the source and run it again. It blocks on the word
 budget, an em-dash, a number no source quotes, a dead tab or link, a dropped topic, a call
 without the transcript line, an unread source described as unchanged, and a page that git would
-pick up. `REVIEW` lines are for you to judge. Write an hour as `10:00` or `10 AM`: a bare 10 counts
-as an amount and needs its own source. Numbers in words ("fourteen sites") are not checked, so
+pick up. `REVIEW` lines are for you to judge. Write an hour as `10:00` or `10 AM`, and the day as
+`March 4`: a bare 10, "the 4th" and "3/4" count as amounts and need a source. Numbers in words ("fourteen sites") are not checked, so
 write them as digits.
 
 Then, for any page over 300 words, have a fresh reader check it: a new subagent on the strongest

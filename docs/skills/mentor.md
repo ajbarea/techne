@@ -45,7 +45,7 @@ skip = ["health", "medical", "therapy", "family"]     # kinds of event never nam
 me = ["you@example.org"]                              # your other addresses
 ```
 
-An event is skipped in silence when one of those words is in its title or its calendar's name. When the word is only in the text, place, link or guests, the event is still left out, but Claude tells you how many, because "family-wise error" in a description is not a family event. Your own address never counts. `--skip` adds words for one run. A settings file that cannot be read stops `pick`, so a typing error never shows an event you asked to hide.
+An event is skipped in silence when one of those words is in its title or its calendar's name. When the word is only in the text, place, link or guests, the event is still left out, but Claude tells you how many, because "family-wise error" in a description is not a family event. Your own name and address never count. `--skip` adds words for one run. A settings file that cannot be read stops `pick`, so a typing error never shows an event you asked to hide.
 
 ## What a page holds
 
@@ -65,7 +65,7 @@ A topic nobody reached moves to the next page: its ledger names the last one, an
 | Severity | Gate | Catches |
 |---|---|---|
 | BLOCK | `sources` | A missing or unreadable ledger, a source with no read time and no reason, a read time in the future, or a quote its local file does not contain. |
-| BLOCK | `numbers` | A number no source quotes. The hour and the date of the meeting pass only when written as a time or a date. |
+| BLOCK | `numbers` | A number no source quotes. The hour and the date of the meeting pass only when written as a time or a date (`10 AM`, `March 4`), and 10 PM is not 10 AM. |
 | BLOCK | `unread` | A source that could not be read, described as unchanged in the same clause, or by a bare "no change" under its heading. |
 | BLOCK | `transcript` | A call without the transcript line above its title. |
 | BLOCK | `carried` | A topic from the previous page that is neither here nor settled, a previous page that cannot be read or is not an earlier meeting, or none named in a folder that has a home page. |
@@ -74,7 +74,7 @@ A topic nobody reached moves to the next page: its ledger names the last one, an
 | BLOCK | `budget`, `em-dash` | No word budget, more words than it allows, or an em-dash. |
 | BLOCK | `private` | A page that git would pick up. A source or a screenshot in that position is a `REVIEW`. |
 | BLOCK | `home` | A home page that misses a person's tab or a link to a page in its folder. |
-| BLOCK | `overwrite` | A file mentor did not make or another meeting's home page, unless you pass `--replace`, and any output that is not an `.html` file. |
+| BLOCK | `overwrite` | A file mentor did not make or another meeting's home page, unless you pass `--replace`, and any output that is not an `.html` file or cannot be written. |
 | BLOCK | `width`, `tabs` | From `shots`: a page wider than the screen, or a tab whose heading lands under the bar. |
 | REVIEW | `prose`, `carried`, `unread` | Long sentences and stock phrases, another page in the folder that may be the same meeting, or any other "no change" on a page with an unread source. |
 

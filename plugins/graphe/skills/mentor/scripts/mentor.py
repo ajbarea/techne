@@ -54,8 +54,8 @@ CSS = HERE.parents[1] / "templates" / "page.css"
 KINDS = ("call", "room", "both", "home")
 # A link that joins a call; a recording, a sign-up or a help page on the same host is not one.
 CALL_LINK = re.compile(
-    r"https?://(?:[\w-]+\.)*(?:(?:zoom\.us|zoomgov\.com)/(?:j|my|s|w|wc)/|meet\.google\.com/"
-    r"|whereby\.com/|webex\.com/(?![^\s]*(?:recording|[lp]sr\.php|ldr\.php))"
+    r"https?://(?:[\w-]+\.)*(?:(?:zoom\.us|zoomgov\.com)/(?:j|my|s|w|wc)/|meet\.google\.com/(?:lookup/|[a-z]+-[a-z]+-)"
+    r"|whereby\.com/|webex\.com/(?:\S*j\.php|\S*meeting/|meet/|join/)"
     r"|teams\.(?:microsoft\.com|live\.com|cloud\.microsoft)/(?:l/meetup-join|meet)/)"
     r"[^\s<>\"')\]]+",
     re.I,
@@ -102,11 +102,12 @@ ASIDE = "with a word from your skip list outside the title"
 NOT_MEETINGS = {"focustime", "outofoffice", "workinglocation", "birthday"}
 
 
-# Google Calendar's event fields. Any other name may hold a title or a privacy mark under a
-# spelling nothing here reads, so it stops the pick.
+# The event fields in Google Calendar's published schema (revision 20261216), and the two its
+# connector adds (guestPermissions, useDefaultReminders). Any other name may hold a title or a
+# privacy mark under a spelling nothing here reads, so it stops the pick.
 KNOWN = set(
     """anyoneCanAddSelf attachments attendees attendeesOmitted birthdayProperties colorId
-    conferenceData created creator description end endTimeUnspecified etag eventType
+    conferenceData created creator description eventLabelId end endTimeUnspecified etag eventType
     extendedProperties focusTimeProperties gadget guestPermissions guestsCanInviteOthers
     guestsCanModify guestsCanSeeOtherGuests hangoutLink htmlLink iCalUID id kind location locked
     organizer originalStartTime outOfOfficeProperties privateCopy recurrence recurringEventId
@@ -127,14 +128,15 @@ class Copy(NamedTuple):
     skipped: str  # why it is not a meeting, or ""
 
 
-def _instant(value: dict, where: str) -> dt.datetime:
+def _moment(value: dict, where: str) -> dt.datetime:
+    """The time with its offset; an exported calendar may give the zone by name only."""
     try:
         moment = dt.datetime.fromisoformat(value["dateTime"])
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=zoneinfo.ZoneInfo(value["timeZone"]))
     except (KeyError, TypeError, ValueError, zoneinfo.ZoneInfoNotFoundError) as exc:
         raise Unreadable(f"{where} has no start or end time with a time zone") from exc
-    return moment.astimezone(dt.UTC)
+    return moment
 
 
 def _shaped(event: dict, where: str) -> dict:
@@ -144,7 +146,7 @@ def _shaped(event: dict, where: str) -> dict:
         said = "rename each to Google Calendar's field (summary, visibility, iCalUID, attendees"
         said += " ...), or remove it if it holds no title, people, time or privacy mark"
         raise Unreadable(f"{where} has fields mentor does not know, {', '.join(unknown)}: {said}")
-    for key in ("summary", "description", "location", "visibility", "id", "iCalUID"):
+    for key in ("summary", "description", "location", "visibility", "id", "iCalUID", "hangoutLink"):
         if not isinstance(event.get(key) or "", str):
             raise Unreadable(f"{where}: `{key}` must be a text")
     people = [p if isinstance(p, dict) else {"email": str(p)} for p in event.get("attendees") or []]
@@ -168,9 +170,18 @@ def _join_link(event: dict) -> str:
 
 def _room(link: str) -> str:
     """What a join link points at, without the parameters that differ between two invitations."""
-    url = urllib.parse.urlsplit(link)
+    try:
+        url = urllib.parse.urlsplit(link)
+    except ValueError:
+        return link
     query = [(k, v) for k, v in urllib.parse.parse_qsl(url.query) if k.casefold() not in NOISE]
     return f"{url.netloc.casefold()}{url.path}?{urllib.parse.urlencode(sorted(query))}"
+
+
+def _words(text: object) -> str:
+    """The words a reader sees, with and without what looks like a tag: descriptions are HTML."""
+    plain = html.unescape(html.unescape(str(text)))
+    return " | ".join(" ".join(t.split()) for t in (plain, re.sub(r"<[^<>]*>", " ", plain)))
 
 
 def _hidden(
@@ -180,17 +191,20 @@ def _hidden(
     in the details may only be passing ("family-wise error"), so the user hears of the count."""
     if str(event.get("visibility") or "").casefold() not in OPEN:
         return "private"
-    people = [event.get("organizer") or {}, event.get("creator") or {}, *event["attendees"]]
-    addresses = [str(p.get("email") or "").casefold() for p in people]
-    own = {a.partition("@")[2] for a in me}
-    own |= {a.partition("@")[2] for p, a in zip(people, addresses, strict=True) if p.get("self")}
-    details = [event.get("description"), event.get("location"), join]
-    details += [p.get("displayName") for p in people]
-    # The user's own domain says where they work, not what the event is about.
-    details += [a.partition("@")[0] if a.partition("@")[2] in own else a for a in addresses]
+    details, own, others = [event.get("description"), event.get("location"), join], set(), []
+    for p in (event.get("organizer") or {}, event.get("creator") or {}, *event["attendees"]):
+        address = str(p.get("email") or "").casefold()
+        if p.get("self") or address in me:  # the user's own name is no reason to skip
+            own.add(address.partition("@")[2])
+        else:
+            others.append(address)
+            details.append(p.get("displayName"))
+    own |= {address.partition("@")[2] for address in me}
+    # Nor is their own domain: it says where they work, not what the event is about.
+    details += [a.partition("@")[0] if a.partition("@")[2] in own else a for a in others]
 
     def listed(texts: list) -> bool:
-        return bool(skip) and any(skip.search(" ".join(str(x).split())) for x in texts if x)
+        return bool(skip) and any(skip.search(_words(text)) for text in texts if text)
 
     if listed([event.get("summary"), calendar]):
         return SILENT
@@ -215,16 +229,16 @@ def _copy(
         skipped = "all day"
     if not when:
         try:
-            when = _instant(start, where)
-        except Unreadable:
-            if not hidden:
+            when = _moment(start, where).astimezone(dt.UTC)
+        except Unreadable:  # Google may send a cancelled event with nothing but its id
+            if not (hidden or skipped):
                 raise
     title = " ".join(str(event.get("summary") or "").split())
     return Copy(event, calendar, when, join, title, hidden, skipped)
 
 
 def _same(a: Copy, b: Copy) -> bool:
-    if a.when != b.when and a.when and b.when:
+    if a.when != b.when and not any(c.hidden and not c.when for c in (a, b)):
         return False
     ids = [{c.event.get("id"), c.event.get("iCalUID")} - {None, ""} for c in (a, b)]
     return bool(
@@ -258,10 +272,10 @@ def _people(group: list[Copy], me: frozenset[str]) -> list[str]:
     return list(names.values())
 
 
-def _end(meeting: dict) -> dt.datetime | None:
+def _ends(event: dict, where: str) -> dt.datetime | None:
     try:
-        return dt.datetime.fromisoformat(meeting["end"]).astimezone(dt.UTC)
-    except ValueError:
+        return _moment(event["end"], where)
+    except Unreadable:
         return None
 
 
@@ -272,17 +286,19 @@ def pick(calendars: list[dict], skip: list[str] | None = None, me: list[str] | N
     with it on any calendar: a copy can carry another title, id and link, so nothing tells a copy
     from a clash. Each event hidden that way is counted under a reason the user is told.
     An event that lists nobody else goes to `unsure`: a talk, or a call typed in by hand, looks
-    the same as an errand. When a meeting fills the same slot, `same_time_as` names it: the
+    the same as an errand. When a meeting starts at the same moment, `same_time_as` names it: the
     user's own note of that meeting, or a clash.
     """
     words = [" ".join(w.split()) for w in skip or [] if w.strip()]
     listed = re.compile(rf"(?<![^\W_])(?:{'|'.join(map(re.escape, words))})(?![^\W_])", re.I)
     mine = frozenset(address.strip().casefold() for address in me or [])
     copies = []
-    for calendar in calendars:
-        name = str(calendar.get("summary") or "calendar")
+    for n, calendar in enumerate(calendars, 1):
+        name = shown = str(calendar.get("summary") or "calendar")
+        if words and listed.search(_words(name)):
+            shown = f"calendar {n}"  # an error may not name it either
         for i, event in enumerate(calendar.get("events") or [], 1):
-            where = f"event {i} of {name}"
+            where = f"event {i} of {shown}"
             try:
                 copies.append(_copy(event, name, where, listed if words else None, mine))
             except (AttributeError, TypeError, ValueError) as exc:
@@ -306,8 +322,8 @@ def pick(calendars: list[dict], skip: list[str] | None = None, me: list[str] | N
 
         meeting = {
             "title": live[0].title,
-            "start": first["start"]["dateTime"],
-            "end": (first.get("end") or {}).get("dateTime", ""),
+            "start": _moment(first["start"], "").isoformat(),
+            "end": ends.isoformat() if (ends := _ends(first, "")) else "",
             "location": text("location"),
             "join": next((c.join for c in live if c.join), ""),
             "people": people,
@@ -318,8 +334,7 @@ def pick(calendars: list[dict], skip: list[str] | None = None, me: list[str] | N
         assert isinstance(when, dt.datetime)  # an all-day copy is never live
         found["meetings" if people else "unsure"].append((when, meeting))
     for when, alone in found["unsure"]:
-        slot = (when, _end(alone))
-        same = [m["title"] for start, m in found["meetings"] if (start, _end(m)) == slot]
+        same = [m["title"] for s, m in found["meetings"] if s == when]
         if same:
             alone["same_time_as"] = same[0]
     ordered = {k: [m for _, m in sorted(v, key=lambda x: x[0])] for k, v in found.items()}
@@ -365,20 +380,25 @@ _NUMBER = re.compile(r"(?<!\w)(?<!\w\.)\d+(?:[.,:]\d+)*")
 _THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?")
 
 
-# An hour alone is a number only as "2 PM" or the 2 of "2 to 3 PM"; it is then read as 2:00.
-_HOUR = re.compile(
-    r"(\d{1,2})(?=(?:\s*(?:to|and|-|\u2013)\s*\d{1,2}(?::\d\d)?)?\s*[ap]\.?m\b)", re.I
-)
+# A clock time with its half of the day, or an hour that shares one: the 2 of "2 to 3 PM".
+_CLOCK = re.compile(r"(\d{1,2})(?::(\d\d))?")
+_HALF = re.compile(r"\s*([ap])\.?m\b", re.I)
+_SHARED = re.compile(r"\s*(?:to|and|-|\u2013)\s*\d{1,2}(?::\d\d)?\s*[ap]\.?m\b", re.I)
 
 
 def _tokens(text: str) -> Iterator[tuple[str, re.Match[str]]]:
-    """Each number with its match, in one spelling: 2,250 is 2250 and 09:05 is 9:05. A digit
-    inside a name (Qwen3, v2.1) is not a number; the 14 of 14B and the 5 of 5min are."""
-    text = re.sub(r"(?<=\d)T(?=\d\d:)", " ", text)
+    """Each number with its match, in one spelling: 2,250 is 2250 and 09:05 is 9:05. "3 PM" is
+    @15:00, a time that says which half of the day it is in. A digit inside a name (Qwen3, v2.1)
+    is not a number; the 14 of 14B and the 5 of 5min are."""
     for match in _NUMBER.finditer(text):
         raw = match[0]
-        if hour := _HOUR.fullmatch(raw) or _HOUR.match(text, match.start()):
-            if hour[1] == raw:
+        clock = _CLOCK.fullmatch(raw)
+        if clock and int(clock[1]) <= 12:
+            if half := _HALF.match(text, match.end()):
+                hour = int(clock[1]) % 12 + 12 * (half[1] in "pP")
+                yield f"@{hour}:{clock[2] or '00'}", match
+                continue
+            if not clock[2] and _SHARED.match(text, match.end()):
                 yield f"{int(raw)}:00", match
                 continue
         for part in [raw.replace(",", "")] if _THOUSANDS.fullmatch(raw) else raw.split(","):
@@ -389,34 +409,50 @@ def numbers(text: str) -> set[str]:
     return {token for token, _ in _tokens(text)}
 
 
-def recorded(quote: str) -> set[str]:
+def _clock(hour: int, minute: str) -> set[str]:
+    """Every way a page may write a time whose half of the day is known."""
+    return {f"@{hour}:{minute}", f"{hour}:{minute}", f"{hour % 12 or 12}:{minute}"}
+
+
+def recorded(quote: str, start: dt.datetime | None = None) -> set[str]:
     """The numbers a quote stands for, with each clock time in both the 12 and 24-hour way. The
-    offset of a timestamp is not a number anyone counted."""
-    quote = re.sub(r"(T\d\d:\d\d(?::\d\d(?:\.\d+)?)?)(?:[+-]\d\d:?\d\d|Z)", r"\1", quote)
-    found = numbers(quote)
-    for hour, minute, half in re.findall(r"(?i)\b(\d{1,2})(?::(\d\d))?\s*([ap])\.?m\b", quote):
-        found.add(f"{int(hour) % 12 + 12 * (half in 'pP')}:{minute or '00'}")
-    for token in list(found):
-        clock = re.fullmatch(r"(\d{1,2}):(\d\d)(?::\d\d)?", token)
-        if clock and int(clock[1]) < 24:
-            hour = int(clock[1])
-            for h in {hour, hour % 12 or 12}:
-                found.add(f"{h}:{clock[2]}")
+    offset of a timestamp is not a number anyone counted. "10:00" may be either half of the day,
+    unless the meeting starts then."""
+    found: set[str] = set()
+
+    def stamp(time: re.Match[str]) -> str:
+        found.update(_clock(int(time[1]), time[2]))
+        return " "
+
+    zone = r"(?:[+-]\d\d:?\d\d|Z)?"
+    rest = re.sub(rf"(?<=\d)T(\d\d):(\d\d)(?::\d\d(?:\.\d+)?)?{zone}", stamp, quote)
+    for token in numbers(rest):
+        found.add(token)
+        clock = re.fullmatch(r"(@?)(\d{1,2}):(\d\d)(?::\d\d)?", token)
+        if not clock or int(clock[2]) > 23:
+            continue
+        hour, minute = int(clock[2]), clock[3]
+        if clock[1] or not 1 <= hour <= 12:
+            found |= _clock(hour, minute)
+        elif start and (hour % 12, minute) == (start.hour % 12, f"{start:%M}"):
+            found |= _clock(start.hour, minute)
+        else:
+            found |= {f"{hour}:{minute}", f"@{hour % 12}:{minute}", f"@{hour % 12 + 12}:{minute}"}
     return found
 
 
 def _undated(text: str, start: dt.datetime) -> str:
-    """The text without the meeting's own date. Its 4 may stand in "March 4", not in "4 crabs"."""
-    d, m, y = rf"0?{start.day}(?:st|nd|rd|th)?", rf"0?{start.month}", start.year
-    month = rf"(?:{start:%B}|{start:%b}\.?)"
+    """The text without the meeting's own date, where it is written as one. The 4 may stand in
+    "March 4", not in "4 crabs"; "3/4" and "the 4th" can be a share or a rank, so they cannot."""
+    d, m, y = rf"0?{start.day}(?:st|nd|rd|th)?(?!\w)", rf"0?{start.month}", start.year
+    month = rf"\b(?:{start:%B}|{start:%b}\.?)"
     ways = (
-        rf"\b{month}\s+{d}\b(?:,?\s+{y}\b)?",
-        rf"\b{d}\s+(?:of\s+)?{month}(?!\w)(?:,?\s+{y}\b)?",
-        rf"(?<![\d/-])(?:{y}[-/])?{m}[-/]0?{start.day}(?:[-/]{y})?(?![\d/-])",
-        rf"\bthe\s+{start.day}(?:st|nd|rd|th)\b",
-        rf"(?<![\d.,]){y}(?![\d.,]\d|\d)",
+        rf"{month}\s+{d}(?:,?\s+{y}(?![\w-]))?",
+        rf"\b{d}\s+(?:of\s+)?{month}(?!\w)(?:,?\s+{y}(?![\w-]))?",
+        rf"(?<![\d/-]){y}-{m}-0?{start.day}(?![\d/-])",
+        rf"(?<![\d/-]){m}/0?{start.day}/{y}(?![\d/-])",
     )
-    return re.sub("|".join(ways), lambda m_: " " * len(m_[0]), text, flags=re.I)
+    return re.sub("|".join(ways), lambda m_: " " * len(m_[0]), text)
 
 
 # ---- the ledger ----
@@ -689,7 +725,7 @@ class Reader(HTMLParser):
             if tag == "li":  # no bold name, so the words before the first stop
                 topic = re.split(r"[:;.,(]", topic, maxsplit=1)[0]
             topic = topic.strip(" .:")
-            if topic and not re.match(r"(?:nothing|none)\b", topic, re.I):
+            if topic and not re.fullmatch(r"(?:nothing|none)(?: else| new| yet)*", topic, re.I):
                 self.topics.append(topic)
             self._topic = None
         if self._open and tag == f"h{self._open[0]}":
@@ -821,7 +857,11 @@ def _links(read: Reader, folder: pathlib.Path) -> list[Finding]:
                 bad.append(f"{link} (no such section)")
         else:
             target = folder / urllib.parse.unquote(url.path)
-            if not target.is_file():
+            try:
+                there = target.is_file()
+            except (OSError, ValueError):  # Python before 3.14 raises for a name too long to exist
+                there = False
+            if not there:
                 bad.append(f"{link} (no such file)")
             elif anchor and target.suffix.lower() in (".html", ".htm"):
                 if anchor not in Reader(target.read_text(encoding="utf-8", errors="replace")).ids:
@@ -833,10 +873,10 @@ def _links(read: Reader, folder: pathlib.Path) -> list[Finding]:
 
 
 def _numbers(read: Reader, ledger: Ledger) -> list[Finding]:
-    known = recorded(f"{ledger.start:%H:%M}") if ledger.start else set()
+    known = _clock(ledger.start.hour, f"{ledger.start:%M}") if ledger.start else set()
     for source in ledger.sources:
         for text in (*source.quotes, *source.counted):
-            known |= recorded(text)
+            known |= recorded(text, ledger.start)
     text, missing = "\n".join([read.text, *(h.tab for h in read.headings)]), {}
     text = _undated(text, ledger.start) if ledger.start else text
     for token, match in _tokens(text):
@@ -887,13 +927,10 @@ def _parts(read: Reader, ledger: Ledger, body: str) -> list[Finding]:
         found.append(Finding("BLOCK", "tab", said))
     called = ledger.kind in ("call", "both") or any(CALL_LINK.match(u) for u in read.links)
     if called and ledger.kind != "home":
-        first = Reader(body.split("<h1", 1)[0]).text
-        asks = re.search(
-            r"\b(?:turn|switch|start|enable)\b.*\b(?:transcri\w+|summary|notes|recording)\b",
-            first,
-            re.I | re.S,
-        )
-        checks = re.search(r"\b(?:running|is on|it's on)\b", first, re.I)
+        first = _flat(Reader(body.split("<h1", 1)[0]).text)
+        thing = r"(?:transcri\w+|summary|recording|take notes|notes for me|note-taking)"
+        asks = re.search(rf"\b(?:turn|switch|start|enable)\b[^.!?]*\b{thing}\b", first)
+        checks = re.search(r"\brunning\b|\b(?:it is|it's|is it) on\b", first)
         if not (asks and checks):
             line = "ask the host to turn on the transcript or AI summary, and check it is running"
             found.append(Finding("BLOCK", "transcript", f"above the title, one line first: {line}"))
@@ -910,7 +947,7 @@ def _carried(read: Reader, ledger: Ledger, source: pathlib.Path, out: pathlib.Pa
         if not others:
             return []
         series = any(kind == "home" for _, kind in pages)
-        said = f"{others[-1].name} is here too; set `previous` to the last page of this meeting"
+        said = f"{others[-1].stem}.md is here too; set `previous` to the last page of this meeting"
         said += ', or to "none" if this is its first'
         return [Finding("BLOCK" if series else "REVIEW", "carried", said)]
     path = source.parent / ledger.previous
@@ -1055,7 +1092,12 @@ def build(
         if _UNREAD.findall(old) != _UNREAD.findall(page):
             changed.append("which sources could not be read")
         state = "changed" if changed else "unchanged"
-    out.write_text(page, encoding="utf-8")
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(page, encoding="utf-8")
+    except OSError as exc:
+        found.append(Finding("BLOCK", "overwrite", f"cannot write {out.name}: {exc}"))
+        return Result(found, "blocked", [], words)
     return Result(found, state, changed, words)
 
 
@@ -1137,6 +1179,9 @@ def main() -> int:
     s.add_argument("page", type=pathlib.Path)
     s.add_argument("folder", type=pathlib.Path)
     args = ap.parse_args()
+    for stream in (sys.stdout, sys.stderr):  # an event's title may hold any character
+        if callable(reconfigure := getattr(stream, "reconfigure", None)):
+            reconfigure(encoding="utf-8", errors="backslashreplace")
     if args.command == "pick":
         try:
             mine = settings()
@@ -1149,6 +1194,8 @@ def main() -> int:
         print(json.dumps(picked, indent=2, ensure_ascii=False))
         return 0
     if args.command == "shots":
+        if not args.page.is_file():
+            return _report([Finding("BLOCK", "shots", f"no page at {args.page}")])
         code = _report(shots(args.page, args.folder))
         print(f"screenshots in {args.folder.resolve()}")
         return code

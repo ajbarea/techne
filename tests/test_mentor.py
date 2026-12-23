@@ -868,7 +868,12 @@ def test_a_source_that_can_no_longer_be_read_is_a_change(desk):
     [
         ("2031-03-04T10:00:00-07:00", {"10:00"}, {"7", "7:00", "10"}),
         ("open 10:00-11:30", {"10:00", "11:30"}, {"10"}),
-        ("at 2:00 PM", {"2:00", "14:00"}, {"02:00", "2", "14"}),
+        ("at 2:00 PM", {"2:00", "14:00", "@14:00"}, {"02:00", "2", "14", "@2:00"}),
+        ("2031-03-04T15:15", {"3:15", "15:15", "@15:15"}, {"@3:15"}),
+        ("at 2:00", {"2:00", "@2:00", "@14:00"}, {"2"}),
+        ("at 12:30", {"12:30", "@0:30", "@12:30"}, set()),
+        ("12 PM", {"@12:00"}, {"@0:00"}),
+        ("10 to 1 PM", {"@10:00", "@13:00"}, {"@1:00"}),
         ("at 12 a.m.", {"12:00", "0:00"}, {"24:00", "12"}),
         ("from 10 to 11 AM", {"10:00", "11:00"}, {"10", "11"}),
         ("10 to 11 a.m., 12 people", {"10:00", "12"}, {"10"}),
@@ -951,7 +956,7 @@ def test_a_page_is_not_its_own_previous_page(desk):
 def test_a_series_must_name_its_previous_page(desk):
     for name, kind in (("index", "home"), ("2031-02-25-kelp", "meeting")):
         (desk.out.parent / f"{name}.html").write_text(mentor.MARK.format(kind=kind))
-    assert "2031-02-25-kelp.html" in blocks(desk.build())["carried"]
+    assert "2031-02-25-kelp.md" in blocks(desk.build())["carried"]
     first = LEDGER.replace("[meeting]\n", '[meeting]\nprevious = "none"\n')
     assert "carried" not in blocks(desk.build(ledger=first))
 
@@ -1026,12 +1031,20 @@ def test_a_quote_from_a_table_file_may_be_any_of_its_cells(desk, quote):
     ("said", "bad"),
     [
         ("Tuesday, March 4, 2031 at 10 AM", ""),
-        ("the 4th of March, 2031-03-04, 03-04 and 3/4/2031", ""),
+        ("the 4th of March, 2031-03-04 and 3/4/2031", ""),
         ("from 10 to 10:45 AM", ""),
         ("We have 10 buoys", "10 in"),
         ("4 buoys", "4 in"),
         ("3 buoys", "3 in"),
         ("March 40", "40 in"),
+        ("we counted 2031 crabs", "2031 in"),
+        ("the 4th buoy failed", "4 in"),
+        ("only 3/4 of the sites grew", "4 in"),
+        ("it took 3-4 dives", "4 in"),
+        ("they march 4 times", "4 in"),
+        ("the call is at 10 PM", "10 in"),
+        ("the call is at 10:00 p.m.", "10:00 in"),
+        ("from 10 AM to 10:45", ""),
         ("0.4 of it", "0.4 in"),
     ],
 )
@@ -1051,6 +1064,9 @@ def test_the_start_vouches_for_its_date_and_time_and_nothing_else(desk, said, ba
         ("https://lab.webex.com/lab/j.php?MTID=m1", True),
         ("https://zoom.us/rec/share/abc", False),
         ("https://support.zoom.us/hc/en-us/articles/1", False),
+        ("https://www.webex.com/pricing.html", False),
+        ("https://meet.google.com/landing", False),
+        ("https://lab.webex.com/meet/okafor", True),
         ("https://lab.webex.com/recordingservice/sites/lab/recording/9", False),
     ],
 )
@@ -1068,6 +1084,16 @@ def test_the_first_line_may_name_what_the_app_calls_it(desk, thing):
         "turn on the transcript, and check that it is", f"turn on {thing}, and check that it's"
     )
     assert blocks(desk.build(page)) == {}
+
+
+def test_a_line_about_someones_notes_is_not_the_transcript_line(desk):
+    page = PAGE.split("\n\n", 1)[1]
+    said = "<!-- budget: 300 words -->\n**Start with Marco's notes. Priya is on leave.**\n\n"
+    assert "transcript" in blocks(desk.build(said + page))
+    said = "<!-- budget: 300 words -->\n**Turn on your camera. The summary is running late.**\n\n"
+    assert "transcript" in blocks(desk.build(said + page))
+    said = "<!-- budget: 300 words -->\n**Turn on the transcript; check that it\u2019s on.**\n\n"
+    assert blocks(desk.build(said + page)) == {}
 
 
 def series_home(desk, title, **options):
@@ -1112,13 +1138,94 @@ def test_a_page_cannot_be_written_over_a_folder_or_a_broken_link(desk):
     ("listed", "topics"),
     [
         ("- Nothing yet", []),
+        ("- None of the tanks drain", ["None of the tanks drain"]),
         ("### The **big** tank\n\nLeaks.", ["The big tank"]),
         ("Paint order\n:   Two days.\n\n**Tank**\n:   Leaks.", ["Paint order", "Tank"]),
     ],
-    ids=["none", "bold-heading", "terms"],
+    ids=["none", "starts-with-none", "bold-heading", "terms"],
 )
 def test_only_the_topics_are_carried(listed, topics):
     assert mentor.Reader(mentor.render(f"## Might come up\n\n{listed}\n")).topics == topics
+
+
+def test_a_bad_target_blocks_and_a_missing_folder_is_made(desk):
+    desk.build()
+    out = desk.folder / "kelp-lab" / "page.html"
+    assert blocks(mentor.build(desk.source, out, now=NOW)) == {} and out.is_file()
+    under = desk.out / "page.html"  # a file stands where the folder should be
+    assert "cannot write" in blocks(mentor.build(desk.source, under, now=NOW))["overwrite"]
+    assert "links" in blocks(desk.build(f"{PAGE}\n[x]({'a' * 300}.html)\n"))
+
+
+# ---- the shapes Google Calendar documents ----
+
+
+def test_a_cancelled_event_may_hold_nothing_but_its_id():
+    gone = {"id": "e_1", "status": "cancelled", "recurringEventId": "e", "iCalUID": "u"}
+    days = [event(iCalUID="u"), event(iCalUID="u", start="2031-03-11T10:00:00-05:00")]
+    found = pick([gone, *days])
+    assert len(found["meetings"]) == 2 and found["skipped"] == {"cancelled": 1}
+
+
+def test_a_new_google_field_is_known():
+    assert pick([event(eventLabelId="7", colorId="7")])["meetings"]
+
+
+def test_a_zone_given_by_name_reaches_the_page():
+    london = {"timeZone": "Europe/London"}
+    naive = {
+        "start": {"dateTime": "2031-03-04T15:00:00", **london},
+        "end": {"dateTime": "2031-03-04T15:45:00", **london},
+    }
+    found = pick([event("Lab")], [event("My talk", attendees=[]) | naive])
+    talk = found["unsure"][0]
+    assert talk["start"] == "2031-03-04T15:00:00+00:00" and talk["same_time_as"] == "Lab"
+    assert pick([event() | {"end": {}}])["meetings"][0]["end"] == ""
+
+
+@pytest.mark.parametrize("own", [{"self": True}, {}])
+def test_the_users_own_name_and_address_never_hide_a_meeting(own):
+    me = {"email": "family.hale@example.org", "displayName": "Hale Family", **own}
+    guests = [me, {"email": "okafor@example.com", "displayName": "Dr. Okafor"}]
+    found = pick([event(attendees=guests, creator=me)], skip=["family"], me=[me["email"]])
+    assert found["meetings"][0]["people"] == ["Dr. Okafor"]
+
+
+@pytest.mark.parametrize(
+    "said", ["eye&nbsp;exam", "eye&amp;nbsp;exam", "<b>eye</b> exam", "<eye exam>", "Eye\u00a0exam"]
+)
+def test_a_skip_word_is_found_through_html(said):
+    assert not pick([event("Hold", description=said)], skip=["eye exam"])["meetings"]
+
+
+@pytest.mark.parametrize(
+    "fields", [{"subject": "x"}, {"id": 7}, {"hangoutLink": 7}, {"creator": "x"}]
+)
+def test_an_error_never_names_a_calendar_on_the_skip_list(fields):
+    with pytest.raises(mentor.Unreadable, match="event 1 of calendar 1") as said:
+        mentor.pick([{"summary": "Family_therapy", "events": [event(**fields)]}], ["therapy"])
+    assert "herapy" not in str(said.value)
+
+
+def test_a_broken_call_link_does_not_stop_the_pick():
+    pair = [event("A", hangoutLink="https://[x"), event("B", hangoutLink="https://[x")]
+    assert len(pick(pair)["meetings"]) == 1
+
+
+def test_any_character_prints_on_a_narrow_console(tmp_path):
+    file = tmp_path / "work.json"
+    file.write_text(json.dumps({"events": [event("Kelp \U0001f33f \ud83c")]}))
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252", "XDG_CONFIG_HOME": str(tmp_path)}
+    done = subprocess.run(
+        [sys.executable, str(SCRIPT), "pick", str(file)], capture_output=True, env=env
+    )
+    title = json.loads(done.stdout.decode("utf-8"))["meetings"][0]["title"]
+    assert title == "Kelp \U0001f33f \ud83c"
+
+
+def test_screenshots_of_no_page_block(tmp_path):
+    done = run("shots", tmp_path / "gone.html", tmp_path)
+    assert done.returncode == 1 and "BLOCK shots: no page at" in done.stdout
 
 
 def test_the_page_never_overwrites_its_source(desk):
