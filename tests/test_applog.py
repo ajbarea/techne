@@ -630,6 +630,23 @@ def test_a_folder_that_takes_no_lock_file_still_takes_lines(al, tmp_path: Path, 
 
 
 @posix
+def test_a_new_file_is_private_from_its_first_moment(al, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(al.os, "fchmod", lambda *a: None)  # no later repair to lean on
+    al.setup("demo", "1", file=tmp_path / "m.log", stderr=False)
+    logging.getLogger("demo").info("x")
+    assert stat.S_IMODE((tmp_path / "m.log").stat().st_mode) == 0o600
+
+
+def test_a_line_is_ascii_so_every_reader_sees_one_line(al, tmp_path: Path) -> None:
+    path = tmp_path / "s.log"
+    al.setup("demo", "1", file=path, stderr=False)
+    logging.getLogger("demo").info("a\u2028b\u0085c\r\nd \u00e9")
+    raw = path.read_bytes()
+    assert raw.isascii() and len(raw.decode().splitlines()) == 2
+    assert read(path)[-1]["message"] == "a\u2028b\u0085c\r\nd \u00e9"
+
+
+@posix
 def test_a_file_another_process_already_rotated_is_not_rotated_again(al, tmp_path: Path) -> None:
     """Both saw the file full; the second must not push the new, nearly empty one out."""
     path = tmp_path / "t.log"
