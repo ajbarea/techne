@@ -655,6 +655,7 @@ EXEC_PROLOGUES = [
     "exec >&2",
     'exec >>"$L" 2>&1\nexec 9>"$L.lock"',
     'exec 9>"$L.lock" >>"$L" 2>&1',
+    '# the job\'s log\necho "issue #5"  # don\'t\nexec >>"$L" 2>&1',
     'if true; then\n  :\nfi\nf() { :; }\ncase x in x) ;; esac\nexec >>"$L" 2>&1',
     'exec >>"$L" 2>&1 || exit 1',
     # Not one stream, or one that shows nothing: the finding stands.
@@ -747,6 +748,55 @@ def test_a_log_only_script_still_reports_the_other_rules(tmp_path: Path) -> None
     ]
 
 
+MERGE = 'exec >>"$L" 2>&1\n'
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        MERGE + 'get() {\n  echo "error: x"\n  return 1\n}\nv=$(get) || exit 1',
+        MERGE + 'get()\n{\n  echo "error: x"\n}\nget | grep -c x',
+        MERGE + 'function get {\n  if true; then\n    echo "error: x"\n  fi\n}\nv="$(get)"',
+        MERGE + 'v=$(\n  echo "error: x"\n)',
+        MERGE + 'v="$(\n  echo "error: x"\n)"',
+        MERGE + 'v=$(true; echo "error: x")',
+        MERGE + '{\n  echo "error: x"\n} | grep -c x',
+        MERGE + '(\n  echo "error: x"\n) | grep -c x',
+        'u="$(cat <<\'EOF\'\nexec >>/l 2>&1\nEOF\n)"\necho "error: x"',
+        "ssh h '\nexec >>/l 2>&1\n'\necho \"error: x\"",
+        'S="\nexec >>/l 2>&1\n"\necho "error: x"',
+        'cat <<\\EOF\nexec >>/l 2>&1\nEOF\necho "error: x"',
+        'cat <<"END-W"\nexec >>/l 2>&1\nEND-W\necho "error: x"',
+        'cat <<A <<B\nA\nexec >>/l 2>&1\nB\necho "error: x"',
+        'L="${L:-/dev/null}"\nexec >>"${L:-/dev/null}" 2>&1\necho "error: x"',
+    ],
+    ids=[
+        "function", "brace-on-next-line", "function-keyword", "substitution",
+        "quoted-substitution", "one-line-substitution", "piped-group", "heredoc-in-string",
+        "piped-subshell",
+        "remote-script", "string", "escaped-delimiter", "dashed-delimiter", "two-heredocs",
+        "maybe-null",
+    ],
+)  # fmt: skip
+def test_an_exec_hides_no_error_that_misses_the_log(tmp_path: Path, src: str) -> None:
+    assert rules(tmp_path, {"run.sh": f"#!/bin/bash\n{src}\n"}) == ["stderr-for-errors"]
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        'if x; then\n  echo "error: x"\n  exit 1\nfi',
+        'x || {\n  echo "error: x"\n  exit 1\n}',
+        'f() { :; }\ng() {\n  :\n}\necho "error: x"',
+        "# it's here\necho \"error: x\"  # don't",
+        'v="$(python3 -c \'\nprint(1)\n\' "$p")"\necho "error: x"',
+    ],
+    ids=["if", "or-group", "after-functions", "comments", "after-substitution"],
+)
+def test_an_exec_covers_the_scripts_own_lines(tmp_path: Path, src: str) -> None:
+    assert rules(tmp_path, {"run.sh": f"#!/bin/bash\n{MERGE}{src}\n"}) == []
+
+
 def test_an_exec_in_a_workflow_step_still_needs_an_annotation(tmp_path: Path) -> None:
     wf = (
         "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: |\n"
@@ -764,8 +814,19 @@ def test_an_exec_in_a_workflow_step_still_needs_an_annotation(tmp_path: Path) ->
         ('    print("error::bad")\n    return 1\n', True),
         ('    print(f"{p}::error::bad")\n    return 1\n', True),
         ("    print()\n    return 1\n", True),
+        ('    print("::group::tests failed")\n    return 1\n', True),
+        ('    print(":: build failed")\n    return 1\n', True),
     ],
-    ids=["literal", "f-string", "beside-a-message", "no-colons", "value-first", "bare"],
+    ids=[
+        "literal",
+        "f-string",
+        "beside-a-message",
+        "no-colons",
+        "value-first",
+        "bare",
+        "group",
+        "not-a-command",
+    ],
 )
 def test_a_printed_annotation_is_not_error_text(tmp_path: Path, body: str, hit: bool) -> None:
     files = {"pyproject.toml": GOOD_RUFF, "tool.py": f"def main(p):\n{body}"}

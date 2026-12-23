@@ -46,7 +46,8 @@ for attempt in 1 2; do
 	# Finish any install the timeout cut off, bounded so the step's own cap never fires first.
 	sudo timeout -k 10 60 dpkg --configure -a ||
 		printf 'WARN: dpkg --configure -a exited %d; retrying anyway\n' "$?" >&2
-	if grep -qsE '^[^#].*[[:space:]]priority:[2-9]' "$MIRRORS"; then
+	if grep -qsE '[[:space:]]priority:1$' "$MIRRORS" &&
+		grep -qE '^[^#].*[[:space:]]priority:[2-9]' "$MIRRORS"; then
 		sudo sed -i -E '/[[:space:]]priority:1$/d' "$MIRRORS"
 		printf 'WARN: retrying without the first mirror; left: %s\n' "$(cut -f1 "$MIRRORS" | xargs)" >&2
 	fi

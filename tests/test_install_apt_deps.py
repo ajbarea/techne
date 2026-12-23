@@ -126,12 +126,15 @@ def test_the_retry_leaves_the_first_mirror(tmp_path: Path, plan: str):
     assert "left: https://archive.ubuntu.com/ubuntu/ https://security.ubuntu.com" in result.stderr
 
 
-@pytest.mark.parametrize("only", [AZURE, "", "http://azure.archive.ubuntu.com/ubuntu/\n"])
+@pytest.mark.parametrize(
+    "only", [AZURE, "", "http://azure.archive.ubuntu.com/ubuntu/\n", MIRRORS.removeprefix(AZURE)]
+)
 def test_the_only_mirror_is_kept(tmp_path: Path, only: str):
     (tmp_path / "mirrors.txt").write_text(only)
     result, _ = run(tmp_path, "fail,ok", "ffmpeg")
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "mirrors.txt").read_text() == only
+    assert "without the first mirror" not in result.stderr
 
 
 @pytest.mark.parametrize("plan", ["fail,fail", "hang,fail"])

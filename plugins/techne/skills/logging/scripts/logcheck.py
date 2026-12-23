@@ -18,7 +18,7 @@ Rules:
     stderr-for-errors     an error message goes to stdout: shell text starting error: or the like,
                           or the echo, printf or print() right before a non-zero exit (in a
                           workflow: not an annotation). Not after a script's own `exec >>log 2>&1`,
-                          which sends both streams to one file
+                          which sends both streams to one file, except in a function
     ci-logs-not-uploaded  a workflow job writes a log file and uploads no artifact on failure
     log-file-tracked      a .log file is committed
     refusal-without-inputs  a refusal (refused, denied, blocked, rejected, mismatch...) is logged
@@ -1015,15 +1015,15 @@ def prints(stmt: ast.stmt) -> list[ast.Call] | None:
 
 
 def annotates(call: ast.Call) -> bool:
-    """print("::error ...") or its f-string: a GitHub workflow command, which the runner turns
-    into an annotation, as echo "::error::..." is in shell."""
+    """print("::error ...") or its f-string (::warning and ::notice too): a GitHub workflow
+    command, which the runner turns into an annotation."""
     first = call.args[0] if call.args else None
     if isinstance(first, ast.JoinedStr) and first.values:
         first = first.values[0]
     return (
         isinstance(first, ast.Constant)
         and isinstance(first.value, str)
-        and first.value.startswith("::")
+        and bool(re.match(r"::(?:error|warning|notice)[ :]", first.value))
     )
 
 
@@ -1400,6 +1400,19 @@ RESERVED = {"then", "else", "elif", "while", "until", "!"} | OPENS | CLOSES
 NOT_MERGED = {"stdout", "/dev/null", "-"}
 
 
+def runs_on(line: str) -> bool:
+    """A quote opened on line is not closed there, or it starts a heredoc shell_text cannot
+    read (`<<\\EOF`, `<<"END-1"`, a second one on the line)."""
+    if not outside_quotes(commands(line)[-1][0] + ";").endswith(";"):  # commands drops a comment
+        return True
+    bare = ARITHMETIC.sub(lambda a: " " * len(a.group(0)), code_part(line))
+    starts = [m.start() for m in HEREDOC_START.finditer(bare)]
+    if not starts:
+        return False
+    word = HEREDOC.match(line, starts[0])
+    return len(starts) > 1 or not word or bool(re.match(r"[^\s;|&<>()]", line[word.end() :]))
+
+
 def exec_streams(cmd: str, streams: tuple[str, str]) -> tuple[str, str] | None:
     """Where stdout and stderr go after `exec` with only redirections, given where they went
     before; None when cmd cannot be read as one."""
@@ -1429,36 +1442,59 @@ def exec_streams(cmd: str, streams: tuple[str, str]) -> tuple[str, str] | None:
     return at["1"], at["2"]
 
 
-def merged_lines(logical: list[tuple[str, tuple[int, int]]]) -> set[int]:
+def merged_lines(kept: dict[int, str], logical: list[tuple[str, tuple[int, int]]]) -> set[int]:
     """The first line number of each logical line that runs after the script sent stdout and
-    stderr to one file (`exec >>"$log" 2>&1`): there, >&2 would change nothing. Only an exec at
-    the script's top level counts; one the check cannot place or read clears them all, as does
-    any way back to the first stdout."""
-    if any(KEEPS_STDOUT.search(line) for line, _ in logical):
+    stderr to one file (`exec >>"$log" 2>&1`) and whose output goes there: not in a function,
+    whose caller may capture or pipe it, nor in `$(...)` or a group piped on. Only an exec at
+    the script's top level counts. One the check cannot place or read clears them all, as does
+    any way back to the first stdout, or a string or heredoc above it that runs over lines in a
+    way the check does not follow (the exec may be text)."""
+    if any(KEEPS_STDOUT.search(line) for line in kept.values()):
         return set()
     out: set[int] = set()
     streams = ("stdout", "stderr")
-    depth = parens = 0
-    for line, span in logical:
-        if streams[0] == streams[1] and streams[0] not in NOT_MERGED:
-            out.add(span[0])
-        for k, (cmd, op) in enumerate(commands(line)):
+    opened: list[tuple[bool, int]] = []  # (a function's body, its first line) per open block
+    parens = capture = 0
+    before = ("", "")  # the operators ending the last two commands: "(" then ")" is `name()`
+    clear = True
+    for line, (first, _) in logical:
+        parts = commands(line)
+        here = not parens and not capture and not {"$(", "`"} & {op for _, op in parts}
+        if capture or "$(" in line:
+            capture = max(0, capture + line.count("(") - line.count(")"))
+        merged = streams[0] == streams[1] and streams[0] not in NOT_MERGED
+        merged = merged and "/dev/null" not in streams[0]
+        if merged and here:
+            out.add(first)
+        for k, (cmd, op) in enumerate(parts):
             words = cmd.split()
+            named = before == ("(", ")") or words[:1] == ["function"]
+            closed = first
+            if words[:1] == ["function"] and words[-1] == "{":
+                words = ["{"]
             while words and words[0] in RESERVED:
                 word = words.pop(0)
-                depth = max(0, depth + (word in OPENS) - (word in CLOSES))
-            if words[:1] == ["function"] and words[-1] == "{":
-                depth += 1
+                if word in OPENS:
+                    opened.append((named and word == "{", first))
+                elif word in CLOSES and opened:
+                    closed = opened.pop()[1]
+            if op == "|":
+                out -= set(range(closed, first + 1))
+            if any(function for function, _ in opened):
+                out.discard(first)
             if words[:1] == ["exec"] and re.search(r"[<>]", cmd):
                 after = exec_streams(cmd.strip(), streams)
-                nested = depth or parens or k or line[:1].isspace() or op in ("|", "(")
-                if after is None or (nested and after != streams):
+                nested = opened or parens or k or line[:1].isspace() or op in ("|", "(")
+                if after is None or (after != streams and (nested or not clear)):
                     return set()
                 streams = after
             if op in ("(", "$("):
                 parens += 1
             elif op == ")":
                 parens = max(0, parens - 1)
+            if cmd.strip() or op:
+                before = (before[1], "" if op == ")" and cmd.strip() else op)
+        clear = clear and not runs_on(line)
     return out
 
 
@@ -1471,7 +1507,7 @@ def scan_shell(path: str, text: str, report: Report) -> None:
     lines = text.splitlines()
     kept, grouped = shell_text(dict(enumerate(lines, 1)))
     logical = logical_lines(kept)
-    merged = merged_lines(logical)
+    merged = merged_lines(kept, logical)
     for k, (line, span) in enumerate(logical):
         follows = k + 1 < len(logical) and exits_first(logical[k + 1][0])
         n = span[0]

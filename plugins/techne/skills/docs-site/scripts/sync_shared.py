@@ -5,8 +5,8 @@
 
 Standard library only, so it runs with any python3 >= 3.10 without the repo's environment.
 The canonical files live in ../templates/shared/, laid out as they sit in a site. The nav
-test goes to tests/unit/ when git tracks files there, else tests/ (an ignored leftover folder
-of caches is no suite); it is skipped in a repo with no pytest suite, and in one whose build
+test goes to tests/unit/ when that holds files git does not ignore, else tests/ (a leftover
+folder of caches is no suite); it is skipped in a repo with no pytest suite, and in one whose build
 prunes unlisted pages (scripts/prune_site.py), where an unlisted page never deploys. The
 Mermaid renderer (docs_hooks/) and the figure stylesheet and script (figures.css, figures.js)
 go only to a site whose docs/ has a ```mermaid block or whose zensical.toml already names the
@@ -150,12 +150,12 @@ def font_mismatch(repo: Path) -> str | None:
 
 
 def in_use(repo: Path, folder: str) -> bool:
-    """The repo's folder holds tracked files. Outside git, it exists."""
+    """The repo's folder holds files git tracks or would add. Outside git, it exists."""
     if not (repo / folder).is_dir():
         return False
     try:
         done = subprocess.run(
-            ["git", "-C", str(repo), "ls-files", "--", folder],
+            ["git", "-C", str(repo), "ls-files", "-co", "--exclude-standard", "--", folder],
             capture_output=True,
             text=True,
             errors="replace",

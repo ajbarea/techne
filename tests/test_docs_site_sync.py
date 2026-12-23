@@ -76,9 +76,8 @@ def test_a_leftover_folder_git_does_not_track_is_no_unit_suite(tmp_path: Path) -
     assert not (repo / "tests/unit/test_docs_nav.py").exists()
     assert run("--check", repo).returncode == 0
 
-    # A tracked unit suite still gets it, and its absence is still reported.
+    # A real unit suite, staged or not, still gets it, and its absence is still reported.
     (repo / "tests/unit/test_app.py").write_text("")
-    subprocess.run([*git, "add", "-A"], check=True)
     missing = run("--check", repo)
     assert missing.returncode == 1
     assert "tests/unit/test_docs_nav.py missing" in missing.stdout
@@ -89,6 +88,7 @@ def test_a_leftover_tests_folder_is_no_suite(tmp_path: Path) -> None:
     git = ["git", "-C", str(repo)]
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "add", "-A"], check=True)
+    (repo / ".gitignore").write_text("*.pyc\n")
     (repo / "tests/unit/old.pyc").write_text("")
     run(repo)
     assert not list(repo.glob("tests/**/test_docs_nav.py"))
