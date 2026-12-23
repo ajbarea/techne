@@ -449,7 +449,7 @@ def is_js_source(path: str) -> bool:
     )
 
 
-# The header docs-site's sync_shared.py puts in every file it copies, with the canonical folder.
+# The header techne's shared docs-site sources carry, naming the canonical folder.
 SYNCED = re.compile(r"canonical copy is in techne[\s/*#]*\((plugins/[^\s)]+/)\)", re.I)
 
 
