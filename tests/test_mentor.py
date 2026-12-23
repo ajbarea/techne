@@ -269,6 +269,7 @@ def test_a_quote_is_looked_up_in_its_file(desk):
         ("44%", "44 %"),
         ("the 14B model", "14B"),
         ("1.5M rows", "1.5 million rows"),
+        ("1.5bn rows", "1.5B rows"),
         ("down 3%", "a change of -3%"),
         ("\u22120.07 (-0.10)", "[\u22120.07, \u22120.10]"),
         ("0.5-2.5, 3 - 4", "0.5, 2.5, 3 and 4"),
@@ -294,6 +295,8 @@ def test_one_number_written_two_ways_matches(page, quote):
         ("212k crabs", "212 crabs"),
         ("2 million", "2 billion"),
         ("-3%", "3%"),
+        ("\u20133%", "3%"),
+        ("2.5mn", "2.5bn"),
     ],
 )
 def test_a_different_number_does_not_match(page, quote):
@@ -332,6 +335,7 @@ def test_every_page_ends_with_what_might_come_up(desk):
 def test_a_page_has_one_title(desk):
     assert "title" in blocks(desk.build(PAGE + "\n# Another\n"))
     assert "title" in blocks(desk.build(PAGE.replace("# Kelp Lab call, 10:00 to 10:45", "#")))
+    assert "title" in blocks(desk.build(PAGE.replace("# Kelp Lab", "#\n\n# Kelp Lab")))
     assert "title" in blocks(desk.build(PAGE.replace("# Kelp Lab call", "Kelp Lab call")))
 
 
@@ -833,6 +837,30 @@ def test_a_declined_or_cancelled_meeting_is_found_however_it_is_marked(fields):
     assert not pick([event(**fields)], me=["me@example.org"])["unsure"]
 
 
+def test_a_meeting_accepted_at_one_address_and_declined_at_another_is_kept():
+    guests = [
+        {"email": "me@work.example", "self": True, "responseStatus": "accepted"},
+        {"email": "me@home.example", "responseStatus": "declined"},
+        {"email": "marco@example.org", "displayName": "Marco"},
+    ]
+    assert pick([event(attendees=guests)], me=["me@home.example"])["meetings"]
+    guests[0]["responseStatus"] = "needsAction"
+    assert not pick([event(attendees=guests)], me=["me@home.example"])["meetings"]
+
+
+def test_the_other_days_of_a_private_one_are_counted_for_the_user():
+    days = [event(iCalUID="u", start=f"2031-03-{d:02}T10:00:00-05:00") for d in (4, 5, 6)]
+    days[0]["visibility"] = "private"
+    found = pick(days, [event(iCalUID="u")])
+    assert found["skipped"] == {"private": 1, mentor.UNTOLD: 2} and not found["meetings"]
+
+
+def test_an_event_with_a_time_is_not_all_day():
+    both = event("Hold", visibility="private")
+    both["start"] = {"date": "2031-03-04", **both["start"]}
+    assert not pick([both], [event()])["meetings"]
+
+
 def test_an_event_gmail_made_hides_nothing_and_is_not_printed():
     """Google marks these private by itself, beside the meeting the message was about."""
     made = event("Kelp Lab", eventType="FROM_GMAIL", visibility="private", attendees=[])
@@ -851,6 +879,8 @@ def test_an_empty_calendar_is_read_and_half_of_one_is_not(tmp_path):
     file = tmp_path / "work.json"
     file.write_text('{"accessRole": "owner", "summary": "work"}')
     assert mentor.read_calendar(file)["events"] == []
+    file.write_text(json.dumps({"accessRole": "owner", "items": [event()]}))
+    assert pick(mentor.read_calendar(file)["events"])["meetings"]
     file.write_text('{"accessRole": "owner", "events": [], "nextPageToken": "x"}')
     with pytest.raises(mentor.Unreadable, match="first page"):
         mentor.read_calendar(file)
@@ -1209,11 +1239,28 @@ def test_a_page_cannot_be_written_over_a_folder_or_a_broken_link(desk):
     [
         ("- Nothing yet", []),
         ("- None of the tanks drain", ["None of the tanks drain"]),
+        (
+            "- Boat time: **Priya** will ask\n- **Tank** leaks, **Marco** says",
+            ["Boat time", "Tank"],
+        ),
+        ("- Boat time\n    - **Cost** is up\n\n    **Marco** pays", ["Boat time"]),
+        ("- Tank: leaks\n\n- Boat: late", ["Tank", "Boat"]),
+        ("Boat time: **Priya** asks.\n\nStill open:\n\nAll fine.", ["Boat time"]),
         ("- Tank leak\n    - since May\n- 2.5 m tank. Dry.", ["Tank leak", "2.5 m tank"]),
         ("### The **big** tank\n\nLeaks.", ["The big tank"]),
         ("Paint order\n:   Two days.\n\n**Tank**\n:   Leaks.", ["Paint order", "Tank"]),
     ],
-    ids=["none", "starts-with-none", "nested", "bold-heading", "terms"],
+    ids=[
+        "none",
+        "starts-with-none",
+        "late-bold",
+        "nested-bold",
+        "loose",
+        "lead",
+        "nested",
+        "bold-heading",
+        "terms",
+    ],
 )
 def test_only_the_topics_are_carried(listed, topics):
     assert mentor.Reader(mentor.render(f"## Might come up\n\n{listed}\n")).topics == topics
@@ -1315,6 +1362,13 @@ def test_a_page_between_the_previous_one_and_this_is_named(desk):
     assert "2031-02-25-kelp.md" in blocks(desk.build(ledger=ledger))["carried"]
     (desk.folder / "before.toml").write_text(day.format(25))
     assert blocks(desk.build(ledger=ledger)) == {}
+    (desk.folder / "before.toml").unlink()  # notes from before mentor
+    assert "2031-02-25-kelp.md" in blocks(desk.build(ledger=ledger))["carried"]
+
+
+def test_a_meetings_ledger_says_when_it_starts(desk):
+    undated = LEDGER.replace("start = 2031-03-04T10:00:00-05:00\n", "")
+    assert "start is missing" in blocks(desk.build(ledger=undated))["sources"]
 
 
 def test_screenshots_of_no_page_block(tmp_path):

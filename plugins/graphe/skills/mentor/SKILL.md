@@ -48,21 +48,24 @@ calendars. Then:
 uv run --no-project --python '>=3.11' python <skill-dir>/scripts/mentor.py pick work.json personal.json
 ```
 
-It drops private, skipped, declined, cancelled and all-day events and those Gmail made from a
-message (Google marks them private, though the meeting is not), merges the copies of one event,
-and prints:
+It drops private, skipped, declined, cancelled and all-day events, and those Gmail made from a
+message and marked private. It merges the copies of one event and prints:
 
 - `meetings`: someone else is in it. Keep research, class, lab, work and career meetings, and
   talks the user gives. Drop the rest (a webinar they only watch, a deadline, a maintenance
   window).
 - `unsure`: it lists nobody else. A talk or a call typed in by hand looks like this, so judge
-  by the title, and ask only if you cannot tell. `same_time_as` names a meeting that starts at the same time:
-  usually the user's own note of it, so one page for both; if not, tell them the two clash.
+  by the title, and ask only if you cannot tell. `same_time_as` names a meeting that starts at
+  the same time: usually the user's own note of it, so one page for both; if not, tell them the
+  two clash.
 
 Two counts in `skipped` may hold a real meeting, so tell the user the number and the reason, and
-ask whether one needs a page. One starts at the same time as a private event and may be a copy of
-it. The other has a skip word outside its title, such as a guest at a health school; if that keeps
-happening, offer to change the skip list.
+ask whether one needs a page:
+
+- It has the start time or the id of a private event, so it may be a copy of it, or another day of
+  the same series.
+- It has a skip word outside its title, such as a guest at a health school. If that keeps
+  happening, offer to change the skip list.
 
 Delete the temporary folder. Check which account each calendar belongs to: a browser profile can
 show the same account twice. A calendar you could not read goes on the page as unread, and you
@@ -90,8 +93,8 @@ how. With a local copy of the source, add `file` and the build looks the quotes 
 A meeting that repeats gets its own folder inside the pages folder (`kelp-lab/`), so each has its
 own home page and its own history; a one-off page goes in the pages folder itself. Copy
 `<skill-dir>/templates/page.md` there as `source/<date>-<meeting>.md`
-(`kelp-lab/source/2031-03-04-kelp-lab.md`) and read `<plugin-root>/_shared/plain-prose.md` first. Set the
-word budget before the first sentence, from the size of the meeting:
+(`kelp-lab/source/2031-03-04-kelp-lab.md`) and read `<plugin-root>/_shared/plain-prose.md` first.
+Set the word budget before the first sentence, from the size of the meeting:
 
 | Meeting | Budget |
 |---|---|
@@ -102,9 +105,9 @@ word budget before the first sentence, from the size of the meeting:
 Keep this order, and leave out a part that has nothing in it:
 
 1. **For a call, one line above the title:** ask the host (by name) to turn on the transcript or
-   AI summary (Meet says "take notes for me"), and check that it is running. Only the host or a co-host can start it in Zoom,
-   and often in Google Meet, and a call without one leaves only memory. If the user is the host,
-   tell them to start it.
+   AI summary (Meet says "take notes for me"), and check that it is running. Only the host or a
+   co-host can start it in Zoom, and often in Google Meet, and a call without one leaves only
+   memory. If the user is the host, tell them to start it.
 2. **The title** with day and time, then one line with the people and the join link or room. The
    build adds when each source was checked.
 3. **New since the last version**, only on a refresh that changed something.

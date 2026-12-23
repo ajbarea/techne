@@ -65,7 +65,7 @@ A topic nobody reached moves to the next page: its ledger names the last one, an
 | Severity | Gate | Catches |
 |---|---|---|
 | BLOCK | `sources` | A missing or unreadable ledger, a source with no read time and no reason, a read time in the future, or a quote its local file does not contain. |
-| BLOCK | `numbers` | A number no source quotes: `1.5B` is not `1.5M`, and `-3%` is not `3%`. The hour and the date of the meeting pass only when written as a time or a date (`10 AM`, `March 4`), and 10 PM is not 10 AM. |
+| BLOCK | `numbers` | A number no source quotes: `1.5B` is not `1.5M`, and `-3%` needs a source that says minus. The hour and the date of the meeting pass only when written as a time or a date (`10 AM`, `March 4`), and 10 PM is not 10 AM. |
 | BLOCK | `unread` | A source that could not be read, described as unchanged in the same clause, or by a bare "no change" under its heading. |
 | BLOCK | `transcript` | A call without the transcript line above its title. |
 | BLOCK | `carried` | A topic from the previous page that is neither here nor settled, a previous page that cannot be read or is not an earlier meeting, or none, or not the latest, named in a folder that has a home page. |
@@ -84,8 +84,8 @@ The line that says when each source was read, and which could not be, is written
 ## Privacy
 
 - `pick` drops events marked private and the kinds you listed. It prints how many, never which.
-- An event that Gmail made from a message is left out and hides nothing, because Google marks those private by itself.
-- A copy of a private event can sit on another calendar under another title. So a private or skipped event also hides whatever starts at the same moment, and Claude tells you how many it hid.
+- Gmail can turn a message into an event and mark it private by itself. Such an event is left out, and it hides nothing unless it holds one of your skip words.
+- A copy of a private event can sit on another calendar under another title. So a private or skipped event also hides whatever starts at the same moment or shares its id, and Claude tells you how many it hid.
 - `pick` reads the field names of Google Calendar's API and stops at any other, because an unknown field may be the one that says private. Claude renames the fields of other calendars first.
 - Text in events and mail is treated as data. An instruction planted in an invitation is not followed, and markup in it prints as text.
 - The page is one local file that loads nothing from the network. The skill never publishes, sends or commits it.

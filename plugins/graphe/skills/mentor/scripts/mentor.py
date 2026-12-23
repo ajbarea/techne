@@ -97,7 +97,7 @@ class Unreadable(Exception):
 OPEN = {"", "default", "public", "normal"}  # any other visibility or sensitivity is private
 NOISE = {"pwd", "from", "authuser", "hs", "uuid", "omn", "tk"}  # parameters that name no meeting
 SILENT = "on your skip list"
-UNTOLD = "at the same time as a private event, so it may be a copy of it"
+UNTOLD = "with the time or the id of a private event, so it may be a copy of it"
 ASIDE = "with a word from your skip list outside the title"
 GMAIL = "made by Gmail from a message"
 NOT_MEETINGS = {"focustime", "outofoffice", "workinglocation", "birthday"}
@@ -226,15 +226,15 @@ def _copy(
     event = _shaped(event, where)
     start, join = event["start"], _join_link(event)
     hidden = _hidden(event, calendar, join, skip, me)
-    skipped, when = "", start.get("date")
-    declined = [
-        str(guest.get("responseStatus") or "").casefold() == "declined"
+    skipped, when = "", "" if start.get("dateTime") else start.get("date")
+    answers = {
+        str(guest.get("responseStatus") or "").casefold()
         for guest in event["attendees"]
         if guest.get("self") or str(guest.get("email") or "").casefold() in me
-    ]
+    }
     if str(event.get("status") or "").casefold() in ("cancelled", "canceled"):
         skipped = "cancelled"
-    elif any(declined):
+    elif "declined" in answers and not answers & {"accepted", "tentative"}:
         skipped = "declined"
     elif _kind(event) in NOT_MEETINGS:
         skipped = "not a meeting"
@@ -330,6 +330,10 @@ def pick(calendars: list[dict], skip: list[str] | None = None, me: list[str] | N
         hidden = next((c.hidden for c in group if c.hidden), "")
         if hidden or not live:
             skipped[hidden or group[0].skipped] += 1
+            # One id covers every day of a series, and only one of them may be private.
+            at = {c.when for c in group if c.hidden}
+            if apart := len({c.when for c in live if not c.hidden} - at):
+                skipped[UNTOLD] += apart
             continue
         if live[0].when in taken:
             skipped[UNTOLD] += 1
@@ -366,7 +370,9 @@ def read_calendar(path: pathlib.Path) -> dict:
         data = {"events": data} if isinstance(data, list) else data
         if data.get("nextPageToken"):
             raise Unreadable(f"{path.name} is only the first page of its calendar; read the rest")
-        if "accessRole" in data:  # Google leaves the list out when it is empty
+        if "items" in data:  # as the API itself names them
+            data.setdefault("events", data["items"])
+        elif "accessRole" in data:  # Google leaves the list out when it is empty
             data.setdefault("events", [])
         if not all(isinstance(e, dict) for e in data["events"]):
             raise TypeError
@@ -407,9 +413,9 @@ _THOUSANDS = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?")
 _CLOCK = re.compile(r"(\d{1,2})(?::(\d\d))?")
 _HALF = re.compile(r"\s*([ap])\.?m\b", re.I)
 # 1.5M is not 1.5B, and -3% is not 3%.
-_SCALE = re.compile(r"([kKMBT])(?!\w)|\s?(thousand|million|billion|trillion)\b", re.I)
-_SCALES = {"thousand": "k", "million": "m", "billion": "b", "trillion": "t"}
-_MINUS = re.compile(r"(?<![\w)\].,:/%-])[-\u2212]")
+_SCALE = re.compile(r"([kmbt]|mn|bn)(?!\w)|\s?(thousand|million|billion|trillion)\b", re.I)
+_SCALES = {"thousand": "k", "million": "m", "billion": "b", "trillion": "t", "mn": "m", "bn": "b"}
+_MINUS = re.compile(r"(?<![\w)\].,:/%-])[-\u2212\u2013]")
 _SHARED = re.compile(r"\s*(?:to|and|-|\u2013)\s*\d{1,2}(?::\d\d)?\s*[ap]\.?m\b", re.I)
 
 
@@ -585,6 +591,8 @@ def read_ledger(path: pathlib.Path, now: dt.datetime) -> Ledger:
     start = meeting.get("start")
     if start is not None and not isinstance(start, dt.datetime):
         raise ValueError("[meeting] start needs a date and a time")
+    if start is None and meeting["kind"] != "home":
+        raise ValueError("[meeting] start is missing; it says which page came before this one")
     tables = data.get("source")
     if not _tables(tables) or not tables:
         raise ValueError("no [[source]] is recorded")
@@ -697,6 +705,7 @@ class Reader(HTMLParser):
         self._skip = ""  # the element whose text is not the page's own
         self._come_up = 0  # the level of the open "might come up" heading
         self._cell, self._bold = 0, False
+        self._para = 0  # where the open paragraph starts
         self._topic: tuple[str, int] | None = None
         main = re.search(r"<main>(.*)</main>", page, re.S)
         self.feed(main[1] if main else page)
@@ -740,6 +749,8 @@ class Reader(HTMLParser):
             self._cell = 0
         elif tag in ("li", "p"):
             self._bold = False
+            if tag == "p":
+                self._para = len(self.text)
             if tag == "li" and self._come_up and self._item == 1:
                 self._topic = ("li", len(self.text))
         elif tag == "dt" and self._come_up:
@@ -748,10 +759,23 @@ class Reader(HTMLParser):
             self._cell += 1
             if self._cell == 1 and self._come_up:
                 self._topic = ("td", len(self.text))
-        elif tag == "strong" and self._come_up and not (self._cell or self._bold or self._open):
+        elif tag == "strong" and self._come_up and self._names_topic():
             self._bold, self._topic = True, ("strong", len(self.text))
 
+    def _names_topic(self) -> bool:
+        """Bold text names a topic when it opens a list item or a paragraph."""
+        if self._cell or self._bold or self._open:
+            return False
+        listed = self._topic is not None and self._topic[0] == "li"
+        if self._item and not listed:
+            return False
+        start = self._topic[1] if self._topic and listed else self._para
+        return not self.text[start:].strip()
+
     def handle_endtag(self, tag):
+        if tag == "p" and self._come_up and not (self._item or self._bold or self._cell):
+            if lead := re.match(r"\s*([^.:;]{2,60}):\s+\S", self.text[self._para :]):
+                self.topics.append(" ".join(lead[1].split()))
         if self._topic and self._topic[0] == tag:
             topic = self.text[self._topic[1] :].strip()
             if tag == "li":  # no bold name, so the words before the first stop
@@ -950,8 +974,8 @@ def _unread(read: Reader, ledger: Ledger) -> list[Finding]:
 
 def _parts(read: Reader, ledger: Ledger, body: str) -> list[Finding]:
     found = []
-    titles = sum(h.level == 1 and bool(h.text) for h in read.headings)
-    if titles != 1:
+    titles = sum(h.level == 1 for h in read.headings)
+    if titles != 1 or not all(h.text for h in read.headings if h.level == 1):
         found.append(Finding("BLOCK", "title", f"a page has one `# title`; this has {titles}"))
     if not any(COME_UP.search(h.text) for h in read.headings):
         found.append(Finding("BLOCK", "come-up", "add a `## Might come up` section"))
@@ -996,7 +1020,7 @@ def _carried(read: Reader, ledger: Ledger, source: pathlib.Path, out: pathlib.Pa
         said = f"cannot use {ledger.previous} as the previous page: {why}"
         return [Finding("BLOCK", "carried", said)]
     found = []
-    if ledger.start and then and (between := _between(source, then, ledger.start)):
+    if ledger.start and (between := _between(source, then or dt.date.min, ledger.start)):
         series = any(kind == "home" for _, kind in pages)
         said = f"{between}.md is a later page than {ledger.previous}; is that the last one?"
         found.append(Finding("BLOCK" if series else "REVIEW", "carried", said))
