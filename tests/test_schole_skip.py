@@ -18,12 +18,12 @@ SEED = """
 [[skip]]
 course = "CSCI.739*"
 title = "Homework 5"
-reason = "optional bonus; AJ skips bonus work"
+reason = "the lowest homework is dropped"
 
 [[skip]]
 course = "CISC.896*"
 title = "Weekly Report*"
-reason = "colloquium weekly reports are not done"
+reason = "attendance is taken in class"
 """
 SITE = 'site = "https://courses.example.test"\nterm = "2261"\n'
 run_cli = test_schole_remind.run_cli  # the schole-remind entry point on the recorded site
@@ -39,9 +39,9 @@ def why(course, name, key=None, rs=None):
 
 
 def test_the_seed_skips_homework_5_and_every_weekly_report():
-    assert why(ML, "Homework 5") == "optional bonus; AJ skips bonus work"
+    assert why(ML, "Homework 5") == "the lowest homework is dropped"
     for n in (1, 14, 15, 30):  # #15 needs no entry of its own
-        assert why(COLLOQ, f"Weekly Report #{n}") == "colloquium weekly reports are not done"
+        assert why(COLLOQ, f"Weekly Report #{n}") == "attendance is taken in class"
 
 
 @pytest.mark.parametrize(
@@ -195,11 +195,11 @@ def test_the_sweep_prints_skip_never_due_or_pastdue():
     site = sweep_site()
     rs = rules()
     lines = d2l.sweep(site, "2261", SINCE, NOW, NY, lambda c, k, n: skiplist.reason(rs, c, k, n))
-    assert lines.count(f"SKIP {ML.name} :: Homework 5 :: optional bonus; AJ skips bonus work") == 1
+    assert lines.count(f"SKIP {ML.name} :: Homework 5 :: the lowest homework is dropped") == 1
     assert not [x for x in lines if x.startswith(("DUE ", "PASTDUE ")) and "Homework 5" in x]
     assert not [x for x in lines if x.startswith(("DUE ", "PASTDUE ")) and "Weekly" in x]
-    assert f"SKIP {ML.name} :: Homework 5 :: optional bonus; AJ skips bonus work" in lines
-    reason = "colloquium weekly reports are not done"
+    assert f"SKIP {ML.name} :: Homework 5 :: the lowest homework is dropped" in lines
+    reason = "attendance is taken in class"
     assert f"SKIP {COLLOQ.name} :: Weekly Report #15 :: {reason}" in lines
     assert f"SKIP {COLLOQ.name} :: Weekly Report #14 :: {reason}" in lines
     assert any(x.startswith(f"DUE {ML.name} :: Homework 4 ::") for x in lines)
@@ -235,7 +235,7 @@ def test_the_sweep_command_counts_what_it_skipped(tmp_path, monkeypatch, capsys)
 
 def test_the_ledger_prints_skip_in_place_of_item():
     item = ledger.Item(COLLOQ, "dropbox", "3", "Weekly Report #15", NOW, None, "NOT SUBMITTED",
-                       True, "colloquium weekly reports are not done")  # fmt: skip
+                       True, "attendance is taken in class")  # fmt: skip
     kept = ledger.Item(COLLOQ, "dropbox", "5", "Paper", NOW, None, "NOT SUBMITTED", True)
     out = list(ledger.lines([ledger.CourseLedger(COLLOQ, [item, kept], {})], {}, NY))
     assert f"SKIP {COLLOQ.name} :: dropbox :: Weekly Report #15 :: {item.skipped}" in out

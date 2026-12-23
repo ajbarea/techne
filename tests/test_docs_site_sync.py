@@ -62,6 +62,39 @@ def test_nav_test_goes_to_tests_without_a_unit_dir(tmp_path: Path) -> None:
     assert (repo / "tests/test_docs_nav.py").is_file()
 
 
+def test_a_leftover_folder_git_does_not_track_is_no_unit_suite(tmp_path: Path) -> None:
+    repo = site(tmp_path)
+    (repo / "tests/test_app.py").write_text("")
+    (repo / "tests/unit/__pycache__").mkdir()
+    (repo / "tests/unit/__pycache__/test_old.pyc").write_text("")
+    (repo / ".gitignore").write_text("__pycache__/\n")
+    git = ["git", "-C", str(repo)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    run(repo)
+    assert (repo / "tests/test_docs_nav.py").is_file()
+    assert not (repo / "tests/unit/test_docs_nav.py").exists()
+    assert run("--check", repo).returncode == 0
+
+    # A real unit suite, staged or not, still gets it, and its absence is still reported.
+    (repo / "tests/unit/test_app.py").write_text("")
+    missing = run("--check", repo)
+    assert missing.returncode == 1
+    assert "tests/unit/test_docs_nav.py missing" in missing.stdout
+
+
+def test_a_leftover_tests_folder_is_no_suite(tmp_path: Path) -> None:
+    repo = site(tmp_path)
+    git = ["git", "-C", str(repo)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "add", "-A"], check=True)
+    (repo / ".gitignore").write_text("*.pyc\n")
+    (repo / "tests/unit/old.pyc").write_text("")
+    run(repo)
+    assert not list(repo.glob("tests/**/test_docs_nav.py"))
+    assert run("--check", repo).returncode == 0
+
+
 def test_nav_test_is_skipped_where_it_cannot_run_or_is_not_needed(tmp_path: Path) -> None:
     no_pytest = site(tmp_path / "a", pytest=False)
     pruned = site(tmp_path / "b", prune=True)

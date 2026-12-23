@@ -5,15 +5,16 @@
 
 Standard library only, so it runs with any python3 >= 3.10 without the repo's environment.
 The canonical files live in ../templates/shared/, laid out as they sit in a site. The nav
-test goes to tests/unit/ when the repo has it, else tests/; it is skipped in a repo with no
-pytest suite, and in one whose build prunes unlisted pages (scripts/prune_site.py), where an
-unlisted page never deploys. The Mermaid renderer (docs_hooks/) and the figure stylesheet
-and script (figures.css, figures.js) go only to a site whose docs/ has a ```mermaid block or
-whose zensical.toml already names the renderer; --check also reports such a site whose
-zensical.toml does not point the mermaid fence at it or does not load the figure files, and
-one whose ruff config would lint docs_hooks/ under the site's own rules (techne lints the
-canonical copy). It also reports a site whose theme fonts are not Inter and JetBrains Mono,
-the fonts shared.css's metric-matched fallback faces are computed for.
+test goes to tests/unit/ when that holds files git does not ignore, else tests/ (a leftover
+folder of caches is no suite); it is skipped in a repo with no pytest suite, and in one whose build
+prunes unlisted pages (scripts/prune_site.py), where an unlisted page never deploys. The
+Mermaid renderer (docs_hooks/) and the figure stylesheet and script (figures.css, figures.js)
+go only to a site whose docs/ has a ```mermaid block or whose zensical.toml already names the
+renderer; --check also reports such a site whose zensical.toml does not point the mermaid
+fence at it or does not load the figure files, and one whose ruff config would lint
+docs_hooks/ under the site's own rules (techne lints the canonical copy). It also reports a
+site whose theme fonts are not Inter and JetBrains Mono, the fonts shared.css's
+metric-matched fallback faces are computed for.
 
 Every shared file names techne as its canonical home, and a sync only replaces a file that
 does: a site's own hand-written version is refused unless --force is given, so its
@@ -27,6 +28,7 @@ import filecmp
 import json
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -34,6 +36,10 @@ try:
     import tomllib
 except ImportError:  # Python 3.10: the ruff check is skipped
     tomllib = None
+
+sys.dont_write_bytecode = True  # the plugin cache stays as installed
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "_shared"))
+from git_env import without_repo_overrides  # noqa: E402  # ty: ignore[import-not-found]
 
 SHARED = Path(__file__).resolve().parents[1] / "templates" / "shared"
 NAV_TEST = Path("tests") / "test_docs_nav.py"
@@ -143,19 +149,36 @@ def font_mismatch(repo: Path) -> str | None:
     return ", ".join(wrong) or None
 
 
+def in_use(repo: Path, folder: str) -> bool:
+    """The repo's folder holds files git tracks or would add. Outside git, it exists."""
+    if not (repo / folder).is_dir():
+        return False
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(repo), "ls-files", "-co", "--exclude-standard", "--", folder],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            env=without_repo_overrides(),
+            check=False,
+        )
+    except OSError:  # no git
+        return True
+    return done.returncode != 0 or bool(done.stdout.strip())
+
+
 def destination(repo: Path, rel: Path) -> Path | None:
     """Where a shared file goes in this repo, or None when it does not apply."""
     if rel.parts[0] == HOOKS.name or rel in FIGURES:
         return repo / rel if uses_mermaid(repo) else None
     if rel != NAV_TEST:
         return repo / rel
-    if not (repo / "tests").is_dir() or (repo / "scripts" / "prune_site.py").is_file():
+    if not in_use(repo, "tests") or (repo / "scripts" / "prune_site.py").is_file():
         return None
     pyproject = repo / "pyproject.toml"
     if not pyproject.is_file() or "pytest" not in pyproject.read_text():
         return None
-    unit = repo / "tests" / "unit"
-    return (unit if unit.is_dir() else repo / "tests") / rel.name
+    return repo / ("tests/unit" if in_use(repo, "tests/unit") else "tests") / rel.name
 
 
 def plan(repo: Path) -> list[tuple[Path, Path]]:

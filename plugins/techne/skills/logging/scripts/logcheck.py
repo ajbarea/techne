@@ -11,12 +11,14 @@ vendored and build folders, and the line rules skip tests and fixtures.
 Rules:
     lint-python           ruff does not select the G and LOG families (closest ruff config per file)
     lint-rust             clippy's print_stdout, print_stderr and dbg_macro are not warn or deny
-    lint-js               no ESLint no-console or Biome noConsole rule is on
+    lint-js               no ESLint no-console or Biome noConsole rule is on (a file synced from
+                          techne is techne's to lint)
     secret-in-log         a secret-looking name reaches a log or print call
     unbounded-log-file    a log file handler or appender has no size or file-count cap
     stderr-for-errors     an error message goes to stdout: shell text starting error: or the like,
                           or the echo, printf or print() right before a non-zero exit (in a
-                          workflow: not an annotation)
+                          workflow: not an annotation). Also after `exec >>log 2>&1`: a caller may
+                          capture stdout there, and `>&2` reaches the same log
     ci-logs-not-uploaded  a workflow job writes a log file and uploads no artifact on failure
     log-file-tracked      a .log file is committed
     refusal-without-inputs  a refusal (refused, denied, blocked, rejected, mismatch...) is logged
@@ -447,10 +449,21 @@ def is_js_source(path: str) -> bool:
     )
 
 
+# The header techne's shared docs-site sources carry, naming the canonical folder.
+SYNCED = re.compile(r"canonical copy is in techne[\s/*#]*\((plugins/[^\s)]+/)\)", re.I)
+
+
+def synced_copy(root: Path, path: str) -> bool:
+    """path is a copy synced from techne: its header names the canonical folder, and path is not
+    in it. techne lints the canonical file; an edit to the copy would be undone by the sync."""
+    m = SYNCED.search((read(root, path) or "")[:1000])
+    return bool(m) and not path.startswith(m.group(1))
+
+
 def check_lint_js(root: Path, files: list[str], report: Report) -> None:
     """Each package (a package.json folder) holding JS or TS source needs a no-console rule
     in its own folder or one above it. Source outside every package has no lint toolchain to
-    add the rule to, so it is left out."""
+    add the rule to, so it is left out, as is a file synced from techne."""
     packages = {PurePosixPath(f).parent for f in files if PurePosixPath(f).name == "package.json"}
     on = set()
     for f in files:
@@ -466,6 +479,8 @@ def check_lint_js(root: Path, files: list[str], report: Report) -> None:
         dirs = [*PurePosixPath(f).parents]
         package = next((d for d in dirs if d in packages), None)
         if package is None or package in flagged or any(d in on for d in dirs):
+            continue
+        if synced_copy(root, f):
             continue
         flagged.add(package)
         report.add(
@@ -998,6 +1013,19 @@ def prints(stmt: ast.stmt) -> list[ast.Call] | None:
     return None
 
 
+def annotates(call: ast.Call) -> bool:
+    """print("::error ...") or its f-string (::warning and ::notice too): a GitHub workflow
+    command, which the runner turns into an annotation."""
+    first = call.args[0] if call.args else None
+    if isinstance(first, ast.JoinedStr) and first.values:
+        first = first.values[0]
+    return (
+        isinstance(first, ast.Constant)
+        and isinstance(first.value, str)
+        and bool(re.match(r"::(?:error|warning|notice)[ :]", first.value))
+    )
+
+
 def failure_prints(tree: ast.AST) -> list[tuple[int, int]]:
     """For each block that ends in a non-zero exit, the stdout prints in the run of print
     statements right before that exit: the failure's message. One span per block, so a
@@ -1016,7 +1044,9 @@ def failure_prints(tree: ast.AST) -> list[tuple[int, int]]:
                 if calls is None:
                     break
                 run[:0] = calls
-            stdout = [c for c in run if not any(k.arg == "file" for k in c.keywords)]
+            stdout = [
+                c for c in run if not any(k.arg == "file" for k in c.keywords) and not annotates(c)
+            ]
             if stdout:
                 out.append((stdout[0].lineno, stdout[-1].end_lineno or stdout[-1].lineno))
     return out

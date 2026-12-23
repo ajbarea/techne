@@ -10,8 +10,11 @@
 # Sources: docs.renovatebot.com/bot-comparison; github.blog dependabot uv GA.
 #
 # Each entry: weekly Monday, minor+patch grouped into one PR (majors arrive
-# individually for review), "dependencies" label (Dependabot auto-creates it),
-# conventional-commit prefix (squash-merge titles).
+# individually for review), conventional-commit prefix (squash-merge titles):
+# `include: scope` adds the (deps) or (deps-dev), so the prefix names no scope.
+# "dependencies" label: Dependabot creates its default labels but ignores one set under
+# `labels:` that the repo does not have, so run `gh label create dependencies` once.
+# research(2026-12): docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference
 version: 2
 
 updates:
@@ -36,7 +39,7 @@ updates:
     cooldown:
       default-days: 7
     commit-message:
-      prefix: "chore(deps)"
+      prefix: "chore"
       include: "scope"
     groups:
       uv:
@@ -56,7 +59,7 @@ updates:
     cooldown:
       default-days: 7
     commit-message:
-      prefix: "chore(deps)"
+      prefix: "chore"
       include: "scope"
     groups:
       npm:
@@ -75,7 +78,7 @@ updates:
     cooldown:
       default-days: 7
     commit-message:
-      prefix: "chore(deps)"
+      prefix: "chore"
       include: "scope"
     groups:
       cargo:
@@ -97,7 +100,7 @@ updates:
     cooldown:
       default-days: 7
     commit-message:
-      prefix: "chore(deps)"
+      prefix: "chore"
       include: "scope"
     groups:
       docker:
@@ -130,7 +133,7 @@ updates:
     cooldown:
       default-days: 7
     commit-message:
-      prefix: "ci(deps)"
+      prefix: "ci"
       include: "scope"
     groups:
       github-actions:

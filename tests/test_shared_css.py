@@ -4,6 +4,7 @@ even when a site's own CSS, which loads after shared.css, tries to make it wrap.
 from __future__ import annotations
 
 import importlib.util
+import os
 import pathlib
 import subprocess
 import sys
@@ -195,6 +196,8 @@ def test_font_fallbacks_extracts_real_font_metrics() -> None:
     }
     found = {k: p for k, p in candidates.items() if p.is_file()}
     if not found:
+        if os.environ.get("CI"):
+            pytest.fail("CI has no DejaVu fonts, so nothing checks the recorded metrics there")
         pytest.skip("DejaVu TTF files not installed on this host")
     for key, font_path in found.items():
         assert mod.extract_metrics(font_path) == mod.FALLBACK_METRICS[key]

@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from conftest import LOGCHECK_SCRIPT
+from conftest import LOGCHECK_SCRIPT, ROOT
 
 GOOD_RUFF = '[tool.ruff.lint]\nselect = ["E", "G", "LOG"]\n'
 GOOD_CARGO = (
@@ -268,6 +268,45 @@ JS_SRC = {"package.json": '{"name": "x"}\n', "src/app.ts": "export const x = 1;\
 )
 def test_lint_js(tmp_path: Path, files: dict[str, str], expected: list[str]) -> None:
     assert rules(tmp_path, files) == expected
+
+
+# docs_hooks/render.mjs as docs-site's sync writes it.
+SYNCED_HOOKS = "plugins/techne/skills/docs-site/templates/shared/"
+SYNCED_JS = (ROOT / SYNCED_HOOKS / "docs_hooks" / "render.mjs").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        ({"docs_hooks/render.mjs": SYNCED_JS}, []),
+        (
+            {"docs_hooks/render.mjs": SYNCED_JS, "docs_hooks/own.mjs": "export {};\n"},
+            ["docs_hooks/package.json"],
+        ),
+        ({"docs_hooks/render.mjs": "export {};\n"}, ["docs_hooks/package.json"]),
+        (
+            {
+                f"{SYNCED_HOOKS}docs_hooks/package.json": '{"name": "docs-hooks"}\n',
+                f"{SYNCED_HOOKS}docs_hooks/render.mjs": SYNCED_JS,
+            },
+            [f"{SYNCED_HOOKS}docs_hooks/package.json"],
+        ),
+        (
+            {"docs_hooks/render.mjs": SYNCED_JS, "a/package.json": "{}\n", "a/x.ts": "let a;\n"},
+            ["a/package.json"],
+        ),
+        (
+            {"docs_hooks/a.mjs": "// The canonical copy is in techne (somewhere)\nexport {};\n"},
+            ["docs_hooks/package.json"],
+        ),
+    ],
+    ids=["synced", "own-file-beside", "own-file", "canonical", "own-package", "no-folder-named"],
+)
+def test_lint_js_leaves_a_file_synced_from_techne_to_techne(
+    tmp_path: Path, files: dict[str, str], expected: list[str]
+) -> None:
+    got = findings(tmp_path, {"docs_hooks/package.json": '{"name": "docs-hooks"}\n', **files})
+    assert got == [(path, 1, "lint-js") for path in expected]
 
 
 def test_lint_js_reports_each_package_once(tmp_path: Path) -> None:
@@ -601,6 +640,45 @@ def test_tests_are_not_read_for_failure_prints(tmp_path: Path) -> None:
         "tests/test_x.py": 'def f():\n    print("x")\n    return 1\n',
     }
     assert findings(tmp_path, files) == []
+
+
+@pytest.mark.parametrize(
+    ("end", "expected"), [("", ["stderr-for-errors"]), (" >&2", [])], ids=["stdout", "stderr"]
+)
+def test_a_log_only_script_still_sends_errors_to_stderr(
+    tmp_path: Path, end: str, expected: list[str]
+) -> None:
+    """`exec >>log 2>&1` is no exemption: v=$(get) takes stdout from the log."""
+    src = f'exec >>"$log" 2>&1\nget() {{\n  echo "error: x"{end}\n  return 1\n}}\nv=$(get)\n'
+    assert rules(tmp_path, {"run.sh": f"#!/bin/bash\n{src}"}) == expected
+
+
+@pytest.mark.parametrize(
+    ("body", "hit"),
+    [
+        ('    print("::error::no manifest")\n    return 1\n', False),
+        ('    print(f"::error file={p}::bad")\n    return 1\n', False),
+        ('    print("::group::build")\n    print("build failed")\n    return 1\n', True),
+        ('    print("error::bad")\n    return 1\n', True),
+        ('    print(f"{p}::error::bad")\n    return 1\n', True),
+        ("    print()\n    return 1\n", True),
+        ('    print("::group::tests failed")\n    return 1\n', True),
+        ('    print(":: build failed")\n    return 1\n', True),
+    ],
+    ids=[
+        "literal",
+        "f-string",
+        "beside-a-message",
+        "no-colons",
+        "value-first",
+        "bare",
+        "group",
+        "not-a-command",
+    ],
+)
+def test_a_printed_annotation_is_not_error_text(tmp_path: Path, body: str, hit: bool) -> None:
+    files = {"pyproject.toml": GOOD_RUFF, "tool.py": f"def main(p):\n{body}"}
+    assert rules(tmp_path, files) == (["stderr-for-errors"] if hit else [])
 
 
 def test_continued_command_is_read_whole(tmp_path: Path) -> None:

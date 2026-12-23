@@ -2159,6 +2159,7 @@ def verify(cfg: Config, use_cache: bool = True) -> int:
     drift = checked = exempted = cached = 0
     unresolved: list[str] = []
     unverifiable: list[str] = []
+    unfound: list[str] = []  # searched for on OpenReview by title, with no match
     uncompared: list[str] = []
     #: Why each unresolved entry was unresolved, so a blocked run reads as a blocked run.
     why: dict[str, int] = {}
@@ -2214,7 +2215,7 @@ def verify(cfg: Config, use_cache: bool = True) -> int:
         if record is None and or_only and not forum_id:
             # A venue-only entry the title search cannot find has nothing a rerun would
             # resolve; "unresolved, rerun later" would hide it from the human check it needs.
-            unverifiable.append(f"{ref.label} (no OpenReview record by title)")
+            unfound.append(ref.label)
             continue
         if record is None or record.get("title") is None:
             unresolved.append(ref.label)
@@ -2270,7 +2271,8 @@ def verify(cfg: Config, use_cache: bool = True) -> int:
     unmatched = f", uncompared {len(uncompared)}" if any_printed else ""
     print(
         f"dokimasia: verified {checked}, exempt {exempted}, unresolved {len(unresolved)}, "
-        f"unverifiable {len(unverifiable)}{unmatched}, drift {drift} ({cached} from cache)"
+        f"unverifiable {len(unverifiable) + len(unfound)}{unmatched}, drift {drift} "
+        f"({cached} from cache)"
     )
     if uncompared:
         print(
@@ -2286,6 +2288,13 @@ def verify(cfg: Config, use_cache: bool = True) -> int:
             "so verify can never check these:"
         )
         for label in sorted(unverifiable):
+            print(f"    {label}")
+    if unfound:
+        print(
+            "dokimasia: unverifiable -- no eprint or doi, and no OpenReview record with this "
+            "title; check these by hand:"
+        )
+        for label in sorted(unfound):
             print(f"    {label}")
     if unresolved:
         # Naming the reason is what separates "the bibliography has 67 bad identifiers"
