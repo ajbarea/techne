@@ -68,14 +68,14 @@ def main() -> int:
     return 0
 ```
 
-A terminal shows plain lines on stderr. The log folder gets JSON lines in a private file that rotates by size, and several processes may share it. Each line names its event, the program, its version and this start; secret-looking fields are masked. Start, normal exit and crashes are logged, so a log with no goodbye line means the program was killed.
+A terminal shows plain lines on stderr. The log folder gets JSON lines in a private file that rotates by size, and several processes may share it. Each line names its event, the program, its version and this start. A value under a name that looks secret is masked; message text is not searched. Start, normal exit and crashes are logged, so a run with no goodbye line was killed, left through `os._exit`, or is still going.
 
 ```
 python3 <techne>/plugins/techne/skills/logging/scripts/sync_logger.py --add src/myapp/applog.py <repo>
 python3 <techne>/plugins/techne/skills/logging/scripts/sync_logger.py --check <repo>
 ```
 
-The first command places a copy. The second exits 1 when a copy has drifted, or when the repo has none. [`log_samples.jsonl`](https://github.com/ajbarea/techne/blob/main/plugins/techne/skills/logging/templates/shared/log_samples.jsonl) and `log_schema.json` say what a line must be, so a writer in Rust or shell can be tested against the same cases.
+The first command places a copy. The second exits 1 when a copy has drifted, was renamed or is gone. Both run from a techne checkout or the installed plugin. [`log_samples.jsonl`](https://github.com/ajbarea/techne/blob/main/plugins/techne/skills/logging/templates/shared/log_samples.jsonl) and `log_schema.json` say what a line must be, so a writer in Rust or shell can be tested against the same cases.
 
 ## The standard
 

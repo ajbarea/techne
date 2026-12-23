@@ -288,9 +288,11 @@ def read_path(full: Path) -> str | None:
 # --- lint-python -----------------------------------------------------------------------------
 
 
-def _table(data: object, key: str) -> dict:
-    value = data.get(key) if isinstance(data, dict) else None
-    return value if isinstance(value, dict) else {}
+def _table(data: object, *keys: str) -> dict:
+    """The table at keys, or an empty one when anything on the way is no table."""
+    for key in keys:
+        data = data.get(key) if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
 
 
 def _toml(path: Path) -> dict | None:
@@ -465,9 +467,11 @@ def synced_copy(root: Path, path: str) -> bool:
 
 
 NODE_SCRIPT = re.compile(
-    r"\A#!.*\bnode\b|^\s*(?:import\b[^;\n]*|[^/\n]*\brequire\s*\(\s*)[\"']node:", re.M
+    r"\A#!.*\bnode\b|^\s*(?:import|export)\b[^;\"']*[\"']node:"
+    r"|^[^/\n]*\b(?:require|import)\s*\(\s*[\"']node:",
+    re.M,
 )
-CONSOLE_LOG = re.compile(r"\bconsole\s*\.\s*(?:log|info|debug)\b")
+CONSOLE_LOG = re.compile(r"\bconsole\s*(?:\?\.|\.)?\s*(?:\[|(?!(?:error|warn)\b)[a-z]\w*\s*\()")
 
 
 def quiet_node_script(root: Path, path: str) -> bool:
@@ -1104,12 +1108,21 @@ def py_refusal(call: ast.Call) -> str | None:
     return REFUSAL_LEVEL if method in QUIET_LEVELS else None
 
 
-def scan_python(path: str, text: str, report: Report) -> None:
+@lru_cache(maxsize=8192)
+def parse_python(text: str) -> ast.Module | None:
+    """The file's syntax tree, or None for a file this Python cannot parse. One nested too deep
+    raises, and check() says it was not checked."""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            tree = ast.parse(text)
+            return ast.parse(text)
     except (SyntaxError, ValueError):
+        return None
+
+
+def scan_python(path: str, text: str, report: Report) -> None:
+    tree = parse_python(text)
+    if tree is None:
         return
     lines = text.splitlines()
     for span in failure_prints(tree):
@@ -1175,6 +1188,8 @@ WORK = {
     "ssl", "urllib", "http", "smtplib", "imaplib", "requests", "httpx", "aiohttp", "websockets",
     "grpc", "uvicorn", "fastapi", "flask", "datasets", "huggingface_hub",
 }  # fmt: skip
+# Parts of those modules that only read or build text.
+HARMLESS = {"urllib.parse", "urllib.error", "http.HTTPStatus", "http.cookies"}
 CONFIGURES = {"basicConfig", "dictConfig", "fileConfig"}
 # Folders beside a package: what they set up is not the installed command's logging.
 SIDE_DIRS = {"scripts", "examples", "docs", "benchmarks", "bench", "eval", "tools"}
@@ -1186,27 +1201,45 @@ class PythonFile:
     logger: int  # the line of its first getLogger call, or 0
     work: tuple[int, str] | None  # its first import of a WORK module
     main: bool  # it runs as a program
+    imports: set[str]  # every part of the names it imports
+
+
+def _typing_only(tree: ast.Module) -> set[ast.AST]:
+    """The nodes under `if TYPE_CHECKING:`, which never run."""
+    return {
+        inner
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If) and terminal(node.test) == "TYPE_CHECKING"
+        for part in node.body
+        for inner in ast.walk(part)
+    }
 
 
 def python_file(path: str, text: str) -> PythonFile | None:
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            tree = ast.parse(text)
-    except (SyntaxError, ValueError):
+    tree = parse_python(text)
+    if tree is None:
         return None
-    work, loggers, main = [], [], path.rsplit("/", 1)[-1] == "__main__.py"
-    sets_up, shared_setup = False, False
-    calls = []
+    loaded: list[tuple[int, str]] = []
+    shared, shared_setup = {"applog"}, set()  # the names the shared logger goes by here
+    calls: list[ast.Call] = []
+    loggers: list[int] = []
+    main, sets_up = path.rsplit("/", 1)[-1] == "__main__.py", False
+    unread = _typing_only(tree)
     for node in ast.walk(tree):
+        if node in unread:
+            continue
         if isinstance(node, ast.Import):
-            work += [(node.lineno, a.name.split(".")[0]) for a in node.names]
+            loaded += [(node.lineno, a.name) for a in node.names]
+            shared |= {a.asname for a in node.names if a.asname and a.name.endswith(".applog")}
         elif isinstance(node, ast.ImportFrom):
-            module = node.module or ""
-            if not node.level:
-                work.append((node.lineno, module.split(".")[0]))
-            if module.split(".")[-1] == "applog":
-                shared_setup |= any(a.name == "setup" for a in node.names)
+            module = "." * node.level + (node.module or "")
+            loaded += [(node.lineno, f"{module}.{a.name}") for a in node.names]
+            shared |= {a.asname or a.name for a in node.names if a.name == "applog"}
+            if module.rsplit(".", 1)[-1] == "applog":
+                shared_setup |= {a.asname or a.name for a in node.names if a.name == "setup"}
+            if module == "mcp.server.fastmcp":  # this FastMCP's constructor calls basicConfig;
+                # the separate fastmcp package's sets up its own logger only
+                shared_setup |= {a.asname or a.name for a in node.names if a.name == "FastMCP"}
             sets_up |= module == "loguru"  # it writes to stderr as soon as it is imported
         elif isinstance(node, ast.Compare):
             sides = [node.left, *node.comparators]
@@ -1225,23 +1258,50 @@ def python_file(path: str, text: str) -> PythonFile | None:
             or (
                 name == "addHandler" and bool(call.args) and terminal(call.args[0]) != "NullHandler"
             )
-            or (owner, name) in {("structlog", "configure"), ("applog", "setup")}
-            or (owner is None and name == "setup" and shared_setup)
+            or (owner == "structlog" and name == "configure")
+            or (owner in shared and name == "setup")
+            or (owner is None and name in shared_setup)
         )
-    work = sorted(w for w in work if w[1] in WORK)
-    return PythonFile(sets_up, min(loggers, default=0), work[0] if work else None, main)
+    work = sorted(
+        (line, name.split(".")[0])
+        for line, name in loaded
+        if name.split(".")[0] in WORK and ".".join(name.split(".")[:2]) not in HARMLESS
+    )
+    parts = {part for _, name in loaded for part in name.split(".") if part}
+    return PythonFile(sets_up, min(loggers, default=0), work[0] if work else None, main, parts)
 
 
 def commands_of(root: Path, pyproject: str) -> dict[str, str]:
     """The commands pyproject installs, each with the top package of the function it calls."""
-    project = _table(_toml(root / pyproject), "project")
-    found = {**_table(project, "scripts"), **_table(project, "gui-scripts")}
-    return {k: re.split(r"[.:]", v)[0] for k, v in found.items() if isinstance(v, str)}
+    data = _toml(root / pyproject)
+    project = _table(data, "project")
+    found = {
+        **_table(project, "scripts"),
+        **_table(project, "gui-scripts"),
+        **_table(project, "entry-points", "console_scripts"),
+        **_table(data, "tool", "poetry", "scripts"),
+    }
+    return {k: re.split(r"[.:]", v)[0] for k, v in found.items() if isinstance(v, str) and v}
+
+
+def _reached(start: str, seen: dict[str, PythonFile]) -> set[str]:
+    """start and the repo's files its imports lead to, matched by module or package name."""
+    named: dict[str, list[str]] = {}
+    for f in seen:
+        path = PurePosixPath(f)
+        named.setdefault(path.parent.name if path.stem == "__init__" else path.stem, []).append(f)
+    found, todo = {start}, [start]
+    while todo:
+        for part in seen[todo.pop()].imports:
+            fresh = [f for f in named.get(part, ()) if f not in found]
+            found.update(fresh)
+            todo += fresh
+    return found
 
 
 def check_log_setup(root: Path, files: list[str], report: Report) -> None:
-    """One finding per pyproject whose installed commands need a log and set none up, else one
-    per script that logs without setting it up. The shared logger's own file counts for
+    """One finding per pyproject whose installed commands need a log and set none up, and one
+    per script that logs and leads to no set-up. The shared logger's own file counts for
     nothing: a copy nobody calls sets nothing up."""
     seen: dict[str, PythonFile] = {}
     for f in files:
@@ -1249,25 +1309,34 @@ def check_log_setup(root: Path, files: list[str], report: Report) -> None:
             text = read(root, f) or ""
             if PurePosixPath(f).name == "applog.py" and SYNCED.search(text[:1000]):
                 continue
-            facts = python_file(f, text)
+            try:
+                facts = python_file(f, text)
+            except (RecursionError, MemoryError):
+                continue  # the scan of this file says so
             if facts:
                 seen[f] = facts
     aside = {f for f in seen if SIDE_DIRS & set(PurePosixPath(f).parts[:-1])}
-    installed = any(facts.sets_up for f, facts in seen.items() if f not in aside)
+    projects = [f for f in files if PurePosixPath(f).name == "pyproject.toml"]
+    homes = {PurePosixPath(p).parent for p in projects}
     owned: set[str] = set()
-    for pyproject in (f for f in files if PurePosixPath(f).name == "pyproject.toml"):
+    for pyproject in projects:
         commands = commands_of(root, pyproject)
         packages = set(commands.values())
         home = PurePosixPath(pyproject).parent
-        mine = [
+        near = [
             f
             for f in seen
             if f not in aside
-            and home in PurePosixPath(f).parents
-            and packages & {*PurePosixPath(f).parts[:-1], PurePosixPath(f).stem}
+            and next(d for d in PurePosixPath(f).parents if d in homes | {PurePosixPath(".")})
+            == home
+        ]
+        mine = [
+            f
+            for f in near
+            if packages & {*PurePosixPath(f).relative_to(home).parts[:-1], PurePosixPath(f).stem}
         ]
         owned |= set(mine)
-        if installed or not mine:
+        if not mine or any(seen[f].sets_up for f in near):
             continue
         logs = next((f for f in mine if seen[f].logger), None)
         works = next(((f, seen[f].work) for f in mine if seen[f].work), None)
@@ -1285,10 +1354,10 @@ def check_log_setup(root: Path, files: list[str], report: Report) -> None:
             f"command {names} sets up no logging ({why}) → set it up at the entry point, with "
             "the shared applog.py or logging's own handlers",
         )
-    if any(facts.sets_up for facts in seen.values()):
-        return
     for f, facts in seen.items():
-        if f not in owned and facts.main and facts.logger:
+        if f in owned or not facts.main or not facts.logger:
+            continue
+        if not any(seen[near].sets_up for near in _reached(f, seen)):
             report.add(
                 f,
                 facts.logger,
@@ -1701,7 +1770,7 @@ def check(root: Path) -> list[Finding]:
                 scan_js(f, text, target)
             elif is_shell(f, text):
                 scan_shell(f, text, target)
-        except (RecursionError, ValueError, IndexError) as e:
+        except (RecursionError, MemoryError, ValueError, IndexError) as e:
             warn(f"{f}: not checked ({type(e).__name__}: {e})")
     return sorted(report.items)
 

@@ -321,11 +321,19 @@ NODE = 'import { readFileSync } from "node:fs";\n'
         ('const fs = require("node:fs");\nconsole.error("bad");\n', []),
         (NODE + 'console.log("x");\n', ["lint-js"]),
         (NODE + "console . debug(1);\n", ["lint-js"]),
+        (NODE + 'console["log"](1);\n', ["lint-js"]),
+        (NODE + "console.table(x);\n", ["lint-js"]),
+        (NODE + "console.error(1); console.warn(2);\n", []),
+        ('import {\n  a,\n  b,\n} from "node:fs";\n', []),
+        ('export { a } from "node:fs";\n', []),
+        ('const fs = await import("node:fs");\n', []),
         ('// uses "node:fs" once\nexport const x = 1;\n', ["lint-js"]),
         ("export const x = 1;\n", ["lint-js"]),
     ],
     ids=[
-        "technes-own", "import", "shebang", "require", "logs", "logs-spaced", "comment", "browser",
+        "technes-own", "import", "shebang", "require", "logs", "logs-spaced", "logs-by-key",
+        "table", "errors-only", "import-over-lines", "export-from", "import-call", "comment",
+        "browser",
     ],
 )  # fmt: skip
 def test_lint_js_leaves_a_node_script_that_never_logs_to_the_console(
@@ -367,6 +375,8 @@ APPLOG = (LOGCHECK_SCRIPT.parents[1] / "templates/shared/applog.py").read_text(e
         ({"src/app/cli.py": "from logging.config import dictConfig\ndictConfig({})\n" + LOGS}, 0),
         ({"src/app/cli.py": "import structlog, httpx\nstructlog.configure()\n"}, 0),
         ({"src/app/cli.py": "import httpx\nfrom loguru import logger\n"}, 0),
+        ({"src/app/cli.py": LOGS + "from mcp.server.fastmcp import FastMCP\nFastMCP('x')\n"}, 0),
+        ({"src/app/cli.py": LOGS + "from fastmcp import FastMCP\nFastMCP('x')\n"}, 1),
         ({"src/app/cli.py": LOGS, "src/app/applog.py": APPLOG}, 1),
         ({"src/app/cli.py": LOGS + "from app import applog\napplog.setup('x', '1')\n"}, 0),
         ({"src/app/cli.py": LOGS + "from .applog import setup\nsetup('x', '1')\n"}, 0),
@@ -378,6 +388,7 @@ APPLOG = (LOGCHECK_SCRIPT.parents[1] / "templates/shared/applog.py").read_text(e
     ids=[
         "loggers", "child-process", "network-inside-a-function", "module", "prints-only",
         "basic-config", "handler", "null-handler", "dict-config", "structlog", "loguru",
+        "sdk-fastmcp", "fastmcp-package",
         "copied-not-set-up", "applog-module", "applog-name", "another-setup", "set-up-in-a-script",
         "set-up-in-a-test", "work-in-a-script",
     ],
@@ -411,6 +422,93 @@ def test_a_script_is_asked_for_logging_only_when_it_logs(
 ) -> None:
     got = findings(tmp_path, {"pyproject.toml": GOOD_RUFF, **files})
     assert got == [(path, line, "no-log-setup") for path, line in expected]
+
+
+@pytest.mark.parametrize(
+    "bad", ["x = (\n", "\0", "x = " + "(" * 3000 + ")" * 3000, "x = " + "1+" * 50000 + "1"]
+)
+def test_a_file_that_cannot_be_parsed_does_not_hide_the_others(tmp_path: Path, bad: str) -> None:
+    files = {"pyproject.toml": COMMAND, "src/app/bad.py": bad, "src/app/cli.py": LOGS}
+    assert findings(tmp_path, files) == [("pyproject.toml", 1, "no-log-setup")]
+
+
+@pytest.mark.parametrize("scripts", ['scripts = ["a"]', "scripts = {x = 3}", 'scripts = {x = ""}'])
+def test_a_malformed_command_table_is_no_command(tmp_path: Path, scripts: str) -> None:
+    project = GOOD_RUFF + f'[project]\nname = "x"\n{scripts}\n'
+    assert rules(tmp_path, {"pyproject.toml": project, "app/x.py": "import socket\n"}) == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "from app import applog as al\nal.setup('x', '1')\n",
+        "import app.applog as lg\nlg.setup('x', '1')\n",
+        "from app.applog import setup as start\nstart('x', '1')\n",
+        "import app.applog\napp.applog.setup('x', '1')\n",
+    ],
+)
+def test_the_shared_logger_is_known_by_any_name(tmp_path: Path, call: str) -> None:
+    assert rules(tmp_path, {"pyproject.toml": COMMAND, "src/app/cli.py": LOGS + call}) == []
+
+
+def test_each_project_answers_for_its_own_logging(tmp_path: Path) -> None:
+    files = {
+        "a/pyproject.toml": COMMAND,
+        "a/app/cli.py": LOGS,
+        "b/pyproject.toml": COMMAND,
+        "b/app/cli.py": LOGS + "logging.basicConfig()\n",
+    }
+    assert findings(tmp_path, files) == [("a/pyproject.toml", 1, "no-log-setup")]
+
+
+def test_a_project_in_a_folder_does_not_speak_for_the_one_above(tmp_path: Path) -> None:
+    files = {
+        "pyproject.toml": COMMAND,
+        "app/cli.py": LOGS,
+        "demo/pyproject.toml": GOOD_RUFF,
+        "demo/app/x.py": "import logging\nlogging.basicConfig()\n",
+    }
+    assert findings(tmp_path, files) == [("pyproject.toml", 1, "no-log-setup")]
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        '[project]\nname = "x"\n[project.gui-scripts]\nx = "app:main"\n',
+        '[project]\nname = "x"\n[project.entry-points.console_scripts]\nx = "app:main"\n',
+        '[tool.poetry.scripts]\nx = "app:main"\n',
+    ],
+)
+def test_a_command_is_found_wherever_it_is_declared(tmp_path: Path, table: str) -> None:
+    files = {"pyproject.toml": GOOD_RUFF + table, "app/cli.py": LOGS}
+    assert rules(tmp_path, files) == ["no-log-setup"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "from urllib.parse import quote\n",
+        "import urllib.parse\n",
+        "from http import HTTPStatus\n",
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import httpx\n",
+        "from . import socket\n",
+    ],
+)
+def test_an_import_that_does_no_work_asks_for_no_log(tmp_path: Path, text: str) -> None:
+    assert rules(tmp_path, {"pyproject.toml": COMMAND, "app/cli.py": text}) == []
+
+
+def test_a_script_is_judged_by_the_files_its_imports_lead_to(tmp_path: Path) -> None:
+    main = "if __name__ == '__main__':\n    pass\n"
+    files = {
+        "pyproject.toml": GOOD_RUFF,
+        "good.py": "from lib import app\n" + LOGS + main,
+        "lib/__init__.py": "",
+        "lib/app.py": "from . import out\n",
+        "lib/out.py": "import logging\nlogging.basicConfig()\n",
+        "bad.py": LOGS + main,
+    }
+    assert findings(tmp_path, files) == [("bad.py", 2, "no-log-setup")]
 
 
 def test_the_message_names_the_command_and_what_it_does(tmp_path: Path) -> None:

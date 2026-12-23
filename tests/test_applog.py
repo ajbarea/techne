@@ -7,9 +7,14 @@ hooks, the exit line and the rotation between processes only exist in a real one
 
 from __future__ import annotations
 
+import argparse
 import ast
+import collections
+import dataclasses
 import datetime
+import email.message
 import enum
+import errno
 import importlib.util
 import io
 import json
@@ -130,10 +135,9 @@ def test_a_sample_line(al, monkeypatch, sample: dict) -> None:
     record.__dict__.update(event=given["event"], fields=given["fields"])
     failure = given.get("exception")
     if failure:
-        record.exc_text = failure["stacktrace"]
-        monkeypatch.setattr(
-            al, "_exception", lambda r: {f"exception.{k}": failure[k] for k in failure}
-        )
+        kind = type(failure["type"], (Exception,), {"__module__": "builtins"})
+        record.exc_info = (kind, kind(failure["message"]), None)
+        monkeypatch.setattr(al.traceback, "format_exception", lambda *a: [failure["stacktrace"]])
     data = al._json(al._entry(record, log))
     assert data.count(b"\n") == 1 and data.endswith(b"\n") and b"\r" not in data
     line = json.loads(data)
@@ -150,7 +154,6 @@ def test_the_schema_refuses_a_wrong_line() -> None:
         {"trace_id": "0" * 32},
         {"span_id": "b7ad6b7169203331"},  # a span without its trace
         {"outcome": "ok", "duration_ms": 1},
-        {"outcome": "success"},  # no duration
         {"duration_ms": "12"},
     ):
         assert not VALID.is_valid({**good, **change}), change
@@ -159,13 +162,20 @@ def test_the_schema_refuses_a_wrong_line() -> None:
 
 
 def test_the_schema_states_the_limits_the_logger_uses(al) -> None:
-    limits = SCHEMA["x-limits"]
-    assert (limits["text"], limits["items"], limits["depth"]) == (
-        al.MAX_TEXT,
-        al.MAX_ITEMS,
-        al.MAX_DEPTH,
-    )
-    assert SCHEMA["x-masked"]["text"] == al.MASK
+    limits = {k: v for k, v in SCHEMA["x-limits"].items() if k != "description"}
+    assert limits == {
+        "text": al.MAX_TEXT,
+        "stacktrace": al.MAX_STACK,
+        "items": al.MAX_ITEMS,
+        "depth": al.MAX_DEPTH,
+        "line": al.MAX_LINE,
+    }
+    masked = SCHEMA["x-masked"]
+    assert masked["text"] == al.MASK
+    assert set(masked["words"]) == al._SECRET and set(masked["plurals"]) == al._SECRETS
+    assert tuple(masked["endings"]) == tuple(sorted(al._ENDINGS))
+    assert {tuple(p.split()) for p in masked["pairs"]} == al._SECRET_PAIRS
+    assert set(masked["describing"]) == al._DESCRIBES
 
 
 # --- values -----------------------------------------------------------------------------------
@@ -196,6 +206,7 @@ class Code(enum.IntEnum):
         (Color.RED, "red"),
         (Code.BAD, 3),
         ({3: "x"}, {"3": "x"}),
+        ({b"Accept": "x"}, {"Accept": "x"}),
         (datetime.date(2026, 1, 2), "2026-01-02"),
         ((1, 2), [1, 2]),
         ({"b", "a"}, ["a", "b"]),
@@ -244,12 +255,15 @@ def test_a_huge_line_loses_its_fields_not_its_event(al, tmp_path: Path) -> None:
 SECRETS = (
     "password passwd db_password apiKey api_key X-API-Key API_KEY client_secret private_key "
     "secretAccessKey access_token id_token authorization Proxy-Authorization cookie Set-Cookie "
-    "bearer jwt passphrase credentials connection_string token_url webhook_secret"
+    "bearer jwt passphrase credentials connection_string token_url webhook_secret PGPASSWORD "
+    "dbpassword authtoken smtp_pass passcode creds signing_key encryption_key auth_header "
+    "key_file_password env_token GITHUB_ENV_TOKEN per_user_token client_name_secret"
 ).split()
 PLURALS = "tokens api_keys secrets passwords cookies".split()
 PLAIN = (
-    "token_count tokens_total password_set has_token secret_name key keyboard api key_id monkey "
-    "token_type cookie_path credentials_file max_tokens_limit author secretary session_id"
+    "token_count tokens_total password_set tests_pass pass token_index secret_name key "
+    "keyboard api key_id monkey token_type cookie_path credentials_file max_tokens_limit "
+    "author secretary session_id"
 ).split()
 
 
@@ -260,6 +274,93 @@ def test_a_secret_looking_name_is_masked_at_any_depth(al, name: str) -> None:
             assert "s3cr3t" not in json.dumps(shown) and "1234" not in json.dumps(shown)
             assert al.MASK in json.dumps(shown)
     assert al._named(name, None, 0) is None and al._named(name, "", 0) == ""
+
+
+class Headers:
+    """Quacks like email.message.Message: names and values, and no registered Mapping."""
+
+    def __init__(self, *pairs: tuple[str, str]) -> None:
+        self._all = pairs
+
+    def keys(self) -> list[str]:
+        return [k for k, _ in self._all]
+
+    def items(self) -> list[tuple[str, str]]:
+        return list(self._all)
+
+    def __len__(self) -> int:
+        return len(self._all)
+
+
+@dataclasses.dataclass
+class Login:
+    user: str
+    password: object
+
+
+Pair = collections.namedtuple("Pair", "user token")
+MAIL = email.message.Message()
+MAIL["Authorization"] = "Bearer s3cr3t"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        types.MappingProxyType({"Authorization": "Bearer s3cr3t"}),
+        collections.UserDict(password="s3cr3t"),
+        MAIL,
+        Headers(("X-API-Key", "s3cr3t")),
+        {b"authorization": b"Bearer s3cr3t"},
+        [("Authorization", "Bearer s3cr3t")],
+        [[b"cookie", b"s3cr3t"]],
+        Pair("ann", "s3cr3t"),
+        Login("ann", "s3cr3t"),
+        Login("ann", "it's \\ s3cr3t, really"),
+        Login("ann", b"s3cr3t"),
+        Login("ann", ["a", "s3cr3t"]),
+        Login("ann", Login("x", "y, s3cr3t")),
+        Login("ann", "x" * 5000 + "s3cr3t"),
+        types.SimpleNamespace(api_key="s3cr3t", n=1),
+        argparse.Namespace(token="a) s3cr3t"),
+    ],
+    ids=lambda v: type(v).__name__,
+)
+def test_a_secret_is_masked_in_every_shape_a_name_can_have(al, value: object) -> None:
+    for shown in (al._clean(value), al._clean({"in": [value]})):
+        assert "s3cr3t" not in json.dumps(shown) and al.MASK in json.dumps(shown)
+
+
+def test_the_text_of_an_object_keeps_what_is_no_secret(al) -> None:
+    assert al._clean(Login("ann", None)) == "Login(user='ann', password=None)"
+    assert al._clean(Login("ann", "x")) == "Login(user='ann', password=[masked])"
+    seen = types.SimpleNamespace(tokens=512, token_count=3, raw="a=b")
+    assert al._clean(seen) == "namespace(tokens=512, token_count=3, raw='a=b')"
+    assert al._clean(Pair("ann", "")) == {"user": "ann", "token": ""}
+    assert al._clean(["password", "user"]) == ["password", "user"]  # names, not a pair
+    assert al._clean([("size", 3), (1, 2)]) == [["size", 3], [1, 2]]
+    long = types.SimpleNamespace(a="b" * 5000)
+    assert al._clean(long).endswith("[cut, 4096 of 5015 characters]")
+
+
+@pytest.mark.serial
+def test_a_long_text_is_read_in_linear_time(al) -> None:
+    class Text:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def __str__(self) -> str:
+            return self.text
+
+    began = time.monotonic()
+    for text in (
+        "a" * 10**6,
+        "a=" * 10**6,
+        "password='" * 10**5,
+        "password=(" * 10**5,
+        " " * 10**6,
+    ):
+        al._clean(Text(text))
+    assert time.monotonic() - began < 1
 
 
 @pytest.mark.parametrize("name", PLURALS)
@@ -290,6 +391,60 @@ def test_the_logger_masks_every_name_the_check_calls_a_secret(al) -> None:
     flagged = [n for n in names if check.secret_like(n)]
     assert len(flagged) > 100
     assert [n for n in flagged if al.secret_name(n) != "one"] == []
+
+
+def test_an_oversized_line_keeps_the_error(al, tmp_path: Path) -> None:
+    path = tmp_path / "o.log"
+    al.setup("demo", "1", file=path, stderr=False)
+    log = logging.getLogger("demo")
+    for fill in ("y", "\U0001f600"):
+        try:
+            raise ValueError("the cause")
+        except ValueError:
+            log.exception(fill * 4096, extra={"big": [fill * 4000] * 90, "trace_note": 1})
+        row = read(path)[-1]
+        assert path.read_bytes().splitlines()[-1].__len__() < al.MAX_LINE
+        assert (row["exception.type"], row["exception.message"]) == ("ValueError", "the cause")
+        assert row["exception.stacktrace"].endswith("ValueError: the cause\n")
+        assert "big" not in row and "bytes, over 131072" in row["log_error"]
+    huge = "\U0001f600" * 5000
+    try:
+        raise ValueError(huge)
+    except ValueError:
+        log.exception(huge)
+    row = read(path)[-1]
+    assert len(row["message"]) == 1000 and "last 1000" in row["log_error"]
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("outcome", "allow"),
+        ("outcome", ["success"]),
+        ("duration_ms", "3s"),
+        ("duration_ms", True),
+        ("duration_ms", -1),
+        ("duration_ms", float("nan")),
+        ("span_id", "b7ad6b7169203331"),
+        ("trace_id", "xyz"),
+        ("exception.type", ""),
+        ("exception.message", 3),
+        ("exception.stacktrace", None),
+    ],
+)
+def test_a_value_of_the_wrong_type_never_takes_a_reserved_name(
+    al, tmp_path: Path, name: str, value: object
+) -> None:
+    path = tmp_path / "r.log"
+    al.setup("demo", "1", file=path, stderr=False)
+    al.event(logging.getLogger("demo"), logging.INFO, "a.b", **{name: value})
+    row = read(path)[-1]  # valid against the schema
+    assert name not in row and f"field.{name}" in row
+
+
+def test_what_a_queue_leaves_of_an_exception_is_kept(al) -> None:
+    record = logging.makeLogRecord({"exc_text": "Traceback\nValueError: x"})
+    assert al._exception(record) == {"exception.stacktrace": "Traceback\nValueError: x"}
 
 
 # --- a program's lines ------------------------------------------------------------------------
@@ -394,7 +549,9 @@ def test_a_hook_that_was_there_still_runs(tmp_path: Path) -> None:
 
 @posix
 def test_a_killed_program_leaves_no_goodbye(tmp_path: Path) -> None:
-    done, rows = program(tmp_path, "log.info('working')\nos.kill(os.getpid(), 9)")
+    done, rows = program(
+        tmp_path, "log.info('working')\nimport signal\nos.kill(os.getpid(), signal.SIGKILL)"
+    )
     assert done.returncode == -signal.SIGKILL
     assert [r["event"] for r in rows] == ["process.start", None]
     assert rows[0]["pid"] > 0
@@ -595,6 +752,7 @@ def test_a_line_follows_the_path_when_the_file_is_moved_or_its_folder_deleted(
 
 
 @posix
+@pytest.mark.serial
 def test_a_held_lock_never_stops_a_line(al, tmp_path: Path) -> None:
     """Another process is stuck in a rotation: lines still go to the file, now past its cap."""
     import fcntl
@@ -629,6 +787,290 @@ def test_a_folder_that_takes_no_lock_file_still_takes_lines(al, tmp_path: Path, 
     assert capsys.readouterr().err.count("not rotated") == 1
 
 
+@pytest.mark.parametrize("target", ["/dev/full", "gone"])
+def test_a_stderr_that_cannot_be_written_leaves_the_exit_code_alone(
+    tmp_path: Path, target: str
+) -> None:
+    if target == "/dev/full" and not os.path.exists(target):
+        pytest.skip("no /dev/full")
+    source = (
+        "import sys, logging, applog\n"
+        "sys.stdin.read()\n"
+        f"applog.setup('demo', '1', file={str(tmp_path / 'c.log')!r})\n"
+        "logging.getLogger('demo').info('x')\n"
+    )
+    for code in ("", "sys.exit(3)"):
+        if target == "gone":
+            read_end, write_end = os.pipe()
+        else:
+            read_end, write_end = os.open(os.devnull, os.O_RDONLY), os.open(target, os.O_WRONLY)
+        running = subprocess.Popen(
+            [PY, "-c", source + code], stdin=subprocess.PIPE, stderr=write_end, env=child_env()
+        )
+        os.close(write_end)
+        os.close(read_end)
+        running.communicate(b"", timeout=60)
+        assert running.returncode == (3 if code else 0)
+    assert len(lines_of(read(tmp_path / "c.log"))) == 2
+
+
+def test_a_program_that_logs_to_a_broken_stderr_can_still_use_it_later(al, tmp_path, capfd) -> None:
+    class Once(io.TextIOWrapper):
+        broken = True
+
+        def flush(self) -> None:
+            if self.broken:
+                raise OSError(errno.ENOSPC, "full")
+            super().flush()
+
+    al.setup("demo", "1", file=False)
+    kept, sys.stderr = sys.stderr, Once(open(os.dup(2), "wb"), "utf-8")
+    try:
+        logging.getLogger("demo").info("lost")
+        sys.stderr.broken = False
+        sys.stderr.write("still here")
+        sys.stderr.flush()
+    finally:
+        sys.stderr.close()
+        sys.stderr = kept
+    assert "still here" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("asked", "level", "bad"),
+    [
+        ({"level": "debug"}, logging.DEBUG, []),
+        ({"level": "WARN"}, logging.WARNING, []),
+        ({"level": "loud"}, logging.INFO, ["loud"]),
+        ({"level": None}, logging.INFO, [None]),
+        ({"stderr": "error"}, logging.INFO, []),
+        ({"stderr": None}, logging.INFO, [None]),
+    ],
+)
+def test_a_level_may_be_a_name_and_a_wrong_one_is_said(
+    al, tmp_path: Path, asked: dict, level: int, bad: list
+) -> None:
+    path = tmp_path / "l.log"
+    al.setup("demo", "1", file=path, **{"stderr": False, **asked})
+    assert logging.getLogger().level == level
+    assert [r["value"] for r in read(path) if r["event"] == "log.bad_level"] == bad
+
+
+@pytest.mark.parametrize("asked", [{"file": 3.5}, {"max_bytes": "big"}, {"file": "a\0b"}])
+def test_a_setup_that_cannot_work_is_said_and_the_program_goes_on(al, capsys, asked: dict) -> None:
+    log = al.setup("demo", "1", **asked)
+    assert al.setup("demo", "1", **asked) is log
+    logging.getLogger("demo").warning("still here")
+    err = capsys.readouterr().err
+    assert "still here" in err and ("no log file" in err or "not written" in err)
+
+
+def test_a_setup_that_breaks_half_way_is_said(al, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(al.Log, "_watch", lambda self: 1 / 0)
+    log = al.setup("demo", "1", file=False)
+    assert "not set up in full: ZeroDivisionError" in capsys.readouterr().err
+    logging.getLogger("demo").warning("still here")
+    assert "still here" in capsys.readouterr().err and al.setup("demo", "1", file=False) is log
+
+
+@posix
+def test_setup_in_a_deleted_folder_does_not_stop_the_program(tmp_path: Path) -> None:
+    source = (
+        "import os, tempfile, applog, logging\n"
+        "os.chdir(tempfile.mkdtemp()); os.rmdir(os.getcwd())\n"
+        "applog.setup('demo', '1', file='x.log')\n"
+        "logging.getLogger('demo').info('on'); print('done')\n"
+    )
+    done = subprocess.run(
+        [PY, "-c", source], capture_output=True, text=True, env=child_env(), check=False
+    )
+    assert (done.returncode, done.stdout) == (0, "done\n") and "no log file" in done.stderr
+
+
+def test_no_home_folder_makes_no_folder_named_tilde(al, tmp_path, monkeypatch, capsys) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(al.os.path, "expanduser", lambda p: p)
+    al.setup("demo", "1")
+    assert "no home folder" in capsys.readouterr().err and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_a_line_logged_while_a_line_is_written_waits_its_turn(
+    al, tmp_path: Path, monkeypatch, locked: bool
+) -> None:
+    """What a signal handler does, at each step of a write that a signal can come after."""
+    if os.name == "nt" and not locked:
+        pytest.skip("Windows always locks")
+    path = tmp_path / "sig.log"
+    log = al.setup("demo", "1", file=path, stderr=False, lock_writes=locked, max_bytes=900, keep=90)
+    name = logging.getLogger("demo")
+    fired = []
+
+    def after(owner: object, step: str) -> None:
+        real = getattr(owner, step)
+
+        def run(*args: object, **more: object) -> object:
+            result = real(*args, **more)
+            if not fired:
+                fired.append(step)
+                name.warning("from the handler at %s", step)
+            return result
+
+        monkeypatch.setattr(owner, step, run)
+
+    steps = [(al.os, "open"), (al.os, "write"), (al.os, "replace"), (log._file, "_lock")]
+    for owner, step in steps:
+        after(owner, step)
+        for n in range(12):
+            name.info("line %d at %s", n, step)
+        assert fired == [step]
+        fired.clear()
+        monkeypatch.undo()
+    rows = [r for p in tmp_path.glob("sig.log*") for r in read(p)]
+    said = collections.Counter(r["message"] for r in rows if r["event"] is None)
+    assert len(said) == 13 * len(steps) and set(said.values()) == {1} and log.lost == 0
+
+
+def test_a_line_that_waited_behind_a_failed_one_is_still_written(al, tmp_path, monkeypatch) -> None:
+    path = tmp_path / "f.log"
+    log = al.setup("demo", "1", file=path, stderr=False)
+    real, name = log._file._put, logging.getLogger("demo")
+
+    def fail_once(data: bytes) -> None:
+        monkeypatch.setattr(log._file, "_put", real)
+        name.info("behind it")  # as a signal handler would
+        raise OSError(errno.EIO, "disk")
+
+    monkeypatch.setattr(log._file, "_put", fail_once)
+    name.info("lost")
+    assert [r["message"] for r in read(path)] == ["started", "behind it"] and log.lost == 1
+
+
+@posix
+def test_a_descriptor_the_program_closed_and_reused_is_not_written_to(al, tmp_path: Path) -> None:
+    path, own = tmp_path / "d.log", tmp_path / "data.db"
+    log = al.setup("demo", "1", file=path, stderr=False, lock_writes=False)
+    number = log._file._fd
+    os.close(number)
+    mine = os.open(own, os.O_WRONLY | os.O_CREAT)
+    assert mine == number
+    logging.getLogger("demo").info("x")
+    os.write(mine, b"data")  # still open: the logger did not close it either
+    os.close(mine)
+    assert own.read_bytes() == b"data" and read(path)[-1]["message"] == "x"
+
+
+@posix
+def test_the_log_never_takes_the_number_of_a_closed_stderr(tmp_path: Path) -> None:
+    source = (
+        "import os; os.close(2)\n"
+        f"import applog, logging; applog.setup('demo', '1', file={str(tmp_path / 'n.log')!r}, "
+        "lock_writes=False, run_id='r1')\n"  # os.urandom may hold a descriptor of its own
+        "logging.getLogger('demo').info('x')\n"
+        "try: os.write(2, b'from a C library')\nexcept OSError: pass\n"
+    )
+    assert subprocess.run([PY, "-c", source], env=child_env(), check=False).returncode == 0
+    assert [r["message"] for r in read(tmp_path / "n.log")] == ["started", "x", "stopped"]
+
+
+@posix
+def test_a_linked_log_rotates_in_the_folder_it_is_in(al, tmp_path: Path) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "l.log").symlink_to(tmp_path / "real" / "l.log")
+    al.setup("demo", "1", file=tmp_path / "l.log", stderr=False, max_bytes=300)
+    for n in range(5):
+        logging.getLogger("demo").info("line %d", n)
+    assert (tmp_path / "l.log").is_symlink() and (tmp_path / "real" / "l.log.1").exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["l.log", "real"]
+
+
+@posix
+def test_a_log_far_past_its_limit_says_so_once(al, tmp_path: Path, capsys) -> None:
+    log = al.setup("demo", "1", file=tmp_path / "g.log", stderr=False, max_bytes=200)
+    holder = log._file._lock(0)
+    for _ in range(30):
+        logging.getLogger("demo").info("x")
+    log._file._unlock(holder)
+    assert capsys.readouterr().err.count("past ten times its size limit") == 1 and log.lost == 0
+
+
+@posix
+def test_only_a_held_lock_reads_as_one(al, tmp_path: Path, monkeypatch) -> None:
+    """EALREADY is a BlockingIOError to Python too, and means nothing about our lock."""
+
+    def refuse(*_: object) -> None:
+        raise OSError(errno.EALREADY, "already")
+
+    monkeypatch.setattr(al.fcntl, "flock", refuse)
+    path = tmp_path / "e.log"
+    log = al.setup("demo", "1", file=path, stderr=False, lock_writes=True)
+    logging.getLogger("demo").info("kept")
+    assert read(path)[-1]["message"] == "kept" and log.lost == 0
+
+
+class Awkward:
+    def __bool__(self) -> bool:
+        raise RuntimeError("no truth in it")
+
+    __eq__ = __hash__ = None  # type: ignore[assignment]
+
+
+def test_nothing_a_caller_passes_raises_into_it(al, tmp_path: Path, monkeypatch) -> None:
+    class Bad:
+        def write(self, text: str) -> None:
+            raise RuntimeError("no")
+
+    al.setup("demo", "1", file=tmp_path / "n.log")
+    monkeypatch.setattr(sys, "stderr", Bad())
+    log = logging.getLogger("demo")
+    log.warning("x", extra={"event": Awkward(), "run_id": Awkward(), "n": Awkward()})
+    al.event(log, "info", "a.named_level")
+    al.event(log, "nonsense", "a.wrong_level")
+    al.event(log, logging.INFO, "a.bad_exc", exc_info="yes")
+    al.event(object(), logging.INFO, "a.no_logger")  # type: ignore[arg-type]
+    rows = {r["event"]: r["level"] for r in read(tmp_path / "n.log")}
+    assert (rows["a.named_level"], rows["a.wrong_level"]) == ("INFO", "ERROR")
+
+
+def test_two_threads_that_set_up_at_once_get_one_setup(al, tmp_path: Path, monkeypatch) -> None:
+    real = al._start
+
+    def slow(*args: object) -> None:
+        time.sleep(0.05)
+        real(*args)
+
+    monkeypatch.setattr(al, "_start", slow)
+    got: list = []
+    ask = [
+        threading.Thread(target=lambda: got.append(al.setup("demo", "1", file=tmp_path / "t.log")))
+        for _ in range(4)
+    ]
+    for t in ask:
+        t.start()
+    for t in ask:
+        t.join()
+    assert len({id(g) for g in got}) == 1 and len(read(tmp_path / "t.log")) == 1
+
+
+def test_a_keyboard_interrupt_is_no_crash(tmp_path: Path) -> None:
+    done, rows = program(tmp_path, "raise KeyboardInterrupt")
+    assert [(r["event"], r["level"]) for r in lines_of(rows)] == [("process.interrupted", "WARN")]
+    assert "KeyboardInterrupt" in done.stderr
+
+
+def test_a_key_cannot_drive_the_terminal(al, tmp_path: Path, capsys) -> None:
+    al.setup("demo", "1", file=False)
+    logging.getLogger("demo").info("m", extra={"a\x1b[2J\nb": 1})
+    assert capsys.readouterr().err.endswith("demo: m a\\x1b[2J\\nb=1\n")
+
+
+def test_the_goodbye_counts_a_bounded_number_of_texts(al) -> None:
+    tally = al._Tally()
+    for n in range(1200):
+        tally.handle(logging.makeLogRecord({"msg": f"m{n}", "levelno": logging.WARNING}))
+    assert len(tally.about) == 1001 and tally.about["[other]"] == 200
+
+
 @posix
 def test_a_new_file_is_private_from_its_first_moment(al, tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(al.os, "fchmod", lambda *a: None)  # no later repair to lean on
@@ -656,8 +1098,11 @@ def test_a_file_another_process_already_rotated_is_not_rotated_again(al, tmp_pat
     path.write_text("new\n")
     assert log._file._rotate() is True
     assert path.read_text() == "new\n" and not (tmp_path / "t.log.2").exists()
+    logging.getLogger("demo").info("two")
+    assert "two" in path.read_text() and "two" not in (tmp_path / "t.log.1").read_text()
 
 
+@pytest.mark.serial
 def test_a_line_that_cannot_have_the_lock_is_counted_never_written_over(
     al, tmp_path: Path, monkeypatch, capsys
 ) -> None:
@@ -690,7 +1135,7 @@ def test_the_lock_is_given_back_though_a_forked_child_still_holds_a_copy(al, tmp
 @posix
 def test_a_file_system_without_locks_still_takes_lines(al, tmp_path: Path, monkeypatch) -> None:
     def refuse(*_: object) -> None:
-        raise OSError(37, "No locks available")
+        raise OSError(errno.ENOLCK, "No locks available")
 
     monkeypatch.setattr(al.fcntl, "flock", refuse)
     path = tmp_path / "k.log"

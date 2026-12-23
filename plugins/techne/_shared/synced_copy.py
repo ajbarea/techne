@@ -38,6 +38,9 @@ def sync_file(
     if not dest.parent.resolve().is_relative_to(repo.resolve()):
         print(f"{repo.name}: {rel} is outside the repo through a symlinked folder, refused")
         return True
+    if dest.is_dir():
+        print(f"{repo.name}: {rel} is a folder, refused")
+        return True
     if dest.is_file() and filecmp.cmp(src, dest, shallow=False):
         return False
     state = "differs" if dest.is_file() else "missing"

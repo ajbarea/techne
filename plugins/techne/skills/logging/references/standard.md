@@ -2,8 +2,7 @@
 # Logging standard
 
 What a repo's logs must do so that a bug can be found from the logs alone, on a laptop and in a
-CI run. `scripts/logcheck.py` checks the parts a program can check; the rest is what a reviewer
-reads for. Sources are listed at the end.
+CI run. `scripts/logcheck.py` checks what a program can check; a reviewer reads for the rest.
 
 `# research(2026-10)`, refreshed `# research(2026-12)` (2026-12-01 and 2026-12-23).
 
@@ -35,7 +34,7 @@ call, a log file without a cap, or a program that sets up no logging.
   `# research(2026-12)`
 - **Start, stop and crash are lines** (OWASP lists start-ups and shut-downs). A start line, a line
   at normal exit, and one for an uncaught exception, in a thread too. A log that ends with neither
-  was killed. `# research(2026-12)`
+  was killed, left through `os._exit` or `exec`, or is still running. `# research(2026-12)`
 - **A unit of work ends in one summary line**: `outcome`, `duration_ms` as a number, and the counts
   that explain it. Common; no measured benefit found. `# research(2026-12)`
 - **A refusal names what it compared.** A guard or check that refuses logs, at warning, both

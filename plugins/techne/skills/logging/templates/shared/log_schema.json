@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$comment": "The canonical copy is in techne (plugins/techne/skills/logging/templates/shared/); edit it there and run sync_logger.py, never a copy.",
   "title": "One log line",
-  "description": "One JSON object per physical line, in UTF-8, ending in LF. Every writer, in any language, writes these keys first and in this order, then the event's own fields with their real types. log_samples.jsonl holds what a writer must produce for given calls.",
+  "description": "One JSON object per physical line, in UTF-8, ending in LF. Every writer, in any language, writes these keys first and in this order, then the event's own fields with their real types. A field whose name is a key above it, or whose value breaks the type given here (outcome: allow), is written as field.<name>. log_samples.jsonl holds what a writer must produce for given calls.",
   "type": "object",
   "required": ["ts", "level", "target", "event", "message", "service", "version", "run_id"],
   "properties": {
@@ -40,15 +40,41 @@
     },
     "duration_ms": { "type": "number", "minimum": 0 }
   },
-  "dependentRequired": { "span_id": ["trace_id"], "outcome": ["duration_ms"] },
+  "dependentRequired": { "span_id": ["trace_id"] },
   "x-limits": {
-    "description": "A longer value is cut to this many characters and ends in [cut, N of M characters]; a longer list or object keeps this many items; a deeper one reads [too deep].",
+    "description": "text: a longer value is cut to its first 4096 characters (Unicode code points, not bytes) and ends in [cut, N of M characters]. stacktrace: a longer traceback keeps its last 16384 characters, after [cut, last N of M characters]. items: a longer list ends in one more entry, [cut, N of M items], and a longer object in the key [cut] with N of M items. depth: an object or list this many levels down reads [too deep]; a field's own value is level 0. line: a longer line, in bytes, keeps the keys named in this schema and says in log_error that the others were left out. A number JSON cannot hold (NaN, an infinity, an integer outside -2^63 to 2^64-1) is written as text.",
     "text": 4096,
+    "stacktrace": 16384,
     "items": 100,
-    "depth": 6
+    "depth": 6,
+    "line": 131072
   },
   "x-masked": {
-    "description": "What the value under a secret-looking name (api_key, password, Authorization) becomes. null, true, false and an empty string stay, so a line can say a secret was missing; so does a number under a plural (tokens: 512).",
-    "text": "[masked]"
+    "description": "What the value under a secret-looking name becomes, at any depth, and in a list's [name, value] pair. Split the name into lower-case words at case changes, digits and punctuation. It holds one secret when a word is in words or ends in one of endings, or two words in a row are one of pairs; many, when that is so but for a final s, which plurals lists for words. It is not secret when a word after the last such word is in describing (token_count). null, true, false and an empty string stay, so a line can say a secret was missing; under many, so does a number (tokens: 512), and an object is read name by name.",
+    "text": "[masked]",
+    "words": [
+      "accesskey", "apikey", "authorization", "bearer", "cookie", "cred", "credential",
+      "credentials", "creds", "dsn", "jwt", "otp", "passcode", "passphrase", "passwd", "password",
+      "privatekey", "pwd", "secret", "secretkey", "token"
+    ],
+    "plurals": [
+      "apikeys", "cookies", "passphrases", "passwords", "secrets", "tokens"
+    ],
+    "endings": [
+      "apikey", "passphrase", "passwd", "password", "secret", "token"
+    ],
+    "pairs": [
+      "access key", "account key", "admin pass", "api key", "auth header", "auth key",
+      "connection string", "database url", "db pass", "encryption key", "ftp pass", "login pass",
+      "mail pass", "master key", "private key", "proxy pass", "root pass", "secret key",
+      "session key", "shared key", "signing key", "smtp pass", "ssh key", "user pass"
+    ],
+    "describing": [
+      "accuracy", "age", "budget", "char", "chars", "cost", "count", "counts", "dir", "env",
+      "exists", "expires", "expiry", "field", "file", "files", "hint", "id", "ids", "index",
+      "kind", "label", "len", "length", "limit", "loss", "missing", "name", "names", "offset",
+      "ok", "path", "paths", "per", "position", "prefix", "present", "rate", "scope", "scopes",
+      "set", "size", "source", "status", "total", "ttl", "type", "types", "usage", "valid", "var"
+    ]
   }
 }

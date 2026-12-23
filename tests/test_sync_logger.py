@@ -1,5 +1,7 @@
 """sync_logger.py: where a copy of the shared logger goes, and what --check reports."""
 
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -79,6 +81,74 @@ def test_a_path_outside_the_repo_or_a_new_name_is_a_usage_error(repo: Path, path
 def test_a_folder_that_is_no_repository_is_named(tmp_path: Path) -> None:
     done = run("--check", tmp_path)
     assert done.returncode == 1 and str(tmp_path) in done.stderr
+
+
+def test_techne_itself_is_never_overwritten_from_another_checkout(tmp_path: Path) -> None:
+    """The plugin cache, or a second worktree, holds a script beside older canonical files."""
+    plugin = SKILL.parents[1]
+    cache = tmp_path / "cache" / "techne"
+    for part in ("skills/logging", "_shared"):
+        shutil.copytree(plugin / part, cache / part)
+    source = (
+        tmp_path / "work" / "plugins" / "techne" / "skills" / "logging" / "templates" / "shared"
+    )
+    source.mkdir(parents=True)
+    newer = LOGGER + b"# a change not released yet\n"
+    (source / "applog.py").write_bytes(newer)
+    subprocess.run(["git", "init", "-q", str(tmp_path / "work")], check=True)
+    for how in ([], ["--force"], ["--check"]):
+        done = subprocess.run(
+            [
+                sys.executable,
+                cache / "skills/logging/scripts/sync_logger.py",
+                *how,
+                tmp_path / "work",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.returncode == 1 and "no copy" in done.stdout
+        assert (source / "applog.py").read_bytes() == newer
+
+
+def test_a_deleted_or_renamed_copy_does_not_pass(repo: Path) -> None:
+    for rel in ("src/applog.py", "tests/log_samples.jsonl"):
+        run("--add", rel, repo)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    (repo / "src/applog.py").rename(repo / "src/jsonlog.py")
+    done = run("--check", repo)
+    assert done.returncode == 1
+    assert "src/applog.py missing" in done.stdout
+    assert "src/jsonlog.py is a copy under another name" in done.stdout
+
+
+def test_a_dangling_link_and_a_folder_in_the_way_are_refused(repo: Path) -> None:
+    (repo / "applog.py").symlink_to("nowhere")
+    assert "symlink, refused" in run("--check", repo).stdout
+    (repo / "log_schema.json").mkdir()
+    done = run("--add", "log_schema.json", repo)
+    assert done.returncode == 1 and "is a folder, refused" in done.stdout
+
+
+def test_a_mistyped_repo_makes_no_folder_and_stops_no_other(repo: Path, tmp_path: Path) -> None:
+    done = run("--add", "src/applog.py", tmp_path / "no" / "such", repo)
+    assert done.returncode == 1 and "no/such" in done.stderr
+    assert not (tmp_path / "no").exists() and (repo / "src/applog.py").exists()
+
+
+def test_a_git_variable_from_a_hook_does_not_pick_another_repo(repo: Path, tmp_path: Path) -> None:
+    run("--add", "applog.py", repo)
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    done = subprocess.run(
+        [sys.executable, SYNC, "--check", str(repo)],
+        env={**os.environ, "GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (done.returncode, done.stdout) == (0, "shared logger copies match\n")
 
 
 def test_an_ignored_copy_is_left_alone_and_techne_itself_is_not_its_own_copy(repo: Path) -> None:

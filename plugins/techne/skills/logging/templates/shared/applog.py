@@ -32,7 +32,9 @@ limits are in log_schema.json; log_samples.jsonl holds what a writer in any lang
   drives are not recognised: pass lock_writes=True.
 - process.start and process.stop always reach the file, whatever the level. A run with a start and
   no stop was killed, or left through os._exit or exec, or is still running.
-- Field names that look secret are masked. Message text and exception text are not searched.
+- A value under a name that looks secret is masked, in nested objects, raw header lists and the text
+  of other objects too. Message text, exception text and command lines are not searched.
+- A field that breaks the schema's type for its name (outcome="allow") is written as field.outcome.
 - A forked child keeps its parent's run_id and says no goodbye. A child that starts afresh (a
   spawned worker) calls setup itself.
 
@@ -52,6 +54,8 @@ import sys
 import threading
 import time
 import traceback
+from collections import deque
+from collections.abc import Iterable, Mapping
 from functools import lru_cache
 from itertools import islice
 
@@ -73,22 +77,26 @@ LOCK_WAIT = 5.0  # seconds a write waits for the lock where every write takes it
 # --- values ----------------------------------------------------------------------------------
 
 _SECRET = {
-    "password", "passwd", "passphrase", "pwd", "secret", "token", "apikey", "authorization",
-    "cookie", "credential", "credentials", "bearer", "jwt", "accesskey", "secretkey",
-    "privatekey",
+    "password", "passwd", "passphrase", "passcode", "pwd", "secret", "token", "apikey",
+    "authorization", "cookie", "cred", "creds", "credential", "credentials", "bearer", "jwt", "otp",
+    "dsn", "accesskey", "secretkey", "privatekey",
 }  # fmt: skip
 _SECRETS = {"passwords", "passphrases", "secrets", "tokens", "apikeys", "cookies"}
+_ENDINGS = ("password", "passwd", "passphrase", "secret", "token", "apikey")  # PGPASSWORD
 _SECRET_PAIRS = {
-    ("api", "key"), ("private", "key"), ("access", "key"), ("secret", "key"),
-    ("client", "secret"), ("connection", "string"),
+    ("api", "key"), ("private", "key"), ("access", "key"), ("secret", "key"), ("signing", "key"),
+    ("encryption", "key"), ("auth", "key"), ("master", "key"), ("session", "key"), ("ssh", "key"),
+    ("account", "key"), ("shared", "key"), ("auth", "header"), ("connection", "string"),
+    ("database", "url"), ("db", "pass"), ("smtp", "pass"), ("mail", "pass"), ("user", "pass"),
+    ("admin", "pass"), ("root", "pass"), ("ftp", "pass"), ("proxy", "pass"), ("login", "pass"),
 }  # fmt: skip
-_SECRET_PAIRS |= {(first, second + "s") for first, second in _SECRET_PAIRS}
-# A name with one of these describes a secret and does not hold one: token_count.
+# After the secret word, one of these describes the secret instead of holding it: token_count.
 _DESCRIBES = {
     "count", "counts", "len", "length", "size", "type", "types", "name", "names", "kind", "path",
     "paths", "file", "files", "dir", "env", "var", "field", "label", "limit", "budget", "usage",
-    "total", "prefix", "hint", "present", "exists", "missing", "set", "ok", "is", "has", "expiry",
-    "expires", "ttl", "scope", "scopes", "id", "ids", "per", "char", "chars",
+    "total", "prefix", "hint", "present", "exists", "missing", "set", "ok", "expiry", "expires",
+    "ttl", "scope", "scopes", "id", "ids", "per", "char", "chars", "index", "position", "offset",
+    "status", "valid", "source", "age", "cost", "rate", "loss", "accuracy",
 }  # fmt: skip
 _WORD = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
 
@@ -98,20 +106,20 @@ def secret_name(name: str) -> str:
     """ "one" when a field of this name would hold a secret, "many" for a plural (tokens), which
     may also be a count, and "" for any other name."""
     words = [w.lower() for w in _WORD.findall(name)]
-    # The id of id_token and the set of Set-Cookie are part of the secret's name.
-    describing = {
-        w
-        for w, after in zip(words, [*words[1:], ""])
-        if (w, after) not in {("id", "token"), ("set", "cookie")}
-    }
-    if describing & _DESCRIBES:
+    one = many = -1  # where the last secret word of each kind stands
+    for i, word in enumerate(words):
+        pair = (words[i - 1], word) if i else ("", "")
+        if word in _SECRET or word.endswith(_ENDINGS) or pair in _SECRET_PAIRS:
+            one = i
+        elif word.endswith("s") and (
+            word in _SECRETS
+            or word[:-1].endswith(_ENDINGS)
+            or (pair[0], word[:-1]) in _SECRET_PAIRS
+        ):
+            many = i
+    if _DESCRIBES & set(words[max(one, many) + 1 :]):
         return ""
-    if _SECRET & set(words):
-        return "one"
-    pairs = {p for p in zip(words, words[1:]) if p in _SECRET_PAIRS}
-    if any(not second.endswith("s") for _, second in pairs):
-        return "one"
-    return "many" if pairs or _SECRETS & set(words) else ""
+    return "one" if one >= 0 else "many" if many >= 0 else ""
 
 
 def _cut(text: str, limit: int = MAX_TEXT) -> str:
@@ -130,6 +138,55 @@ def _text(value: object) -> str:
         return f"[{type(value).__name__}: str() raised {type(e).__name__}]"
 
 
+# In the text of an object, a secret's name and what follows it: password='...', "token": ...
+_IN_TEXT = re.compile(
+    r"""(?<![\w-])([\w-]+)(["']?\s*(?::|=)\s*)
+    ([bBuUrR]{0,2}(?:'(?:[^'\\]|\\.)*(?:'|\\?\Z)|"(?:[^"\\]|\\.)*(?:"|\\?\Z))
+    |(?<==)[^,)\]}(\[{\n]*(?:[(\[{].*)?|[^\n]*)""",
+    re.X | re.S,
+)
+
+
+def _hidden(found: re.Match) -> str:
+    kind, shown = secret_name(found.group(1)), found.group(3).strip()
+    if not kind or shown in ("", "None", "True", "False", "''", '""'):
+        return found.group()
+    if kind == "many" and re.fullmatch(r"-?\d+(?:\.\d+)?", shown):
+        return found.group()
+    return f"{found.group(1)}{found.group(2)}{MASK}"
+
+
+def _object(value: object) -> str:
+    """The text of an object this module has no JSON for, such as a dataclass or a namespace,
+    with the values it gives under secret-looking names masked."""
+    try:
+        text = str(value)
+        head = _IN_TEXT.sub(_hidden, text[:MAX_TEXT])
+    except Exception:
+        return _text(value)  # it says what str() raised
+    return _cut(head, 2 * MAX_TEXT) + (
+        f"[cut, {MAX_TEXT} of {len(text)} characters]" if len(text) > MAX_TEXT else ""
+    )
+
+
+def _key(name: object) -> str:
+    return _text(name.decode("latin-1") if isinstance(name, bytes) else name)
+
+
+def _pairs(value: object) -> Iterable | None:
+    """The names and values of anything that maps one to the other: a dict, the headers of an
+    HTTP library, a named tuple."""
+    if isinstance(value, tuple):
+        names = getattr(value, "_fields", None)
+        return list(zip(names, value)) if isinstance(names, tuple) else None
+    cls = type(value)
+    if isinstance(value, Mapping) or all(
+        callable(getattr(cls, m, None)) for m in ("items", "keys")
+    ):
+        return value.items()  # ty: ignore[missing-attribute]
+    return None
+
+
 def _masked(value: object, many: bool, depth: int) -> object:
     """What may be shown of a value under a secret-looking name: that it is unset, and under a
     plural a count (tokens: 512), alone or by name."""
@@ -137,18 +194,19 @@ def _masked(value: object, many: bool, depth: int) -> object:
         return value
     if many and isinstance(value, (int, float)):
         return _clean(value)
-    if many and isinstance(value, dict) and depth < MAX_DEPTH:
+    pairs = _pairs(value) if many and depth < MAX_DEPTH else None
+    if pairs is not None:
         return {
-            _text(k): _masked(v, not isinstance(k, str) or secret_name(k) != "one", depth + 1)
-            for k, v in islice(value.items(), MAX_ITEMS)
+            _key(k): _masked(v, secret_name(_key(k)) != "one", depth + 1)
+            for k, v in islice(pairs, MAX_ITEMS)
         }
     return MASK
 
 
 def _named(name: object, value: object, depth: int) -> object:
     """A field's value, masked when its name looks secret."""
-    kind = secret_name(name) if isinstance(name, str) else ""
     try:
+        kind = secret_name(_key(name))
         return _masked(value, kind == "many", depth) if kind else _clean(value, depth)
     except Exception as e:  # a value that changes while it is read, or whose methods raise
         return f"[{type(value).__name__}: {type(e).__name__} while it was read]"
@@ -176,17 +234,19 @@ def _clean(value: object, depth: int = 0) -> object:
             if len(value) <= MAX_TEXT
             else (f"{_cut(shown[:MAX_TEXT])}[cut, {MAX_TEXT} of {len(value)} bytes]")
         )
-    if isinstance(value, dict):
+    pairs = _pairs(value)
+    if pairs is not None:
         if depth >= MAX_DEPTH:
             return "[too deep]"
-        out = {_text(k): _named(k, v, depth + 1) for k, v in islice(value.items(), MAX_ITEMS)}
-        if len(value) > MAX_ITEMS:
-            out["[cut]"] = f"{MAX_ITEMS} of {len(value)} items"
+        out = {_key(k): _named(k, v, depth + 1) for k, v in islice(pairs, MAX_ITEMS)}
+        count = len(value)  # ty: ignore[invalid-argument-type]
+        if count > MAX_ITEMS:
+            out["[cut]"] = f"{MAX_ITEMS} of {count} items"
         return out
     if isinstance(value, (list, tuple, set, frozenset)):
         if depth >= MAX_DEPTH:
             return "[too deep]"
-        items = [_clean(v, depth + 1) for v in islice(value, MAX_ITEMS)]
+        items = [_item(v, depth + 1) for v in islice(value, MAX_ITEMS)]
         if isinstance(value, (set, frozenset)):
             items.sort(key=str)  # a set has no order; the same set reads the same each run
         if len(value) > MAX_ITEMS:
@@ -195,7 +255,17 @@ def _clean(value: object, depth: int = 0) -> object:
     if isinstance(value, BaseException):
         return _cut(f"{_kind(type(value))}: {_text(value)}")
     date = getattr(value, "isoformat", None)
-    return _text(date() if callable(date) else value)
+    return _text(date()) if callable(date) else _object(value)
+
+
+def _item(value: object, depth: int) -> object:
+    """One entry of a list. A pair with a secret's name first, as HTTP libraries keep raw
+    headers, is masked like a field."""
+    if isinstance(value, (tuple, list)) and len(value) == 2 and isinstance(value[0], (str, bytes)):
+        name = _key(value[0])
+        if secret_name(name):
+            return [name, _named(name, value[1], depth)]
+    return _clean(value, depth)
 
 
 def _kind(cls: type) -> str:
@@ -214,6 +284,16 @@ _HEX = {
     "span_id": re.compile(r"(?!0{16})[0-9a-f]{16}"),
 }
 _TRACEPARENT = re.compile(r"00-((?!0{32})[0-9a-f]{32})-((?!0{16})[0-9a-f]{16})-[0-9a-f]{2}")
+
+
+# The fields the schema gives a type. A caller's value that breaks it is written as field.<name>.
+_TYPED = {
+    "outcome": lambda v: v in ("success", "failure", "cancelled"),
+    "duration_ms": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0,
+    "exception.type": lambda v: isinstance(v, str) and v != "",
+    "exception.message": lambda v: isinstance(v, str),
+    "exception.stacktrace": lambda v: isinstance(v, str),
+}
 
 
 def _level(number: int) -> str:
@@ -254,14 +334,17 @@ def _entry(record: logging.LogRecord, log: Log) -> dict:
     for key in ("run_id", "trace_id", "span_id"):  # a line about another run or span names it
         value = fields.get(key)
         fits = _HEX[key].fullmatch(str(value)) if key in _HEX else value not in (None, "")
-        if fits:
+        if fits and (key != "span_id" or "trace_id" in line):
             line[key] = _text(fields.pop(key))
     failure = _exception(record)
     for key, value in fields.items():
         shown = _text(key)
         if shown in _CORE or shown in _HEX or shown == "run_id" or shown in failure:
             shown = f"field.{shown}"
-        line[shown] = _named(key, value, 0)
+        value = _named(key, value, 0)
+        if shown in _TYPED and not _TYPED[shown](value):
+            shown = f"field.{shown}"
+        line[shown] = value
     line.update(failure)
     return line
 
@@ -286,20 +369,21 @@ def _exception(record: logging.LogRecord) -> dict:
     return found
 
 
-def _json(line: dict) -> bytes:
+def _dump(line: dict) -> bytes:
     # ASCII only: a reader that splits on U+2028 or U+0085, as str.splitlines does, still gets
     # one line.
-    data = json.dumps(line, separators=(",", ":"), allow_nan=False).encode("ascii") + b"\n"
+    return json.dumps(line, separators=(",", ":"), allow_nan=False).encode("ascii") + b"\n"
+
+
+def _json(line: dict) -> bytes:
+    data = _dump(line)
     if len(data) > MAX_LINE:
-        keep = {
-            k: v
-            for k, v in line.items()
-            if k in _CORE or k in _HEX or k in ("run_id", "exception.type")
-        }
-        keep["log_error"] = (
-            f"the line was {len(data)} bytes, over {MAX_LINE}; its own fields were left out"
-        )
-        data = json.dumps(keep, separators=(",", ":"), allow_nan=False).encode("ascii") + b"\n"
+        said = f"the line was {len(data)} bytes, over {MAX_LINE}; its own fields were left out"
+        keep = {k: line[k] for k in (*_CORE, "run_id", *_HEX, *_TYPED) if k in line}
+        data = _dump({**keep, "log_error": said})
+        if len(data) > MAX_LINE:  # long texts outside ASCII, at up to 12 bytes a character
+            keep = {k: v[-1000:] if isinstance(v, str) else v for k, v in keep.items()}
+            data = _dump({**keep, "log_error": f"{said}, and its texts cut to their last 1000"})
     return data
 
 
@@ -336,6 +420,39 @@ def _plain(line: dict, record: logging.LogRecord) -> str:
 # --- where lines go --------------------------------------------------------------------------
 
 
+def _say(text: str) -> None:
+    """Write to sys.stderr as it is now, so a redirect is followed. Raises when it cannot."""
+    stream = sys.stderr
+    if stream is None:
+        return
+    try:
+        stream.write(text)
+        stream.flush()
+    except Exception:
+        _discard(stream)
+        raise
+
+
+def _discard(stream) -> None:
+    """Empty a stream that failed. Text left in its buffer would fail again when Python flushes
+    it at exit, and turn the program's exit code into 120."""
+    try:
+        fd = stream.fileno()
+        hole = os.open(os.devnull, os.O_WRONLY)
+        try:
+            kept = os.dup(fd)
+            try:
+                os.dup2(hole, fd)
+                stream.flush()
+            finally:
+                os.dup2(kept, fd)
+                os.close(kept)
+        finally:
+            os.close(hole)
+    except Exception:
+        pass  # no file under it, so nothing for the exit to flush
+
+
 class _Stderr(logging.Handler):
     def __init__(self, log: Log) -> None:
         super().__init__()
@@ -343,9 +460,7 @@ class _Stderr(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            if sys.stderr is not None:  # looked up each time, so a redirect is followed
-                sys.stderr.write(_plain(_entry(record, self.log), record) + "\n")
-                sys.stderr.flush()
+            _say(_plain(_entry(record, self.log), record) + "\n")
         except Exception as e:
             self.log.problem(e, lost=False)
 
@@ -378,34 +493,66 @@ def _needs_lock(path: str) -> bool:
         return True
 
 
+class _Busy(Exception):
+    """Another process holds the lock. Not an OSError: Python gives BlockingIOError to several
+    error numbers, and only a held lock may read as one."""
+
+
 class _File(logging.Handler):
     """JSON lines in one file, mode 0600, renamed to FILE.1 .. FILE.keep as it fills."""
 
     def __init__(self, log: Log, path: str, max_bytes: int, keep: int, lock_writes: bool) -> None:
         super().__init__()
-        self.log, self.path = log, path
+        self.log, self.path = log, os.path.realpath(path)  # a linked log rotates where it lives
+        path = self.path
         self.max_bytes, self.keep, self.lock_writes = max(1, max_bytes), max(1, keep), lock_writes
         self.lock_path = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.lock")
         self._fd: int | None = None
         self._id = (0, 0)
         self._patience = LOCK_WAIT
+        self._waiting: deque[bytes] = deque()
+        self._writer = 0  # the thread that is writing now
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
-            data = _json(_entry(record, self.log))
-            if self.lock_writes:
-                self._write_locked(data)
-            else:
-                self._write(self._ready(len(data)), data)
+            self._waiting.append(_json(_entry(record, self.log)))
         except Exception as e:
             self.log.problem(e, lost=True)
+        # Other threads wait at the handler's lock, so only a signal handler that logs while its
+        # own thread is writing gets here with that thread's number: its line goes after this one.
+        me = threading.get_ident()
+        while self._waiting and self._writer != me:
+            self._writer = me
+            try:
+                while self._waiting:
+                    self._put(self._waiting.popleft())
+            except Exception as e:
+                self.log.problem(e, lost=True)
+            finally:
+                self._writer = 0
+
+    def _put(self, data: bytes) -> None:
+        if self.lock_writes:
+            self._write_locked(data)
+        else:
+            self._write(self._ready(len(data)), data)
 
     def close(self) -> None:
         self._drop()
         super().close()
 
+    def _ours(self) -> bool:
+        """The descriptor still is the log: a program that closes every descriptor, as a daemon
+        does, may have been given its number again for a file of its own."""
+        try:
+            found = os.fstat(self._fd) if self._fd is not None else None
+        except OSError:
+            return False
+        return found is not None and (found.st_dev, found.st_ino) == self._id
+
     def _drop(self) -> None:
-        fd, self._fd = self._fd, None
+        fd = self._fd if self._ours() else None
+        self._fd = None
         if fd is not None:
             os.close(fd)
 
@@ -417,6 +564,9 @@ class _File(logging.Handler):
         except FileNotFoundError:
             os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
             self._fd = os.open(self.path, flags, 0o600)
+        if self._fd <= 2 and sys.platform != "win32":  # the program began with stderr closed:
+            low, self._fd = self._fd, fcntl.fcntl(self._fd, fcntl.F_DUPFD_CLOEXEC, 3)
+            os.close(low)  # what is written to stderr must not land in the log
         found = os.fstat(self._fd)
         if sys.platform != "win32" and stat.S_ISREG(found.st_mode) and found.st_mode & 0o077:
             try:
@@ -435,12 +585,16 @@ class _File(logging.Handler):
             found = os.stat(self.path)
         except FileNotFoundError:
             found = None
-        if self._fd is None or found is None or (found.st_dev, found.st_ino) != self._id:
+        if found is None or (found.st_dev, found.st_ino) != self._id or not self._ours():
             self._drop()
             found = self._open()
-        if self._full(found, size) and self._rotate():
-            self._drop()
-            self._open()
+        if self._full(found, size):
+            if self._rotate():
+                self._drop()
+                self._open()
+            elif found.st_size > 10 * self.max_bytes:
+                held = OSError("another process keeps its lock, or there is none")
+                self.log.problem(held, lost=False, what="the log is past ten times its size limit")
         assert self._fd is not None
         return self._fd
 
@@ -449,7 +603,7 @@ class _File(logging.Handler):
         be a new file."""
         try:
             lock = self._lock(0)
-        except BlockingIOError:
+        except _Busy:
             lock = None
         if lock is None:
             return False  # this line goes to the file as it is
@@ -479,7 +633,7 @@ class _File(logging.Handler):
         since Windows refuses to rename an open one."""
         try:
             lock = self._lock(self._patience)
-        except BlockingIOError:
+        except _Busy:
             self._patience = 0.05  # its holder hangs: do not stop the program at every line
             raise
         self._patience = LOCK_WAIT
@@ -508,7 +662,7 @@ class _File(logging.Handler):
 
     def _lock(self, wait: float) -> int | None:
         """The lock file's descriptor once it is locked. None when this folder or file system has
-        no lock to give, which is said once; BlockingIOError when another process keeps it."""
+        no lock to give, which is said once; _Busy when another process keeps it."""
         until = time.monotonic() + wait
         fd = None
         try:
@@ -524,14 +678,12 @@ class _File(logging.Handler):
                     if e.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
                         raise
                     if time.monotonic() >= until:
-                        raise BlockingIOError(
-                            errno.EAGAIN, "another process keeps the log's lock"
-                        ) from None
+                        raise _Busy("another process keeps the log's lock") from None
                 time.sleep(0.001 + os.urandom(1)[0] / 128000)  # 1 to 3 ms, so no two keep step
-        except OSError as e:
+        except (OSError, _Busy) as e:
             if fd is not None:
                 os.close(fd)
-            if isinstance(e, BlockingIOError):
+            if isinstance(e, _Busy):
                 raise
             self.log.problem(e, lost=False, what="the log has no lock, so it is not rotated")
             return None
@@ -571,7 +723,8 @@ class _Tally(logging.Handler):
             self.errors += 1
         else:
             self.warnings += 1
-        what = _text(getattr(record, "event", None) or record.msg)[:200]
+        name = getattr(record, "event", None)
+        what = _text(record.msg if name is None else name)[:200]
         if what not in self.about and len(self.about) >= 1000:
             what = "[other]"
         self.about[what] = self.about.get(what, 0) + 1
@@ -611,9 +764,7 @@ class Log:
             return
         self._told.add(kind)
         try:
-            sys.stderr.write(
-                f"{self.service}: {what}: {_text(f'{type(error).__name__}: {error}')}\n"
-            )
+            _say(f"{self.service}: {what}: {_text(f'{type(error).__name__}: {error}')}\n")
         except Exception:
             pass
 
@@ -691,6 +842,8 @@ def _ms(since: float) -> float:
 def log_dir(app: str) -> str:
     """The user's log folder for app on this system."""
     home = os.path.expanduser("~")
+    if not os.path.isabs(home):
+        raise OSError("this user has no home folder, so name the log file")
     if sys.platform == "win32":
         local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
         return os.path.join(local, app, "Logs")
@@ -705,6 +858,15 @@ def log_dir(app: str) -> str:
 _LEVELS = {
     "TRACE": 5, "DEBUG": 10, "INFO": 20, "WARN": 30, "WARNING": 30, "ERROR": 40, "CRITICAL": 50,
 }  # fmt: skip
+
+
+def _number(level: object) -> int | None:
+    """A level by its number or its name, as logging itself takes either."""
+    if isinstance(level, str):
+        return _LEVELS.get(level.strip().upper())
+    return int(level) if isinstance(level, int) and not isinstance(level, bool) else None
+
+
 _current: Log | None = None
 _setting_up = threading.Lock()
 
@@ -714,15 +876,16 @@ def setup(
     version: str,
     *,
     file: str | os.PathLike | bool = True,
-    level: int = logging.INFO,
-    stderr: bool | int = True,
+    level: int | str = logging.INFO,
+    stderr: bool | int | str = True,
     max_bytes: int = 1 << 20,
     keep: int = 4,
     run_id: str | None = None,
     lock_writes: bool | None = None,
 ) -> Log:
     """Send every logger's lines to this program's file and to stderr. Call it once, first thing in
-    the entry point; a second call changes nothing and returns the first one's Log.
+    the entry point; a second call changes nothing and returns the first one's Log. It never raises:
+    what it could not set up is said on stderr.
 
     file: a path, True for log_dir(service)/service.log, or False for none.
     level: the least level kept, unless SERVICE_LOG_LEVEL names another.
@@ -732,13 +895,16 @@ def setup(
     run_id: only for a program that is handed the id of the run it belongs to.
     """
     global _current
-    asked = (service, version, str(file), level, stderr, max_bytes, keep, run_id, lock_writes)
+    asked = (service, version, _text(file), level, stderr, max_bytes, keep, run_id, lock_writes)
     with _setting_up:
         log = _current
         if log is None:
             log = _current = Log(service, version, run_id)
             log._asked = asked
-            _start(log, file, level, stderr, max_bytes, keep, lock_writes)
+            try:
+                _start(log, file, level, stderr, max_bytes, keep, lock_writes)
+            except Exception as e:
+                log.problem(e, lost=False, what="logging was not set up in full")
         elif log._asked != asked:
             event(
                 logging.getLogger(__name__),
@@ -746,7 +912,7 @@ def setup(
                 "log.setup_ignored",
                 "logging is already set up; the second setup changed nothing",
                 asked_service=service,
-                asked_file=str(file),
+                asked_file=_text(file),
                 kept_file=log.path,
             )
     return log
@@ -755,24 +921,31 @@ def setup(
 def _start(log, file, level, stderr, max_bytes, keep, lock_writes) -> None:
     variable = re.sub(r"\W", "_", log.service).upper() + "_LOG_LEVEL"
     wanted = os.environ.get(variable, "").strip()
-    level = _LEVELS.get(wanted.upper(), level)
+    bad = {}
+    for said, value in (("setup's stderr", stderr), ("setup's level", level), (variable, wanted)):
+        if not isinstance(value, bool) and value != "" and _number(value) is None:
+            bad[said] = value
+    least = _number(wanted)
+    if least is None:
+        least = _number(level)
+    level = logging.INFO if least is None else least
     root = logging.getLogger()
     root.setLevel(level)
     root.addHandler(log._tally)
     if stderr is not False:
         shown = _Stderr(log)
-        shown.setLevel(logging.NOTSET if stderr is True else stderr)
+        shown.setLevel(_number(stderr) or logging.NOTSET)
         root.addHandler(shown)
     if file is not False:
-        path = (
-            os.path.join(log_dir(log.service), f"{log.service}.log")
-            if file is True
-            else os.fspath(file)
-        )
-        log.path = os.path.abspath(path)
-        locked = _needs_lock(log.path) if lock_writes is None else lock_writes
-        log._file = _File(log, log.path, max_bytes, keep, locked)
-        root.addHandler(log._file)
+        try:
+            if file is True:
+                file = os.path.join(log_dir(log.service), f"{log.service}.log")
+            log.path = os.path.abspath(os.fspath(file))
+            locked = _needs_lock(log.path) if lock_writes is None else lock_writes
+            log._file = _File(log, log.path, max_bytes, keep, locked)
+            root.addHandler(log._file)
+        except Exception as e:
+            log.problem(e, lost=False, what="there is no log file")
     log._watch()
     log._direct(
         logging.INFO,
@@ -783,13 +956,13 @@ def _start(log, file, level, stderr, max_bytes, keep, lock_writes) -> None:
         platform=sys.platform,
         log_level=_level(level),
     )
-    if wanted and wanted.upper() not in _LEVELS:
+    for said, value in bad.items():
         event(
             logging.getLogger(__name__),
             logging.WARNING,
             "log.bad_level",
-            f"{variable} is not a level; the level stays {_level(level)}",
-            value=wanted,
+            f"{said} is not a level; the level stays {_level(level)}",
+            value=value,
             expected="trace, debug, info, warn, error, critical",
         )
 
@@ -799,7 +972,7 @@ def _start(log, file, level, stderr, max_bytes, keep, lock_writes) -> None:
 
 def event(
     logger: logging.Logger,
-    level: int,
+    level: int | str,
     name: str,
     message: str = "",
     /,
@@ -813,9 +986,11 @@ def event(
 
 
 def _emit(
-    logger: logging.Logger, level: int, name: str, message: str, fields: dict, exc_info=None
+    logger: logging.Logger, level: int | str, name: str, message: str, fields: dict, exc_info=None
 ) -> None:
     try:
+        number = _number(level)
+        level = logging.ERROR if number is None else number  # no level at all: be sure it is seen
         if logger.isEnabledFor(level):
             extra = {"event": name, "fields": fields}
             logger.log(level, message or name, exc_info=exc_info, extra=extra, stacklevel=3)

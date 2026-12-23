@@ -97,8 +97,9 @@ one copy, then call its `setup(service, version)` at the entry point and nowhere
 python3 "<skill-dir>/scripts/sync_logger.py" --add src/<package>/applog.py <repo>
 ```
 
-Its header says how to use it. A copy is never edited: run the script with `--check <repo>` in the
-repo's lint, change the canonical file in techne, then sync. A writer in another language is tested
+Its header says how to use it. A copy is never edited: change the canonical file in techne, then run
+the script on the repo. `--check <repo>` reports a copy that drifted, was renamed or is gone; it
+needs techne beside it, so it runs in a sweep, not in the repo's own CI. A writer in another language is tested
 against `templates/shared/log_samples.jsonl` and `log_schema.json`, copied the same way.
 
 Then prove the logs work: reproduce one real failure (a missing file, a bad config value, a

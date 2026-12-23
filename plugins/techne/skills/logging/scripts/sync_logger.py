@@ -8,9 +8,9 @@ Standard library only, so it runs with any python3 >= 3.10 without the repo's en
 The canonical files live in ../templates/shared/: applog.py, the logger; log_schema.json and
 log_samples.jsonl, what a line must look like, for a repo that writes the same lines from Rust or
 shell and tests them. A copy keeps its file's name and may sit in any folder, so --check finds
-each one by name among the files git tracks or would add. A repo with no copy at all fails
---check: a deleted copy would pass otherwise. A sync replaces only a file that names techne as its
-canonical home, unless --force is given.
+each one by name among the files git tracks or would add. A repo with no copy at all, a tracked copy
+that is gone from the folder, and a copy under another name all fail --check. A sync replaces only a
+file that names techne as its canonical home, unless --force is given, and never techne's own.
 
 Exit status: 0 every copy matches, 1 drift, a refusal or no copy, 2 a usage error.
 """
@@ -31,20 +31,45 @@ SHARED = Path(__file__).resolve().parents[1] / "templates" / "shared"
 FILES = ("applog.py", "log_schema.json", "log_samples.jsonl")
 
 
-def copies(repo: Path) -> list[Path]:
-    """The repo's files named as a shared one, less techne's own canonical folder."""
+HOME = "techne (plugins/techne/skills/logging/templates/shared/)"  # what every copy says
+
+
+class NoRepo(Exception):
+    """The path is not in a git repository."""
+
+
+def git_files(repo: Path, *how: str) -> list[str]:
     done = subprocess.run(
-        ["git", "-C", str(repo), "ls-files", "-coz", "--exclude-standard"],
+        ["git", "-C", str(repo), *how],
         capture_output=True,
         env=without_repo_overrides(),
         check=False,
     )
-    if done.returncode:
+    if done.returncode > 1 or done.stderr:  # git grep exits 1 when it finds nothing
         said = done.stderr.decode(errors="replace").strip().splitlines()
-        raise SystemExit(f"{repo}: {said[0] if said else 'git ls-files failed'}")
-    names = done.stdout.decode("utf-8", errors="surrogateescape").split("\0")
-    found = [repo / n for n in names if n.rsplit("/", 1)[-1] in FILES]
-    return sorted({p for p in found if p.parent.resolve() != SHARED and p.exists()})
+        raise NoRepo(f"{repo}: {said[0] if said else f'git {how[0]} failed'}")
+    return [n for n in done.stdout.decode("utf-8", errors="surrogateescape").split("\0") if n]
+
+
+def canonical(repo: Path, name: str) -> bool:
+    """techne's own file, in whichever checkout of it this is: the source, never a copy."""
+    return (repo / name).resolve().parent.parts[-4:] == ("skills", "logging", "templates", "shared")
+
+
+def copies(repo: Path) -> tuple[list[Path], list[str]]:
+    """The repo's files named as a shared one, one deleted but still tracked included, and the
+    files that are copies by their own text under another name."""
+    names = git_files(repo, "ls-files", "-coz", "--exclude-standard")
+    found = {n for n in names if n.rsplit("/", 1)[-1] in FILES and not canonical(repo, n)}
+    marked = git_files(repo, "grep", "-lzIF", "--untracked", "-e", HOME)
+    renamed = [
+        n
+        for n in marked
+        if n not in found
+        and not canonical(repo, n)
+        and HOME in (repo / n).read_text(encoding="utf-8", errors="replace")[:1000]
+    ]
+    return [repo / n for n in sorted(found)], sorted(renamed)
 
 
 def main() -> int:
@@ -62,8 +87,20 @@ def main() -> int:
 
     wrong = False
     for repo in (r.resolve() for r in args.repos):
-        found = [repo / args.add] if args.add else copies(repo)
-        if not found:
+        try:
+            found, renamed = copies(repo)
+        except NoRepo as e:
+            wrong = True
+            print(e, file=sys.stderr)
+            continue
+        if args.add:
+            found, renamed = [repo / args.add], []
+        for name in renamed:
+            wrong = True
+            print(
+                f"{repo.name}: {name} is a copy under another name, which no sync keeps up to date"
+            )
+        if not found and not renamed:
             wrong = True
             print(f"{repo.name}: no copy of the shared logger (place one with --add PATH)")
         for dest in found:
