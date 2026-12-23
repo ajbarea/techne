@@ -197,7 +197,7 @@ def _stored_text(msg: EmailMessage) -> str:
         text = visible.read(_read_raw(mime.encode(msg)))
     except visible.Unreadable as exc:
         shown = _block("Text of its plain part", exc.plain or "")
-        return f"{shown}\nsend_draft will refuse this draft: {exc}. Write the html more simply."
+        return f"{shown}\nsend_draft will refuse this draft: {exc}. Write it more simply."
     shown = _block(
         "Text of the draft (show it to the user; once they approve it, pass it as body to "
         "send_draft)",

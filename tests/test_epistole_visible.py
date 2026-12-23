@@ -2,6 +2,7 @@
 
 import base64
 import random
+import time
 
 import pytest
 from epistole import mime, server, visible
@@ -185,6 +186,42 @@ def test_emphasis_marks_are_accepted_only_around_emphasised_text():
     assert not sendable("5*3", "5*3", "5<b>3</b>")
 
 
+@pytest.mark.parametrize(
+    ("html", "plain"),
+    [
+        ("<b>Note: </b>x", "*Note: *x"),
+        ("<b>a<br>b</b>", "*a*\r\n*b*"),
+        ('<b><a href="https://x.example">x.example</a></b>', "*x.example* <https://x.example>"),
+        ("<b><i>*a*</i></b>", "*a*"),
+    ],
+)
+def test_the_ways_a_plain_part_marks_emphasis(html, plain):
+    assert read(raw(plain, html)).agrees()
+
+
+def test_a_name_ends_a_link_target_only_when_it_is_the_target():
+    for url in ("https://x.example/a_", "https://x.example/a*", "https://x.example/_a_"):
+        assert sendable(url, url, f'<a href="{url}">{url}</a>')
+    html = '<a href="https://x.example/a">https://x.example/a_</a>'
+    assert seen(html) == "https://x.example/a_ <https://x.example/a>"
+    assert seen('<a href="http://x.example">x.example</a>') == "x.example <http://x.example>"
+
+
+@pytest.mark.parametrize(
+    ("html", "plain"),
+    [
+        ("a" * 40_000, "a" * 40_000),
+        ("<b>w</b> " * 20_000, "*w* " * 20_000),
+        ("<b>" * 100 + "w" + "</b>" * 100, "*" * 99 + "w"),
+        ("<b>" * 100 + "w" + "</b>" * 100, "*" * 100 + "w" + "*" * 100),
+    ],
+)
+def test_a_long_text_is_compared_in_linear_time(html, plain):
+    start = time.process_time()
+    read(raw(plain, html)).agrees()
+    assert time.process_time() - start < 5
+
+
 def test_lists_and_quotes():
     assert seen("<div>Two:</div><ul><li>a</li><li><p>b</p></li></ul>end").split() == (
         "Two: - a - b end".split()
@@ -243,9 +280,72 @@ HIDDEN_STYLES = [
 
 @pytest.mark.parametrize("style", HIDDEN_STYLES)
 def test_text_a_style_could_hide_is_refused(style):
-    reason = "style that could hide|colour|px high|pushed off|right to left"
+    reason = "style that could hide|colour|right to left"
     with pytest.raises(visible.Unreadable, match=reason):
         seen(f'<div>We do <span style="{style}">not</span> agree</div>')
+
+
+# Each of these showed a reader other words than it reported, in Chromium, in an earlier version.
+SHOWN_OTHERWISE = [
+    """<span style="color:#fff;font-family:';background-color:#000;font-style:'">not</span>""",
+    '<span style="color:#fff;font-style:(;background-color:#000;font-weight:)">not</span>',
+    '<span bgcolor="#000000" style="color:#fff">not</span>',
+    '<font color="#ffffff"><span color="#000000">not</span></font>',
+    '<span style="color:#fff;background-color:rgb(0 0, 0)">not</span>',
+    '<span style="color:#fff;background:#000 initial">not</span>',
+    '<span style="font-size:\uff11\uff13px">not</span>',
+    '<table bgcolor="rgb(255,255,255)"><tr><td>not</td></tr></table>',
+    '<div style="background:#000;color:rgba(255,255,255,.3)">not</div>',
+    '<div style="background:#000;color:#fff">x<span style="background:#fff">not</span></div>',
+    '<font size="1"><span style="font-size:0.15em">not</span></font>',
+    '<span style="text-decoration:underline;text-underline-offset:-4px">not</span>',
+    '<span style="border:1px solid;border-image:linear-gradient(#000,#000) 1 fill">not</span>',
+    '<div style="border-left:200in solid #fff">not</div>',
+    '<div style="border-left:1e5px solid #fff">not</div>',
+    '<div style="min-width:99999px;text-align:right">not</div>',
+    '<div style="width:50px;white-space:nowrap">We do not agree</div>',
+    '<table><tr><td style="max-width:0;white-space:nowrap">not</td><td>x</td></tr></table>',
+    '<div style="line-height:9px"><span style="font-size:30px">a<br>b</span></div>',
+    '<div style="line-height:100%"><span style="font-size:30px">a<br>b</span></div>',
+    '<table><tr><td rowspan="2">a</td></tr><tr><td colspan="2">b</td></tr></table>',
+    '<div>We do<table align="right"><tbody><tr><td>not</td></tr></tbody></table>agree</div>',
+    '10<span style="font-size:9px;vertical-align:top">2</span>',
+    '<div>\u05d0</div><div dir="rtl">10 - 20</div>',
+    '<div dir="rtl">\u05d0 <span dir="ltr">We do</span> <span dir="ltr">not agree</span></div>',
+    '<table dir="rtl"><tr><td dir="ltr">not</td><td dir="ltr">agree</td></tr></table>',
+    '<div style="margin-top:9999px">not</div>',
+    "a" + "<br>" * 200 + "not",
+    "a" + '<div style="padding-top:48px"></div>' * 50 + "not",
+    '<table><tr><td height="999"></td></tr><tr><td height="999">x</td></tr>'
+    '<tr><td height="999"></td></tr><tr><td height="999"></td></tr></table>not',
+    "a" + "&nbsp;" * 200 + "not",
+    "a" + ("<b>" + "&nbsp;" * 60 + "</b>") * 3 + "not",
+    'not<br><span style="padding:30px;background:#fff">x</span>',
+    'not<br><span style="padding:0 0 9px">x</span>',
+    'not<br><span style="font-size:48px;padding:.2em 0">x</span>',
+    'not<br><span style="font-size:48px;border:.3em solid #fff">x</span>',
+    'not<br><span style="border:5px solid #fff">x</span>',
+    '<table><tr><td><div style="max-width:300px">x</div></td><td>y</td></tr></table>',
+    '<ul><li style="font-size:0"><span style="font-size:13px">a</span></li></ul>',
+    '<meta http-equiv="refresh" content="0;url=https://x.example">x',
+    '<a href="https://x.example/a&#8203;b">x</a>',
+    "a\x0cb",
+]
+
+
+@pytest.mark.parametrize("html", SHOWN_OTHERWISE)
+def test_markup_that_once_showed_other_words_is_refused(html):
+    with pytest.raises(visible.Unreadable):
+        seen(html)
+
+
+def test_ordinary_pages_are_read():
+    html = (
+        '<!DOCTYPE html>\n<html>\n<head>\n<meta charset="utf-8">\n</head>\n<body>\n<p>a</p>\n'
+        '<div class="gmail_attr"><b dir="auto">Ann</b> <span dir="ltr">b</span><br/></div>'
+        '<img src="https://x.example/i.png" style="display:inline-block">\n</body>\n</html>\n'
+    )
+    assert seen(html) == "a\n\nAnn b [image: <https://x.example/i.png>]"
 
 
 def test_shrinking_and_indenting_step_by_step_is_refused():
@@ -298,14 +398,14 @@ def test_ordinary_mail_styles_are_read():
         'color:rgb(34,34,34);background-color:rgb(255,255,255);line-height:1.5;margin:0 0 1em">a'
         "</div>"
         '<table border="0" style="border-collapse:collapse"><tbody><tr>'
-        '<td style="background:#1a73e8;color:#fff;padding:8px 16px;vertical-align:top">'
-        '<a href="https://x.example" style="color:white;display:block;text-decoration:none">'
+        '<td style="background:#e8f0fe;color:#222;padding:8px 16px;vertical-align:top">'
+        '<a href="https://x.example" style="color:steelblue;display:block;text-decoration:none">'
         "b</a></td>"
         "</tr></tbody></table>"
         '<p style="white-space:pre-wrap;word-spacing:0px;-webkit-text-stroke-width:0px">c\n\nd</p>'
-        '<div>e<i style="display:inline-block">f</i></div>'
+        '<div style="line-height:18px;padding:3pt 0in 0in">e<i style="padding:1px 4px">f</i></div>'
         '<div style="max-width:600px;height:auto;border-left:1px solid rgb(204,204,204)"></div>'
-        '<div dir="rtl">\u05e9\u05dc\u05d5\u05dd</div><span style="font-size:0"> </span>'
+        '<div dir="rtl">\u05e9\u05dc\u05d5\u05dd</div>'
     )
     assert seen(html) == "a b <https://x.example>\n\nc\n\nd\n\nef \u05e9\u05dc\u05d5\u05dd"
 

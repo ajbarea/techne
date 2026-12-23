@@ -4,10 +4,11 @@ A draft carries its text twice, as text/plain and as text/html, and Gmail shows 
 are reduced to one form: paragraphs, with wrapping and spacing dropped, "> " for quoting, "- "
 or "1. " for list items, "text <target>" for a link and "[image: alt <source>]" for an image.
 
-The HTML is read by allow-list. Every word in it is reported, shown or not, and anything that
-could hide, reorder or restyle words so that a reader sees something else raises Unreadable: a
-tag, attribute or style not known to be harmless, a style sheet, a comment, unbalanced markup,
-text too small or too close to its background. Unreadable means the draft is not sent.
+The HTML is read by allow-list, and no browser is modelled. Every word in it is reported, shown
+or not. A tag, attribute or style is accepted only if it leaves every word readable and in place
+on its own, in any combination with the others accepted, and also where a browser ignores it.
+Anything else raises Unreadable, and the draft is not sent: a style sheet, a comment, unbalanced
+markup, a size, colour or position outside the values below.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import binascii
 import quopri
 import re
 import unicodedata
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from email.message import EmailMessage
 from html.parser import HTMLParser
 from typing import NamedTuple
@@ -55,7 +56,7 @@ def _clean(text: str) -> str:
 # --- one form for plain text and rendered HTML ---
 
 _QUOTED = re.compile(r"((?:>[ \t]?)*)(.*)", re.DOTALL)
-_TARGET = re.compile(r"(\S+) <([^<>\s]+)>")
+_TARGET = re.compile(r"(?<!\S)(\S+) <([^<>\s]+)>")
 _OPENERS = "([{<\"'«“*_:;,"
 
 
@@ -64,12 +65,16 @@ def _bare_target(target: str) -> str:
 
 
 def _names(text: str, target: str) -> bool:
-    """Whether TEXT, as a reader sees it, already ends by spelling out TARGET."""
+    """Whether TEXT, as a reader sees it, already ends by spelling out TARGET. A name alone
+    stands for its https address; an http one is shown."""
+    marks = text[len(text.rstrip("*_")) :]  # "*x.example*" names x.example
     for shown in (target, target.removesuffix("/")):
-        for form in (shown, re.sub(r"^(?:https?://|tel:)", "", shown)):
-            head = text.removesuffix(form)
-            if form and head != text and not head.strip(_OPENERS):
-                return True
+        for form in (shown, re.sub(r"^(?:https://|tel:)", "", shown)):
+            for tail in {"", marks}:
+                head = text.removesuffix(form + tail)
+                if form and head != text and head.endswith(tail[::-1]):
+                    if not head.strip(_OPENERS):
+                        return True
     return False
 
 
@@ -196,295 +201,335 @@ def _bodies(msg: EmailMessage) -> tuple[str, str]:
 
 # --- colours and lengths ---
 
-_Rgb = tuple[float, float, float]
-_WHITE: _Rgb = (255, 255, 255)
-_BLACK: _Rgb = (0, 0, 0)
-_LINK_BLUE: _Rgb = (0, 0, 238)
+_Rgb = tuple[int, int, int]
 MIN_CONTRAST = 2.0  # black on white is 21; pale grey #bbb on white is 1.9
-MIN_TEXT_PX = 6.0
-MAX_TEXT_PX = 100.0
-MAX_INDENT_PX = 400.0
-
 _NAMED = {
-    "aqua": "0ff", "black": "000", "blue": "00f", "cyan": "0ff", "darkblue": "00008b",
-    "darkgray": "a9a9a9", "darkgreen": "006400", "darkgrey": "a9a9a9", "darkred": "8b0000",
-    "dimgray": "696969", "dimgrey": "696969", "fuchsia": "f0f", "gray": "808080",
-    "green": "008000", "grey": "808080", "lightgray": "d3d3d3", "lightgrey": "d3d3d3",
-    "lime": "0f0", "magenta": "f0f", "maroon": "800000", "navy": "000080", "olive": "808000",
-    "orange": "ffa500", "purple": "800080", "red": "f00", "silver": "c0c0c0", "teal": "008080",
-    "white": "fff", "whitesmoke": "f5f5f5", "windowtext": "000", "yellow": "ff0",
+    "aqua": "00ffff", "black": "000000", "blue": "0000ff", "cyan": "00ffff",
+    "darkblue": "00008b", "darkgray": "a9a9a9", "darkgreen": "006400", "darkgrey": "a9a9a9",
+    "darkred": "8b0000", "dimgray": "696969", "dimgrey": "696969", "fuchsia": "ff00ff",
+    "gray": "808080", "green": "008000", "grey": "808080", "lightgray": "d3d3d3",
+    "lightgrey": "d3d3d3", "lime": "00ff00", "magenta": "ff00ff", "maroon": "800000",
+    "navy": "000080", "olive": "808000", "orange": "ffa500", "purple": "800080", "red": "ff0000",
+    "silver": "c0c0c0", "steelblue": "4682b4", "teal": "008080", "white": "ffffff",
+    "whitesmoke": "f5f5f5", "windowtext": "000000", "yellow": "ffff00",
 }  # fmt: skip
-_HEX = re.compile(r"#?([0-9a-f]{3}|[0-9a-f]{6})")
-_RGB = re.compile(r"rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)(?:\s*[,/]\s*(\d*\.?\d+))?\s*\)")
+_BLACK, _WHITE, _LINK = (0, 0, 0), (255, 255, 255), (0, 0, 238)
+_HEX = re.compile(r"#([0-9a-f]{3}|[0-9a-f]{6})")
+_RGB = re.compile(
+    r"rgb\( ?([0-9]{1,3})(?: ?, ?([0-9]{1,3}) ?, ?([0-9]{1,3})| ([0-9]{1,3}) ([0-9]{1,3})) ?\)"
+)
 
 
-def _over(value: str, behind: _Rgb) -> _Rgb:
-    """The colour VALUE makes when painted over BEHIND."""
-    value = value.strip().lower()
-    if value == "transparent":
-        return behind
-    if m := _RGB.fullmatch(value):
-        alpha = min(1.0, float(m[4])) if m[4] else 1.0
-        r, g, b = (
-            alpha * min(255, int(c)) + (1 - alpha) * under
-            for c, under in zip(m.groups()[:3], behind, strict=True)
-        )
+def _colour(value: str, attribute: bool = False) -> _Rgb | None:
+    """An opaque colour, written so that every reader takes it for the same one."""
+    value = value.lower()
+    if not attribute and (m := _RGB.fullmatch(value)):
+        r, g, b = (min(255, int(c)) for c in m.groups() if c is not None)
         return r, g, b
-    m = _HEX.fullmatch(_NAMED.get(value, value))
-    if not m or (value not in _NAMED and not value.startswith("#")):
-        raise Unreadable(f"its HTML uses a colour that cannot be read ({value[:40]!r})")
+    m = _HEX.fullmatch(f"#{_NAMED[value]}" if value in _NAMED else value)
+    if not m:
+        return None
     digits = m[1] if len(m[1]) == 6 else "".join(c * 2 for c in m[1])
     r, g, b = (int(digits[i : i + 2], 16) for i in (0, 2, 4))
     return r, g, b
 
 
-def _luminance(colour: _Rgb) -> float:
-    """WCAG 2 relative luminance."""
-    r, g, b = (
-        c / 255 / 12.92 if c / 255 <= 0.04045 else ((c / 255 + 0.055) / 1.055) ** 2.4
-        for c in colour
-    )
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b
-
-
 def _contrast(a: _Rgb, b: _Rgb) -> float:
-    low, high = sorted((_luminance(a), _luminance(b)))
+    """The WCAG 2 contrast ratio."""
+
+    def luminance(colour: _Rgb) -> float:
+        r, g, b = (
+            c / 255 / 12.92 if c / 255 <= 0.04045 else ((c / 255 + 0.055) / 1.055) ** 2.4
+            for c in colour
+        )
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    low, high = sorted((luminance(a), luminance(b)))
     return (high + 0.05) / (low + 0.05)
 
 
-_LENGTH = re.compile(r"(-?\d*\.?\d+)(px|pt|em|rem|ex|ch|%)?")
-_PX = {"px": 1.0, "pt": 4 / 3, "rem": 16.0}
-_OF_FONT = {"em": 1.0, "ex": 0.5, "ch": 0.5}
+_LENGTH = re.compile(r"([0-9]{1,4}(?:\.[0-9]{1,6})?|\.[0-9]{1,6})(px|pt|pc|in|cm|mm|rem|em|ex|ch)")
+_FONT_UNIT = re.compile(r"[0-9.](?:em|ex|ch)\b")
+_PX = {"px": 1.0, "pt": 4 / 3, "pc": 16.0, "in": 96.0, "cm": 37.8, "mm": 3.78, "rem": 16.0}
 
 
-def _px(value: str, font: float, whole: float) -> float | None:
-    """VALUE in pixels, a percentage taken of WHOLE; None when it is not a plain length."""
+def _px(value: str) -> float | None:
+    """A length in pixels, one that follows the font taken at 16 px; None for anything else."""
+    if value == "0":
+        return 0.0
     m = _LENGTH.fullmatch(value)
-    if not m or (not m[2] and float(m[1]) != 0):
+    if not m:
         return None
-    number, unit = float(m[1]), m[2] or "px"
-    if unit == "%":
-        return number / 100 * whole
-    return number * (_PX[unit] if unit in _PX else _OF_FONT[unit] * font)
+    return float(m[1]) * _PX.get(m[2], 16.0 if m[2] == "em" else 8.0)
 
 
 # --- styles ---
 
-# Properties that cannot take a word away from the reader, whatever their value.
-_HARMLESS = re.compile(
-    r"border(?:-(?:top|right|bottom|left))?(?:-(?:width|style|color|radius))?"
-    r"|border-(?:top|bottom)-(?:left|right)-radius|border-(?:collapse|spacing|image)"
-    r"|min-(?:width|height)|box-sizing|clear|cursor|caret-color|orphans|widows"
-    r"|font-(?:style|weight|stretch|kerning|optical-sizing|variant(?:-[a-z-]+)?)"
-    r"|hyphens|line-break|list-style-position|overflow-wrap|tab-size|text-align(?:-last)?"
-    r"|text-underline-offset|text-wrap(?:-(?:mode|style))?|word-break|word-wrap"
-)
-_OFF = {"normal", "none", "initial", "auto"}
-# Properties that are harmless only with one of these values.
-_ONLY = {
-    "background-attachment": {"initial", "scroll"},
-    "background-clip": {"initial", "border-box"},
-    "background-image": {"initial", "none"},
-    "background-origin": {"initial", "padding-box"},
-    "background-position": {"initial"},
-    "background-repeat": {"initial"},
-    "background-size": {"initial"},
-    "font-feature-settings": _OFF,
-    "font-language-override": _OFF,
-    "font-size-adjust": _OFF,
-    "font-variation-settings": _OFF,
-    "opacity": {"1"},
-    "overflow": {"visible"},
-    "position": {"static"},
-    "text-decoration-line": {"none", "underline", "initial"},
-    "text-decoration-style": {"solid", "initial", "dotted", "dashed", "double"},
-    "text-decoration-thickness": _OFF,
-    "text-shadow": {"none"},
-    "text-transform": {"none"},
-    "unicode-bidi": {"normal", "isolate"},
-    "vertical-align": {
-        "baseline", "top", "middle", "bottom", "text-top", "text-bottom", "initial",
-    },
-    "visibility": {"visible"},
-    "-webkit-text-stroke-width": {"0px", "0"},
-}  # fmt: skip
-_WHITE_SPACE = {
-    "normal": False, "nowrap": False, "initial": False, "collapse": False,
-    "pre": True, "pre-wrap": True, "pre-line": True, "break-spaces": True, "preserve": True,
-}  # fmt: skip
+MIN_TEXT_PX, MAX_TEXT_PX = 9.0, 48.0
+MAX_MARGIN_PX = 48.0  # of one box; a browser indents a list or a quote by 40
+MAX_INDENT_PX = 480.0  # of a box and all those around it
 _FONT_PX = {
     "xx-small": 9.0, "x-small": 10.0, "small": 13.0, "medium": 16.0, "large": 18.0,
-    "x-large": 24.0, "xx-large": 32.0, "xxx-large": 48.0, "initial": 16.0,
+    "x-large": 24.0, "xx-large": 32.0,
 }  # fmt: skip
-_SYMBOL_FONT = re.compile(r"[a-z]+dings|dingbats|barcode|(?:^|,)\s*[\"']?symbol", re.IGNORECASE)
-_BACKGROUND_WORDS = {"none", "repeat", "scroll", "0%", "0px", "0", "initial"}
-_TOKEN = re.compile(r"[a-z-]+\([^()]*\)|[^\s()]+")
-_BAD_STYLE = re.compile(
-    r"[\\{}@<>!]|/\*|(?:url|var|expression|image|attr|calc)\s*\(", re.IGNORECASE
+
+# The values each property may take, on any element. Leaving one out only means a refusal.
+_WORDS = {
+    "background-attachment": "initial scroll",
+    "background-clip": "initial border-box",
+    "background-image": "initial none",
+    "background-origin": "initial padding-box",
+    "background-position": "initial",
+    "background-repeat": "initial",
+    "background-size": "initial",
+    "border-collapse": "collapse separate",
+    "box-sizing": "border-box content-box",
+    "clear": "both left right none",
+    "cursor": "pointer auto default text",
+    "direction": "ltr",
+    "float": "none",
+    "font-feature-settings": "normal",
+    "font-kerning": "auto normal",
+    "font-optical-sizing": "auto",
+    "font-size-adjust": "none",
+    "font-stretch": "normal 100%",
+    "font-style": "normal italic oblique",
+    "font-variant": "normal",
+    "font-variant-alternates": "normal initial",
+    "font-variant-caps": "normal initial",
+    "font-variant-east-asian": "normal initial",
+    "font-variant-emoji": "normal initial",
+    "font-variant-ligatures": "normal initial",
+    "font-variant-numeric": "normal initial",
+    "font-variant-position": "normal initial",
+    "font-variation-settings": "normal",
+    "font-weight": "normal bold bolder 100 200 300 400 500 600 700 800 900",
+    "letter-spacing": "normal 0 0px",
+    "opacity": "1",
+    "orphans": "2 auto initial",
+    "outline": "none",
+    "overflow": "visible",
+    "overflow-wrap": "normal break-word anywhere",
+    "position": "static",
+    "text-align": "left right center justify start end initial",
+    "text-decoration-line": "none underline initial",
+    "text-decoration-style": "solid initial",
+    "text-decoration-thickness": "auto initial",
+    "text-indent": "0 0px",
+    "text-shadow": "none",
+    "text-transform": "none",
+    "unicode-bidi": "normal",
+    "visibility": "visible",
+    "white-space": "normal pre-wrap pre-line initial",
+    "white-space-collapse": "collapse preserve",
+    "widows": "2 auto initial",
+    "word-break": "normal break-word break-all",
+    "word-spacing": "normal 0 0px",
+    "word-wrap": "normal break-word",
+    "-webkit-text-stroke-width": "0 0px",
+}
+_LINES = ("margin", "padding")
+_SIDES = ("", "-top", "-right", "-bottom", "-left")
+_FONT_NAME = re.compile(r"[a-z0-9 ._-]+")
+_SYMBOL_FONT = re.compile(
+    r"dings|dingbats|barcode|marlett|mt extra|bookshelf|mdl2|icons|redacted|^symbol$"
 )
+# A quoted string or a colour function, holding nothing that could end a declaration.
+_GROUP = re.compile(r"\"[^\"'();:]*\"|'[^\"'();:]*'|\brgb\([^\"'();:]*\)")
 
 
 @dataclass
 class _Box:
-    """An open element, with what it passes on to the text inside it."""
+    """An open element."""
 
     tag: str
-    colour: _Rgb = _BLACK
-    behind: _Rgb = _WHITE
-    font: float = 13.0
-    indent: float = 0.0
+    block: bool = False
     keep_lines: bool = False
     rtl: bool = False
-    block: bool = False
+    cell: bool = False  # inside a table cell
+    indent: float = 0.0
+    room: float = 0.0  # pixels it could leave empty
+    tall: bool = False  # it has a border or padding that would cover the line above
     children: int = 0
     number: int = 1  # the next item's, in an ordered list
     target: str | None = None  # a link's
-    tight: bool = False  # inline-block, whose edges swallow spaces
-    began: tuple[int, int] = (0, 0)  # lines, and characters on the last, when it opened
 
 
 def _bad_style(name: str, value: str) -> Unreadable:
     return Unreadable(f"its HTML has a style that could hide text ({name[:40]}: {value[:60]})")
 
 
-def _spacing(box: _Box, name: str, value: str) -> None:
-    """Margins, padding and indents: never negative, and never far enough to leave the page."""
-    widths = [0.0 if v == "auto" else _px(v, box.font, 600) for v in value.split()]
-    if not 1 <= len(widths) <= 4 or any(w is None or w < 0 for w in widths):
-        raise _bad_style(name, value)
-    if not name.endswith(("-top", "-bottom")):
-        box.indent += max(w for w in widths if w is not None)
+class _Page:
+    """What a whole draft declares. Colours and sizes are judged together, whichever element
+    each stands on, so no inheritance needs to be worked out: every text colour must stand out
+    from every background."""
 
+    def __init__(self) -> None:
+        self.text = {_BLACK}
+        self.behind = {_WHITE}
+        self.sizes = {13.0, 16.0}
+        self.line_heights: set[float] = set()  # in pixels, so a larger font inside overlaps
+        self.line_shares: set[float] = set()  # of a font size, but likewise fixed
 
-def _font_size(box: _Box, parent: _Box, value: str) -> None:
-    scale = {"smaller": 0.83, "larger": 1.2, "inherit": 1.0}.get(value)
-    size = _FONT_PX.get(value) or (
-        scale * parent.font if scale else _px(value, parent.font, parent.font)
-    )
-    if size is None:
-        raise _bad_style("font-size", value)
-    box.font = size
+    def check(self) -> None:
+        for text in self.text:
+            for behind in self.behind:
+                if _contrast(text, behind) < MIN_CONTRAST:
+                    raise Unreadable("its HTML has text too close to a background colour")
+        heights = self.line_heights | {share * min(self.sizes) for share in self.line_shares}
+        if heights and max(self.sizes) > 1.5 * min(heights):
+            raise Unreadable("its HTML could set lines on top of each other (line-height)")
 
+    def font(self, faces: str) -> bool:
+        names = [n.strip().strip("\"'").strip() for n in faces.lower().split(",")]
+        return all(_FONT_NAME.fullmatch(n) and not _SYMBOL_FONT.search(n) for n in names)
 
-def _display(box: _Box, value: str) -> None:
-    if box.tag in _BLOCKS:
-        ok = value == {"li": "list-item", "table": "table"}.get(box.tag, "block")
-    elif box.tag in _TABLE:
-        ok = False
-    else:
-        ok = value in ("inline", "inline-block", "block", "initial")
-        box.block = value == "block"
-        box.tight = value == "inline-block" and box.tag != "img"
-    if not ok:
-        raise _bad_style("display", value)
+    def style(self, box: _Box, style: str) -> None:
+        """Take in a style attribute, or refuse it."""
+        plain = _GROUP.sub("", style)
+        if re.search(r"[^\t\n -~]", style) or re.search(r"[\"'()\\{}@<>!]|/\*", plain):
+            raise _bad_style("style", style)
+        for declaration in filter(str.strip, style.split(";")):
+            name, _, value = declaration.partition(":")
+            name, value = name.strip().lower(), " ".join(value.lower().split())
+            if not self._accepts(box, name, value):
+                raise _bad_style(name, value)
+        if box.tall and not box.block and box.tag not in _TABLE:
+            raise _bad_style("style", style)
 
+    def _accepts(self, box: _Box, name: str, value: str) -> bool:
+        if name in _WORDS:
+            if name.startswith("white-space"):
+                box.keep_lines = value in ("pre-wrap", "pre-line", "preserve")
+            return value in _WORDS[name].split()
+        if name == "color":
+            return self._paint(self.text, value)
+        if name in ("background", "background-color"):
+            return value in ("none", "transparent", "initial") or self._paint(self.behind, value)
+        if name in ("text-decoration", "text-decoration-color"):
+            words = _GROUP.sub("black", value).split()
+            return all(w in ("none", "underline", "solid", "initial") or _colour(w) for w in words)
+        if name == "font-family":
+            return self.font(value)
+        if name == "font-size":
+            return value in ("inherit", "100%", "1em") or self._sized(value)
+        if name == "line-height":
+            return self._line_height(value)
+        if name in {line + side for line in _LINES for side in _SIDES}:
+            return self._spacing(box, name, value)
+        if name.startswith("border"):
+            return self._border(box, name.removeprefix("border"), value)
+        if name in ("width", "max-width", "height", "max-height"):
+            return self._extent(box, name, value)
+        if name == "display":
+            return self._display(box, value)
+        if name in ("list-style", "list-style-type"):
+            return value in {"ul": ("disc", "circle", "square"), "ol": ("decimal",)}.get(
+                box.tag, ()
+            )
+        if name == "vertical-align":
+            cells = ("td", "th", "tr", "tbody", "thead", "img")
+            return value == "baseline" or (
+                box.tag in cells and value in ("top", "middle", "bottom")
+            )
+        return False
 
-def _line_height(box: _Box, value: str) -> bool:
-    if value in ("normal", "initial", "inherit"):
+    def _paint(self, colours: set[_Rgb], value: str) -> bool:
+        colour = _colour(value)
+        if colour:
+            colours.add(colour)
+        return value == "inherit" or colour is not None
+
+    def _sized(self, value: str) -> bool:
+        size = _FONT_PX.get(value) or (None if value.endswith(("em", "ex", "ch")) else _px(value))
+        if value.endswith("rem"):
+            size = _px(value)
+        if size is None or not MIN_TEXT_PX <= size <= MAX_TEXT_PX:
+            return False
+        self.sizes.add(size)
         return True
-    if re.fullmatch(r"\d*\.?\d+", value):
-        return float(value) >= 0.8
-    height = _px(value, box.font, box.font)
-    return height is not None and height >= 8
 
-
-def _size(box: _Box, name: str, value: str) -> bool:
-    """Whether a width or height leaves room for the text: text that overflows its box is drawn
-    under or over what follows. Images, rules and table cells hold no such text or grow."""
-    if box.tag in ("img", "hr", "table", *_TABLE) or value in ("auto", "none", "initial"):
+    def _line_height(self, value: str) -> bool:
+        if value in ("normal", "initial", "inherit"):
+            return True
+        if m := re.fullmatch(r"([0-9]{1,3}(?:\.[0-9]{1,6})?)(%?)", value):
+            share = float(m[1]) / (100 if m[2] else 1)
+            if m[2]:
+                self.line_shares.add(share)
+            return 1 <= share <= 3
+        size = None if value.endswith(("em", "ex", "ch")) else _px(value)
+        if size is None or not MIN_TEXT_PX <= size <= MAX_TEXT_PX:
+            return False
+        self.line_heights.add(size)
         return True
-    size = _px(value, box.font, 600)
-    return name.endswith("width") and size is not None and size >= 40
+
+    def _spacing(self, box: _Box, name: str, value: str) -> bool:
+        words = value.split()
+        sizes = [0.0 if w in ("auto", "initial") else _px(w) for w in words]
+        if not 1 <= len(sizes) <= 4 or any(x is None or x > MAX_MARGIN_PX for x in sizes):
+            return False
+        largest = max(x for x in sizes if x is not None)
+        box.indent += largest
+        box.room += 2 * largest
+        if name.startswith("padding") and not name.endswith(("-left", "-right")):
+            most = 1.3 if _FONT_UNIT.search(value) else 4  # an em is 48 px in the largest font
+            box.tall = box.tall or max(x for x in sizes[::2] if x is not None) > most
+        return True
+
+    def _border(self, box: _Box, part: str, value: str) -> bool:
+        """Thin lines round a box. They are drawn beside its text, never over it."""
+        if part in ("-spacing", "-radius"):
+            size = _px(value)
+            return size is not None and size <= 10
+        if not re.fullmatch(r"(?:-(?:top|right|bottom|left))?(?:-(?:width|style|color))?", part):
+            return False
+        words = [w.replace("\0", " ") for w in _GROUP.sub(_whole, value).split()]
+        for word in words:
+            size = _px(word)
+            thin = size is not None and size <= 5 and not _FONT_UNIT.search(word)
+            if not thin and word not in ("none", "solid", "dotted", "dashed", "initial", "medium"):
+                if word != "currentcolor" and _colour(word) is None:
+                    return False
+            box.tall = box.tall or (thin and size is not None and size > 2)
+        return len(words) <= 4
+
+    def _extent(self, box: _Box, name: str, value: str) -> bool:
+        """Only what cannot make text overflow its box: an image's or a table's size, which grow
+        with their text, and a wide limit on a column."""
+        if value in ("auto", "none", "100%"):
+            return True
+        size = _px(value)
+        if size is None or size > 999:
+            return False
+        if box.tag == "img" or (name in ("width", "height") and box.tag in ("table", "td", "th")):
+            box.room += size if box.tag != "table" or name == "height" else 0
+            return True
+        wide = name.endswith("width") and box.tag in ("div", "table") and size >= 300
+        return wide and not box.cell
+
+    def _display(self, box: _Box, value: str) -> bool:
+        if box.tag == "img":
+            return value in ("inline", "inline-block", "block")
+        if box.tag in _INLINE:
+            box.block = value == "block"
+            return value in ("inline", "block")
+        return value == {"li": "list-item", "table": "table"}.get(
+            box.tag, "block" if box.tag in _BLOCKS else ""
+        )
 
 
-def _border(value: str) -> bool:
-    return all((_px(v, 16, 0) or 0) <= 20 for v in value.split())
-
-
-def _declare(box: _Box, parent: _Box, name: str, value: str) -> None:
-    """Apply one CSS declaration, or refuse it."""
-    ok = True
-    if name in _ONLY:
-        ok = value in _ONLY[name]
-    elif name in ("color", "background-color"):
-        field = "colour" if name == "color" else "behind"
-        if value == "inherit":
-            setattr(box, field, getattr(parent, field))
-        elif name == "color":
-            box.colour = _over(value, box.behind)
-        else:
-            box.behind = parent.behind if value == "initial" else _over(value, parent.behind)
-    elif name == "background":
-        colours = [t for t in _TOKEN.findall(value) if t not in _BACKGROUND_WORDS]
-        ok = len(colours) <= 1
-        box.behind = _over(colours[0], parent.behind) if colours else parent.behind
-    elif name == "font-size":
-        _font_size(box, parent, value)
-    elif name == "font-family":
-        ok = not _SYMBOL_FONT.search(value)
-    elif name == "text-decoration":
-        for word in _TOKEN.findall(value):
-            if word not in ("none", "underline", "solid", "initial", "inherit"):
-                _over(word, _WHITE)  # a colour, or refused: line-through strikes words out
-    elif name == "text-decoration-color":
-        ok = value == "initial" or bool(_over(value, _WHITE))
-    elif re.fullmatch(r"(?:margin|padding)(?:-(?:top|right|bottom|left))?|text-indent", name):
-        _spacing(box, name, value)
-    elif name in ("letter-spacing", "word-spacing"):
-        gap = 0.0 if value in ("normal", "initial") else _px(value, box.font, 0)
-        ok = gap is not None and 0 <= gap <= 10
-    elif name == "line-height":
-        ok = _line_height(box, value)
-    elif name in ("white-space", "white-space-collapse"):
-        ok = value in _WHITE_SPACE
-        box.keep_lines = _WHITE_SPACE.get(value, False)
-    elif name in ("width", "max-width", "height", "max-height"):
-        ok = _size(box, name, value)
-    elif name == "display":
-        _display(box, value)
-    elif name == "float":
-        ok = value == "none" or (box.tag == "img" and value in ("left", "right"))
-    elif name == "direction":
-        ok = value in ("ltr", "rtl")
-        box.rtl = value == "rtl"
-    elif name in ("list-style", "list-style-type"):
-        bullets = {"ul": ("disc", "circle", "square"), "ol": ("decimal",)}
-        ok = value in bullets.get(box.tag, ())
-    else:
-        ok = bool(_HARMLESS.fullmatch(name)) and (name[:6] != "border" or _border(value))
-    if not ok:
-        raise _bad_style(name, value)
-
-
-def _style(box: _Box, parent: _Box, style: str) -> None:
-    if _BAD_STYLE.search(style):
-        raise _bad_style("style", style)
-    seen: set[str] = set()
-    pairs = []
-    for declaration in filter(str.strip, style.split(";")):
-        name, colon, value = declaration.partition(":")
-        name, value = name.strip().lower(), " ".join(value.lower().split())
-        if not colon or not value or name in seen:
-            raise _bad_style(name, value)
-        seen.add(name)
-        pairs.append((name, value))
-    if {"background", "background-color"} <= seen:
-        raise _bad_style("background", style)  # the later one wins
-    # A colour is painted over its own background, and an em is the element's own font size,
-    # whichever order they are written in.
-    first = ("font-size", "background", "background-color")
-    for name, value in sorted(pairs, key=lambda p: first.index(p[0]) if p[0] in first else 9):
-        _declare(box, parent, name, value)
+def _whole(m: re.Match[str]) -> str:
+    """A colour function as one word."""
+    return " ".join(m[0].split()).replace(" ", "\0")
 
 
 # --- elements ---
 
-_PARAGRAPHS = {"p", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "pre"}
+_PARAGRAPHS = {"p", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6"}
 _HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
 _BLOCKS = _PARAGRAPHS | {"div", "li", "blockquote", "center", "address", "table"}
 _EMPHASIS = {"b", "strong", "i", "em"}
-_INLINE = _EMPHASIS | {"a", "span", "font", "u", "small", "big", "code", "tt", "kbd", "samp",
-                       "var", "cite", "abbr"}  # fmt: skip
+_INLINE = _EMPHASIS | {"a", "span", "font", "u", "code", "tt", "kbd", "samp", "var", "cite"}
 # Where each table element may stand; a browser moves anything else out of the table.
 _TABLE = {
     "thead": {"table"},
@@ -496,19 +541,53 @@ _TABLE = {
 _ROWS = {"table", "thead", "tbody", "tr"}
 _VOID = {"br", "img", "hr", "meta"}
 _PAGE = {"html": {""}, "head": {"", "html"}, "body": {"", "html"}}
+# The attributes each tag may carry. A browser ignores most of them elsewhere, so there they
+# are refused rather than believed.
+_ANYWHERE = {"class", "id", "style", "dir", "lang"}
 _ATTRS = {
-    "align", "alt", "aria-hidden", "bgcolor", "border", "cellpadding", "cellspacing", "charset",
-    "class", "clear", "color", "colspan", "content", "dir", "face", "height", "href",
-    "http-equiv", "id", "lang", "name", "rel", "role", "rowspan", "size", "src", "start",
-    "style", "tabindex", "target", "type", "valign", "width",
-}  # fmt: skip
+    "a": {"href", "target", "rel", "name"},
+    "br": {"clear"},
+    "div": {"align"},
+    "font": {"color", "size", "face"},
+    "hr": {"size", "width"},
+    "img": {"src", "alt", "width", "height", "border"},
+    "meta": {"charset", "http-equiv", "content"},
+    "ol": {"start", "type"},
+    "p": {"align"},
+    "table": {"border", "cellpadding", "cellspacing", "width", "bgcolor", "role"},
+    "td": {"width", "height", "bgcolor", "align", "valign", "colspan"},
+    "th": {"width", "height", "bgcolor", "align", "valign", "colspan"},
+    "tr": {"bgcolor", "align", "valign"},
+}
+# The values of those that could move or hide text, or be read in more than one way.
+_ATTR_VALUES = {
+    "align": re.compile(r"left|right|center|justify", re.IGNORECASE),
+    "border": re.compile(r"[0-5]"),
+    "cellpadding": re.compile(r"[0-9]|[1-3][0-9]"),
+    "cellspacing": re.compile(r"[0-9]|[1-3][0-9]"),
+    "colspan": re.compile(r"[1-9]|1[0-9]"),
+    "dir": re.compile(r"ltr|rtl|auto", re.IGNORECASE),
+    "height": re.compile(r"[0-9]{1,3}"),
+    "http-equiv": re.compile(r"content-type", re.IGNORECASE),
+    "role": re.compile(r"presentation"),
+    "size": re.compile(r"[1-7]"),
+    "start": re.compile(r"[0-9]{1,6}"),
+    "type": re.compile(r"1"),
+    "valign": re.compile(r"top|middle|bottom|baseline", re.IGNORECASE),
+    "width": re.compile(r"[0-9]{1,3}|100%"),
+}
+MAX_DEPTH = 200
+MAX_ROOM_PX = 2000  # that could be left empty before the next words
+_WIDE_GAP = re.compile(r"[^\S\n]{100}")
+# What HTML and Python take for white space, or for the end of a name, in different ways.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _DOCTYPE = re.compile(r"\A\s*<!doctype html\b[^<>]*>", re.IGNORECASE)
 
 
 def _address(value: str) -> str:
     """A link target or image source, on one line."""
-    value = _clean(value).strip()
-    if not value or re.search(r"[\s<>]", value):
+    value = value.strip(" \t\n")
+    if not value or _clean(value) != value or re.search(r"[\s<>]", value):
         raise Unreadable(f"its HTML has a link or image address that cannot be shown ({value!r})")
     return value
 
@@ -524,8 +603,10 @@ class _Reader(HTMLParser):
         self.gap = False  # a blank line is due before the next text
         self.item = ""  # a list item's marker, due before its first text
         self.closed = False  # </body> or </html> has passed
-        self.rtl = False
+        self.page = _Page()
         self.link_text = ""
+        self.room = 0.0  # pixels that could be empty since the last words
+        self.isolated = self.rtl = False  # an inline dir, a right-to-left letter
 
     # Lines
 
@@ -533,6 +614,10 @@ class _Reader(HTMLParser):
         return "> " * sum(b.tag == "blockquote" for b in self.boxes)
 
     def _write(self, text: str) -> None:
+        if text.strip():
+            if self.room > MAX_ROOM_PX:
+                raise Unreadable("its HTML pushes text far away from the rest")
+            self.room = 0.0
         if text.strip(" \t\n"):
             if self.gap:
                 self.lines.append("")
@@ -549,6 +634,7 @@ class _Reader(HTMLParser):
             self.lines.append(self._quote() + self.line)
             self.line = ""
         elif forced:
+            self.room += 20
             self.lines.append("")
             self.line = marks
         else:
@@ -565,7 +651,7 @@ class _Reader(HTMLParser):
         if tag in _TABLE:
             ok = parent.tag in _TABLE[tag] and not (tag == "thead" and parent.children)
         elif tag in _PAGE:
-            ok = parent.tag in _PAGE[tag] and not (self.lines or self.line)
+            ok = parent.tag in _PAGE[tag] and not (self.lines or self.line.strip(" \t\n"))
         elif tag == "li":
             ok = ok and parent.tag in ("ul", "ol")
         elif tag == "meta":
@@ -578,6 +664,8 @@ class _Reader(HTMLParser):
             ok = False
         if tag == "table" and parent.rtl:
             ok = False  # its columns would run the other way
+        if len(open_tags) > MAX_DEPTH:
+            ok = False
         if not ok:
             raise Unreadable(f"its HTML has a <{tag}> where a browser would not keep it")
 
@@ -585,45 +673,55 @@ class _Reader(HTMLParser):
         out = {name: value or "" for name, value in attrs}
         if len(out) != len(attrs):
             raise Unreadable(f"its HTML repeats an attribute of <{tag}>")
-        for name in out:
-            if name not in _ATTRS and not name.startswith("data-"):
-                raise Unreadable(f"its HTML has a {name[:40]!r} attribute, which can hide text")
-        if out.get("type", "1") != "1" and tag in ("ol", "li"):
-            raise Unreadable("its HTML numbers a list in a way that cannot be shown")
+        for name, value in out.items():
+            known = name in _ANYWHERE | _ATTRS.get(tag, set()) or name.startswith("data-")
+            values = _ATTR_VALUES.get(name)
+            if not known or (values and not values.fullmatch(value)):
+                shown = f"{name[:40]}={value[:40]!r}"
+                raise Unreadable(f"its HTML has <{tag} {shown}>, which can hide or move text")
         return out
 
     def _box(self, tag: str, a: dict[str, str]) -> _Box:
         parent = self.boxes[-1]
-        box = replace(parent, tag=tag, block=tag in _BLOCKS, children=0, target=None, tight=False)
-        if tag == "pre":
-            box.keep_lines = True
-        if tag in ("small", "big"):
-            box.font *= 0.83 if tag == "small" else 1.2
-        if "size" in a and tag == "font":
-            if not re.fullmatch(r"[+-]?[1-7]", a["size"]):
-                raise Unreadable("its HTML has a font size that cannot be read")
-            box.font = max(10.0, box.font)
-        if "bgcolor" in a:
-            box.behind = _over(a["bgcolor"], parent.behind)
+        box = _Box(tag, tag in _BLOCKS, parent.keep_lines, parent.rtl)
+        box.cell, box.indent = parent.cell or tag in ("td", "th"), parent.indent
+        if tag in ("ul", "ol", "blockquote"):
+            box.indent += 40
+        for name, colours in (("color", self.page.text), ("bgcolor", self.page.behind)):
+            if name in a:
+                colour = _colour(a[name], attribute=True)
+                if colour is None:
+                    raise Unreadable(
+                        f"its HTML has a colour that cannot be read ({a[name][:40]!r})"
+                    )
+                colours.add(colour)
         if tag == "a" and "href" in a:
-            box.colour = _LINK_BLUE
-        if "color" in a:
-            box.colour = _over(a["color"], box.behind)
-        if "face" in a and _SYMBOL_FONT.search(a["face"]):
-            raise Unreadable("its HTML uses a symbol font")
+            self.page.text.add(_LINK)
+        if "size" in a and tag == "font":
+            self.page.sizes.add((10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0)[int(a["size"]) - 1])
+        if tag in _HEADINGS:
+            self.page.sizes.add(32.0)
+        if "face" in a and not self.page.font(a["face"]):
+            raise Unreadable("its HTML uses a font that could show other letters")
         if "dir" in a:
-            if a["dir"].lower() not in ("ltr", "rtl", "auto"):
-                raise Unreadable("its HTML has a text direction that cannot be read")
-            box.rtl = a["dir"].lower() == "rtl"
-        if tag == "ol":
-            start = a.get("start", "1")
-            if not re.fullmatch(r"\d{1,6}", start):
-                raise Unreadable("its HTML numbers a list in a way that cannot be shown")
-            box.number = int(start)
+            inline, way = tag in _INLINE, a["dir"].lower()
+            if tag in _ROWS | _TABLE.keys() and way != "ltr":
+                raise Unreadable("its HTML runs a table from right to left")
+            self.isolated = self.isolated or inline
+            box.rtl = way == "rtl" or (inline and parent.rtl)
+        box.number = int(a.get("start", "1")) if tag == "ol" else 1
         if "style" in a:
-            _style(box, parent, _clean(a["style"]))
-        self.rtl = self.rtl or box.rtl
+            self.page.style(box, a["style"])
+        self.room += box.room + float(a.get("height", 0)) + 10 * (box.block or tag == "tr")
+        self.room += float(a.get("cellpadding", 0)) + float(a.get("cellspacing", 0))
+        if tag in ("td", "th"):
+            self.room += float(a.get("width", "0").rstrip("%"))
         return box
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag not in _VOID:  # a browser ignores the slash and leaves it open
+            raise Unreadable(f"its HTML has a <{tag[:40]}/> that is never closed")
+        self.handle_starttag(tag, attrs)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag not in _BLOCKS | _INLINE | _VOID | _TABLE.keys() | _PAGE.keys():
@@ -645,7 +743,6 @@ class _Reader(HTMLParser):
             above = next((ln for ln in reversed(self.lines) if ln.strip()), "")
             if above.strip() != "--":
                 self.lines.append("-- ")
-        box.began = (len(self.lines), len(self.line))
         self.boxes.append(box)
         if tag == "li":
             self.item += f"{parent.number}. " if parent.tag == "ol" else "- "
@@ -655,11 +752,6 @@ class _Reader(HTMLParser):
         if tag == "a" and "href" in a:
             box.target = _address(a["href"])
             self.link_text = ""
-
-    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag not in _VOID:
-            raise Unreadable(f"its HTML closes <{tag[:40]}> in a way browsers ignore")
-        self.handle_starttag(tag, attrs)
 
     def _void(self, tag: str, a: dict[str, str]) -> None:
         if tag == "br":
@@ -682,11 +774,6 @@ class _Reader(HTMLParser):
             target = _bare_target(box.target)
             if not _names(" ".join(_MARKS.sub("", self.link_text).split()), target):
                 self._write(f" <{target}>")
-        if box.tight:
-            lines, chars = box.began
-            inside = _MARKS.sub("", self.line[chars:])
-            if len(self.lines) != lines or inside != inside.strip(" "):
-                raise Unreadable("its HTML has spaces a browser would drop (inline-block)")
         if tag in _EMPHASIS:
             self._write(_END_BOLD)
         if tag in ("td", "th"):
@@ -712,12 +799,12 @@ class _Reader(HTMLParser):
         if data.strip():
             if self.closed or box.tag in _ROWS or box.tag in ("html", "head"):
                 raise Unreadable("its HTML has text where a browser would move it")
-            if not MIN_TEXT_PX <= box.font <= MAX_TEXT_PX:
-                raise Unreadable(f"its HTML has text {box.font:.0f} px high")
             if box.indent > MAX_INDENT_PX:
                 raise Unreadable("its HTML has text pushed off the page")
-            if _contrast(box.colour, box.behind) < MIN_CONTRAST:
-                raise Unreadable("its HTML has text too close to its background colour")
+            hebrew = any(unicodedata.bidirectional(c) in ("R", "AL") for c in data)
+            self.rtl = self.rtl or hebrew
+            if box.rtl and not hebrew:
+                raise Unreadable("its HTML sets left-to-right text from right to left")
         if box.keep_lines:
             first, *rest = data.split("\n")
             self._write(first)
@@ -742,6 +829,8 @@ def _spaces_outside(text: str) -> str:
 def _render(html: str) -> str:
     """HTML as marked lines; raises Unreadable for anything not known to be harmless."""
     html = _DOCTYPE.sub("", html.replace("\r\n", "\n"), count=1)
+    if _CONTROL.search(html):
+        raise Unreadable("its HTML holds a control character")
     if re.search(r"<[!?]", html):
         raise Unreadable("its HTML has a comment or declaration, which readers do not see")
     reader = _Reader()
@@ -752,10 +841,12 @@ def _render(html: str) -> str:
     if len(reader.boxes) > 1 and not reader.closed:
         raise Unreadable(f"its HTML never closes <{reader.boxes[-1].tag}>")
     reader._end_line()
-    text = _spaces_outside("\n".join(reader.lines) + reader.line)
-    if reader.rtl and not any(unicodedata.bidirectional(c) in ("R", "AL") for c in text):
-        raise Unreadable("its HTML sets left-to-right text from right to left")
-    return text
+    reader.page.check()
+    if reader.isolated and reader.rtl:
+        raise Unreadable("its HTML sets the direction of single words")
+    if any(_WIDE_GAP.search(_MARKS.sub("", line)) for line in reader.lines):
+        raise Unreadable("its HTML pushes text aside with spaces")
+    return _spaces_outside("\n".join(reader.lines) + reader.line)
 
 
 def html_text(html: str) -> str:
@@ -767,30 +858,59 @@ def html_text(html: str) -> str:
 # --- the comparison ---
 
 
-def _pattern(seen: str, plain_part: bool) -> str:
-    """A regular expression for the plain texts that say what SEEN, the marked HTML text, shows.
+def _follows(text: str, seen: str, plain_part: bool) -> bool:
+    """Whether TEXT, in canonical form, says what SEEN, the marked HTML text, shows.
 
     Gmail writes bold and italic text as *text* or _text_ in the plain part it derives, so a
     pair of those is accepted around text the HTML emphasises, and nowhere else. It also writes
     an image as "[image: alt]", so the plain part, but not the approved text, may leave out the
     image's source."""
-    out: list[str] = []
-    open_: list[int] = []
-    count = 0
-    for piece in re.split("([\ue000-\ue003])", seen):
-        if piece == _BOLD:
-            count += 1
-            open_.append(count)
-            out.append(rf"(?:(?<![^\W_])(?P<m{count}>[*_]))?")
-        elif piece == _END_BOLD:
-            n = open_.pop()
-            out.append(rf"(?(m{n})(?P=m{n})(?![^\W_]))")
-        elif piece in (_SOURCE, _END_SOURCE):
-            if plain_part:
-                out.append("(?:" if piece == _SOURCE else ")?")
+    i = j = 0
+    open_: list[str] = []  # for each emphasis we are in, its mark in TEXT, or ""
+
+    def word(k: int) -> bool:
+        return 0 <= k < len(text) and text[k].isalnum()
+
+    while i < len(seen):
+        c, here = seen[i], text[j : j + 1]
+        after = seen[i + 1 : i + 2]
+        if c == _BOLD:
+            k = i + 1
+            while seen[k : k + 1] == _BOLD:
+                k += 1
+            starts = here in ("*", "_") and here != seen[k : k + 1] and not word(j - 1)
+            open_.append(here if starts else "")
+            j += starts
+        elif c == _END_BOLD:
+            mark = open_.pop()
+            if mark and here == " " and after == " " and text[j + 1 : j + 2] == mark:
+                j, i = j + 2, i + 1  # "*Note: *text", with the space inside
+            elif mark:
+                if here != mark or word(j + 1):
+                    return False
+                j += 1
+        elif c == _SOURCE:
+            end = seen.index(_END_SOURCE, i)
+            source = seen[i + 1 : end]
+            if text.startswith(source, j):
+                j += len(source)
+            elif not plain_part:
+                return False
+            i = end
+        elif c == here:
+            j += 1
+        elif c.isspace() and open_ and open_[-1] and here == open_[-1]:
+            # Emphasis over two lines is closed on the first and opened again on the second.
+            gap = re.compile(r"\s+").match(seen, i)
+            assert gap
+            again = f"{here}{gap[0]}{here}"
+            if not text.startswith(again, j):
+                return False
+            j, i = j + len(again), gap.end() - 1
         else:
-            out.append(re.escape(piece))
-    return "".join(out)
+            return False
+        i += 1
+    return j == len(text)
 
 
 class Text(NamedTuple):
@@ -806,11 +926,11 @@ class Text(NamedTuple):
 
     def says(self, text: str) -> bool:
         """Whether TEXT is what the HTML part shows."""
-        return bool(re.fullmatch(_pattern(self.seen, False), canonical(text)))
+        return _follows(canonical(text), self.seen, plain_part=False)
 
     def agrees(self) -> bool:
         """Whether the plain part says what the HTML part shows."""
-        return bool(re.fullmatch(_pattern(self.seen, True), canonical(self.plain)))
+        return _follows(canonical(self.plain), self.seen, plain_part=True)
 
 
 def read(msg: EmailMessage) -> Text:

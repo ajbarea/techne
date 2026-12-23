@@ -1853,7 +1853,9 @@ def test_send_requires_the_approved_text(env):
     for blank in ("", " \n\u00a0"):
         expect_error(app, "send_draft", "body is empty", draft_id="school:d1", body=blank, **TO_B)
     hidden = APPROVED + "\u202e"
-    expect_error(app, "send_draft", "U\\+202E", draft_id="school:d1", body=hidden, **TO_B)
+    expect_error(
+        app, "send_draft", "body cannot be checked", draft_id="school:d1", body=hidden, **TO_B
+    )
     assert svc.sent == [] and "drafts.send" not in svc.calls
 
 
