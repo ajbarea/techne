@@ -35,7 +35,7 @@ It reads tracked files only, skips vendored and build folders, and exits 0 when 
 | `lint-js` | no ESLint `no-console` or Biome `noConsole` rule is on; a file synced from techne is skipped |
 | `secret-in-log` | a secret-looking name reaches a log, print or echo call |
 | `unbounded-log-file` | a file handler or appender keeps growing or keeps every file |
-| `stderr-for-errors` | error text goes to stdout: shell text like `error:`, or the echo or `print()` right before a non-zero exit; in a workflow, not as `::error::`. Not after a script's own top-level `exec >>log 2>&1`, except inside a function |
+| `stderr-for-errors` | error text goes to stdout: shell text like `error:`, or the echo or `print()` right before a non-zero exit; in a workflow, not as `::error::`. |
 | `ci-logs-not-uploaded` | a job writes a log file and uploads nothing when it fails |
 | `log-file-tracked` | a `.log` file is committed |
 | `refusal-without-inputs` | a refusal (refused, denied, blocked, rejected, mismatch) is logged with no value in it, or below warning |

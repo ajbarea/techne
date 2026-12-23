@@ -17,8 +17,8 @@ Rules:
     unbounded-log-file    a log file handler or appender has no size or file-count cap
     stderr-for-errors     an error message goes to stdout: shell text starting error: or the like,
                           or the echo, printf or print() right before a non-zero exit (in a
-                          workflow: not an annotation). Not after a script's own `exec >>log 2>&1`,
-                          which sends both streams to one file, except in a function
+                          workflow: not an annotation). Also after `exec >>log 2>&1`: a caller may
+                          capture stdout there, and `>&2` reaches the same log
     ci-logs-not-uploaded  a workflow job writes a log file and uploads no artifact on failure
     log-file-tracked      a .log file is committed
     refusal-without-inputs  a refusal (refused, denied, blocked, rejected, mismatch...) is logged
@@ -39,7 +39,6 @@ import ast
 import json
 import os
 import re
-import shlex
 import stat
 import subprocess
 import sys
@@ -1279,11 +1278,9 @@ def scan_shell_line(
     report: Report,
     grouped: bool = False,
     exit_follows: bool = False,
-    merged: bool = False,
 ) -> None:
     """grouped: the line sits in a `{ ...; } >&2` group, so all its output goes to stderr.
-    exit_follows: the next line is `exit N` with N non-zero.
-    merged: an earlier `exec >>log 2>&1` made stdout and stderr one stream."""
+    exit_follows: the next line is `exit N` with N non-zero."""
     if not grouped and GROUP_TO_STDERR.search(outside_quotes(line)):
         grouped = True
     parts = commands(line)
@@ -1324,7 +1321,7 @@ def scan_shell_line(
             and not SH_VALUE.search(outside_quotes(rest, True))
         ):
             report.add_line(path, lines, span, "refusal-without-inputs", REFUSAL_BARE)
-        if text.startswith("::") or merged or (to_stderr and not workflow):
+        if text.startswith("::") or (to_stderr and not workflow):
             continue
         if ERROR_START.match(text) or before_exit:
             message = (
@@ -1387,117 +1384,6 @@ def shell_text(texts: dict[int, str]) -> tuple[dict[int, str], set[int]]:
     return kept, grouped
 
 
-# One redirection of an exec: the stream (none is stdout), the operator, then the target, which
-# may be the next word.
-EXEC_REDIRECT = re.compile(r"(\d*|&|\{\w+\})(>>|>&|>|<&|<>|<)(.*)", re.S)
-# A script that keeps its first stdout on another descriptor (`exec 3>&1`, `exec {out}>&1`) or
-# names the terminal can still write there after an exec.
-KEEPS_STDOUT = re.compile(r"(?:[3-9]|\d\d|\})>&\s*[12]\b|/dev/(?:tty|fd/|std(?:out|err))|/proc/")
-OPENS = {"if", "case", "do", "{"}
-CLOSES = {"fi", "esac", "done", "}"}
-RESERVED = {"then", "else", "elif", "while", "until", "!"} | OPENS | CLOSES
-# Where both streams going leaves the finding standing: the first stdout, or nowhere.
-NOT_MERGED = {"stdout", "/dev/null", "-"}
-
-
-def runs_on(line: str) -> bool:
-    """A quote opened on line is not closed there, or it starts a heredoc shell_text cannot
-    read (`<<\\EOF`, `<<"END-1"`, a second one on the line)."""
-    if not outside_quotes(commands(line)[-1][0] + ";").endswith(";"):  # commands drops a comment
-        return True
-    bare = ARITHMETIC.sub(lambda a: " " * len(a.group(0)), code_part(line))
-    starts = [m.start() for m in HEREDOC_START.finditer(bare)]
-    if not starts:
-        return False
-    word = HEREDOC.match(line, starts[0])
-    return len(starts) > 1 or not word or bool(re.match(r"[^\s;|&<>()]", line[word.end() :]))
-
-
-def exec_streams(cmd: str, streams: tuple[str, str]) -> tuple[str, str] | None:
-    """Where stdout and stderr go after `exec` with only redirections, given where they went
-    before; None when cmd cannot be read as one."""
-    try:
-        words = shlex.split(cmd)[1:]
-    except ValueError:
-        return None
-    at = {"1": streams[0], "2": streams[1]}
-    while words:
-        m = EXEC_REDIRECT.fullmatch(words.pop(0))
-        if not m:
-            return None
-        fd, op, target = m.groups()
-        if not target:
-            if not words:
-                return None
-            target = words.pop(0)
-        if op.startswith("<"):
-            if fd in at:
-                return None
-        elif op == ">&" and target.isdigit():
-            at[fd or "1"] = at.get(target, f"&{target}")
-        elif fd == "&" or (op == ">&" and not fd and target != "-" and "$" not in target):
-            at["1"] = at["2"] = target
-        else:
-            at[fd or "1"] = target
-    return at["1"], at["2"]
-
-
-def merged_lines(kept: dict[int, str], logical: list[tuple[str, tuple[int, int]]]) -> set[int]:
-    """The first line number of each logical line that runs after the script sent stdout and
-    stderr to one file (`exec >>"$log" 2>&1`) and whose output goes there: not in a function,
-    whose caller may capture or pipe it, nor in `$(...)` or a group piped on. Only an exec at
-    the script's top level counts. One the check cannot place or read clears them all, as does
-    any way back to the first stdout, or a string or heredoc above it that runs over lines in a
-    way the check does not follow (the exec may be text)."""
-    if any(KEEPS_STDOUT.search(line) for line in kept.values()):
-        return set()
-    out: set[int] = set()
-    streams = ("stdout", "stderr")
-    opened: list[tuple[bool, int]] = []  # (a function's body, its first line) per open block
-    parens = capture = 0
-    before = ("", "")  # the operators ending the last two commands: "(" then ")" is `name()`
-    clear = True
-    for line, (first, _) in logical:
-        parts = commands(line)
-        here = not parens and not capture and not {"$(", "`"} & {op for _, op in parts}
-        if capture or "$(" in line:
-            capture = max(0, capture + line.count("(") - line.count(")"))
-        merged = streams[0] == streams[1] and streams[0] not in NOT_MERGED
-        merged = merged and "/dev/null" not in streams[0]
-        if merged and here:
-            out.add(first)
-        for k, (cmd, op) in enumerate(parts):
-            words = cmd.split()
-            named = before == ("(", ")") or words[:1] == ["function"]
-            closed = first
-            if words[:1] == ["function"] and words[-1] == "{":
-                words = ["{"]
-            while words and words[0] in RESERVED:
-                word = words.pop(0)
-                if word in OPENS:
-                    opened.append((named and word == "{", first))
-                elif word in CLOSES and opened:
-                    closed = opened.pop()[1]
-            if op == "|":
-                out -= set(range(closed, first + 1))
-            if any(function for function, _ in opened):
-                out.discard(first)
-            if words[:1] == ["exec"] and re.search(r"[<>]", cmd):
-                after = exec_streams(cmd.strip(), streams)
-                nested = opened or parens or k or line[:1].isspace() or op in ("|", "(")
-                if after is None or (after != streams and (nested or not clear)):
-                    return set()
-                streams = after
-            if op in ("(", "$("):
-                parens += 1
-            elif op == ")":
-                parens = max(0, parens - 1)
-            if cmd.strip() or op:
-                before = (before[1], "" if op == ")" and cmd.strip() else op)
-        clear = clear and not runs_on(line)
-    return out
-
-
 def exits_first(line: str) -> bool:
     """The line's first command is `exit N` with N non-zero."""
     return bool(EXIT_FAILING.match(commands(line)[0][0].strip()))
@@ -1507,13 +1393,9 @@ def scan_shell(path: str, text: str, report: Report) -> None:
     lines = text.splitlines()
     kept, grouped = shell_text(dict(enumerate(lines, 1)))
     logical = logical_lines(kept)
-    merged = merged_lines(kept, logical)
     for k, (line, span) in enumerate(logical):
         follows = k + 1 < len(logical) and exits_first(logical[k + 1][0])
-        n = span[0]
-        scan_shell_line(
-            path, lines, line, span, False, report, n in grouped, follows, merged=n in merged
-        )
+        scan_shell_line(path, lines, line, span, False, report, span[0] in grouped, follows)
 
 
 # --- workflows -------------------------------------------------------------------------------

@@ -45,11 +45,11 @@ fi
 if [ -f "$state/pending" ]; then
     read -r pend_until pend_branch <"$state/pending" || true
     if [ -z "${pend_branch:-}" ]; then
-        echo "$state/pending is empty or damaged: look at it, then remove it"
+        echo "$state/pending is empty or damaged: look at it, then remove it" >&2
         exit 1
     fi
     pend_state="$(gh pr view "$pend_branch" -R "$gh_repo" --json state --jq .state)" || {
-        echo "could not read the state of the last fold PR ($pend_branch); pending kept"
+        echo "could not read the state of the last fold PR ($pend_branch); pending kept" >&2
         exit 1
     }
     if [ "$pend_state" = MERGED ]; then
@@ -62,7 +62,7 @@ find "${state:?}" -maxdepth 1 \( -name 'catalog-*.md' -o -name 'plan-*.json' \) 
 
 git -C "$repo" fetch -q origin
 if [ -d "$wt" ] || git -C "$repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
-    echo "$wt or branch $branch exists from an earlier run today: look at it, then remove both"
+    echo "$wt or branch $branch exists from an earlier run today: look at it, then remove both" >&2
     exit 1
 fi
 current="$state/catalog-$day.md"
@@ -136,7 +136,7 @@ prompt="$(sed -e "s|{plan}|$cur/plan.json|" -e "s|{public}|$public|" "$here/cura
     --tools "Read,Edit,Glob,Grep" --strict-mcp-config --add-dir "$cur" \
     --permission-mode acceptEdits --max-turns 60 --no-session-persistence \
     --output-format text) || {
-    echo "curation session failed or timed out"
+    echo "curation session failed or timed out" >&2
     exit 1
 }
 changed="$(git -C "$wt" status --porcelain --ignored)"
@@ -146,23 +146,23 @@ if [ -z "$changed" ]; then
     exit 0
 fi
 if [ "$changed" != " M $catalog" ]; then
-    echo "curation changed more than the catalog; nothing pushed:"
-    echo "$changed"
+    echo "curation changed more than the catalog; nothing pushed:" >&2
+    echo "$changed" >&2
     exit 1
 fi
 (cd "$wt" && uv sync -q && uv run pytest -q tests/test_bug_classes.py) || {
-    echo "catalog tests failed; nothing pushed"
+    echo "catalog tests failed; nothing pushed" >&2
     exit 1
 }
 # The scan skips (exit 0, SKIP on stderr) when gh cannot list private repos: unattended,
 # a skipped scan is a failed one.
 scan="$(cd "$wt" && uv run python scripts/check_private_names.py 2>&1)" || {
-    echo "private-name scan failed; nothing pushed"
-    echo "$scan"
+    echo "private-name scan failed; nothing pushed" >&2
+    echo "$scan" >&2
     exit 1
 }
 if grep -q '^SKIP' <<<"$scan"; then
-    echo "private-name scan skipped; nothing pushed: $scan"
+    echo "private-name scan skipped; nothing pushed: $scan" >&2
     exit 1
 fi
 if [ -n "$dry" ]; then
@@ -180,10 +180,10 @@ leaked="$(git -C "$wt" diff -U0 -- "$catalog" | python3 "$here/ledger.py" scan -
 scan_rc=$?
 set -e
 if [ "$scan_rc" = 1 ]; then
-    echo "the catalog edit names a repo that is not public; nothing pushed: $leaked"
+    echo "the catalog edit names a repo that is not public; nothing pushed: $leaked" >&2
     exit 1
 elif [ "$scan_rc" != 0 ]; then
-    echo "the plan-repo scan failed ($scan_rc); nothing pushed"
+    echo "the plan-repo scan failed ($scan_rc); nothing pushed" >&2
     exit 1
 fi
 git -C "$wt" add "$catalog"
