@@ -287,7 +287,7 @@ SYNCED_JS = (ROOT / SYNCED_HOOKS / "docs_hooks" / "render.mjs").read_text(encodi
         (
             {
                 f"{SYNCED_HOOKS}docs_hooks/package.json": '{"name": "docs-hooks"}\n',
-                f"{SYNCED_HOOKS}docs_hooks/render.mjs": SYNCED_JS,
+                f"{SYNCED_HOOKS}docs_hooks/render.mjs": SYNCED_JS + "console.log(1);\n",
             },
             [f"{SYNCED_HOOKS}docs_hooks/package.json"],
         ),
@@ -309,6 +309,41 @@ def test_lint_js_leaves_a_file_synced_from_techne_to_techne(
     assert got == [(path, 1, "lint-js") for path in expected]
 
 
+NODE = 'import { readFileSync } from "node:fs";\n'
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (SYNCED_JS, []),
+        (NODE + 'process.stdout.write("x");\n', []),
+        ('#!/usr/bin/env node\nprocess.stdout.write("x");\n', []),
+        ('const fs = require("node:fs");\nconsole.error("bad");\n', []),
+        (NODE + 'console.log("x");\n', ["lint-js"]),
+        (NODE + "console . debug(1);\n", ["lint-js"]),
+        (NODE + 'console["log"](1);\n', ["lint-js"]),
+        (NODE + "console.table(x);\n", ["lint-js"]),
+        (NODE + "work().then(console.log);\n", ["lint-js"]),
+        (NODE + "const { log } = console;\n", ["lint-js"]),
+        (NODE + "console.error(1); console.warn(2);\n", []),
+        ('import {\n  a,\n  b,\n} from "node:fs";\n', []),
+        ('export { a } from "node:fs";\n', []),
+        ('const fs = await import("node:fs");\n', []),
+        ('// uses "node:fs" once\nexport const x = 1;\n', ["lint-js"]),
+        ("export const x = 1;\n", ["lint-js"]),
+    ],
+    ids=[
+        "technes-own", "import", "shebang", "require", "logs", "logs-spaced", "logs-by-key",
+        "table", "callback", "alias", "errors-only", "import-over-lines", "export-from",
+        "import-call", "comment", "browser",
+    ],
+)  # fmt: skip
+def test_lint_js_leaves_a_node_script_that_never_logs_to_the_console(
+    tmp_path: Path, source: str, expected: list[str]
+) -> None:
+    assert rules(tmp_path, {"package.json": '{"name": "t"}\n', "tool.mjs": source}) == expected
+
+
 def test_lint_js_reports_each_package_once(tmp_path: Path) -> None:
     files = {
         "a/package.json": '{"name": "a"}\n',
@@ -319,6 +354,201 @@ def test_lint_js_reports_each_package_once(tmp_path: Path) -> None:
         "b/eslint.config.js": GOOD_ESLINT,
     }
     assert findings(tmp_path, files) == [("a/package.json", 1, "lint-js")]
+
+
+# --- no-log-setup: a program's lines go somewhere ----------------------------------------------
+
+COMMAND = GOOD_RUFF + '[project]\nname = "x"\n[project.scripts]\nx = "app.cli:main"\n'
+LOGS = 'import logging\nlog = logging.getLogger(__name__)\nlog.info("up")\n'
+APPLOG = (LOGCHECK_SCRIPT.parents[1] / "templates/shared/applog.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        ({"src/app/cli.py": LOGS}, 1),
+        ({"src/app/cli.py": "import subprocess\n"}, 1),
+        ({"src/app/cli.py": "def f():\n    from urllib.request import urlopen\n"}, 1),
+        ({"app.py": "import httpx\n"}, 1),
+        ({"src/app/cli.py": "import json\nprint(json.dumps({}))\n"}, 0),
+        ({"src/app/cli.py": LOGS, "src/app/log.py": "import logging\nlogging.basicConfig()\n"}, 0),
+        ({"src/app/cli.py": LOGS + "log.addHandler(logging.StreamHandler())\n"}, 0),
+        ({"src/app/cli.py": LOGS + "log.addHandler(logging.NullHandler())\n"}, 1),
+        ({"src/app/cli.py": "from logging.config import dictConfig\ndictConfig({})\n" + LOGS}, 0),
+        ({"src/app/cli.py": "import structlog, httpx\nstructlog.configure()\n"}, 0),
+        ({"src/app/cli.py": "import httpx\nfrom loguru import logger\n"}, 0),
+        ({"src/app/cli.py": LOGS + "from mcp.server.fastmcp import FastMCP\nFastMCP('x')\n"}, 0),
+        ({"src/app/cli.py": LOGS + "from mcp.server import MCPServer\nMCPServer('x')\n"}, 0),
+        (
+            {
+                "src/app/cli.py": LOGS
+                + "from mcp.server import MCPServer\nMCPServer('x', log_level=None)\n"
+            },
+            1,
+        ),
+        ({"src/app/cli.py": LOGS + "import mcp.server\nmcp.server.MCPServer('x')\n"}, 0),
+        (
+            {
+                "src/app/cli.py": LOGS
+                + "from logging.config import dictConfig as dc\ndc({'version': 1})\n"
+            },
+            0,
+        ),
+        ({"src/app/cli.py": LOGS + "import applog as al\nal.setup('a', '1')\n"}, 0),
+        ({"src/app/cli.py": LOGS + "import structlog as sl\nsl.configure()\n"}, 0),
+        ({"src/app/cli.py": LOGS + "from structlog import configure\nconfigure()\n"}, 0),
+        ({"src/app/cli.py": LOGS + "from mcp.server import fastmcp\nfastmcp.FastMCP('x')\n"}, 0),
+        ({"src/app/cli.py": LOGS + "from fastmcp import FastMCP\nFastMCP('x')\n"}, 1),
+        ({"src/app/cli.py": LOGS, "src/app/applog.py": APPLOG}, 1),
+        ({"src/app/cli.py": LOGS + "from app import applog\napplog.setup('x', '1')\n"}, 0),
+        ({"src/app/cli.py": LOGS + "from .applog import setup\nsetup('x', '1')\n"}, 0),
+        ({"src/app/cli.py": LOGS + "from setuptools import setup\nsetup()\n"}, 1),
+        ({"src/app/cli.py": LOGS, "scripts/x.py": "import logging\nlogging.basicConfig()\n"}, 1),
+        ({"src/app/cli.py": LOGS, "tests/x.py": "import logging\nlogging.basicConfig()\n"}, 1),
+        ({"src/app/cli.py": "", "scripts/x.py": "import subprocess\n"}, 0),
+    ],
+    ids=[
+        "loggers", "child-process", "network-inside-a-function", "module", "prints-only",
+        "basic-config", "handler", "null-handler", "dict-config", "structlog", "loguru",
+        "sdk-fastmcp", "sdk-2", "sdk-2-off", "sdk-by-module", "alias",
+        "applog-alias", "structlog-alias", "structlog-name", "sdk-submodule", "fastmcp-package",
+        "copied-not-set-up", "applog-module", "applog-name", "another-setup", "set-up-in-a-script",
+        "set-up-in-a-test", "work-in-a-script",
+    ],
+)  # fmt: skip
+def test_an_installed_command_that_does_work_sets_logging_up(
+    tmp_path: Path, files: dict[str, str], expected: int
+) -> None:
+    got = findings(tmp_path, {"pyproject.toml": COMMAND, **files})
+    assert got == [("pyproject.toml", 1, "no-log-setup")] * expected
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        ({"sweep.py": "import subprocess\nif __name__ == '__main__':\n    print(1)\n"}, []),
+        ({"lib/x.py": LOGS, "release.py": "if __name__ == '__main__':\n    print(1)\n"}, []),
+        ({"run.py": LOGS + "if __name__ == '__main__':\n    pass\n"}, [("run.py", 2)]),
+        ({"svc/__main__.py": LOGS}, [("svc/__main__.py", 2)]),
+        ({"run.py": LOGS + "if '__main__' == __name__:\n    logging.basicConfig()\n"}, []),
+    ],
+    ids=[
+        "script-prints",
+        "library-beside-a-script",
+        "script-logs",
+        "package-main",
+        "script-set-up",
+    ],
+)
+def test_a_script_is_asked_for_logging_only_when_it_logs(
+    tmp_path: Path, files: dict[str, str], expected: list[tuple[str, int]]
+) -> None:
+    got = findings(tmp_path, {"pyproject.toml": GOOD_RUFF, **files})
+    assert got == [(path, line, "no-log-setup") for path, line in expected]
+
+
+@pytest.mark.parametrize(
+    "bad", ["x = (\n", "\0", "x = " + "(" * 3000 + ")" * 3000, "x = " + "1+" * 50000 + "1"]
+)
+def test_a_file_that_cannot_be_parsed_does_not_hide_the_others(tmp_path: Path, bad: str) -> None:
+    files = {"pyproject.toml": COMMAND, "src/app/bad.py": bad, "src/app/cli.py": LOGS}
+    assert findings(tmp_path, files) == [("pyproject.toml", 1, "no-log-setup")]
+
+
+@pytest.mark.parametrize("scripts", ['scripts = ["a"]', "scripts = {x = 3}", 'scripts = {x = ""}'])
+def test_a_malformed_command_table_is_no_command(tmp_path: Path, scripts: str) -> None:
+    project = GOOD_RUFF + f'[project]\nname = "x"\n{scripts}\n'
+    assert rules(tmp_path, {"pyproject.toml": project, "app/x.py": "import socket\n"}) == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "from app import applog as al\nal.setup('x', '1')\n",
+        "import app.applog as lg\nlg.setup('x', '1')\n",
+        "from app.applog import setup as start\nstart('x', '1')\n",
+        "import app.applog\napp.applog.setup('x', '1')\n",
+    ],
+)
+def test_the_shared_logger_is_known_by_any_name(tmp_path: Path, call: str) -> None:
+    assert rules(tmp_path, {"pyproject.toml": COMMAND, "src/app/cli.py": LOGS + call}) == []
+
+
+def test_each_project_answers_for_its_own_logging(tmp_path: Path) -> None:
+    files = {
+        "a/pyproject.toml": COMMAND,
+        "a/app/cli.py": LOGS,
+        "b/pyproject.toml": COMMAND,
+        "b/app/cli.py": LOGS + "logging.basicConfig()\n",
+    }
+    assert findings(tmp_path, files) == [("a/pyproject.toml", 1, "no-log-setup")]
+
+
+def test_a_project_in_a_folder_does_not_speak_for_the_one_above(tmp_path: Path) -> None:
+    files = {
+        "pyproject.toml": COMMAND,
+        "app/cli.py": LOGS,
+        "demo/pyproject.toml": GOOD_RUFF,
+        "demo/app/x.py": "import logging\nlogging.basicConfig()\n",
+    }
+    assert findings(tmp_path, files) == [("pyproject.toml", 1, "no-log-setup")]
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        '[project]\nname = "x"\n[project.gui-scripts]\nx = "app:main"\n',
+        '[project]\nname = "x"\n[project.entry-points.console_scripts]\nx = "app:main"\n',
+        '[tool.poetry.scripts]\nx = "app:main"\n',
+    ],
+)
+def test_a_command_is_found_wherever_it_is_declared(tmp_path: Path, table: str) -> None:
+    files = {"pyproject.toml": GOOD_RUFF + table, "app/cli.py": LOGS}
+    assert rules(tmp_path, files) == ["no-log-setup"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "from urllib.parse import quote\n",
+        "import urllib.parse\n",
+        "from http import HTTPStatus\n",
+        "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import httpx\n",
+        "from . import socket\n",
+    ],
+)
+def test_an_import_that_does_no_work_asks_for_no_log(tmp_path: Path, text: str) -> None:
+    assert rules(tmp_path, {"pyproject.toml": COMMAND, "app/cli.py": text}) == []
+
+
+def test_a_script_is_judged_by_the_files_its_imports_lead_to(tmp_path: Path) -> None:
+    main = "if __name__ == '__main__':\n    pass\n"
+    files = {
+        "pyproject.toml": GOOD_RUFF,
+        "good.py": "from lib import app\n" + LOGS + main,
+        "lib/__init__.py": "",
+        "lib/app.py": "from . import out\n",
+        "lib/out.py": "import logging\nlogging.basicConfig()\n",
+        "bad.py": LOGS + main,
+    }
+    assert findings(tmp_path, files) == [("bad.py", 2, "no-log-setup")]
+
+
+def test_the_message_names_the_command_and_what_it_does(tmp_path: Path) -> None:
+    root = make_repo(
+        tmp_path, {"pyproject.toml": COMMAND, "src/app/net.py": "\nimport httpx.client\n"}
+    )
+    out = run(root).stdout
+    assert "command x" in out and "src/app/net.py:2 imports httpx" in out
+
+
+def test_a_repo_opts_out_of_no_log_setup(tmp_path: Path) -> None:
+    files = {
+        "pyproject.toml": COMMAND,
+        "src/app/cli.py": LOGS,
+        ".claude/skill-context.md": "## logging\n\n- ignore: no-log-setup (a library's demo)\n",
+    }
+    assert rules(tmp_path, files) == []
 
 
 # --- secret-in-log ----------------------------------------------------------------------------

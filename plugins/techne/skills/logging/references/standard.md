@@ -2,44 +2,47 @@
 # Logging standard
 
 What a repo's logs must do so that a bug can be found from the logs alone, on a laptop and in a
-CI run. `scripts/logcheck.py` checks the parts a program can check; the rest is what a reviewer
-reads for. Sources are listed at the end; each was read in late October 2026 or on 2026-12-01.
+CI run. `scripts/logcheck.py` checks what a program can check; a reviewer reads for the rest.
 
-`# research(2026-10)`, refreshed `# research(2026-12)`.
+`# research(2026-10)`, refreshed `# research(2026-12)` (2026-12-01 and 2026-12-23).
 
-## Where this lives, and why
+`sisters` runs the same script (check 16), so a rule cannot drift between them.
 
-A logging review reads source and configs on any branch, so it is its own skill;
-`ci-audit` reads one finished run. `sisters` runs the same script (check 16), so a rule cannot
-drift between them.
-
-Code-level rules belong to each stack's linter, which already runs in `make lint` and CI:
-ruff's `G` and `LOG` families, clippy's print lints, ESLint's `no-console` or Biome's
-`noConsole`. The script checks that those gates are on and covers what no linter checks:
-secrets reaching a log call, log files without a cap, error text on stdout, refusals that name
-no input, CI logs that vanish with the runner, and committed log files.
+Code-level rules belong to each stack's linter, which already runs in `make lint` and CI. The
+script checks that those rules are on and covers what no linter checks, such as a secret in a log
+call, a log file without a cap, or a program that sets up no logging.
 
 ## Every stack
 
 - **Two audiences, two outputs.** A CLI prints its results to stdout for the user. Diagnostics go
   to stderr, or to a log file, never mixed into stdout.
 - **Structured in files, readable on a terminal.** A log file holds one JSON object per line, so
-  a script or an agent can filter it. A terminal shows the same events as plain lines. OWASP:
-  "Do not use unstructured text log formats."
+  a script or an agent can filter it. A terminal shows the same events as plain lines.
 - **Every event says when, where, who and what** (OWASP): a UTC timestamp, the logger or module,
   the run or session id, the event and its outcome. A message names the value that was wrong and
   what was expected, not only that something failed.
-- **Each event has a stable name** beside the message, so a filter does not depend on wording
-  (OpenTelemetry's `EventName`): lowercase, a dotted namespace, snake_case words
-  (`fleet.delegate.refused`). Fields take
-  semantic convention names where one exists (`code.function.name`, `exception.type`).
+- **Each event has a stable name** beside the message, so filters outlive wording
+  (OpenTelemetry's `EventName`): lowercase, dotted namespace, snake_case words
+  (`fleet.delegate.refused`), never a value. `EventName` is in the Stable log model;
+  the event conventions are still in Development. A plain log call has `event: null`. Fields take
+  semantic convention names where one exists (`code.function.name`). `# research(2026-12)`
+- **Every line names the program and the start.** `service`, `version` and `run_id`, new at each
+  start (OWASP: application name and version; OpenTelemetry: `service.name`, `service.version`,
+  `service.instance.id`, all Stable). The fields, their order and types are in
+  [`log_schema.json`](../templates/shared/log_schema.json), and
+  [`log_samples.jsonl`](../templates/shared/log_samples.jsonl) tests a writer in any language.
   `# research(2026-12)`
+- **Start, stop and crash are lines** (OWASP lists start-ups and shut-downs). A start line, a line
+  at normal exit, and one for an uncaught exception, in a thread too. A log with neither was
+  killed, left through `os._exit` or `exec`, or still runs. A `multiprocessing` worker logs its own
+  end: no hook sees it crash. `# research(2026-12)`
+- **A unit of work ends in one summary line**: `outcome`, `duration_ms` as a number, and the counts
+  that explain it. Common; no measured benefit found. `# research(2026-12)`
 - **A refusal names what it compared.** A guard or check that refuses logs, at warning, both
   values it compared and the test that failed:
   `event=fleet.pane.claim_refused pane=%1 owner=%7 test=pane_owner_matches`, with the same field
   names in every process the request crosses. OWASP lists authorization and validation failures
-  as events to log; warning, since a refusal is the guard working. "Both sides" comes from
-  klepsydra#641, whose refusal named neither pane; no source covers it. A secret, or a digest
+  as events to log; warning, since a refusal is the guard working. A secret, or a digest
   or signature made from one, is named and never shown: log its name and whether it matched.
   → `refusal-without-inputs`; same names across processes is a review item.
   `# research(2026-12)`
@@ -53,10 +56,10 @@ no input, CI logs that vanish with the runner, and committed log files.
   | ERROR | One piece of work failed; the program goes on | a repo that could not be read |
   | CRITICAL | The program cannot continue | the config does not parse |
 
-  An exception is logged once, where it is handled, with its traceback; a function that re-raises
-  does not also log it. To cut volume, drop DEBUG, never WARNING or above (OpenTelemetry
-  severity: INFO 9, WARN 13). `# research(2026-12)`
-- **Never log a secret.** Passwords, tokens, API keys, auth session tokens, connection strings,
+  An exception is logged once, where it is handled, as `exception.type`, `exception.message` and
+  `exception.stacktrace` (OpenTelemetry, Stable); a function that re-raises does not log it. To cut
+  volume, drop DEBUG, never WARNING or above (OpenTelemetry severity: INFO 9, WARN 13). `# research(2026-12)`
+- **Never log a secret.** Passwords, tokens, API keys, session tokens, connection strings,
   keys and cookies are removed, masked or hashed before they reach a log call (OWASP; CWE-532).
   A run or Claude Code session id is a correlation id, not a credential, and is logged. Log a
   length, a fingerprint or `set`/`unset` instead. Personal data (names, email addresses, file
@@ -66,17 +69,16 @@ no input, CI logs that vanish with the runner, and committed log files.
   id in every line. When OpenTelemetry is in use, that is the W3C `traceparent` trace id, passed
   to a child process in the `TRACEPARENT` environment variable (OpenTelemetry's environment
   carrier spec, Stable), and each line carries `trace_id` and `span_id` in hex; an exception
-  is a log record, since span events are deprecated. Without it, generate one id at the entry
-  point, pass it down in an environment variable named after the repo (`KLEPSYDRA_RUN_ID`), and log it as
-  `run_id`. A Claude Code hook already has `session_id` in its input; log that.
+  is a log record, since span events are deprecated. Without it, the entry point passes its
+  `run_id` in an environment variable named after the repo (`KLEPSYDRA_RUN_ID`), and a child
+  that gets one logs it as its own `run_id`. A Claude Code hook logs its input's `session_id`.
 - **A unit of work is one trace.** A job, a worker or a delegated call starts a new trace; a job
   or a delegate names the trace that started it as `parent_trace`, and a worker's launch line
   names the worker's trace. Each process under it logs its own `span_id` and its parent's
   (`parent_span_id`), so a merged timeline shows what started what; a process that starts no
   span of its own (a hook) logs the span it runs under as `span_id`.
-  A query for a PR or a commit joins by their own ids, not by trace: a worker's trace is its
-  whole life. A long-lived parent (a tmux server, a service manager)
-  copies the environment of whatever starts it into every later child, so the launcher drops
+  A query for a PR or a commit joins by their own ids, not by trace.
+  A long-lived parent (a tmux server, a service manager) copies the environment of whatever starts it into every later child, so the launcher drops
   `TRACEPARENT` before it, or every child shares one trace. A tool that runs on a session's
   behalf logs that session as `caller_session`; `session_id` stays the session the line is
   about. An agent harness may ignore an incoming `TRACEPARENT` for its own spans (interactive
@@ -85,7 +87,10 @@ no input, CI logs that vanish with the runner, and committed log files.
   (`gen_ai.conversation.id`, `execute_tool`) are still in Development; use them when exporting,
   not as log field names. `# research(2026-12)`
 - **Files have a cap.** A log file rotates by size or by time and keeps a fixed number of old
-  files. Nothing is kept forever.
+  files.
+- **One file, several writers.** A line is one write under `O_APPEND`: POSIX puts nothing between
+  finding the end and writing. NFS and Windows promise no such thing, and both NTFS and a Windows
+  drive in WSL lost lines when measured, so there every write takes a lock. `# research(2026-12)`
 - **Logs never enter git.** `*.log` and the log folder are in `.gitignore`.
 
 ## Where log files go
@@ -105,12 +110,17 @@ days by `make clean`.
 
 ## Python
 
-- **stdlib `logging` by default; structlog when a service needs bound context** (a request or
-  run id carried into every line). structlog 26.1 recommends JSON in production and pretty
-  output when stderr is a terminal, and logging to stdout or stderr for a supervisor to collect.
+- **The shared logger**, [`applog.py`](../templates/shared/applog.py), does this for one process on
+  stdlib `logging`; the program hands ids on (`setup(run_id=...)`, `TRACEPARENT`).
+  It masks values under a secret's name, and searches a string or bytes field only when it
+  starts as JSON does.
+  `scripts/sync_logger.py --add <path> <repo>` places a copy, and `--check` fails when one drifts.
+  A program that logs, starts processes or uses the network sets logging up at its entry point.
+  → `no-log-setup`.
+- **structlog when a service needs bound context** (a request id carried into every line). structlog 26.1
+  recommends JSON in production and pretty output when stderr is a terminal.
 - `logger = logging.getLogger(__name__)` in every module. A library adds only a `NullHandler`
-  and never logs to the root logger; the application configures handlers once, at its entry
-  point.
+  and never logs to the root logger; the application configures handlers once.
 - Pass values as arguments, `logger.info("synced %d repos", n)`, so formatting is deferred and
   a structured handler keeps the fields apart. Use `logger.exception` inside `except`.
 - ruff selects `G` and `LOG`: they reject f-strings and `.format` in log calls (G001 to G004),
@@ -134,7 +144,7 @@ days by `make clean`.
 
 - `tracing` with `tracing-subscriber` (0.3.23): an `EnvFilter` read from `RUST_LOG`, a
   plain-text layer on stderr and a JSON layer for the file.
-- Files through `tracing-appender` (0.2.5): `RollingFileAppender::builder()` with a rotation and
+- Files through `tracing-appender` (0.2.6): `RollingFileAppender::builder()` with
   `.max_log_files(n)` and a rotation other than `Rotation::NEVER`. The `rolling::daily()` style
   constructors keep every file, and there is no size-based rotation (tracing#1940). Keep the
   non-blocking writer's guard alive until exit, or the last lines are lost. → `unbounded-log-file`.
@@ -203,7 +213,7 @@ days by `make clean`.
 - platformdirs platform paths: https://platformdirs.readthedocs.io/en/latest/platforms.html
 - XDG Base Directory spec 0.8: https://specifications.freedesktop.org/basedir/latest/
 - Microsoft, WSL file systems: https://learn.microsoft.com/en-us/windows/wsl/filesystems
-- tracing-appender 0.2.5 Builder: https://docs.rs/tracing-appender/latest/tracing_appender/rolling/struct.Builder.html
+- tracing-appender 0.2.6 Builder: https://docs.rs/tracing-appender/latest/tracing_appender/rolling/struct.Builder.html
 - tracing-subscriber 0.3.23 EnvFilter: https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html
 - Tauri logging plugin: https://v2.tauri.app/plugin/logging/
 - tauri-plugin-log 2.10.1 RotationStrategy: https://docs.rs/tauri-plugin-log/latest/tauri_plugin_log/enum.RotationStrategy.html
@@ -227,6 +237,12 @@ days by `make clean`.
 - tracing-appender changelog: https://github.com/tokio-rs/tracing/blob/main/tracing-appender/CHANGELOG.md
 - tracing size-based rotation, tokio-rs/tracing#1940: https://github.com/tokio-rs/tracing/issues/1940
 - GitHub, retention covers checks, runs and statuses (2026-10-01): https://github.blog/changelog/2026-10-01-actions-retention-now-covers-checks-runs-and-statuses/
+- OpenTelemetry service attributes: https://opentelemetry.io/docs/specs/semconv/resource/service/
+- OpenTelemetry exceptions in logs: https://opentelemetry.io/docs/specs/semconv/exceptions/exceptions-logs/
+- OpenTelemetry events (Development): https://opentelemetry.io/docs/specs/semconv/general/events/
+- POSIX `write`, `O_APPEND`: https://pubs.opengroup.org/onlinepubs/9799919799/functions/write.html
+- Linux `open(2)`, `O_APPEND` on NFS: https://man7.org/linux/man-pages/man2/open.2.html
+- Python logging cookbook, several processes: https://docs.python.org/3/howto/logging-cookbook.html
 - OpenTelemetry attribute and event naming: https://opentelemetry.io/docs/specs/semconv/general/naming/
 - OWASP Logging Vocabulary Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Logging_Vocabulary_Cheat_Sheet.html
 - OpenTelemetry GenAI agent spans (Development): https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/gen-ai/gen-ai-agent-spans.md

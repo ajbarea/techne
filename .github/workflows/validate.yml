@@ -131,3 +131,29 @@ jobs:
       # The shared pin check sisters call, run through the runner as they run it.
       - name: Shared action-pin check (composite action)
         uses: $/.github/actions/check-action-pins
+
+  # The shared logger is copied into programs that run on Windows and macOS, where files are
+  # locked, renamed and appended to by other rules than on the job above. It needs two packages,
+  # not the dev group, whose linters are built for Linux.
+  logger:
+    name: shared logger (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          enable-cache: false
+
+      - name: Test the shared logger
+        run: >-
+          uv run --no-project --python 3.12 --with pytest==9.2.0 --with jsonschema==4.26.0
+          pytest --noconftest -ra -o addopts= tests/test_applog.py

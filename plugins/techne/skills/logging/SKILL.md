@@ -40,7 +40,8 @@ workflow annotations, for a CI step. Exit 2 means the path is not a git reposito
 |---|---|
 | `lint-python` | ruff does not select `G` and `LOG` |
 | `lint-rust` | clippy's `print_stdout`, `print_stderr`, `dbg_macro` are not `warn` |
-| `lint-js` | no ESLint `no-console` or Biome `noConsole` rule is on; a file synced from techne is skipped |
+| `lint-js` | no ESLint `no-console` or Biome `noConsole` rule is on; a file synced from techne and a Node script that never logs to the console are skipped |
+| `no-log-setup` | an installed command that starts processes, uses the network or makes loggers sets up no logging, or a script logs without setting it up; one that only prints its results is fine |
 | `secret-in-log` | a secret-looking name reaches a log, print or echo call |
 | `unbounded-log-file` | a file handler or appender keeps growing or keeps every file |
 | `stderr-for-errors` | error text goes to stdout: shell text like `error:`, or the echo or `print()` right before a non-zero exit; a workflow's error must be `::error::`, which `print()` may use too |
@@ -59,6 +60,8 @@ Read the logging setup itself: where each entry point configures logging, a samp
 in the code paths that fail most (network, subprocess, parsing, file IO), and the CI workflows.
 For each item, report what is missing and where:
 
+- **Lines:** each has a stable `event`, `service`, `version` and `run_id`; start, stop and crash
+  are logged, and each unit of work ends in one line with its outcome and `duration_ms`.
 - **Levels:** each call's level matches the table in the standard; nothing routine at WARNING,
   no failure at INFO or DEBUG only.
 - **Messages:** an error names the value, the file or the command that failed and what was
@@ -86,6 +89,18 @@ Run `python3 "<plugin-root>/_shared/repo_kind.py"`. It prints `solo: <why>` or `
   lint and tests after each group of edits.
 - **Team repo:** list the fixes with the file and line each would change and ask before
   editing.
+
+A Python program with no logging, or with its own JSON writer, gets techne's shared logger. Place
+one copy, then call its `setup(service, version)` at the entry point and nowhere else:
+
+```
+python3 "<skill-dir>/scripts/sync_logger.py" --add src/<package>/applog.py <repo>
+```
+
+Its header says how to use it. A copy is never edited: change the canonical file in techne, then run
+the script on the repo. `--check <repo>` reports a copy that drifted, was renamed or is gone; it
+needs techne beside it, so it runs in a sweep, not in the repo's own CI. A writer in another language is tested
+against `templates/shared/log_samples.jsonl` and `log_schema.json`, copied the same way.
 
 Then prove the logs work: reproduce one real failure (a missing file, a bad config value, a
 failed subprocess) and confirm the log alone names the cause, the input and where it happened,

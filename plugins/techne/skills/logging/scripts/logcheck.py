@@ -12,7 +12,10 @@ Rules:
     lint-python           ruff does not select the G and LOG families (closest ruff config per file)
     lint-rust             clippy's print_stdout, print_stderr and dbg_macro are not warn or deny
     lint-js               no ESLint no-console or Biome noConsole rule is on (a file synced from
-                          techne is techne's to lint)
+                          techne, and a Node script that never logs to the console, are left out)
+    no-log-setup          an installed command that starts processes, uses the network or makes
+                          loggers sets up no logging, nor does a script that logs. A command or
+                          script that only prints its results is left out
     secret-in-log         a secret-looking name reaches a log or print call
     unbounded-log-file    a log file handler or appender has no size or file-count cap
     stderr-for-errors     an error message goes to stdout: shell text starting error: or the like,
@@ -62,6 +65,7 @@ RULES = (
     "lint-python",
     "lint-rust",
     "lint-js",
+    "no-log-setup",
     "secret-in-log",
     "unbounded-log-file",
     "stderr-for-errors",
@@ -284,9 +288,11 @@ def read_path(full: Path) -> str | None:
 # --- lint-python -----------------------------------------------------------------------------
 
 
-def _table(data: object, key: str) -> dict:
-    value = data.get(key) if isinstance(data, dict) else None
-    return value if isinstance(value, dict) else {}
+def _table(data: object, *keys: str) -> dict:
+    """The table at keys, or an empty one when anything on the way is no table."""
+    for key in keys:
+        data = data.get(key) if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
 
 
 def _toml(path: Path) -> dict | None:
@@ -460,10 +466,27 @@ def synced_copy(root: Path, path: str) -> bool:
     return bool(m) and not path.startswith(m.group(1))
 
 
+NODE_SCRIPT = re.compile(
+    r"\A#!.*\bnode\b|^[ \t]*(?:import|export)\b[^;\"']{0,2000}[\"']node:"
+    r"|^[^/\n]*\b(?:require|import)\s*\(\s*[\"']node:",
+    re.M,
+)
+# Any use of console but its error and warn: a call, a callback, an alias.
+CONSOLE_LOG = re.compile(r"\bconsole\b(?!\s*\??\.\s*(?:error|warn)\b)")
+
+
+def quiet_node_script(root: Path, path: str) -> bool:
+    """path runs in Node (a node: import or a shebang) and never logs to the console, so there
+    is no stray browser log for the rule to find: its output goes through process.stdout."""
+    text = read(root, path) or ""
+    return bool(NODE_SCRIPT.search(text)) and not CONSOLE_LOG.search(text)
+
+
 def check_lint_js(root: Path, files: list[str], report: Report) -> None:
     """Each package (a package.json folder) holding JS or TS source needs a no-console rule
     in its own folder or one above it. Source outside every package has no lint toolchain to
-    add the rule to, so it is left out, as is a file synced from techne."""
+    add the rule to, so it is left out, as is a file synced from techne and a Node script that
+    never logs to the console."""
     packages = {PurePosixPath(f).parent for f in files if PurePosixPath(f).name == "package.json"}
     on = set()
     for f in files:
@@ -480,7 +503,7 @@ def check_lint_js(root: Path, files: list[str], report: Report) -> None:
         package = next((d for d in dirs if d in packages), None)
         if package is None or package in flagged or any(d in on for d in dirs):
             continue
-        if synced_copy(root, f):
+        if synced_copy(root, f) or quiet_node_script(root, f):
             continue
         flagged.add(package)
         report.add(
@@ -1086,12 +1109,21 @@ def py_refusal(call: ast.Call) -> str | None:
     return REFUSAL_LEVEL if method in QUIET_LEVELS else None
 
 
-def scan_python(path: str, text: str, report: Report) -> None:
+@lru_cache(maxsize=8192)
+def parse_python(text: str) -> ast.Module | None:
+    """The file's syntax tree, or None for a file this Python cannot parse. One nested too deep
+    raises, and check() says it was not checked."""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            tree = ast.parse(text)
+            return ast.parse(text)
     except (SyntaxError, ValueError):
+        return None
+
+
+def scan_python(path: str, text: str, report: Report) -> None:
+    tree = parse_python(text)
+    if tree is None:
         return
     lines = text.splitlines()
     for span in failure_prints(tree):
@@ -1147,6 +1179,216 @@ def scan_python(path: str, text: str, report: Report) -> None:
                     )
                     if message:
                         report.add_line(path, lines, span, "unbounded-log-file", message)
+
+
+# --- no-log-setup ----------------------------------------------------------------------------
+
+# Modules whose use can fail where no one is looking: other processes, the network, threads.
+WORK = {
+    "subprocess", "multiprocessing", "threading", "concurrent", "asyncio", "socket", "socketserver",
+    "ssl", "urllib", "http", "smtplib", "imaplib", "requests", "httpx", "aiohttp", "websockets",
+    "grpc", "uvicorn", "fastapi", "flask", "datasets", "huggingface_hub",
+}  # fmt: skip
+# Parts of those modules that only read or build text.
+HARMLESS = {"urllib.parse", "urllib.error", "http.HTTPStatus", "http.cookies"}
+CONFIGURES = {"basicConfig", "dictConfig", "fileConfig"}
+# The MCP SDK's servers call basicConfig in their constructor unless log_level is None: FastMCP in
+# mcp 1.x, MCPServer in 2.x. The separate fastmcp package sets up its own logger only.
+MCP_SERVERS = {"FastMCP", "MCPServer"}
+# Folders beside a package: what they set up is not the installed command's logging.
+SIDE_DIRS = {"scripts", "examples", "docs", "benchmarks", "bench", "eval", "tools"}
+
+
+@dataclass
+class PythonFile:
+    sets_up: bool  # it configures handlers for the program
+    logger: int  # the line of its first getLogger call, or 0
+    work: tuple[int, str] | None  # its first import of a WORK module
+    main: bool  # it runs as a program
+    imports: set[str]  # every part of the names it imports
+
+
+def _typing_only(tree: ast.Module) -> set[ast.AST]:
+    """The nodes under `if TYPE_CHECKING:`, which never run."""
+    return {
+        inner
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If) and terminal(node.test) == "TYPE_CHECKING"
+        for part in node.body
+        for inner in ast.walk(part)
+    }
+
+
+def python_file(path: str, text: str) -> PythonFile | None:
+    tree = parse_python(text)
+    if tree is None:
+        return None
+    loaded: list[tuple[int, str]] = []
+    servers, setters, structlogs = set(), set(CONFIGURES), {"structlog"}
+    shared, shared_setup = {"applog"}, set()  # the names the shared logger goes by here
+    calls: list[ast.Call] = []
+    loggers: list[int] = []
+    main, sets_up = path.rsplit("/", 1)[-1] == "__main__.py", False
+    unread = _typing_only(tree)
+    for node in ast.walk(tree):
+        if node in unread:
+            continue
+        if isinstance(node, ast.Import):
+            loaded += [(node.lineno, a.name) for a in node.names]
+            shared |= {
+                a.asname for a in node.names if a.asname and a.name.rsplit(".", 1)[-1] == "applog"
+            }
+            structlogs |= {a.asname for a in node.names if a.asname and a.name == "structlog"}
+            if any(a.name.startswith("mcp.server") for a in node.names):
+                servers |= MCP_SERVERS
+        elif isinstance(node, ast.ImportFrom):
+            module = "." * node.level + (node.module or "")
+            loaded += [(node.lineno, f"{module}.{a.name}") for a in node.names]
+            shared |= {a.asname or a.name for a in node.names if a.name == "applog"}
+            if module.rsplit(".", 1)[-1] == "applog":
+                shared_setup |= {a.asname or a.name for a in node.names if a.name == "setup"}
+            if module == "mcp.server" or module.startswith("mcp.server."):
+                servers |= {a.asname or a.name for a in node.names if a.name in MCP_SERVERS}
+                if any(a.name in {"fastmcp", "mcpserver"} for a in node.names):
+                    servers |= MCP_SERVERS
+            if module in {"logging", "logging.config"}:
+                setters |= {a.asname for a in node.names if a.asname and a.name in CONFIGURES}
+            if module == "structlog":
+                setters |= {a.asname or a.name for a in node.names if a.name == "configure"}
+            sets_up |= module == "loguru"  # it writes to stderr as soon as it is imported
+        elif isinstance(node, ast.Compare):
+            sides = [node.left, *node.comparators]
+            main |= any(isinstance(n, ast.Name) and n.id == "__name__" for n in sides) and any(
+                isinstance(n, ast.Constant) and n.value == "__main__" for n in sides
+            )
+        elif isinstance(node, ast.Call):
+            calls.append(node)
+    for call in calls:
+        name = terminal(call.func)
+        owner = terminal(call.func.value) if isinstance(call.func, ast.Attribute) else None
+        if name in {"getLogger", "get_logger"}:
+            loggers.append(call.lineno)
+        sets_up |= (
+            name in setters
+            or (
+                name == "addHandler" and bool(call.args) and terminal(call.args[0]) != "NullHandler"
+            )
+            or (owner in structlogs and name == "configure")
+            or (owner in shared and name == "setup")
+            or (owner is None and name in shared_setup)
+            or (
+                name in servers
+                and not any(
+                    k.arg == "log_level"
+                    and isinstance(k.value, ast.Constant)
+                    and k.value.value is None
+                    for k in call.keywords
+                )
+            )
+        )
+    work = sorted(
+        (line, name.split(".")[0])
+        for line, name in loaded
+        if name.split(".")[0] in WORK and ".".join(name.split(".")[:2]) not in HARMLESS
+    )
+    parts = {part for _, name in loaded for part in name.split(".") if part}
+    return PythonFile(sets_up, min(loggers, default=0), work[0] if work else None, main, parts)
+
+
+def commands_of(root: Path, pyproject: str) -> dict[str, str]:
+    """The commands pyproject installs, each with the top package of the function it calls."""
+    data = _toml(root / pyproject)
+    project = _table(data, "project")
+    found = {
+        **_table(project, "scripts"),
+        **_table(project, "gui-scripts"),
+        **_table(project, "entry-points", "console_scripts"),
+        **_table(data, "tool", "poetry", "scripts"),
+    }
+    return {k: re.split(r"[.:]", v)[0] for k, v in found.items() if isinstance(v, str) and v}
+
+
+def _reached(start: str, seen: dict[str, PythonFile]) -> set[str]:
+    """start and the repo's files its imports lead to, matched by module or package name."""
+    named: dict[str, list[str]] = {}
+    for f in seen:
+        path = PurePosixPath(f)
+        named.setdefault(path.parent.name if path.stem == "__init__" else path.stem, []).append(f)
+    found, todo = {start}, [start]
+    while todo:
+        for part in seen[todo.pop()].imports:
+            fresh = [f for f in named.get(part, ()) if f not in found]
+            found.update(fresh)
+            todo += fresh
+    return found
+
+
+def check_log_setup(root: Path, files: list[str], report: Report) -> None:
+    """One finding per pyproject whose installed commands need a log and set none up, and one
+    per script that logs and leads to no set-up. The shared logger's own file counts for
+    nothing: a copy nobody calls sets nothing up."""
+    seen: dict[str, PythonFile] = {}
+    for f in files:
+        if f.endswith(".py") and not is_test(f):
+            text = read(root, f) or ""
+            if PurePosixPath(f).name == "applog.py" and SYNCED.search(text[:1000]):
+                continue
+            try:
+                facts = python_file(f, text)
+            except (RecursionError, MemoryError):
+                continue  # the scan of this file says so
+            if facts:
+                seen[f] = facts
+    aside = {f for f in seen if SIDE_DIRS & set(PurePosixPath(f).parts[:-1])}
+    projects = [f for f in files if PurePosixPath(f).name == "pyproject.toml"]
+    homes = {PurePosixPath(p).parent for p in projects}
+    owned: set[str] = set()
+    for pyproject in projects:
+        commands = commands_of(root, pyproject)
+        packages = set(commands.values())
+        home = PurePosixPath(pyproject).parent
+        near = [
+            f
+            for f in seen
+            if f not in aside
+            and next(d for d in PurePosixPath(f).parents if d in homes | {PurePosixPath(".")})
+            == home
+        ]
+        mine = [
+            f
+            for f in near
+            if packages & {*PurePosixPath(f).relative_to(home).parts[:-1], PurePosixPath(f).stem}
+        ]
+        owned |= set(mine)
+        if not mine or any(seen[f].sets_up for f in near):
+            continue
+        logs = next((f for f in mine if seen[f].logger), None)
+        works = next(((f, seen[f].work) for f in mine if seen[f].work), None)
+        if logs:
+            why = f"{logs}:{seen[logs].logger} makes a logger, whose lines below WARNING go nowhere"
+        elif works and works[1]:
+            why = f"{works[0]}:{works[1][0]} imports {works[1][1]}, whose failures leave no record"
+        else:
+            continue  # it only prints its results
+        names = ", ".join(sorted(commands))
+        report.add(
+            pyproject,
+            1,
+            "no-log-setup",
+            f"command {names} sets up no logging ({why}) → set it up at the entry point, with "
+            "the shared applog.py or logging's own handlers",
+        )
+    for f, facts in seen.items():
+        if f in owned or not facts.main or not facts.logger:
+            continue
+        if not any(seen[near].sets_up for near in _reached(f, seen)):
+            report.add(
+                f,
+                facts.logger,
+                "no-log-setup",
+                "this program makes a logger and sets up no logging, so its lines below WARNING "
+                "go nowhere → set it up at the entry point",
+            )
 
 
 # --- shell and workflow run blocks -----------------------------------------------------------
@@ -1522,6 +1764,7 @@ def check(root: Path) -> list[Finding]:
     check_lint_python(root, files, report)
     check_lint_rust(root, files, report)
     check_lint_js(root, files, report)
+    check_log_setup(root, files, report)
     check_log_files(files, report)
     for f in files:
         name = PurePosixPath(f).name
@@ -1551,7 +1794,7 @@ def check(root: Path) -> list[Finding]:
                 scan_js(f, text, target)
             elif is_shell(f, text):
                 scan_shell(f, text, target)
-        except (RecursionError, ValueError, IndexError) as e:
+        except (RecursionError, MemoryError, ValueError, IndexError) as e:
             warn(f"{f}: not checked ({type(e).__name__}: {e})")
     return sorted(report.items)
 

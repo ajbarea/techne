@@ -24,10 +24,8 @@ features are moved into config (extra.og_image) or its own files first.
 from __future__ import annotations
 
 import argparse
-import filecmp
 import json
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -40,6 +38,7 @@ except ImportError:  # Python 3.10: the ruff check is skipped
 sys.dont_write_bytecode = True  # the plugin cache stays as installed
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "_shared"))
 from git_env import without_repo_overrides  # noqa: E402  # ty: ignore[import-not-found]
+from synced_copy import names_techne, sync_file  # noqa: E402  # ty: ignore[import-not-found]
 
 SHARED = Path(__file__).resolve().parents[1] / "templates" / "shared"
 NAV_TEST = Path("tests") / "test_docs_nav.py"
@@ -68,7 +67,6 @@ FILES = (
     HOOKS / "package.json",
     HOOKS / "package-lock.json",
 )
-MARKER = "canonical copy is in techne"
 
 
 def uses_mermaid(repo: Path) -> bool:
@@ -196,7 +194,7 @@ def is_synced_copy(path: Path) -> bool:
             return json.loads(path.read_text()).get("name") == "docs-hooks"
         except ValueError:
             return False
-    return MARKER in " ".join(path.read_text(errors="replace").lower().split())
+    return names_techne(path)
 
 
 def main() -> int:
@@ -214,26 +212,15 @@ def main() -> int:
             print(f"{repo}: no zensical.toml, skipped")
             continue
         for src, dest in plan(repo):
-            rel = dest.relative_to(repo)
-            if dest.is_symlink():
-                drift += 1
-                print(f"{repo.name}: {rel} is a symlink, refused")
-                continue
-            if dest.is_file() and filecmp.cmp(src, dest, shallow=False):
-                continue
-            state = "differs" if dest.is_file() else "missing"
-            if args.check:
-                drift += 1
-                print(f"{repo.name}: {rel} {state}")
-            elif state == "differs" and not args.force and not is_synced_copy(dest):
-                drift += 1
-                print(
-                    f"{repo.name}: {rel} is the site's own version, refused (--force replaces it)"
-                )
-            else:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(src, dest)
-                print(f"{repo.name}: {rel} {'updated' if state == 'differs' else 'added'}")
+            drift += sync_file(
+                repo,
+                src,
+                dest,
+                check=args.check,
+                force=args.force,
+                is_copy=is_synced_copy,
+                own="the site's own version",
+            )
         if uses_mermaid(repo) and FORMAT not in (repo / "zensical.toml").read_text():
             drift += 1
             print(

@@ -32,7 +32,8 @@ It reads tracked files only, skips vendored and build folders, and exits 0 when 
 |---|---|
 | `lint-python` | ruff does not select `G` and `LOG` |
 | `lint-rust` | clippy's `print_stdout`, `print_stderr`, `dbg_macro` are not `warn` |
-| `lint-js` | no ESLint `no-console` or Biome `noConsole` rule is on; a file synced from techne is skipped |
+| `lint-js` | no ESLint `no-console` or Biome `noConsole` rule is on; a file synced from techne and a Node script that never logs to the console are skipped |
+| `no-log-setup` | an installed command that starts processes, uses the network or makes loggers sets up no logging, or a script logs without setting it up; one that only prints its results is fine |
 | `secret-in-log` | a secret-looking name reaches a log, print or echo call |
 | `unbounded-log-file` | a file handler or appender keeps growing or keeps every file |
 | `stderr-for-errors` | error text goes to stdout: shell text like `error:`, or the echo or `print()` right before a non-zero exit; a workflow's error must be `::error::`, which `print()` may use too |
@@ -49,6 +50,32 @@ A line with `logcheck: ignore[<rule>]` in a comment is skipped. A repo opts out 
 - ignore: lint-js (the site ships no runtime JavaScript logging)
 - skip: legacy/
 ```
+
+## One logger for every repo
+
+[`applog.py`](https://github.com/ajbarea/techne/blob/main/plugins/techne/skills/logging/templates/shared/applog.py) is one file with no dependencies, for Python 3.9 and newer. It plugs into the standard `logging` module, so existing log calls keep working.
+
+```python
+import logging
+from myapp import applog
+
+log = logging.getLogger(__name__)
+
+def main() -> int:
+    applog.setup("myapp", "1.4.0")  # once, at the entry point
+    with applog.unit(log, "repos.sync") as work:
+        work["repos"] = sync()
+    return 0
+```
+
+A terminal shows plain lines on stderr. The log folder gets JSON lines in a private file that rotates by size, and several processes may share it. Each line names its event, the program, its version and this start. A value under a name that looks secret is masked; so is one inside a text field that starts as JSON does. Prose in it, such as "invalid token: expired", stays. Message text and other strings are not searched. Start, normal exit and crashes are logged, so a run with no goodbye line was killed, left through `os._exit`, or is still going. The exception is a `multiprocessing` worker: Python prints its crash and calls no hook, so do its work inside `applog.unit`, which logs how it ended.
+
+```
+python3 <techne>/plugins/techne/skills/logging/scripts/sync_logger.py --add src/myapp/applog.py <repo>
+python3 <techne>/plugins/techne/skills/logging/scripts/sync_logger.py --check <repo>
+```
+
+The first command places a copy. The second exits 1 when a copy has drifted, was renamed or is gone. Both run from a techne checkout or the installed plugin. [`log_samples.jsonl`](https://github.com/ajbarea/techne/blob/main/plugins/techne/skills/logging/templates/shared/log_samples.jsonl) and `log_schema.json` say what a line must be, so a writer in Rust or shell can be tested against the same cases.
 
 ## The standard
 
