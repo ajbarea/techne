@@ -287,7 +287,7 @@ SYNCED_JS = (ROOT / SYNCED_HOOKS / "docs_hooks" / "render.mjs").read_text(encodi
         (
             {
                 f"{SYNCED_HOOKS}docs_hooks/package.json": '{"name": "docs-hooks"}\n',
-                f"{SYNCED_HOOKS}docs_hooks/render.mjs": SYNCED_JS,
+                f"{SYNCED_HOOKS}docs_hooks/render.mjs": SYNCED_JS + "console.log(1);\n",
             },
             [f"{SYNCED_HOOKS}docs_hooks/package.json"],
         ),
@@ -309,6 +309,31 @@ def test_lint_js_leaves_a_file_synced_from_techne_to_techne(
     assert got == [(path, 1, "lint-js") for path in expected]
 
 
+NODE = 'import { readFileSync } from "node:fs";\n'
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (SYNCED_JS, []),
+        (NODE + 'process.stdout.write("x");\n', []),
+        ('#!/usr/bin/env node\nprocess.stdout.write("x");\n', []),
+        ('const fs = require("node:fs");\nconsole.error("bad");\n', []),
+        (NODE + 'console.log("x");\n', ["lint-js"]),
+        (NODE + "console . debug(1);\n", ["lint-js"]),
+        ('// uses "node:fs" once\nexport const x = 1;\n', ["lint-js"]),
+        ("export const x = 1;\n", ["lint-js"]),
+    ],
+    ids=[
+        "technes-own", "import", "shebang", "require", "logs", "logs-spaced", "comment", "browser",
+    ],
+)  # fmt: skip
+def test_lint_js_leaves_a_node_script_that_never_logs_to_the_console(
+    tmp_path: Path, source: str, expected: list[str]
+) -> None:
+    assert rules(tmp_path, {"package.json": '{"name": "t"}\n', "tool.mjs": source}) == expected
+
+
 def test_lint_js_reports_each_package_once(tmp_path: Path) -> None:
     files = {
         "a/package.json": '{"name": "a"}\n',
@@ -319,6 +344,90 @@ def test_lint_js_reports_each_package_once(tmp_path: Path) -> None:
         "b/eslint.config.js": GOOD_ESLINT,
     }
     assert findings(tmp_path, files) == [("a/package.json", 1, "lint-js")]
+
+
+# --- no-log-setup: a program's lines go somewhere ----------------------------------------------
+
+COMMAND = GOOD_RUFF + '[project]\nname = "x"\n[project.scripts]\nx = "app.cli:main"\n'
+LOGS = 'import logging\nlog = logging.getLogger(__name__)\nlog.info("up")\n'
+APPLOG = (LOGCHECK_SCRIPT.parents[1] / "templates/shared/applog.py").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        ({"src/app/cli.py": LOGS}, 1),
+        ({"src/app/cli.py": "import subprocess\n"}, 1),
+        ({"src/app/cli.py": "def f():\n    from urllib.request import urlopen\n"}, 1),
+        ({"app.py": "import httpx\n"}, 1),
+        ({"src/app/cli.py": "import json\nprint(json.dumps({}))\n"}, 0),
+        ({"src/app/cli.py": LOGS, "src/app/log.py": "import logging\nlogging.basicConfig()\n"}, 0),
+        ({"src/app/cli.py": LOGS + "log.addHandler(logging.StreamHandler())\n"}, 0),
+        ({"src/app/cli.py": LOGS + "log.addHandler(logging.NullHandler())\n"}, 1),
+        ({"src/app/cli.py": "from logging.config import dictConfig\ndictConfig({})\n" + LOGS}, 0),
+        ({"src/app/cli.py": "import structlog, httpx\nstructlog.configure()\n"}, 0),
+        ({"src/app/cli.py": "import httpx\nfrom loguru import logger\n"}, 0),
+        ({"src/app/cli.py": LOGS, "src/app/applog.py": APPLOG}, 1),
+        ({"src/app/cli.py": LOGS + "from app import applog\napplog.setup('x', '1')\n"}, 0),
+        ({"src/app/cli.py": LOGS + "from .applog import setup\nsetup('x', '1')\n"}, 0),
+        ({"src/app/cli.py": LOGS + "from setuptools import setup\nsetup()\n"}, 1),
+        ({"src/app/cli.py": LOGS, "scripts/x.py": "import logging\nlogging.basicConfig()\n"}, 1),
+        ({"src/app/cli.py": LOGS, "tests/x.py": "import logging\nlogging.basicConfig()\n"}, 1),
+        ({"src/app/cli.py": "", "scripts/x.py": "import subprocess\n"}, 0),
+    ],
+    ids=[
+        "loggers", "child-process", "network-inside-a-function", "module", "prints-only",
+        "basic-config", "handler", "null-handler", "dict-config", "structlog", "loguru",
+        "copied-not-set-up", "applog-module", "applog-name", "another-setup", "set-up-in-a-script",
+        "set-up-in-a-test", "work-in-a-script",
+    ],
+)  # fmt: skip
+def test_an_installed_command_that_does_work_sets_logging_up(
+    tmp_path: Path, files: dict[str, str], expected: int
+) -> None:
+    got = findings(tmp_path, {"pyproject.toml": COMMAND, **files})
+    assert got == [("pyproject.toml", 1, "no-log-setup")] * expected
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        ({"sweep.py": "import subprocess\nif __name__ == '__main__':\n    print(1)\n"}, []),
+        ({"lib/x.py": LOGS, "release.py": "if __name__ == '__main__':\n    print(1)\n"}, []),
+        ({"run.py": LOGS + "if __name__ == '__main__':\n    pass\n"}, [("run.py", 2)]),
+        ({"svc/__main__.py": LOGS}, [("svc/__main__.py", 2)]),
+        ({"run.py": LOGS + "if '__main__' == __name__:\n    logging.basicConfig()\n"}, []),
+    ],
+    ids=[
+        "script-prints",
+        "library-beside-a-script",
+        "script-logs",
+        "package-main",
+        "script-set-up",
+    ],
+)
+def test_a_script_is_asked_for_logging_only_when_it_logs(
+    tmp_path: Path, files: dict[str, str], expected: list[tuple[str, int]]
+) -> None:
+    got = findings(tmp_path, {"pyproject.toml": GOOD_RUFF, **files})
+    assert got == [(path, line, "no-log-setup") for path, line in expected]
+
+
+def test_the_message_names_the_command_and_what_it_does(tmp_path: Path) -> None:
+    root = make_repo(
+        tmp_path, {"pyproject.toml": COMMAND, "src/app/net.py": "\nimport httpx.client\n"}
+    )
+    out = run(root).stdout
+    assert "command x" in out and "src/app/net.py:2 imports httpx" in out
+
+
+def test_a_repo_opts_out_of_no_log_setup(tmp_path: Path) -> None:
+    files = {
+        "pyproject.toml": COMMAND,
+        "src/app/cli.py": LOGS,
+        ".claude/skill-context.md": "## logging\n\n- ignore: no-log-setup (a library's demo)\n",
+    }
+    assert rules(tmp_path, files) == []
 
 
 # --- secret-in-log ----------------------------------------------------------------------------

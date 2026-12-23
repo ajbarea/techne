@@ -12,12 +12,14 @@ Branch `feat/shared-logger`, one PR to techne ("Part of #654"). No other repo ch
   mounted in WSL, and under Windows Python on NTFS. Without the lock the last two lose lines, so the
   logger reads the file system's type and takes a lock for every write there.
 - Masking, rotation and lock guards each mutated by hand; every mutant fails a test.
+- `logcheck.py`: a Node script that never logs to the console needs no `no-console` rule;
+  `no-log-setup` finds an installed command that does outside work or logs, and sets nothing up.
+- The gaps in `references/standard.md`, SKILL.md and the docs page. CI runs `tests/test_applog.py`
+  on Windows and macOS.
 
 ## Next
 
-1. `logcheck.py`: the false alarm on techne's own `docs_hooks/package.json`, and `no-log-setup`.
-2. The gaps in `references/standard.md`; SKILL.md, docs page, README.
-3. CI on Windows and macOS for `tests/test_applog.py`; cost per call; one independent review.
+One independent review, its fixes, green CI. Steps 2 to 4 of #654 are other PRs.
 
 ## Verify
 
