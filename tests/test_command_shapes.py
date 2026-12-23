@@ -669,8 +669,104 @@ def test_both_loop_refusals_say_how_to_read_a_list(cs):
         assert cs.check(before + saved, background, {LOOPS}) == []
 
 
-def test_a_foreground_loop_passes(cs):
-    assert cs.check("while true; do sleep 1; done", False, BOTH) == []
+@pytest.mark.parametrize(
+    ("command", "refused"),
+    [
+        # shapes taken from real calls that Claude Code moved to the background at their timeout
+        ("until grep -q '^rc=' run.log; do sleep 5; done; tail run.log", True),
+        ("while kill -0 826642 2>/dev/null; do sleep 5; done; cat out", True),
+        ("cd /w && until s=$(gh run list -q .x) && [[ $s == done* ]]; do sleep 30; done", True),
+        ("until [ -s a ] && sleep 1 && [ -s b ]; do :; done", True),  # sleeps in its condition
+        ("while ! sleep 5; do :; done", True),
+        ("while true; do if [ -e f ]; then break; fi; /bin/sleep 5; done", True),
+        ("until x; do timeout 9 sleep 5 2>/dev/null; done", True),
+        ("until x; do 2>/dev/null sleep 5; done", True),
+        ("until x\ndo\n  y\n  sleep 5\ndone", True),
+        ("for f in a b; do until [ -s $f ]; do sleep 1; done; done", True),
+        ("for ((;;)); do x && break; sleep 1; done", True),
+        ("bash -c 'until x; do sleep 5; done'", True),
+        ("echo $(until x; do sleep 5; done)", True),
+        ("timeout 5 true; until x; do sleep 5; done", True),
+        ("until x; do sleep 5; done; timeout 60 bash -c 'until y; do sleep 1; done'", True),
+        # bounded
+        ("timeout 580 bash -c 'until [ -s f ]; do sleep 3; done'; cat f", False),
+        ("until [ -s f ] || [ $SECONDS -gt 540 ]; do sleep 5; done", False),
+        ("while :; do x && break; [ $SECONDS -gt 90 ] && exit 1; sleep 2; done", False),
+        ("for ((;;)); do [ $SECONDS -gt 9 ] && break; sleep 1; done", False),
+        ("for ((;;)); do x && break; done", False),
+        ("timeout 60 bash -c 'for ((;;)); do sleep 1; done'", False),
+        ("for ((;;)); do x; sleep 1; done; for ((;;)); do y; done", True),
+        ("for ((i=0;i<3;i++)); do sleep 1; done", False),
+        ("for i in 1 2 3; do x && break; sleep 5; done", False),
+        # bounded by the time since a start
+        ("s=$SECONDS; while ! x && [ $((SECONDS-s)) -lt 60 ]; do sleep 1; done", False),
+        ("s=$SECONDS; until x || [[ $(( SECONDS - s )) -ge 60 ]]; do sleep 1; done", False),
+        ("s=$SECONDS; until x || (( SECONDS - s > 60 )); do sleep 1; done", False),
+        ('while :; do if [ "$((SECONDS-s))" -gt 60 ]; then break; fi; sleep 1; done', False),
+        ("while :; do echo $((SECONDS-s)); sleep 1; done", True),  # printed, not tested
+        ("while (( MY_SECONDS-s < 9 )); do sleep 1; done", True),
+        ("while [ $((MY_SECONDS-s)) -lt 9 ]; do sleep 1; done", True),
+        ("while echo SECONDS; do sleep 1; done", True),
+        ("until x || (((s + 60) < SECONDS)); do sleep 1; done", False),
+        ("until x || [ $(( $s + 60 - SECONDS )) -lt 0 ]; do sleep 1; done", False),
+        # two subshells are no `(( ))`, and the name outside the arithmetic is text
+        ('( ( while :; do x && echo "took $SECONDS" && break; sleep 1; done ) )', True),
+        ('(cd w; (until x || { echo "t=$SECONDS"; false; }; do sleep 1; done))', True),
+        ('((while :; do x && echo "t=$SECONDS" && break; sleep 1; done); echo z)', True),
+        ("until (( $(grep -c SECONDS f) > 0 )); do sleep 1; done", True),
+        ('until [ "$((1)) SECONDS" = x ]; do sleep 1; done', True),
+        ("until [ $(( $(grep -c SECONDS f) )) = 1 ]; do sleep 1; done", True),
+        # a `case` arm named `done` or `do` is a pattern, not the loop's end
+        ("while :; do case $(x) in a) ;; done|b) break ;; esac; sleep 5; done", True),
+        ("while :; do case $(x) in a) ;; b|done) break ;; esac; sleep 5; done", True),
+        ("while :; do case $(x) in a) ;; (done) break ;; esac; sleep 5; done", True),
+        ("while :; do\ncase $s in\ndone)\nbreak ;;\nesac\nsleep 5\ndone", True),
+        ("while :; do case $s in\ndone)\nbreak ;;\nesac\nsleep 5\ndone", True),
+        ("while :; do case $s in a) x ;& done) y ;; esac; sleep 5; done", True),
+        ("while :; do case $s in a) x ;&\ndone) y ;; esac; sleep 5; done", True),
+        ("while :; do\ncase $s in\na)\n:\n;;\ndone)\nbreak ;;\nesac\nsleep 5\ndone", True),
+        ("while :; do case $s in a) ;; do) ;; esac; y; done; sleep 5", False),
+        ("while case $s in a) ;; do) ;; esac; do sleep 5; done", True),
+        (
+            "while :; do case $s in a) ;; do) ;; esac; [ $SECONDS -gt 9 ] && break; sleep 5; done",
+            False,
+        ),
+        (
+            "while :; do sleep 5; case $(x) in a) ;; done) break ;; esac;"
+            " [ $SECONDS -gt 90 ] && break; done",
+            False,
+        ),
+        ("while x; do echo case in\ndone; sleep 5", False),
+        # no wait: a loop that computes, or that reads its input to the end
+        ("while [ $i -lt 9 ]; do i=$((i+1)); done; sleep 1", False),
+        ("sleep 1; while x; do y; done", False),
+        ("while x; do echo sleep 5; done", False),
+        ("git ls-files | while read -r x; do echo $x; sleep 1; done", False),
+        ("while IFS= read -r x; do sleep 1; done < f", False),
+        # text
+        ("gh issue comment 5 --body 'refuses `until x; do sleep 5; done`'", False),
+        ("python3 - <<'E'\ns = 'while true; do sleep 1; done'\nE", False),
+        ("cat > w.sh <<'E'\nuntil x; do sleep 5; done\nE", False),
+    ],
+)
+def test_a_foreground_loop_is_refused_only_when_it_waits_with_no_bound(cs, command, refused):
+    """At its timeout Claude Code moves a foreground call to the background, where it polls on.
+    A Monitor call holding the same loop ends at the tool's own deadline."""
+    assert cs.check(command, False, BOTH) == ([cs.LOOP_DENY_FG] if refused else [])
+    assert cs.check(command, False, BOTH, deadline=True) == []
+    assert cs.check(command, False, {FULL}) == []
+
+
+def test_the_foreground_refusal_names_forms_that_pass(cs):
+    assert "run_in_background" in cs.LOOP_DENY_FG and "Monitor" in cs.LOOP_DENY_FG
+    named = re.findall(r"`((?:timeout|until) [^`]+done'?)`", cs.LOOP_DENY_FG)
+    assert len(named) == 2 and [cs.check(n, False, {LOOPS}) for n in named] == [[], []]
+    assert cs.guard_of(cs.LOOP_DENY_FG) == LOOPS
+
+
+def test_a_loop_that_a_monitor_call_detaches_is_refused(cs):
+    detached = "until x; do sleep 5; done & echo started"
+    assert cs.check(detached, False, {LOOPS}, deadline=True) == [cs.LOOP_DENY_AMP]
 
 
 @pytest.mark.parametrize(
@@ -686,6 +782,8 @@ def test_a_foreground_loop_passes(cs):
         ("until a; do :; done && echo hi &", True),
         ("(sleep 1; while true; do sleep 1; done) &", True),
         ("for ((;;)); do sleep 1; done &", True),
+        ("for ((;;)); do x; done &", True),
+        ("bash -c 'for ((;;)); do x; done' &", True),  # detached only by the text around it
         ("for ((;;)); do [ $SECONDS -gt 9 ] && break; sleep 1; done &", False),
         ("for ((i=0;i<3;i++)); do sleep 1; done &", False),
         # a `&` anywhere backgrounds something, so the loop in the same text counts as detached
@@ -726,7 +824,8 @@ def test_a_foreground_loop_passes(cs):
     ],
 )
 def test_a_loop_that_ampersand_detaches_counts_as_background(cs, command, refused):
-    assert (cs.check(command, False, {LOOPS}) != []) is refused
+    # The whole list: a loop that sleeps would be refused as a foreground wait without its `&`.
+    assert cs.check(command, False, {LOOPS}) == ([cs.LOOP_DENY_AMP] if refused else [])
 
 
 @pytest.mark.parametrize(
@@ -931,8 +1030,10 @@ def test_the_hooks_json_handler_refuses_each_shape(handler):
         (bash_payload("pkill -f marker"), [LOOPS], None),
         (bash_payload("pkill -f marker"), [], None),
         (bash_payload("while true; do sleep 1; done", True), [LOOPS], "no `timeout`"),
-        (bash_payload("while true; do sleep 1; done", False), [LOOPS], None),
-        (bash_payload("while true; do sleep 1; done"), [LOOPS], None),
+        (bash_payload("while true; do sleep 1; done", False), [LOOPS], "this foreground command"),
+        (bash_payload("while true; do sleep 1; done"), [LOOPS], "this foreground command"),
+        (bash_payload("while true; do sleep 1; done").replace("Bash", "Monitor"), [LOOPS], None),
+        (bash_payload("pkill -f x").replace("Bash", "Monitor"), [FULL], "`pkill -f`"),
         (bash_payload("while true; do sleep 1; done", True), [FULL], None),
         # JSON may spell a letter as an escape
         (bash_payload("pkill -f x").replace("pkill", "\\u0070kill"), [FULL], "`pkill -f`"),
