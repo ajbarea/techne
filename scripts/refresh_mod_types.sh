@@ -29,7 +29,7 @@ for _ in $(seq 1 90); do
 		continue
 	fi
 	# The dialog focuses "No, exit" and ignores keys just after it opens, so retry until it is gone.
-	if tmux capture-pane -t "$session" -p 2>/dev/null | grep -q "Yes, I trust this folder"; then
+	if [[ "$(tmux capture-pane -t "$session" -p 2>/dev/null)" == *"Yes, I trust this folder"* ]]; then
 		tmux send-keys -t "$session" Down
 		sleep 0.5
 		tmux send-keys -t "$session" Enter
@@ -40,5 +40,5 @@ stamp="$(head -n 1 "$types/claude-code/index.d.ts")"
 [ "$stamp" = "// Written by Claude Code ${CLAUDE_CODE_VERSION}." ] || { echo "FAIL: got '$stamp'" >&2; exit 1; }
 rm -rf scripts/mod-types
 mkdir -p scripts/mod-types
-cp -r "$types/claude-code" "$types/claude-code-tools" scripts/mod-types/
+cp -R "$types/claude-code" "$types/claude-code-tools" scripts/mod-types/
 echo "scripts/mod-types: declarations from Claude Code ${CLAUDE_CODE_VERSION}"
