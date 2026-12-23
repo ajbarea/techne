@@ -171,7 +171,9 @@ def test_a_link_shows_its_target_unless_its_text_does():
         ('<a href="https://x.example">https://y.example x.example</a>',
          "https://y.example x.example <%s>"),
     ]:  # fmt: skip
-        target = re.search('href="([^"]*)"', html)[1]
+        link = re.search('href="([^"]*)"', html)
+        assert link, f"the case holds no link: {html}"
+        target = link[1]
         assert seen(html) == shown % target
         assert not sendable(shown.replace(" <%s>", ""), shown % target, html)
 
