@@ -78,7 +78,7 @@ A topic nobody reached moves to the next page: its ledger names the last one, an
 | BLOCK | `width`, `tabs` | From `shots`: a page wider than the screen, or a tab whose heading lands under the bar. |
 | REVIEW | `prose`, `carried`, `unread` | Long sentences and stock phrases, another page in the folder that may be the same meeting, or any other "no change" on a page with an unread source. |
 
-The line that says when each source was read, and which could not be, is written by the build, so an unread source is always visible. What the build cannot see is a quote copied wrong, a right number used for the wrong thing, or a number spelled out in words. For any page over 300 words the skill therefore has a second reader trace each claim.
+The line that says when each source was read, and which could not be, is written by the build, so an unread source is always visible. What the build cannot see is a quote copied wrong, a right number used for the wrong thing, or a number spelled out in words. The `unread` gate knows the common ways to say "no change", in English, and lets the rest pass; the line at the top of the page is what always tells the truth. For any page over 300 words the skill therefore has a second reader trace each claim.
 
 ## Privacy
 
