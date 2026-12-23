@@ -184,6 +184,9 @@ def test_emphasis_marks_are_accepted_only_around_emphasised_text():
     for plain in ("This *is* very late news", "This is *very late news", "This is very late* news"):
         assert not sendable("This is very late news", plain, html)
     assert not sendable("5*3", "5*3", "5<b>3</b>")
+    for plain in ("*a_ b", "*a*b", "*a* b c"):
+        assert not read(raw(plain, "<b>a</b> b")).agrees()
+    assert not read(raw("*a* _b*", "<b>a<br>b</b>")).agrees()
 
 
 @pytest.mark.parametrize(
@@ -367,7 +370,10 @@ HIDDEN_MARKUP = [
     '<a href="java script:x">y</a>', "<a href=''>y</a>", "x\u202ey", "x\u200ey",
     "x\ue000y", "x\x07y",
     "not<wbr>\nable", "not\u200b\nable", '<ol type="a"><li>x</li></ol>', "x <b", "x<",
-    '<div style="color:red" style="color:white">x</div>',
+    '<div class="a" class="b">x</div>', '<div class="a\x0cb">x</div>', "<div/>x</div>",
+    '<div style="margin:0&nbsp;0">x</div>', '<table style="border-spacing:99px"></table>x',
+    '<div dir="rtl"><span dir="ltr">x</span></div>', '<div>\u05d0 <span dir="ltr">x</span></div>',
+    '<div style="margin-left:48px">' * 11 + "x" + "</div>" * 11,
 ]  # fmt: skip
 MISPLACED = [
     "<div>x", "x</div>", "<b><i>x</b></i>", "<div/>x", "<p>a<div>b</div></p>", "<li>x</li>",
@@ -375,7 +381,8 @@ MISPLACED = [
     "<table><tr><td>x</td></tr><thead><tr><td>y</td></tr></thead></table>",
     "<table><tfoot><tr><td>x</td></tr></tfoot></table>",
     "<a href='https://x'><a href='https://y'>x</a></a>",
-    "<h1><h2>x</h2></h1>", "x<body>y</body>", "<html><body>x</body></html>y", "<head>x</head>",
+    "<h1><h2>x</h2></h1>", "x<body>y</body>", "<html><body>x</body></html>y", "<body>x</body><br>",
+    "<head>x</head>",
     "<div><body style='color:red'>x</body></div>", '<div dir="rtl"><table></table>\u05d0</div>',
 ]  # fmt: skip
 
@@ -476,6 +483,7 @@ def test_the_shapes_gmail_and_epistole_store_are_read(source):
         multi("alternative", PLAIN, HTML) + "stray\r\n",
         multi("alternative", PLAIN, HTML).rsplit("--b", 1)[0],
         multi("alternative", PLAIN, "Content-Type: text/plain\r\n" + HTML),
+        multi("alternative", PLAIN, HTML.replace("\r\n", "\r\nContent-Type: text/html\r\n", 1)),
     ],
 )
 def test_a_draft_that_is_not_one_text_in_two_versions_is_refused(source):
