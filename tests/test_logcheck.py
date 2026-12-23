@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from conftest import LOGCHECK_SCRIPT
+from conftest import LOGCHECK_SCRIPT, ROOT
 
 GOOD_RUFF = '[tool.ruff.lint]\nselect = ["E", "G", "LOG"]\n'
 GOOD_CARGO = (
@@ -268,6 +268,45 @@ JS_SRC = {"package.json": '{"name": "x"}\n', "src/app.ts": "export const x = 1;\
 )
 def test_lint_js(tmp_path: Path, files: dict[str, str], expected: list[str]) -> None:
     assert rules(tmp_path, files) == expected
+
+
+# docs_hooks/render.mjs as docs-site's sync writes it.
+SYNCED_HOOKS = "plugins/techne/skills/docs-site/templates/shared/"
+SYNCED_JS = (ROOT / SYNCED_HOOKS / "docs_hooks" / "render.mjs").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        ({"docs_hooks/render.mjs": SYNCED_JS}, []),
+        (
+            {"docs_hooks/render.mjs": SYNCED_JS, "docs_hooks/own.mjs": "export {};\n"},
+            ["docs_hooks/package.json"],
+        ),
+        ({"docs_hooks/render.mjs": "export {};\n"}, ["docs_hooks/package.json"]),
+        (
+            {
+                f"{SYNCED_HOOKS}docs_hooks/package.json": '{"name": "docs-hooks"}\n',
+                f"{SYNCED_HOOKS}docs_hooks/render.mjs": SYNCED_JS,
+            },
+            [f"{SYNCED_HOOKS}docs_hooks/package.json"],
+        ),
+        (
+            {"docs_hooks/render.mjs": SYNCED_JS, "a/package.json": "{}\n", "a/x.ts": "let a;\n"},
+            ["a/package.json"],
+        ),
+        (
+            {"docs_hooks/a.mjs": "// The canonical copy is in techne (somewhere)\nexport {};\n"},
+            ["docs_hooks/package.json"],
+        ),
+    ],
+    ids=["synced", "own-file-beside", "own-file", "canonical", "own-package", "no-folder-named"],
+)
+def test_lint_js_leaves_a_file_synced_from_techne_to_techne(
+    tmp_path: Path, files: dict[str, str], expected: list[str]
+) -> None:
+    got = findings(tmp_path, {"docs_hooks/package.json": '{"name": "docs-hooks"}\n', **files})
+    assert got == [(path, 1, "lint-js") for path in expected]
 
 
 def test_lint_js_reports_each_package_once(tmp_path: Path) -> None:
@@ -601,6 +640,136 @@ def test_tests_are_not_read_for_failure_prints(tmp_path: Path) -> None:
         "tests/test_x.py": 'def f():\n    print("x")\n    return 1\n',
     }
     assert findings(tmp_path, files) == []
+
+
+# Lines before `echo "error: x"`: does an exec leave its stdout and stderr the same stream?
+EXEC_PROLOGUES = [
+    'exec >>"$L" 2>&1',
+    'exec >"$L" 2>&1',
+    'exec 1>>"$L" 2>&1',
+    'exec >> "$L" 2>&1  # the log',
+    'exec >>"$L"\nexec 2>&1',
+    'exec &>>"$L"',
+    'exec &>"$L"',
+    'exec 2>>"$L" >&2',
+    "exec >&2",
+    'exec >>"$L" 2>&1\nexec 9>"$L.lock"',
+    'exec 9>"$L.lock" >>"$L" 2>&1',
+    'if true; then\n  :\nfi\nf() { :; }\ncase x in x) ;; esac\nexec >>"$L" 2>&1',
+    'exec >>"$L" 2>&1 || exit 1',
+    # Not one stream, or one that shows nothing: the finding stands.
+    'exec >>"$L"',
+    'exec 2>>"$L"',
+    "exec 2>&1",
+    'exec 2>&1 >>"$L"',
+    'exec >>"$L" 2>&1\nexec >"$L.other"',
+    'exec >>"$L" 2>&1\nexec 2>"$L.other"',
+    'exec 9>"$L.lock"',
+    'exec >>"$L" 2>&1\nexec 9>>"$L.other" 1<&9',
+    'exec 9>>"$L" >&9',
+    'n=9\nexec 9>>"$L" >&$n',
+    "exec >/dev/null 2>&1",
+    '(exec >>"$L" 2>&1)',
+    '(\nexec >>"$L" 2>&1\n)',
+    'f() {\nexec >>"$L" 2>&1\n}',
+    'function f {\nexec >>"$L" 2>&1\n}',
+    "f() {\n  : '\n}\n'\n  exec >>\"$L\" 2>&1\n}",
+    'exec >>"$L" 2>&1 | cat',
+    'if false; then\nexec >>"$L" 2>&1\nfi',
+    'while false; do\nexec >>"$L" 2>&1\ndone',
+    'false && exec >>"$L" 2>&1',
+    "false || true || exec >&2",
+    'echo "exec >>$L 2>&1"',
+    '# exec >>"$L" 2>&1',
+    'cat >"$L.doc" <<EOT\nexec >>"$L" 2>&1\nEOT',
+]
+
+
+@pytest.mark.parametrize("prologue", EXEC_PROLOGUES)
+def test_exec_redirections_are_read_as_bash_reads_them(tmp_path: Path, prologue: str) -> None:
+    """bash says where each stream goes; the check drops the finding only when both go to one
+    place that is neither the script's own stdout nor nowhere."""
+    log = tmp_path / "log"
+    probe = subprocess.run(
+        ["bash", "-c", f"{prologue}\necho to-out\necho to-err >&2"],
+        capture_output=True, text=True, env={"L": str(log), "PATH": "/usr/bin:/bin"}, check=False,
+    )  # fmt: skip
+    assert probe.returncode == 0, probe.stderr
+    places = {"stdout": probe.stdout, "stderr": probe.stderr}
+    places |= {p.name: p.read_text() for p in tmp_path.glob("log*")}
+
+    def seen(word: str) -> list[str]:
+        return [name for name, text in places.items() if word in text.splitlines()]
+
+    same = seen("to-out") == seen("to-err") not in ([], ["stdout"])
+    src = f'#!/bin/bash\n{prologue}\necho "error: x"\n'
+    assert rules(tmp_path, {"run.sh": src}) == ([] if same else ["stderr-for-errors"])
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        'echo "error: x"\nexec >>"$log" 2>&1',
+        'exec 3>&1 >>"$log" 2>&1\necho "error: x" >&3',
+        'exec {out}>&1 >>"$log" 2>&1\n{\n  echo "error: x"\n} >&"$out"',
+        'exec >>"$log" 2>&1\n{\n  echo "error: x"\n} >/dev/tty',
+        'exec >>"$log" 2>&1\ng() {\n  exec >"$other"\n}\ng\necho "error: x"',
+        'if [ -n "$log" ]; then exec >>"$log" 2>&1; fi\necho "error: x"',
+        'exec > >(tee -a "$log") 2>&1\necho "error: x"',
+        'exec &> >(tee -a "$log")\necho "error: x"',
+        'exec >&- 2>&-\necho "error: x"',
+    ],
+    ids=[
+        "before",
+        "saved-stdout",
+        "saved-name",
+        "tty",
+        "undone",
+        "conditional",
+        "tee",
+        "tee-both",
+        "closed",
+    ],
+)
+def test_an_exec_that_leaves_stdout_reachable_hides_nothing(tmp_path: Path, src: str) -> None:
+    assert rules(tmp_path, {"run.sh": f"#!/bin/bash\n{src}\n"}) == ["stderr-for-errors"]
+
+
+def test_a_log_only_script_still_reports_the_other_rules(tmp_path: Path) -> None:
+    src = (
+        '#!/bin/bash\nexec >>"$log" 2>&1\necho "error: $API_KEY"\n'
+        'echo "push refused, stopping"\n'
+        "state() { echo denied; }\n"
+    )
+    assert findings(tmp_path, {"run.sh": src}) == [
+        ("run.sh", 3, "secret-in-log"),
+        ("run.sh", 4, "refusal-without-inputs"),
+    ]
+
+
+def test_an_exec_in_a_workflow_step_still_needs_an_annotation(tmp_path: Path) -> None:
+    wf = (
+        "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: |\n"
+        '          exec >&2\n          echo "error: x"\n'
+    )
+    assert rules(tmp_path, {".github/workflows/ci.yml": wf}) == ["stderr-for-errors"]
+
+
+@pytest.mark.parametrize(
+    ("body", "hit"),
+    [
+        ('    print("::error::no manifest")\n    return 1\n', False),
+        ('    print(f"::error file={p}::bad")\n    return 1\n', False),
+        ('    print("::group::build")\n    print("build failed")\n    return 1\n', True),
+        ('    print("error::bad")\n    return 1\n', True),
+        ('    print(f"{p}::error::bad")\n    return 1\n', True),
+        ("    print()\n    return 1\n", True),
+    ],
+    ids=["literal", "f-string", "beside-a-message", "no-colons", "value-first", "bare"],
+)
+def test_a_printed_annotation_is_not_error_text(tmp_path: Path, body: str, hit: bool) -> None:
+    files = {"pyproject.toml": GOOD_RUFF, "tool.py": f"def main(p):\n{body}"}
+    assert rules(tmp_path, files) == (["stderr-for-errors"] if hit else [])
 
 
 def test_continued_command_is_read_whole(tmp_path: Path) -> None:

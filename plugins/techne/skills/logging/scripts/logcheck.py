@@ -11,12 +11,14 @@ vendored and build folders, and the line rules skip tests and fixtures.
 Rules:
     lint-python           ruff does not select the G and LOG families (closest ruff config per file)
     lint-rust             clippy's print_stdout, print_stderr and dbg_macro are not warn or deny
-    lint-js               no ESLint no-console or Biome noConsole rule is on
+    lint-js               no ESLint no-console or Biome noConsole rule is on (a file synced from
+                          techne is techne's to lint)
     secret-in-log         a secret-looking name reaches a log or print call
     unbounded-log-file    a log file handler or appender has no size or file-count cap
     stderr-for-errors     an error message goes to stdout: shell text starting error: or the like,
                           or the echo, printf or print() right before a non-zero exit (in a
-                          workflow: not an annotation)
+                          workflow: not an annotation). Not after a script's own `exec >>log 2>&1`,
+                          which sends both streams to one file
     ci-logs-not-uploaded  a workflow job writes a log file and uploads no artifact on failure
     log-file-tracked      a .log file is committed
     refusal-without-inputs  a refusal (refused, denied, blocked, rejected, mismatch...) is logged
@@ -37,6 +39,7 @@ import ast
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -447,10 +450,21 @@ def is_js_source(path: str) -> bool:
     )
 
 
+# The header docs-site's sync_shared.py puts in every file it copies, with the canonical folder.
+SYNCED = re.compile(r"canonical copy is in techne[\s/*#]*\((plugins/[^\s)]+/)\)", re.I)
+
+
+def synced_copy(root: Path, path: str) -> bool:
+    """path is a copy synced from techne: its header names the canonical folder, and path is not
+    in it. techne lints the canonical file; an edit to the copy would be undone by the sync."""
+    m = SYNCED.search((read(root, path) or "")[:1000])
+    return bool(m) and not path.startswith(m.group(1))
+
+
 def check_lint_js(root: Path, files: list[str], report: Report) -> None:
     """Each package (a package.json folder) holding JS or TS source needs a no-console rule
     in its own folder or one above it. Source outside every package has no lint toolchain to
-    add the rule to, so it is left out."""
+    add the rule to, so it is left out, as is a file synced from techne."""
     packages = {PurePosixPath(f).parent for f in files if PurePosixPath(f).name == "package.json"}
     on = set()
     for f in files:
@@ -466,6 +480,8 @@ def check_lint_js(root: Path, files: list[str], report: Report) -> None:
         dirs = [*PurePosixPath(f).parents]
         package = next((d for d in dirs if d in packages), None)
         if package is None or package in flagged or any(d in on for d in dirs):
+            continue
+        if synced_copy(root, f):
             continue
         flagged.add(package)
         report.add(
@@ -998,6 +1014,19 @@ def prints(stmt: ast.stmt) -> list[ast.Call] | None:
     return None
 
 
+def annotates(call: ast.Call) -> bool:
+    """print("::error ...") or its f-string: a GitHub workflow command, which the runner turns
+    into an annotation, as echo "::error::..." is in shell."""
+    first = call.args[0] if call.args else None
+    if isinstance(first, ast.JoinedStr) and first.values:
+        first = first.values[0]
+    return (
+        isinstance(first, ast.Constant)
+        and isinstance(first.value, str)
+        and first.value.startswith("::")
+    )
+
+
 def failure_prints(tree: ast.AST) -> list[tuple[int, int]]:
     """For each block that ends in a non-zero exit, the stdout prints in the run of print
     statements right before that exit: the failure's message. One span per block, so a
@@ -1016,7 +1045,9 @@ def failure_prints(tree: ast.AST) -> list[tuple[int, int]]:
                 if calls is None:
                     break
                 run[:0] = calls
-            stdout = [c for c in run if not any(k.arg == "file" for k in c.keywords)]
+            stdout = [
+                c for c in run if not any(k.arg == "file" for k in c.keywords) and not annotates(c)
+            ]
             if stdout:
                 out.append((stdout[0].lineno, stdout[-1].end_lineno or stdout[-1].lineno))
     return out
@@ -1248,9 +1279,11 @@ def scan_shell_line(
     report: Report,
     grouped: bool = False,
     exit_follows: bool = False,
+    merged: bool = False,
 ) -> None:
     """grouped: the line sits in a `{ ...; } >&2` group, so all its output goes to stderr.
-    exit_follows: the next line is `exit N` with N non-zero."""
+    exit_follows: the next line is `exit N` with N non-zero.
+    merged: an earlier `exec >>log 2>&1` made stdout and stderr one stream."""
     if not grouped and GROUP_TO_STDERR.search(outside_quotes(line)):
         grouped = True
     parts = commands(line)
@@ -1291,7 +1324,7 @@ def scan_shell_line(
             and not SH_VALUE.search(outside_quotes(rest, True))
         ):
             report.add_line(path, lines, span, "refusal-without-inputs", REFUSAL_BARE)
-        if text.startswith("::") or (to_stderr and not workflow):
+        if text.startswith("::") or merged or (to_stderr and not workflow):
             continue
         if ERROR_START.match(text) or before_exit:
             message = (
@@ -1354,6 +1387,81 @@ def shell_text(texts: dict[int, str]) -> tuple[dict[int, str], set[int]]:
     return kept, grouped
 
 
+# One redirection of an exec: the stream (none is stdout), the operator, then the target, which
+# may be the next word.
+EXEC_REDIRECT = re.compile(r"(\d*|&|\{\w+\})(>>|>&|>|<&|<>|<)(.*)", re.S)
+# A script that keeps its first stdout on another descriptor (`exec 3>&1`, `exec {out}>&1`) or
+# names the terminal can still write there after an exec.
+KEEPS_STDOUT = re.compile(r"(?:[3-9]|\d\d|\})>&\s*[12]\b|/dev/(?:tty|fd/|std(?:out|err))|/proc/")
+OPENS = {"if", "case", "do", "{"}
+CLOSES = {"fi", "esac", "done", "}"}
+RESERVED = {"then", "else", "elif", "while", "until", "!"} | OPENS | CLOSES
+# Where both streams going leaves the finding standing: the first stdout, or nowhere.
+NOT_MERGED = {"stdout", "/dev/null", "-"}
+
+
+def exec_streams(cmd: str, streams: tuple[str, str]) -> tuple[str, str] | None:
+    """Where stdout and stderr go after `exec` with only redirections, given where they went
+    before; None when cmd cannot be read as one."""
+    try:
+        words = shlex.split(cmd)[1:]
+    except ValueError:
+        return None
+    at = {"1": streams[0], "2": streams[1]}
+    while words:
+        m = EXEC_REDIRECT.fullmatch(words.pop(0))
+        if not m:
+            return None
+        fd, op, target = m.groups()
+        if not target:
+            if not words:
+                return None
+            target = words.pop(0)
+        if op.startswith("<"):
+            if fd in at:
+                return None
+        elif op == ">&" and target.isdigit():
+            at[fd or "1"] = at.get(target, f"&{target}")
+        elif fd == "&" or (op == ">&" and not fd and target != "-" and "$" not in target):
+            at["1"] = at["2"] = target
+        else:
+            at[fd or "1"] = target
+    return at["1"], at["2"]
+
+
+def merged_lines(logical: list[tuple[str, tuple[int, int]]]) -> set[int]:
+    """The first line number of each logical line that runs after the script sent stdout and
+    stderr to one file (`exec >>"$log" 2>&1`): there, >&2 would change nothing. Only an exec at
+    the script's top level counts; one the check cannot place or read clears them all, as does
+    any way back to the first stdout."""
+    if any(KEEPS_STDOUT.search(line) for line, _ in logical):
+        return set()
+    out: set[int] = set()
+    streams = ("stdout", "stderr")
+    depth = parens = 0
+    for line, span in logical:
+        if streams[0] == streams[1] and streams[0] not in NOT_MERGED:
+            out.add(span[0])
+        for k, (cmd, op) in enumerate(commands(line)):
+            words = cmd.split()
+            while words and words[0] in RESERVED:
+                word = words.pop(0)
+                depth = max(0, depth + (word in OPENS) - (word in CLOSES))
+            if words[:1] == ["function"] and words[-1] == "{":
+                depth += 1
+            if words[:1] == ["exec"] and re.search(r"[<>]", cmd):
+                after = exec_streams(cmd.strip(), streams)
+                nested = depth or parens or k or line[:1].isspace() or op in ("|", "(")
+                if after is None or (nested and after != streams):
+                    return set()
+                streams = after
+            if op in ("(", "$("):
+                parens += 1
+            elif op == ")":
+                parens = max(0, parens - 1)
+    return out
+
+
 def exits_first(line: str) -> bool:
     """The line's first command is `exit N` with N non-zero."""
     return bool(EXIT_FAILING.match(commands(line)[0][0].strip()))
@@ -1363,9 +1471,13 @@ def scan_shell(path: str, text: str, report: Report) -> None:
     lines = text.splitlines()
     kept, grouped = shell_text(dict(enumerate(lines, 1)))
     logical = logical_lines(kept)
+    merged = merged_lines(logical)
     for k, (line, span) in enumerate(logical):
         follows = k + 1 < len(logical) and exits_first(logical[k + 1][0])
-        scan_shell_line(path, lines, line, span, False, report, span[0] in grouped, follows)
+        n = span[0]
+        scan_shell_line(
+            path, lines, line, span, False, report, n in grouped, follows, merged=n in merged
+        )
 
 
 # --- workflows -------------------------------------------------------------------------------

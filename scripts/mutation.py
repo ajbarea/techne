@@ -444,7 +444,7 @@ def trace(scratch: pathlib.Path, config: dict[str, list[str]], modules: list[str
     status, took, said = run_tests(scratch, ["-p", "mutation_trace_plugin", *tests], 3600, extra)
     if status != "passed":
         for line in baseline_annotations(said):
-            print(line, flush=True)
+            print(line, flush=True)  # logcheck: ignore[stderr-for-errors] ::error annotations
         raise SystemExit(f"the unmutated tests did not pass ({status}): {' '.join(tests)}\n{said}")
     for module in modules:
         seconds[module] = took * len(config[module]) / len(tests)
