@@ -70,7 +70,6 @@ PATTERNS = {
     "send": (
         rf"{LEAD}{VERB}\b|\b(?:and|then|just|please|to|or|so|can|you|should|must)\W{{1,4}}{VERB}\b"
         rf"|,\s+{VERB}\b|\bneeds? sending\b|\bsending (?:the|it|that|this|them|your)\b"
-        r"|\b(?:yours?|left|you)\b[^.]{0,30}\bto send\b"
     ),
     "unsent": (
         r"\bunsent\b|\bnot (?:yet )?sent\b|\b(?:has|have)(?:n't| not) been sent\b"
