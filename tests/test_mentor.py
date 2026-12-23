@@ -691,7 +691,7 @@ def test_the_command_builds_and_blocks(desk):
     assert done.returncode == 1 and "BLOCK numbers" in done.stdout and "9,999" in done.stdout
 
 
-# ---- what the first review found ----
+# ---- picker, source and page edge cases ----
 
 
 UNREAD_NOTES = """

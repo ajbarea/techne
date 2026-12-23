@@ -6,10 +6,12 @@ verdicts, inline review threads) plus the state changes that carry no comment.
 The per-PR REST loop this replaces cost two calls per open PR.
 
 Usage:
-    sweep.py <repo> [--since ISO8601] [--window-days N] [--prs N] [--issues N]
+    sweep.py [<repo>] [--since ISO8601] [--window-days N] [--prs N] [--issues N]
+             [--max-events N]
 
 <repo> is "owner/name", a bare name resolved to a sister's checkout in
 ~/.claude/techne.toml, or a path to a clone or to any directory inside one.
+Without it, the current directory's repo is swept.
 Clones nested beneath a path argument are reported, not swept.
 Writes JSON to stdout; diagnostics to stderr.
 """

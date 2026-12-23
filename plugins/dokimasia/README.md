@@ -1,6 +1,6 @@
 # dokimasia
 
-Bibliography verification for LaTeX projects: an offline lint of any .bib or hand-written thebibliography, an online verify against arXiv and Crossref that tells a failed lookup from a wrong entry, and a check that every cited key rendered.
+Bibliography verification for LaTeX projects: an offline lint of any .bib or hand-written thebibliography, an online verify against arXiv, Crossref and OpenReview that tells a failed lookup from a wrong entry, and a check that every cited key rendered.
 
 ```
 /plugin marketplace add ajbarea/techne

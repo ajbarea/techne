@@ -4,7 +4,7 @@
 
 # techne
 
-*A plugin marketplace for AI coding agents: skills for code repos and for documents, opt-in git guards, and a spoken Claude Code.*
+*A plugin marketplace for AI coding agents: skills for code repos and for documents, bibliography checks, idea triage, Gmail and Brightspace readers, opt-in git guards, and a spoken Claude Code.*
 
 [![Validate](https://github.com/ajbarea/techne/actions/workflows/validate.yml/badge.svg)](https://github.com/ajbarea/techne/actions/workflows/validate.yml)
 [![Docs](https://github.com/ajbarea/techne/actions/workflows/docs.yml/badge.svg)](https://github.com/ajbarea/techne/actions/workflows/docs.yml)
@@ -24,8 +24,8 @@
 | Plugin | For | Runs in |
 | --- | --- | --- |
 | `techne` | Work in a code repo: audits, CI review, pre-merge review, commit plans, GitHub catch-up, a cross-repo project board, cross-repo drift, slop and doc drift | Claude Code, Codex, Copilot CLI, Antigravity CLI |
-| `graphe` | Documents: LaTeX papers, markdown-to-PDF, talk decks, meeting prep, paper scaffolds and novelty review | Claude Code, Codex, Copilot CLI, Antigravity CLI |
-| `dokimasia` | Bibliography verification for LaTeX projects: lint a `.bib` or hand-written reference list, verify it against arXiv and Crossref, check every cited key rendered | Claude Code, Codex, Copilot CLI, Antigravity CLI, or one standalone Python file |
+| `graphe` | Documents: LaTeX papers, markdown-to-PDF, talk decks, meeting prep, Google Vids videos, paper scaffolds and novelty review | Claude Code, Codex, Copilot CLI, Antigravity CLI |
+| `dokimasia` | Bibliography verification for LaTeX projects: lint a `.bib` or hand-written reference list, verify it against arXiv, Crossref and OpenReview, check every cited key rendered | Claude Code, Codex, Copilot CLI, Antigravity CLI, or a standard-library Python script |
 | `heuresis` | Idea triage: capture an idea, search papers, patents, products and your own work for anything like it, and file it with a verdict grounded in checked records | Claude Code (needs `uv` and git; `gh` for GitHub search and the private remote) |
 | `phylax` | Opt-in git and PR guards (a mod), a model on every subagent call, restart onto an updated Claude Code, budget mode | Claude Code |
 | `epistole` | Gmail across accounts: search, read and draft in each configured account, and send a draft only after you approve it ([docs](https://ajbarea.github.io/techne/plugins/epistole/)) | Claude Code (MCP server, needs `uv`) |
@@ -74,7 +74,7 @@ Install only the ones you use: every enabled plugin's skill list sits in the age
 
 | Skill | What it does |
 | --- | --- |
-| `dokimasia:check` | Lints any `.bib` or hand-written `thebibliography` offline, resolves its arXiv ids and DOIs against arXiv and Crossref and tells a failed lookup from a wrong entry, and checks that every cited key rendered in the built document. Configured per project, standard library only. |
+| `dokimasia:check` | Lints any `.bib` or hand-written `thebibliography` offline, resolves its arXiv ids, DOIs and OpenReview papers against arXiv, Crossref and OpenReview and tells a failed lookup from a wrong entry, and checks that every cited key rendered in the built document. Configured per project, standard library only. |
 
 ### heuresis
 
@@ -93,7 +93,7 @@ Skills: `schole:courses` reports a Brightspace (D2L) course site's new announcem
 
 ### phylax
 
-Opt-in guards on `git commit`, `git add` and `gh pr`, run by a [mod](https://code.claude.com/docs/en/plugins/mods/overview) (Claude Code 2.1.288 or later; 2.1.287 runs it but breaks Bash in worktree subagents): block attribution lines, from the text Claude Code composes through to the command Claude runs; block staging `COMMITS.md`; and warn on commits in the main checkout. While a blocking guard is on, a check that fails refuses the command instead of letting it through. Four more options: `require_subagent_model` refuses an `Agent` call to a built-in agent type that names no model, so a subagent never silently inherits the session's model; `email_greeting` refuses an email draft that does not open with the greeting for the time of day; `restart_on_update` moves an idle session onto an updated Claude Code in a new tmux window or Windows Terminal tab and keeps the conversation; `budget_mode` routes work to Sonnet and Haiku while the usage allowance burns faster than time passes. Each is off until you switch it on in `/config`; `/phylax:setup` shows which are on and checks what they need. See [phylax](https://ajbarea.github.io/techne/plugins/phylax/).
+Opt-in guards on `git add`, `git commit`, `git push` and the `gh` commands that write issues and pull requests, run by a [mod](https://code.claude.com/docs/en/plugins/mods/overview) (Claude Code 2.1.288 or later; 2.1.287 runs it but breaks Bash in worktree subagents): block attribution lines, from the text Claude Code composes through to the command Claude runs; block staging `COMMITS.md`; refuse a commit or push that carries a secret (`block_secrets`, needs gitleaks); refuse an issue or PR body past its length budget (`block_long_bodies`); and warn on commits in the main checkout. While a blocking guard is on, a check that fails refuses the command instead of letting it through. The other options: `block_background_loops` refuses a background command that waits in a loop with no time limit; `block_pkill_full` refuses `pkill -f` and `pgrep -f`, whose pattern also matches the shell that runs them; `require_subagent_model` refuses an `Agent` call to a built-in agent type that names no model, so a subagent never silently inherits the session's model; `email_greeting` refuses an email draft that does not open with the greeting for the time of day; `restart_on_update` moves an idle session onto an updated Claude Code in a new tmux window or Windows Terminal tab and keeps the conversation; `budget_mode` routes work to Sonnet and Haiku while the usage allowance burns faster than time passes. Each is off until you switch it on in `/config`; `/phylax:setup` shows which are on and checks what they need. See [phylax](https://ajbarea.github.io/techne/plugins/phylax/).
 
 ## Install
 
@@ -125,7 +125,7 @@ Antigravity natively converts and installs Claude Code plugins via `agy plugin`:
 # Recommended: install the core techne plugin for code-repo skills
 agy plugin install https://github.com/ajbarea/techne/tree/main/plugins/techne
 
-# Or install the entire marketplace (all 7 plugins) at once
+# Or install the entire marketplace at once
 agy plugin install https://github.com/ajbarea/techne
 ```
 
@@ -227,7 +227,7 @@ techne (marketplace: ajbarea/techne)
 └── keryx (plugin, ajbarea/keryx)    ── spoken gist of each reply
 ```
 
-Each skill is self-contained. Invoke one without pulling in the others. They share a convention of writing intermediate artifacts (plans, audit reports) to disk for human review before mutating the repo.
+Each skill is self-contained. Invoke one without pulling in the others. Most write a plan or a report for you to review before they change the repo. `ci-audit`, and `docsync` and `logging` in [a repo that is yours alone](docs/conventions.md#solo-and-team-repos), edit the working tree directly and leave the commit to you. There `docsync` also updates the repo's GitHub description, homepage and topics.
 
 ## Why "techne"
 

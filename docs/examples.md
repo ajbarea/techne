@@ -15,7 +15,7 @@ You maintain a few related repos and want to make sure their CI pins, toolchain 
 3. Read the drift report. It groups findings by category: action-pin drift, toolchain-pin drift, GitHub merge-setting + branch-protection drift, Codecov config, log-retention, Dependabot coverage, worktree ignore, open PRs, stale branches, local `main` divergence, skill-context parity, the README header, and the shared docs-site files.
 4. Apply fixes in each repo. Re-run `/techne:sisters` to confirm the drift is gone.
 
-The report is read-only; you commit the fixes manually. Its clean mode removes finished branches and worktrees, and only after you approve the list.
+The report is read-only; you commit the fixes manually. Its clean mode removes finished branches and worktrees after you approve the list; the opt-in [auto mode](skills/sisters.md#auto-mode) removes without asking what a merged PR finished.
 
 ## Pre-release documentation audit
 

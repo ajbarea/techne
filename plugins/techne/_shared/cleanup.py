@@ -1328,12 +1328,12 @@ def prune(root: Path, apply: bool) -> int:
     cfg = load_config(root)
     why = prune_refusal(root, cfg)
     if why:
-        print(f"{root.name}: refused: {why}")
+        print(f"{root.name}: refused: {why}", file=sys.stderr)
         return 1
     path = root / "ROADMAP.md"
     text = read_text(path)
     if text is None:  # gone since the refusal checks ran
-        print(f"{root.name}: refused: ROADMAP.md is gone")
+        print(f"{root.name}: refused: ROADMAP.md is gone", file=sys.stderr)
         return 1
     scan = Scan(text)
     spans = done_sections(text, scan)
@@ -1341,12 +1341,18 @@ def prune(root: Path, apply: bool) -> int:
         print(f"{root.name}: ROADMAP.md keeps no done-log ✓")
         return 0
     if ODD_BREAKS.search(text):
-        print(f"{root.name}: refused: ROADMAP.md holds a line break CommonMark does not split on")
+        print(
+            f"{root.name}: refused: ROADMAP.md holds a line break CommonMark does not split on",
+            file=sys.stderr,
+        )
         return 1
     for a, b, t in spans:
         hazard = span_hazard(scan, a, b)
         if hazard:
-            print(f"{root.name}: refused: ROADMAP.md:{a}-{b} '{t}': {hazard} → delete it by hand")
+            print(
+                f"{root.name}: refused: ROADMAP.md:{a}-{b} '{t}': {hazard} → delete it by hand",
+                file=sys.stderr,
+            )
             return 1
     for a, b, t in spans:
         print(f"{root.name}: {'deleting' if apply else 'would delete'} ROADMAP.md:{a}-{b} '{t}'")
@@ -1359,7 +1365,11 @@ def prune(root: Path, apply: bool) -> int:
         print(f"{root.name}: dry run; harvest first (cleanup.py done-log), then --apply")
         return 0
     if read_text(path) != text:  # moved while we worked
-        print(f"{root.name}: refused: ROADMAP.md changed during the prune; nothing written")
+        sys.stdout.flush()  # in one pipe, the refusal must not print before the lines above
+        print(
+            f"{root.name}: refused: ROADMAP.md changed during the prune; nothing written",
+            file=sys.stderr,
+        )
         return 1
     fd, tmp = tempfile.mkstemp(dir=root, prefix=".ROADMAP.", suffix=".tmp")
     try:
@@ -1380,7 +1390,7 @@ def done_log(root: Path) -> int:
     try:
         text = read_text(root / "ROADMAP.md")
     except Unreadable as exc:
-        print(f"{root.name}: ROADMAP.md {exc}")
+        print(f"{root.name}: ROADMAP.md {exc}", file=sys.stderr)
         return 1
     spans = done_sections(text) if text is not None else []
     if not spans:

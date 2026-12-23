@@ -1,4 +1,5 @@
-"""schole-login and schole-sweep: sign in once in a real browser, then read the site headless."""
+"""The schole commands (login, sweep, fetch, ledger, remind): sign in once in a real browser,
+then read the site headless."""
 
 from __future__ import annotations
 

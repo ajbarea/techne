@@ -430,7 +430,8 @@ def refused(root: Path, home: Path) -> str:
     assert out.returncode == 1, out.stdout
     after = (root / "ROADMAP.md").read_text() if (root / "ROADMAP.md").exists() else None
     assert before == after
-    return out.stdout
+    assert out.stdout == ""
+    return out.stderr
 
 
 def test_prune_refuses_an_untracked_roadmap(tmp_path):
@@ -798,8 +799,38 @@ def test_prune_refuses_when_the_file_changes_mid_prune(tmp_path, monkeypatch, ca
 
     monkeypatch.setattr(mod, "read_text", moving)
     assert mod.prune(root, True) == 1
-    assert "changed during the prune" in capsys.readouterr().out
+    assert "changed during the prune" in capsys.readouterr().err
     assert (root / "ROADMAP.md").read_text() == ROADMAP
+
+
+def test_a_late_refusal_prints_after_the_plan_when_both_streams_share_a_pipe(tmp_path):
+    root = make(tmp_path, {"ROADMAP.md": ROADMAP}, git=True)
+    code = (
+        "import importlib.util, pathlib, sys\n"
+        f"spec = importlib.util.spec_from_file_location('c', {str(CLEANUP_SCRIPT)!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "sys.modules['c'] = mod\n"
+        "spec.loader.exec_module(mod)\n"
+        "real, reads = mod.read_text, []\n"
+        "def moving(path, *a, **k):\n"
+        "    text = real(path, *a, **k)\n"
+        "    if path.name != 'ROADMAP.md':\n"
+        "        return text\n"
+        "    reads.append(path)\n"
+        "    return text + '- added meanwhile\\n' * (len(reads) > 1)\n"
+        "mod.read_text = moving\n"
+        f"sys.exit(mod.prune(pathlib.Path({str(root)!r}), True))\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        env={**env, "HOME": str(tmp_path)},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    assert out.returncode == 1, out.stdout
+    assert out.stdout.index("deleting ROADMAP.md") < out.stdout.index("refused:")
 
 
 def test_prune_refuses_when_git_status_fails(tmp_path, monkeypatch, capsys):
@@ -816,7 +847,7 @@ def test_prune_refuses_when_git_status_fails(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(mod, "git_out", failing)
     assert mod.prune(root, True) == 1
-    assert "uncommitted changes" in capsys.readouterr().out
+    assert "uncommitted changes" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -1150,7 +1181,8 @@ def test_done_log_output_and_codes(tmp_path):
     assert (out.returncode, out.stdout) == (0, "empty: ROADMAP.md keeps no done-log ✓\n")
     os.mkfifo(empty / "ROADMAP.md")
     out = run("done-log", str(empty), home=tmp_path)
-    assert (out.returncode, out.stdout) == (1, "empty: ROADMAP.md is not a regular file\n")
+    assert (out.returncode, out.stdout) == (1, "")
+    assert out.stderr == "empty: ROADMAP.md is not a regular file\n"
 
 
 def test_prune_output_dry_and_applied(tmp_path):
@@ -1851,7 +1883,7 @@ def test_prune_refuses_when_the_roadmap_vanishes_mid_run(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(mod, "prune_refusal", vanish)
     assert mod.prune(root, True) == 1
-    assert capsys.readouterr().out == "repo: refused: ROADMAP.md is gone\n"
+    assert capsys.readouterr().err == "repo: refused: ROADMAP.md is gone\n"
 
 
 # --- clone case, unclosed fences, rules globs ---------------------------------------------

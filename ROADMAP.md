@@ -52,12 +52,8 @@ gating. Open coverage gaps:
 
 Skills are added when a pattern proves itself across multiple sisters
 (n≥2). Skills are deleted or merged when their domain collapses into a
-larger sibling. The current set spans eleven catalog dimensions (audit,
-drift, hygiene, review, observation, setup, document build, bibliography, ideas, mail, hooks); IMPL.md maps
-each skill or hook to one. `research-grounded`
-(from the 2026-05-21 audit-of-audit) shipped 2026-05-29 on direct
-request; `narrative-coherence` and `positioning` remain queued for when
-that drift class recurs.
+larger sibling. `narrative-coherence` and `positioning` remain queued for
+when the drift they would catch recurs.
 
 ---
 
@@ -173,8 +169,8 @@ that drift class recurs.
   own working tree — same way every other sister runs them. The
   meta-repo caveat is documented in `.claude/skill-context.md` under
   `## meta_repo_caveat`.
-- **Web-search before convention changes.** May 2026 Claude Code skill
-  conventions shift week-to-week. Before renaming a skill, restructuring
+- **Web-search before convention changes.** Claude Code skill
+  conventions change often. Before renaming a skill, restructuring
   the marketplace manifest, or changing the SKILL.md frontmatter shape,
   verify against [code.claude.com/docs/en/skills](https://code.claude.com/docs/en/skills)
   and Anthropic's current marketplace docs.

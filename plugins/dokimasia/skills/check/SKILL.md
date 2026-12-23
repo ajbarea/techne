@@ -18,7 +18,7 @@ Three passes over any LaTeX project's `.bib`, or over a reference list written b
 uv run --no-project --quiet python <skill-dir>/scripts/dokimasia.py [--root DIR] [--require-built] [--no-cache] {lint,verify,rendered} [DOC.tex ...]
 ```
 
-The script is one file with no dependencies and needs Python 3.11 or later. Invoke it through
+The script uses only the standard library and needs Python 3.11 or later. Invoke it through
 `uv run` rather than `python`, which is absent on a machine that ships only `python3`.
 If the shell says uv is not found, install it with `curl -LsSf https://astral.sh/uv/install.sh | sh` and open a new terminal.
 
@@ -50,7 +50,7 @@ Findings print on stderr and the summary on stdout, every summary and finding li
 | verified | Resolved and matched. | None. |
 | drift | Resolved, and the title, first author, year, venue, or OpenReview status (`pending`, `withdrawn`, `rejected`, `anonymous`) differs from the source. | Check the source, then decide which side is wrong. A pending or anonymous OpenReview record never passes as accepted. |
 | unresolved | The entry has an identifier and the lookup did not answer. The reason is printed (`HTTP 406`, `TimeoutError`, `unparseable response`, `no matching record`). | Rerun later. Say nothing about the entry. |
-| unverifiable | No `eprint` and no `doi` (for a hand-written entry, none printed), so there is nothing to resolve. Named every run. | Add an identifier, or accept that a human checks it. |
+| unverifiable | No `eprint`, no `doi` and no OpenReview forum id or record found by title, so there is nothing to resolve. A hand-written entry is resolved only by a printed arXiv id or DOI; an OpenReview link in it is not followed. Named every run. | Add an identifier, or accept that a human checks it. |
 | uncompared | A hand-written entry whose identifier resolved but which does not quote its title, so nothing printed can be matched to the record. Named every run; counted only where hand-written entries exist. | Check it by hand against the record. |
 | exempt | Listed in the config with a reason. The reason is printed. | None. |
 
@@ -161,13 +161,13 @@ requests only, never to the User-Agent, and never stored. The pacing code is `_s
 
 ## Without Claude
 
-It is one standard-library file. From any checkout of techne:
+It uses only the standard library; `verify` also needs `_shared/polite_http.py`. From any checkout of techne:
 
 ```
 python3 plugins/dokimasia/skills/check/scripts/dokimasia.py lint
 ```
 
-Or fetch just that file and run it where the project is. Add `lint` and `rendered
+Or fetch just that file (for `verify`, `polite_http.py` beside it too) and run it where the project is. Add `lint` and `rendered
 --require-built` to CI, and `verify` to a weekly schedule.
 
 ## Not this skill

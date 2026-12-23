@@ -689,7 +689,7 @@ def test_prose_that_starts_with_a_list_word_is_not_flagged(line):
 
 
 def test_video09_as_published_fails_on_heph_and_passes_once_glossed():
-    """AJ, 12-08: nobody knows Heph is the orchestrator, short for Hephaestus."""
+    """A viewer cannot look up Heph, so the script must say what it is."""
     fixed = (pathlib.Path(__file__).parent / "fixtures/vids/video09-script.md").read_text()
     assert cs.check(fixed) == []
     published = fixed.replace(", Heph (short for Hephaestus, my orchestrator),", "")
