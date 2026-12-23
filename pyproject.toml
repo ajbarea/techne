@@ -16,17 +16,17 @@ dev = [
     "zizmor>=1.33.1",
     "pytest-codspeed>=5.1.0,<5.2",
     "mutmut==3.10.0",
-    "markdown-it-py>=4.3.0",
+    "markdown-it-py>=4.4.0",
     "actionlint-py==1.7.12.*",
     "pytest-xdist>=3.9.0,<4",
 ]
 epistole = [
     "mcp>=2.3,<3",
     "google-api-python-client>=2.204.1",
-    "google-auth>=2.63.5",
-    "google-auth-oauthlib>=1.2",
+    "google-auth>=2.63.7",
+    "google-auth-oauthlib>=1.6.0",
 ]
-heuresis = ["pyyaml>=6.0.4"]
+heuresis = ["pyyaml>=6.0.5"]
 
 [tool.uv]
 required-version = ">=0.13.2"
