@@ -607,8 +607,6 @@ def test_a_long_text_is_read_in_linear_time(al) -> None:
         "\\" * 10**6,
         "\\n" * 10**6,
         "a\\n" * 10**6,
-        "a=\\n" * 10**6,
-        "a:" + " \\n" * 10**6,
         "[\\n" * 10**6,
         "'" + "a " * 10**6,
     ):
@@ -618,7 +616,14 @@ def test_a_long_text_is_read_in_linear_time(al) -> None:
 
 @pytest.mark.serial
 @pytest.mark.parametrize(
-    "text", ["password='" + "\\" * 4086, 'token="' + "\\" * 4089, "\\n" * 2048]
+    "text",
+    [
+        "password='" + "\\" * 4086,
+        'token="' + "\\" * 4089,
+        "\\n" * 2048,
+        "a=\\n" * 1024,
+        "a:" + "\\n " * 1364,
+    ],
 )
 def test_an_event_with_a_hundred_awkward_objects_is_quick(al, tmp_path: Path, text: str) -> None:
     """Each was slow with the square of its length: 0.05 s for one, 18 s for the event."""
