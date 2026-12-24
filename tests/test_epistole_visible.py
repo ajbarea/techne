@@ -298,6 +298,11 @@ def test_the_cells_of_a_table_row_are_parted():
             "a\n\nb",
         ),
         ("<div>a</div><div><br></div><div>b</div>", "a\n\nb"),
+        (
+            '<div style="max-width:300px"><div style="margin:0 48px">'
+            '<div style="margin:0 48px">notable</div></div></div>',
+            "notable",
+        ),
         ('<ol dir="rtl"><li>\u05e9\u05dc\u05d5\u05dd</li></ol>', "1. \u05e9\u05dc\u05d5\u05dd"),
         ('a<table style="height:60px"><tr><td></td></tr></table>b', "a\n\nb"),
         ('a<table><tr><td height="20"></td></tr></table>b', "a\n\nb"),
@@ -529,6 +534,9 @@ SHOWN_OTHERWISE = [
     "$10&shy;50",
     "yes<bloc\u212aquote>old</bloc\u212aquote>",
     "yes<blockquote>old</bloc\u212aquote>",
+    "yes<bloc\u212aquote>old</blockquote>",
+    '<div style="max-width:300px;overflow-wrap:break-word;font-size:48px">'
+    '<div style="margin-left:3em;margin-right:1.6em">www</div></div>',
     'x</b title="y">',
     '<h1><ol start="110"><li>copies</li></ol></h1>',
     '<div style="max-width:300px;overflow-wrap:break-word">'
