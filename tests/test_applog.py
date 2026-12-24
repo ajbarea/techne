@@ -564,6 +564,10 @@ def test_the_text_of_an_object_keeps_what_is_no_secret(al) -> None:
     pairs = types.SimpleNamespace(rows=[("tokens", 5), ("user", "ann"), ("token_count", 3)])
     assert al._clean(pairs) == str(pairs)
     assert al._clean(Shown("Cfg(password=a,b, n=1)")) == "Cfg(password=[masked], n=1)"
+    assert al._clean(Shown("Cfg(token=ab) n=1")) == "Cfg(token=[masked]) n=1"
+    for end in ("\\n", "\\r"):  # escaped, as a repr holds one: where the value ends is not certain
+        shown = Shown(f"Raw('token=x{end}password: ab)hunter2', n=1)")
+        assert al._clean(shown) == "Raw('token=[masked]"
     reply = types.SimpleNamespace(usage={"input_tokens": 512, "output_tokens": 4.5}, cost=0.02)
     assert al._clean(reply) == str(reply)
     unset = types.SimpleNamespace(env={"API_KEY": None, "TOKEN": "", "HOST": "h"}, port=80)

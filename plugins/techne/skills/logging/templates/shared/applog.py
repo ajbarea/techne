@@ -170,11 +170,13 @@ _SHOWN = {  # values that hide nothing: an unset one, and under a plural a count
     "one": re.compile(f"(?:{_UNSET}){_ENDS}"),
     "many": re.compile(rf"(?:{_UNSET}|-?\d+(?:\.\d+)?){_ENDS}"),
 }
+# Where a value without quotes ends is not certain once it opens a bracket or meets an escaped line
+# end, so all that follows is taken.
 _BARE = {
     # name=value ends at the next name or a bracket
-    "=": re.compile(r"(?:(?!,\s*[\w.-]+\s*=)[^)\]}(\[{\n])*(?:[(\[{].*)?", re.S),
+    "=": re.compile(r"(?:(?!,\s*[\w.-]+\s*=|\\[nr])[^)\]}(\[{\n])*(?:(?:[(\[{]|\\[nr]).*)?", re.S),
     ":": re.compile(r"[^\n(\[{]*(?:[(\[{].*)?", re.S),  # name: value at the end of the line
-    ",": re.compile(r"[^,)\]}(\[{\n]*(?:[(\[{].*)?", re.S),
+    ",": re.compile(r"(?:(?!\\[nr])[^,)\]}(\[{\n])*(?:(?:[(\[{]|\\[nr]).*)?", re.S),
 }
 
 
@@ -196,10 +198,10 @@ def _starts(before: str) -> bool:
 
 
 def _scrubbed(text: str, body: bool = False) -> str:
-    """text with what follows a secret-looking name masked. A value that opens a bracket is masked
-    to the end of the text, since where it closes is not certain. In a JSON body a name without
-    quotes is part of a string: before a colon it may be prose, and if the whole text is JSON its
-    value ends with that string."""
+    """text with what follows a secret-looking name masked. A value whose end is not certain is
+    masked to the end of the text (see _BARE). In a JSON body a name without quotes is part of a
+    string: before a colon it may be prose, and if the whole text is JSON its value ends with that
+    string."""
     out, done, at, valid = [], 0, 0, None
     while True:
         found = _NAME_IN_TEXT.search(text, at)
@@ -229,11 +231,17 @@ def _scrubbed(text: str, body: bool = False) -> str:
                 value = _IN_STRING.match(text, start)
                 if value and _SHOWN[kind].match(value.group()):
                     continue
-        value = value or _QUOTED.match(text, start) or _BARE[mark or comma].match(text, start)
-        if value is None or not value.group().strip():
+        value = value or _QUOTED.match(text, start)
+        taken = value or _BARE[mark or comma].match(text, start)
+        end = taken.end() if taken else start
+        if body and not value and mark == "=" and text[end : end + 1] in tuple(")]}"):
+            valid = _is_json(text) if valid is None else valid
+            if not valid:  # cut short: the bracket may be the secret's own
+                end = len(text)
+        if not text[start:end].strip():
             continue
         out += [text[done:start], MASK]
-        done = at = value.end()
+        done = at = end
 
 
 def _searched(text: str, whole: str = "", body: bool = False) -> str:
