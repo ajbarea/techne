@@ -8,7 +8,7 @@ Branch `fix/phylax-redact-654`, one PR to techne. Part of #654.
   line end as the two characters `\n`, so the n hid where a token starts. `shown()` redacts the text as main does (no quote undone first: that
   let a rule take the quote of the next secret), then again with its escapes undone. The row shows real line ends. (Redacting each string alone, the first version, lost a key that
   spans two strings.)
-- Slack's `xapp-`, `xwfp-` and `xoxd-` tokens are redacted, and `xoxc-` and `xoxe-` by the older one.
+- Slack's `xapp-`, `xwfp-` and `xoxd-` tokens are redacted, and `xoxc-` and `xoxe-`, which main's `xox` rule leaves out.
 - A token right after a written-out `\n`, `\t`, `\r` or `\u000a` is redacted, in a command too.
 - **The rule that ends the loop**: main's rules run first, word for word, and everything new runs after all of them
   (`ESCAPED_VALUE`, `LATE_PATTERNS`) and only takes text away. Seven rounds found cases where a new rule among main's took a
@@ -18,7 +18,7 @@ Branch `fix/phylax-redact-654`, one PR to techne. Part of #654.
 
 ## Next
 
-- The eighth fresh reader. Only something main hides, a crash or slow input starts another round; the rest is #675. Then CI, merge.
+- CI, merge. The eighth reader found nothing that main hides, no crash and no slow input. What it named is fixed or a limit; the rest is #675.
 
 ## Known gaps
 

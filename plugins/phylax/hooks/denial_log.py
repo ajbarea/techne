@@ -347,8 +347,8 @@ ANCHORED: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, str], .
 # The rules below run after all of those above, on their output, and only take text away: what the
 # rules above hide stays hidden, whatever these match. A new rule belongs here.
 # The value that KEY= marked, up to the next escaped quote. The quote in `grep 'token=\"' f` starts
-# no value, so it never crosses another mark, and with no such end it stops at the next quote.
-ESCAPED_VALUE = r"(?s)(=\[redacted\])(['\"])(?![\s)])(?:(?:(?!\1|\2).)*(?<=\\)\2|[^'\"]+)"
+# no value, so it never crosses another mark. With no such end it stops at the next quote or mark.
+ESCAPED_VALUE = r"(?s)(=\[redacted\])(['\"])(?![\s)])(?:(?:(?!\1|\2).)*(?<=\\)\2|(?:(?!\1)[^'\"])+)"
 # A token right after a written-out escape: its letter (\n, \u000a) hides where the token starts.
 _ESCAPED = r"(?:(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4}))"
 _FORMS = slice(1, 12)  # the token forms in TOKEN_PATTERNS

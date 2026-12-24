@@ -515,6 +515,10 @@ def test_a_search_for_a_quote_does_not_uncover_the_next_secret(dl, search, secre
             'ssh h "rg \'token=[REDACTED]"\' f; TOKEN=[REDACTED] x"',
         ),
         (
+            'grep token=\\"abc f; export API_KEY=\\"E1 two\\" x',
+            "grep token=[REDACTED]=[REDACTED] x",
+        ),
+        (
             """sh "rg 'token=\\"' f; TOKEN=\\'a \\"two E1\\' x\"""",
             """sh "rg 'token=[REDACTED]"' f; TOKEN=[REDACTED] x\"""",
         ),
