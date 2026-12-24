@@ -13,6 +13,7 @@ stays compatible with 3.9 (macOS's).
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
@@ -22,6 +23,7 @@ import jsonl_log
 from git_options import STALE_PENDING_SEC, safe_id
 
 COMMAND_MAX = 1000
+WINDOW = COMMAND_MAX + 1024  # what a row reads of a command, before it is redacted and cut
 
 # (pattern, replacement) pairs, applied in order. They stay strings: re's own cache compiles
 # each once per process, on the first redact, so importing this module compiles nothing.
@@ -53,11 +55,8 @@ TOKEN_PATTERNS = (
     (r"\bpypi-AgE[A-Za-z0-9_-]{20,}", "[REDACTED]"),
     (r"\bnpm_[A-Za-z0-9]{36}\b", "[REDACTED]"),
     (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "[REDACTED]"),
-    (r"\bxox[abposr]-[A-Za-z0-9-]{10,}", "[REDACTED]"),
-    # Slack's app and workflow tokens, and its browser cookie, as sent (%2B) or decoded (+). A
-    # digit is asked for, so a branch named xapp-config-loader stays.
-    # research(2026-12): docs.slack.dev/authentication/tokens (xapp-, xwfp-)
-    (r"\b(?:xapp|xwfp|xoxd)-(?=[A-Za-z_.%/+=-]{0,255}[0-9])[\w.%/+=-]{10,}", "[REDACTED]"),
+    # research(2026-12): docs.slack.dev/authentication/tokens, using-token-rotation (xoxe-)
+    (r"\bxox[abceposr]-[A-Za-z0-9-]{10,}", "[REDACTED]"),
     (r"\bAIza[0-9A-Za-z_-]{35}\b", "[REDACTED]"),
     (r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*", "[REDACTED]"),
     # After a scheme word (token, Bearer) any 8+ character value, whole; a bare value is left,
@@ -106,6 +105,10 @@ TOKEN_PATTERNS = (
         r"(?:'[^']*(?:'|\Z)|\"[^\"]*(?:\"|\Z)|[^-\s<>|$]\S*)",
         r"\1 [REDACTED]",
     ),
+    # Slack's app and workflow tokens, and its browser cookie, as sent (%2B) or decoded (+). A
+    # digit is asked for, so a branch named xapp-config-loader stays. It runs last: a name such
+    # as xapp-prod1-secret= belongs to the rules above, which hide its value.
+    (r"\b(?:xapp|xwfp|xoxd)-(?=[A-Za-z_.%/+=-]{0,255}[0-9])[\w.%/+=-]{10,}", "[REDACTED]"),
 )
 
 
@@ -128,7 +131,6 @@ TRIGGERS: tuple[tuple[str | tuple[str, ...], ...], ...] = (
     ("npm_",),
     ("akia", "asia"),
     ("xox",),
-    ("xapp-", "xwfp-", "xoxd-"),
     ("aiza",),
     ("eyj",),
     ("authorization",),
@@ -139,6 +141,7 @@ TRIGGERS: tuple[tuple[str | tuple[str, ...], ...], ...] = (
     tuple((k, "=") for k in _KEY_WORDS),
     tuple(k + q for k in _QUOTED_KEYS for q in "'\"\\"),  # a backslash: JSON in a shell string
     tuple(("--", k) for k in ("key", "pass", "secret", "token", "bearer")),
+    ("xapp-", "xwfp-", "xoxd-"),
 )
 
 
@@ -362,7 +365,7 @@ def redact(text: str) -> str:
 
 def _window(text: str) -> str:
     """As much of TEXT as clip reads, less a word the end cuts."""
-    window = text[: COMMAND_MAX + 1024]
+    window = text[:WINDOW]
     if len(text) > len(window):
         kept = re.match(r"(?s).*\s", window)  # up to the window's last whitespace
         return kept.group(0) if kept else ""
@@ -371,7 +374,7 @@ def _window(text: str) -> str:
 
 def clip(text: str, size: int | None = None) -> str:
     """TEXT cut to COMMAND_MAX characters, then redacted. It is cut first, to a window of
-    COMMAND_MAX + 1024 characters, so a secret that starts before the cut is still seen whole:
+    WINDOW characters, so a secret that starts before the cut is still seen whole:
     redacting all of a long input first costs time a hook does not have. A word the window cuts
     is dropped, since a token cut short no longer matches its pattern, and a long secret
     redacted earlier can pull it into what is kept. SIZE is the length to name, when TEXT was
@@ -419,7 +422,7 @@ def harness_of(data: dict) -> str:
     return "claude-code"
 
 
-def command_value(data: dict) -> object:
+def command_of(data: dict) -> object:
     tool_input = data.get("tool_input") or {}
     tool_args = (data.get("toolCall") or {}).get("args") or {}
     return (
@@ -430,36 +433,22 @@ def command_value(data: dict) -> object:
     )
 
 
-def command_of(data: dict) -> str:
-    return str(command_value(data))
-
-
-def _redacted(value: object, room: list[int], depth: int = 0) -> object:
-    """VALUE with each string that str() would write with escapes redacted first: in \\nghp_...
-    the n hides where the token starts, and \\' where a value ends. ROOM, a list of one number,
-    is how many characters clip still reads: past it nothing is worth redacting."""
-    if isinstance(value, str):
-        room[0] -= len(value)
-        if room[0] + len(value) <= 0:
-            return "…"
-        return value if repr(value)[1:-1] == value else redact(_window(value))
-    if isinstance(value, (dict, list)) and depth > 20:
-        return "…"  # no tool nests so deep, and a walk without an end could fail the row
-    if isinstance(value, dict):
-        return {
-            _redacted(k, room, depth + 1): _redacted(v, room, depth + 1) for k, v in value.items()
-        }
-    if isinstance(value, list):
-        return [_redacted(v, room, depth + 1) for v in value]
-    return value
+# What str() writes for a character of a string inside a list or a dict
+# (a pattern kept as a string, as above).
+ESCAPE = r"\\(?:[\\'nrt]|x..|u....|U.{8})"
 
 
 def shown(data: dict, command: str | None = None) -> str:
-    """The call as a row shows it: COMMAND, else the command in DATA, else its whole input."""
-    value = command_value(data) if command is None else command
+    """The call as a row shows it: COMMAND, else the command in DATA, else its whole input. An
+    input is redacted as str() writes it, then again with its escapes undone: in \\nghp_... the n
+    hides where the token starts. An escaped quote is undone before both, since it ends a value."""
+    value = command_of(data) if command is None else command
     if isinstance(value, str):
         return clip(value)
-    return clip(str(_redacted(value, [COMMAND_MAX + 1024])), size=len(str(value)))
+    text = str(value)
+    once = redact(_window(text.replace("\\'", "'")))
+    plain = re.sub(ESCAPE, lambda m: codecs.decode(m[0], "unicode_escape"), once)
+    return clip(plain, size=len(text))
 
 
 def same_action(denied_cmd: str, next_cmd: str, guard: str) -> bool:

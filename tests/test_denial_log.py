@@ -315,6 +315,7 @@ def dl(monkeypatch, state):
         "git switch xapp-config-loader",
         "ls docs/xwfp-workflow-notes",
         "echo xapp-1 xoxd- xwfp-",
+        "ls myxapp-1234567890",
     ],
 )
 def test_a_name_that_only_starts_like_a_token_is_kept(dl, command):
@@ -420,6 +421,10 @@ REDACT_CASES = [
     ("echo Bearer ya29." + "Ab1" * 100, "echo Bearer", "Ab1"),
     ("AKIA" + "ABCDEFGHIJKLMNOP", "[REDACTED]", "AKIA"),
     ("xoxb-" + "1" * 10 + "-abc", "[REDACTED]", "xoxb"),
+    ("log xoxc-" + "111-222-" + "EXAMPLE1" * 4, "log [REDACTED]", "EXAMPLE1"),
+    ("log xoxe-" + "1-" + "EXAMPLE1" * 8, "log [REDACTED]", "EXAMPLE1"),
+    ("log xoxe.xoxp-" + "1-" + "EXAMPLE1" * 8, "log xoxe.[REDACTED]", "EXAMPLE1"),
+    ("xapp-prod1-secret='two EXAMPLE1 words'", "[REDACTED][REDACTED]", "EXAMPLE1"),
     ("log xapp-" + "1-A111-222-" + "EXAMPLE1" * 8 + " end", "log [REDACTED] end", "EXAMPLE1"),
     ("log xwfp-" + "111-222-" + "EXAMPLE1" * 4 + " end", "log [REDACTED] end", "EXAMPLE1"),
     ("log xoxd-" + "EXAMPLE1%2B" + "EXAMPLE2" * 6 + "%3D end", "log [REDACTED] end", "EXAMPLE"),
@@ -1173,8 +1178,8 @@ def test_harness_of(dl, data, want):
         ({"tool_input": {"command": "ls"}, "toolCall": {"args": {"CommandLine": "x"}}}, "ls"),
         ({"toolCall": {"args": {"CommandLine": "agy cmd", "command": "y"}}}, "agy cmd"),
         ({"toolCall": {"args": {"command": "agy2"}}}, "agy2"),
-        ({"tool_input": {"prompt": "p"}}, "{'prompt': 'p'}"),
-        ({"toolCall": None, "tool_input": None}, "{}"),
+        ({"tool_input": {"prompt": "p"}}, {"prompt": "p"}),
+        ({"toolCall": None, "tool_input": None}, {}),
     ],
 )
 def test_command_of_each_shape(dl, data, want):
@@ -1295,9 +1300,45 @@ def test_a_quoted_value_inside_an_input_is_redacted_whole(dl):
     assert "two" not in out and "words" not in out and "then" in out
 
 
-def test_an_input_with_nothing_to_escape_is_shown_as_before(dl):
-    for given in ({"prompt": "p", "n": [1, {"a": None}]}, {"prompt": "it's"}, {"a": "\n"}, {}):
-        assert dl.shown({"tool_input": given}) == str(given)
+BEGIN = "-----BEGIN " + "PRIVATE KEY-----"
+END = "-----END " + "PRIVATE KEY-----"
+
+
+@pytest.mark.parametrize(
+    ("given", "kept"),
+    [
+        ({"lines": [BEGIN + "\n", "EXAMPLE1\n", END + "\n"], "then": "go"}, "go"),
+        ({"a": BEGIN + "\n", "b": {"c": "EXAMPLE1"}, "d": END, "e": "go"}, "go"),
+        ({"lines": ["go on\nGITHUB_" + "TOKEN='first\n", "EXAMPLE1'"]}, "go on"),
+        ({"args": ["go on\n", "--pass" + "word '", "EXAMPLE1 two'"]}, "go on"),
+        ({"password": "\nEXAMPLE1 two", "then": "go"}, "go"),
+        ({"pass" + "word": "mysql " + PASSWORD_FLAG + "'a b' pass" + "word: EXAMPLE1"}, "pass"),
+    ],
+)
+def test_what_is_a_secret_only_with_the_text_around_it_is_redacted(dl, given, kept):
+    out = dl.shown({"tool_input": given})
+    assert "EXAMPLE1" not in out and kept in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "p",
+        "it's",
+        "a\nb",
+        "a\tb\r\n",
+        "\x1b[0m \xa0",
+        "\u2028 é 中",
+        "\U000e0001",
+        "a\\n",
+        "\ud800",
+    ],
+)
+def test_an_input_shows_its_text_without_escapes(dl, text):
+    quote = '"' if "'" in text else "'"
+    given = {"prompt": text, "n": [1, {"a": None}]}
+    out = dl.shown({"tool_input": given})
+    assert out == "{'prompt': " + quote + text + quote + ", 'n': [1, {'a': None}]}"
 
 
 def test_a_long_input_is_cut_named_by_its_size_and_cheap(dl):
@@ -1313,14 +1354,21 @@ def test_only_what_a_row_can_show_is_redacted(dl, monkeypatch):
     seen = []
     real = dl.redact
     monkeypatch.setattr(dl, "redact", lambda text: seen.append(len(text)) or real(text))
-    dl.shown({"tool_input": {"many": ["\\n" + TOKEN] * 20_000}})
-    assert len(seen) < 60 and max(seen) <= dl.COMMAND_MAX + 1024
+    dl.shown({"tool_input": {"many": ["\n" + TOKEN] * 20_000}})
+    assert len(seen) == 2 and max(seen) <= dl.WINDOW
 
 
 def test_no_place_near_the_cut_shows_part_of_a_token(dl):
-    for room in range(dl.COMMAND_MAX - 60, dl.COMMAND_MAX + 1100, 7):
-        given = {"a": "x\n" * (room // 2), "b": [f"y\n{TOKEN}\n{TOKEN}"]}
+    for room in range(dl.COMMAND_MAX - 60, dl.WINDOW + 80, 7):
+        given = {"a": "x\n" * (room // 3), "b": [f"y\n{TOKEN}\n{TOKEN}"]}
         assert "EXAMPLE1" not in dl.shown({"tool_input": given}), room
+
+
+def test_a_token_the_window_cuts_stays_hidden_when_a_key_before_it_shrinks(dl):
+    # The key leaves so little text that the end of the window is shown.
+    for filler in range(400, 560):
+        prompt = f"{BEGIN}\n{'k' * 1400}\n{END}\n{'f' * filler} {TOKEN} more words"
+        assert "EXAMPLE1" not in dl.shown({"tool_input": {"prompt": prompt}}), filler
 
 
 def test_a_deep_input_is_still_logged(dl, state):
@@ -1329,7 +1377,7 @@ def test_a_deep_input_is_still_logged(dl, state):
         given = [given]
     dl.record_denial({"session_id": SESSION, "tool_input": {"x": given}}, "g", "no")
     [row] = rows(state)
-    assert "EXAMPLE1" not in row["command"]
+    assert "EXAMPLE1" not in row["command"] and "[REDACTED]" in row["command"]
 
 
 def test_a_command_of_exactly_the_limit_is_not_marked_cut(dl):

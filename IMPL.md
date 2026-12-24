@@ -4,10 +4,11 @@ Branch `fix/phylax-redact-654`, one PR to techne. Part of #654.
 
 ## Done
 
-- A refused call with no `command` (an Agent call, a draft) is logged as the text of its whole input. Text form writes a
-  line end as the two characters `\n`, so the n hid where a token starts. `shown()` now redacts each such string first, at any
-  depth to 20, and only as many characters as a row can show.
-- Slack's `xapp-`, `xwfp-` and `xoxd-` tokens are redacted, the cookie in its sent and decoded forms.
+- A refused call with no `command` (an Agent call, a draft) is logged as the text of its whole input. That text writes a
+  line end as the two characters `\n`, so the n hid where a token starts. `shown()` redacts the text as before, then again
+  with its escapes undone. The row shows real line ends. (Redacting each string alone, the first version, lost a key that
+  spans two strings.)
+- Slack's `xapp-`, `xwfp-` and `xoxd-` tokens are redacted, by the last rule, and `xoxc-` and `xoxe-` by the older one.
 - The real hook on a refused Agent call with both tokens: main writes both, this branch neither.
 
 ## Next
