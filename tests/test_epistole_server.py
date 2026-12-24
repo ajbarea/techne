@@ -2114,7 +2114,7 @@ def test_update_draft_decodes_the_thread_headers(env):
     draft_view(svc, "d1")
     for h in svc.draft_views["d1"]["message"]["payload"]["headers"]:
         if h["name"] in ("In-Reply-To", "References"):
-            h["value"] = "=?utf-8?q?=3Cm1=40example=2Ecom=3E?="
+            h["value"] = "=?utf-8?q?=3Cm1=40exam?=\r\n =?utf-8?q?ple=2Ecom=3E?="
     call(app, "update_draft", body=APPROVED, **D1)
     call(app, "send_draft", body=APPROVED, **(D1 | {"subject": "Re: Plan"}))
     assert svc.sent == ["d1"]

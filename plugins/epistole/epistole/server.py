@@ -603,7 +603,9 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
         current = mb.get_draft(raw).get("message", {})
         h = mime.headers(current.get("payload", {}))
         # _subject decodes them: Python 3.12 writes a long id as an encoded word.
-        in_reply_to, references = (_subject(h.get(k, "")) for k in ("in-reply-to", "references"))
+        in_reply_to, references = (
+            _subject(_one(current.get("payload", {}), k)) for k in ("In-Reply-To", "References")
+        )
         reply = (
             mime.Reply(in_reply_to, references, h.get("subject", ""), in_reply_to)
             if in_reply_to
