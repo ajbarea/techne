@@ -189,7 +189,7 @@ def _raw_filenames(msg: EmailMessage) -> list[str]:
 _SKIP = frozenset({"received", "date", "message-id", "from", "subject"})
 _ENCODINGS = {"7bit", "8bit", "binary", "quoted-printable", "base64"}
 # Only a boundary every parser reads alike is left out of the comparison.
-_BOUNDARY = re.compile(r"""; ?boundary=("[\w'()+,./:=?-]+"|[\w'+.-]+)(?=;|$)""", re.ASCII)
+_BOUNDARY = re.compile(r"""; ?boundary=("[\w'()+,./:=?-]+"|[\w'+.-]+)""", re.ASCII)
 _BAD_QP = re.compile(r"=(?![0-9A-Fa-f]{2}|\r?\n)")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _BASE64 = re.compile(r"[A-Za-z0-9+/=\s]*")
