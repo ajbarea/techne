@@ -25,7 +25,7 @@ or the call requires it. Otherwise cut it or merge it into a neighbour.
 ## Prose
 
 Plain, clear, concise, and fun to read. Nothing flowery: no ornate phrasing,
-stacked adjectives, or filler such as "crucially", "notably" or "novel".
+stacked adjectives, or filler such as "notably" or "novel".
 Claim novelty by stating what is new, in numbers or contrasts.
 
 ## Learn the genre from accepted papers

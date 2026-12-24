@@ -161,7 +161,7 @@ def glossary_sections(path):
         title: [
             t
             for line in body.splitlines()
-            if line.startswith("- ")
+            if line.lstrip().startswith("- ")
             for t in re.findall(r"`([^`]+)`", line)
         ]
         for title, body in zip(parts[1::2], parts[2::2], strict=True)
