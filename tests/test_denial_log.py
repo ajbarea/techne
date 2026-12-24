@@ -312,6 +312,9 @@ def dl(monkeypatch, state):
         "git log ghs_12345_eyes_only",
         "python -c 'ghp_token_rotation_schedule_for_the_whole_team()'",
         "echo ghs_",
+        "git switch xapp-config-loader",
+        "ls docs/xwfp-workflow-notes",
+        "echo xapp-1 xoxd- xwfp-",
     ],
 )
 def test_a_name_that_only_starts_like_a_token_is_kept(dl, command):
@@ -417,6 +420,10 @@ REDACT_CASES = [
     ("echo Bearer ya29." + "Ab1" * 100, "echo Bearer", "Ab1"),
     ("AKIA" + "ABCDEFGHIJKLMNOP", "[REDACTED]", "AKIA"),
     ("xoxb-" + "1" * 10 + "-abc", "[REDACTED]", "xoxb"),
+    ("log xapp-" + "1-A111-222-" + "EXAMPLE1" * 8 + " end", "log [REDACTED] end", "EXAMPLE1"),
+    ("log xwfp-" + "111-222-" + "EXAMPLE1" * 4 + " end", "log [REDACTED] end", "EXAMPLE1"),
+    ("log xoxd-" + "EXAMPLE1%2B" + "EXAMPLE2" * 6 + "%3D end", "log [REDACTED] end", "EXAMPLE"),
+    ("log xoxd-" + "EXAMPLE1+/" + "EXAMPLE2" * 6 + "== end", "log [REDACTED] end", "EXAMPLE"),
     (f"Authorization: Bearer {FAKE}.x", "Bearer [REDACTED]", FAKE),
     (f"https://amy:{FAKE}@host/x", "https://[REDACTED]@host/x", FAKE),
     (f"mysql {PASSWORD_FLAG} {FAKE} -u me", f"{PASSWORD_FLAG} [REDACTED] -u me", FAKE),
@@ -581,6 +588,8 @@ _KEYWORDS = [
     "npm_",
     "-----BEGIN ",
     "://a",
+    "xapp-",
+    "xoxd-%",
 ]
 _SEPARATORS = ["", " ", ":", ": ", "=", ":a", ":-", "=a", " -p", " -u", " --token ", "'"]
 ADVERSARIAL = sorted(
@@ -1256,6 +1265,71 @@ def test_the_default_command_is_read_from_the_hook_input(dl, state):
     dl.check_next_call({"session_id": SESSION, "toolCall": {"args": {"CommandLine": "ls"}}}, "x")
     deny, nxt = rows(state)
     assert deny["command"] == "git add COMMITS.md" and nxt["command"] == "ls"
+
+
+TOKEN = "ghp_" + "EXAMPLE1" * 4 + "abcd"
+
+
+@pytest.mark.parametrize("before", ["\n", "\t", "\r\n", "\x1b", "\u2028", "\\", "x\n\n"])
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        lambda t: {"prompt": t},
+        lambda t: {"model": "opus", "edits": [{"new": ["a", t]}, 3, None]},
+        lambda t: {t: 1},
+        lambda t: {"q": "it's", "prompt": f"a 'quoted' \"word\" {t}"},
+    ],
+)
+def test_a_token_after_an_escaped_character_is_redacted(dl, state, before, wrap):
+    data = {"session_id": SESSION, "tool_input": wrap(f"use{before}{TOKEN}\nand go on")}
+    dl.record_denial(data, "require_subagent_model", "no")
+    dl.check_next_call(data, "Agent")
+    for row in rows(state):
+        assert "EXAMPLE1" not in row["command"] and "[REDACTED]" in row["command"]
+        assert "and go on" in row["command"]
+
+
+def test_a_quoted_value_inside_an_input_is_redacted_whole(dl):
+    text = 'say "hi"\nGITHUB_' + "TOKEN='two words' then"
+    out = dl.shown({"tool_input": {"prompt": text}})
+    assert "two" not in out and "words" not in out and "then" in out
+
+
+def test_an_input_with_nothing_to_escape_is_shown_as_before(dl):
+    for given in ({"prompt": "p", "n": [1, {"a": None}]}, {"prompt": "it's"}, {"a": "\n"}, {}):
+        assert dl.shown({"tool_input": given}) == str(given)
+
+
+def test_a_long_input_is_cut_named_by_its_size_and_cheap(dl):
+    given = {"prompt": f"a\n{TOKEN}\n" + "word\n" * 400_000, "more": ["\n" + TOKEN] * 20_000}
+    started = time.process_time()
+    out = dl.shown({"tool_input": given})
+    assert time.process_time() - started < 1
+    assert "EXAMPLE1" not in out and out.endswith(f"…[{len(str(given))} chars]")
+    assert len(out) < dl.COMMAND_MAX + 30
+
+
+def test_only_what_a_row_can_show_is_redacted(dl, monkeypatch):
+    seen = []
+    real = dl.redact
+    monkeypatch.setattr(dl, "redact", lambda text: seen.append(len(text)) or real(text))
+    dl.shown({"tool_input": {"many": ["\\n" + TOKEN] * 20_000}})
+    assert len(seen) < 60 and max(seen) <= dl.COMMAND_MAX + 1024
+
+
+def test_no_place_near_the_cut_shows_part_of_a_token(dl):
+    for room in range(dl.COMMAND_MAX - 60, dl.COMMAND_MAX + 1100, 7):
+        given = {"a": "x\n" * (room // 2), "b": [f"y\n{TOKEN}\n{TOKEN}"]}
+        assert "EXAMPLE1" not in dl.shown({"tool_input": given}), room
+
+
+def test_a_deep_input_is_still_logged(dl, state):
+    given: object = "\n" + TOKEN
+    for _ in range(300):
+        given = [given]
+    dl.record_denial({"session_id": SESSION, "tool_input": {"x": given}}, "g", "no")
+    [row] = rows(state)
+    assert "EXAMPLE1" not in row["command"]
 
 
 def test_a_command_of_exactly_the_limit_is_not_marked_cut(dl):

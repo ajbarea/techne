@@ -1,29 +1,23 @@
-# Published token forms are masked in any text (#654)
+# phylax's denial log redacts two more places a token can stand (#654)
 
-Branch `feat/log-token-formats-654`, one PR to techne. Part of #654.
+Branch `fix/phylax-redact-654`, one PR to techne. Part of #654.
 
 ## Done
 
-- `applog.py` masks Anthropic, GitHub, AWS and Slack tokens in one pass over the finished line and over what it says on
-  stderr, so no field, name or message is missed. A text cut through a token keeps none of it.
-- The rules are in `log_schema.json` (`x-tokens`), three shared samples pin them, and the tests build every kind at its real
-  length from pieces: a scanner refuses a commit that holds one, and GitGuardian looks at each commit of a PR.
-- phylax's denial log knows GitHub's newer App token (`ghs_`, app id, `_`, JWT), which it kept whole before.
+- A refused call with no `command` (an Agent call, a draft) is logged as the text of its whole input. Text form writes a
+  line end as the two characters `\n`, so the n hid where a token starts. `shown()` now redacts each such string first, at any
+  depth to 20, and only as many characters as a row can show.
+- Slack's `xapp-`, `xwfp-` and `xoxd-` tokens are redacted, the cookie in its sent and decoded forms.
+- The real hook on a refused Agent call with both tokens: main writes both, this branch neither.
 
 ## Next
 
-- Both review rounds are answered (0 Blocking; round 2 found four nits). CI, merge.
-- The same in klepsydra's Rust and shell writers, with the new samples; then `sync_logger.py` for the copies in keryx,
-  ariadne, pharos and klepsydra.
-- Nothing runs `sync_logger.py --check` by itself yet.
+- One fresh reader per round until a round is clean, CI, merge.
 
 ## Known gaps
 
-- No name=value guessing in plain text: `password=hunter2` in a message stays.
-- A Slack browser cookie (`xoxd-`) that is already URL-decoded can hold `/`, `+` and `=`; its end stays.
-- phylax's own redactor knows only the older Slack forms, and misses a token after an escaped newline.
-- Python prints an uncaught error on the terminal by itself, tokens and all. The log line is masked.
+- A secret in no known form stays, as the module says. A Slack name with a digit (`xapp-config-2026`) is redacted too.
 
 ## Verify
 
-`uv run pytest tests/test_applog.py tests/test_sync_logger.py tests/test_denial_log.py`, then `make lint`.
+`uv run pytest tests/test_denial_log.py`, then `make lint`.

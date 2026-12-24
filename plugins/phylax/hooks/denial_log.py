@@ -54,6 +54,10 @@ TOKEN_PATTERNS = (
     (r"\bnpm_[A-Za-z0-9]{36}\b", "[REDACTED]"),
     (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "[REDACTED]"),
     (r"\bxox[abposr]-[A-Za-z0-9-]{10,}", "[REDACTED]"),
+    # Slack's app and workflow tokens, and its browser cookie, as sent (%2B) or decoded (+). A
+    # digit is asked for, so a branch named xapp-config-loader stays.
+    # research(2026-12): docs.slack.dev/authentication/tokens (xapp-, xwfp-)
+    (r"\b(?:xapp|xwfp|xoxd)-(?=[A-Za-z_.%/+=-]{0,255}[0-9])[\w.%/+=-]{10,}", "[REDACTED]"),
     (r"\bAIza[0-9A-Za-z_-]{35}\b", "[REDACTED]"),
     (r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*", "[REDACTED]"),
     # After a scheme word (token, Bearer) any 8+ character value, whole; a bare value is left,
@@ -124,6 +128,7 @@ TRIGGERS: tuple[tuple[str | tuple[str, ...], ...], ...] = (
     ("npm_",),
     ("akia", "asia"),
     ("xox",),
+    ("xapp-", "xwfp-", "xoxd-"),
     ("aiza",),
     ("eyj",),
     ("authorization",),
@@ -355,18 +360,24 @@ def redact(text: str) -> str:
     return text
 
 
-def clip(text: str) -> str:
+def _window(text: str) -> str:
+    """As much of TEXT as clip reads, less a word the end cuts."""
+    window = text[: COMMAND_MAX + 1024]
+    if len(text) > len(window):
+        kept = re.match(r"(?s).*\s", window)  # up to the window's last whitespace
+        return kept.group(0) if kept else ""
+    return window
+
+
+def clip(text: str, size: int | None = None) -> str:
     """TEXT cut to COMMAND_MAX characters, then redacted. It is cut first, to a window of
     COMMAND_MAX + 1024 characters, so a secret that starts before the cut is still seen whole:
     redacting all of a long input first costs time a hook does not have. A word the window cuts
     is dropped, since a token cut short no longer matches its pattern, and a long secret
-    redacted earlier can pull it into what is kept."""
-    size = len(text)
-    window = text[: COMMAND_MAX + 1024]
-    if size > len(window):
-        kept = re.match(r"(?s).*\s", window)  # up to the window's last whitespace
-        window = kept.group(0) if kept else ""
-    text = redact(window)[:COMMAND_MAX]
+    redacted earlier can pull it into what is kept. SIZE is the length to name, when TEXT was
+    shortened already."""
+    size = len(text) if size is None else size
+    text = redact(_window(text))[:COMMAND_MAX]
     return text if size <= COMMAND_MAX else text + f"…[{size} chars]"
 
 
@@ -408,15 +419,47 @@ def harness_of(data: dict) -> str:
     return "claude-code"
 
 
-def command_of(data: dict) -> str:
+def command_value(data: dict) -> object:
     tool_input = data.get("tool_input") or {}
     tool_args = (data.get("toolCall") or {}).get("args") or {}
-    return str(
+    return (
         tool_input.get("command")
         or tool_args.get("CommandLine")
         or tool_args.get("command")
         or tool_input
     )
+
+
+def command_of(data: dict) -> str:
+    return str(command_value(data))
+
+
+def _redacted(value: object, room: list[int], depth: int = 0) -> object:
+    """VALUE with each string that str() would write with escapes redacted first: in \\nghp_...
+    the n hides where the token starts, and \\' where a value ends. ROOM, a list of one number,
+    is how many characters clip still reads: past it nothing is worth redacting."""
+    if isinstance(value, str):
+        room[0] -= len(value)
+        if room[0] + len(value) <= 0:
+            return "…"
+        return value if repr(value)[1:-1] == value else redact(_window(value))
+    if isinstance(value, (dict, list)) and depth > 20:
+        return "…"  # no tool nests so deep, and a walk without an end could fail the row
+    if isinstance(value, dict):
+        return {
+            _redacted(k, room, depth + 1): _redacted(v, room, depth + 1) for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redacted(v, room, depth + 1) for v in value]
+    return value
+
+
+def shown(data: dict, command: str | None = None) -> str:
+    """The call as a row shows it: COMMAND, else the command in DATA, else its whole input."""
+    value = command_value(data) if command is None else command
+    if isinstance(value, str):
+        return clip(value)
+    return clip(str(_redacted(value, [COMMAND_MAX + 1024])), size=len(str(value)))
 
 
 def same_action(denied_cmd: str, next_cmd: str, guard: str) -> bool:
@@ -525,15 +568,15 @@ def record_denial(
     try:
         now = time.time()
         call_id = f"{int(now)}-{os.urandom(4).hex()}"
-        shown = clip(command if command is not None else command_of(data))
-        row = _row(data, now, id=call_id, guard=guard, command=shown)
+        text = shown(data, command)
+        row = _row(data, now, id=call_id, guard=guard, command=text)
         row["reason"] = clip(reason)
         said = f"{guard} refused a call"
         jsonl_log.append(log_path(), "phylax.denials", "WARN", "deny", said, row)
         if not pending:
             return call_id
         path = _pending_file(actor_of(data))
-        record = {"id": call_id, "ts": now, "guard": guard, "command": shown}
+        record = {"id": call_id, "ts": now, "guard": guard, "command": text}
         fd = _create(path)
         try:
             os.write(fd, json.dumps(record).encode())
@@ -566,9 +609,9 @@ def check_next_call(data: dict, tool_name: str, command: str | None = None) -> N
         call_id, ts, guard, denied = (pending[k] for k in ("id", "ts", "guard", "command"))
         if not isinstance(ts, (int, float)) or now - ts > STALE_PENDING_SEC:
             return
-        shown = clip(command if command is not None else command_of(data))
-        row = _row(data, now, id=call_id, tool_name=tool_name, command=shown)
-        row["same_action"] = same_action(str(denied), shown, str(guard))
+        text = shown(data, command)
+        row = _row(data, now, id=call_id, tool_name=tool_name, command=text)
+        row["same_action"] = same_action(str(denied), text, str(guard))
         row["seconds_after"] = round(now - ts, 3)
         said = "the session's next call after a refusal"
         jsonl_log.append(log_path(), "phylax.denials", "INFO", "next_call", said, row)
