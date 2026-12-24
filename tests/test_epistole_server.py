@@ -1979,6 +1979,12 @@ PART = b'Content-Type: text/plain; charset="utf-8"\n'
         swap(PART, b'Content-Type: text/plain; charset="utf-8"; charset="utf-7"\n'),
         swap(PART, b"Content-Type: text/plain; charset*=us-ascii''utf-8\n"),
         swap(b' boundary="', b' boundary=(x)"'),
+        swap(b'=="\n', b'=="; boundary="abc"\n'),
+        swap(b'=="\n', b'=="x\n'),
+        swap(b'=="\n', b'=="\x1c\n'),
+        swap(b"Encoding: 7bit\n\nGood", b"Encoding: 7bit\x0b\n\nGood"),
+        swap(b"From: user@example.edu", b"From: user@example.edu\x1f"),
+        swap(HEAD, b"Subject: Plan\x1f\n"),
         swap(PART, PART + b"Content-Transfer-Encoding: base64\n"),
         lambda raw: b"From me Friday\n" + raw,
         swap(PART, b'Content-Type: text/plain; charset="utf-8"; format=flowed\n'),
@@ -2074,6 +2080,18 @@ def test_attachments_are_held_to_their_names_and_types(env):
     edit(svc, swap(pdf + b"base64", pdf + b"7bit"))
     assert "content-transfer-encoding header" in refused(app, svc, attachments=NAMES)
     edit(svc, swap(pdf + b"7bit", pdf + b"base64"))
+    for kind in (b"application/pdf", b"message/rfc822"):  # a part hidden in unread content
+        start = b"Content-Type: " + kind + b"\nContent-Transfer-Encoding: base64\n"
+        hidden = b"\n--x\nContent-Type: text/html\n\n<p>Friday</p>\n--x--\n"
+        kept = svc.drafts["d1"]["message"]["raw"]
+
+        def hide(raw, start=start, hidden=hidden):
+            at = raw.index(b"\n--==", raw.index(start))
+            return raw[:at] + hidden + raw[at:]
+
+        edit(svc, hide)
+        assert f"damage in {kind.decode()}" in refused(app, svc, attachments=NAMES)
+        svc.drafts["d1"]["message"]["raw"] = kept
     call(app, "send_draft", body=APPROVED, attachments=NAMES, **D1)
     assert svc.sent == ["d1"]
 

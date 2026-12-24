@@ -191,6 +191,8 @@ _ENCODINGS = {"7bit", "8bit", "binary", "quoted-printable", "base64"}
 # Only a boundary every parser reads alike is left out of the comparison.
 _BOUNDARY = re.compile(r"""; ?boundary=("[\w'()+,./:=?-]+"|[\w'+.-]+)(?=;|$)""", re.ASCII)
 _BAD_QP = re.compile(r"=(?![0-9A-Fa-f]{2}|\r?\n)")
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_BASE64 = re.compile(r"[A-Za-z0-9+/=\s]*")
 
 
 def _content(part: MIMEPart) -> bytes:
@@ -204,8 +206,10 @@ def _facts(part: MIMEPart, skip: frozenset[str] = _SKIP) -> list[tuple[str, Any]
     differ at most in line ends, trailing newlines, transfer encoding, boundaries, the order of
     headers and what is in the attachments."""
     kind, named = part.get_content_type(), part.get_filename()
-    encoding = str(part["Content-Transfer-Encoding"] or "").lower()
+    encoding = ""
     facts: list[tuple[str, Any]] = []
+    # Python drops control characters that other mail programs read as part of a header.
+    damage: list[Any] = [k for k, v in part.raw_items() if _CONTROL.search(v)]
     for key, text in sorted((k.lower(), " ".join(v.split())) for k, v in part.raw_items()):
         value: Any = text
         if key in skip or (key, text) == ("mime-version", "1.0"):
@@ -215,10 +219,13 @@ def _facts(part: MIMEPart, skip: frozenset[str] = _SKIP) -> list[tuple[str, Any]
         elif key in ("to", "cc", "bcc"):
             value = {a.strip().lower() for a in text.split(",")}
         elif key == "content-transfer-encoding" and not named and text.lower() in _ENCODINGS:
-            value = "any"  # an attachment stays base64, so its unread content is only that
+            value, encoding = "any", text.lower()  # an attachment stays base64
         facts.append((f"{key} header of {kind}", value))
-    damage: list[Any] = [part.get_unixfrom()]
-    if part.is_multipart() and not named:
+    if named:
+        content = part.get_payload(0) if part.is_multipart() else part.get_payload()
+        if not _BASE64.fullmatch(str(content)):  # lines another reader may take for a part
+            damage.append("not base64")
+    elif part.is_multipart():
         facts.append(
             (
                 f"text around the parts of {kind}",
@@ -227,12 +234,12 @@ def _facts(part: MIMEPart, skip: frozenset[str] = _SKIP) -> list[tuple[str, Any]
         )
         for child in part.iter_parts():
             facts += _facts(child, frozenset())
-    elif not named:
+    else:
         facts.append((f"text of {kind}", _content(part)))
         if encoding == "quoted-printable" and _BAD_QP.search(str(part.get_payload())):
             damage.append("quoted-printable")  # Python and mail programs decode it differently
     # Every part ends with this line, so parts nested another way give another list.
-    return [*facts, (f"damage in {kind}", [*damage, len(part.defects)])]
+    return [*facts, (f"damage in {kind}", [*damage, part.get_unixfrom(), len(part.defects)])]
 
 
 def _is_from(value: str, sender: str, name: str) -> bool:
