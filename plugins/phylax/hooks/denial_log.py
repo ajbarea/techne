@@ -445,6 +445,7 @@ def command_of(data: dict) -> object:
 # What str() writes for a character of a string inside a list or a dict
 # (a pattern kept as a string, as above).
 ESCAPE = r"\\(?:[\\'nrt]|x..|u....|U.{8})"
+DECODE = codecs.getdecoder("unicode_escape")
 
 
 def shown(data: dict, command: str | None = None) -> str:
@@ -456,7 +457,7 @@ def shown(data: dict, command: str | None = None) -> str:
         return clip(value)
     text = str(value)
     once = redact(_window(text.replace("\\'", "'")))
-    plain = re.sub(ESCAPE, lambda m: codecs.decode(m[0], "unicode_escape"), once)
+    plain = re.sub(ESCAPE, lambda m: DECODE(m[0].encode())[0], once)
     return clip(plain, size=len(text))
 
 

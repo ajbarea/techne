@@ -15,7 +15,7 @@ Branch `fix/phylax-redact-654`, one PR to techne. Part of #654.
 
 ## Next
 
-- One fresh reader per round until a round is clean, CI, merge.
+- The second fresh reader, then one per round until a round is clean, CI, merge.
 
 ## Known gaps
 
