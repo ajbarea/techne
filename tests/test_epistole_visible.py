@@ -305,6 +305,13 @@ def test_the_cells_of_a_table_row_are_parted():
         ),
         ('<ol dir="rtl"><li>\u05e9\u05dc\u05d5\u05dd</li></ol>', "1. \u05e9\u05dc\u05d5\u05dd"),
         ('a<table style="height:60px"><tr><td></td></tr></table>b', "a\n\nb"),
+        ("<p>a</p><table><tr><td></td><td>b</td><td><p>c</p></td></tr></table>", "a\n\n| b | c"),
+        (
+            'a<table cellspacing="39"><tr><td>b</td></tr><tr><td>c</td></tr></table>d',
+            "a\n\nb\n\nc\n\nd",
+        ),
+        ("a<div>&#xFEFF;</div>b", "a\n\nb"),
+        ("a&#xFEFF;<div>b</div>", "a b"),
         ('a<table><tr><td height="20"></td></tr></table>b', "a\n\nb"),
         ("a" + '<div style="border-top:5px solid #fff">' * 2 + "b" + "</div>" * 2, "a\n\nb"),
         ('<table><tr><td>a</td></tr><tr><td height="60">b</td></tr></table>', "a\n\nb"),
@@ -353,12 +360,26 @@ def test_a_quote_keeps_its_own_signature():
         "margin:0;border-width:0 0 0 1px;border-style:solid;border-color:#ccc",
         "margin:0;border-style:solid;border-width:0 2px 0",  # the left takes the right one's
         "margin:0;border:solid",
+        "margin:0 40px;border:none;padding:0",
         "margin:0;padding:0 1em",
     ],
 )
 def test_the_ways_a_quote_is_set_off(style):
     grey = '<table><tr><td bgcolor="#d9d9d9">x</td></tr></table>'
     assert seen(f'{grey}yes<blockquote style="{style}">old</blockquote>') == "x yes\n\n> old"
+
+
+def test_quotes_and_rules_as_mail_programs_write_them():
+    rtl = "border-right:1px solid #ccc;padding-right:1ex;margin:0 .8ex 0 0"
+    quote = f'<div dir="rtl"><blockquote style="{rtl}">\u05dc\u05d0</blockquote></div>'
+    assert seen(quote) == "> \u05dc\u05d0"
+    for rule in ('style="display:inline-block;width:98%" tabindex="-1"', 'size="1" width="100%"'):
+        assert seen(f"a<hr {rule}>b") == "a\n\nb"
+    assert seen('<ul type="disc"><li>a</li></ul>') == "- a"
+    mixed = '<blockquote type="cite"><div dir="auto">a</div></blockquote>'
+    assert seen(f'<div align="right">x</div>{mixed}') == "x\n\n> a"
+    assert seen('<span style="font-size:9px">Now </span><font size="7">PAY</font>') == "Now PAY"
+    assert sendable("at 9:00 AM", "at 9:00 AM", "at 9:00\u202fAM")
 
 
 def test_a_quoted_reply_is_part_of_the_text():
@@ -532,6 +553,29 @@ SHOWN_OTHERWISE = [
     '<div style="padding:auto">x</div>',
     "not&#11;able",
     "$10&shy;50",
+    "We owe&#x1680;500.",
+    "not&hairsp;able",
+    '<div style="font-size:48px">not<span style="font-size:9px"> </span>able</div>',
+    '<h1>not<font size="1"> </font>able</h1>',
+    '<font size="7">$1<font size="1">.</font>50</font>',
+    '<div data-a=="><b>We will not pay.</b><i data-b=">We agree.</div>',
+    '<ol start=="5"><li>x</li></ol>',
+    '<ol type="disc"><li>x</li></ol>',
+    '<div style="text-align:right">a<blockquote style="margin:0 0 0 16px">b</blockquote></div>',
+    '<div align="center">a<blockquote>b</blockquote></div>',
+    "<center>a<blockquote>b</blockquote></center>",
+    'a<blockquote><p align="right">b</p></blockquote>',
+    '<div dir="rtl"><blockquote style="margin:0 0 0 40px">\u05dc\u05d0</blockquote></div>',
+    '<div style="margin-left:40px">a</div><blockquote style="margin:0 40px">b</blockquote>',
+    '<div style="max-width:300px;margin:0 auto">a</div><blockquote>b</blockquote>',
+    "<table><tr><td>&nbsp;</td><td>a</td></tr></table><blockquote>b</blockquote>",
+    "&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;a<blockquote>b</blockquote>",
+    '<ol start="25"><li dir="rtl">\u05e9\u05dc\u05d5\u05dd</li></ol>',
+    '<table><tr><td height="60">We do</td><td valign="top">not agree</td></tr></table>',
+    '<table><tr><td style="padding-top:30px">We do</td><td>not agree</td></tr></table>',
+    'a<hr style="border:0;margin:0">b',
+    'a<hr style="display:inline-block;width:5%">b',
+    '<div style="line-height:12px;border-bottom:5px solid #000">1,500</div>',
     "yes<bloc\u212aquote>old</bloc\u212aquote>",
     "yes<blockquote>old</bloc\u212aquote>",
     "yes<bloc\u212aquote>old</blockquote>",
