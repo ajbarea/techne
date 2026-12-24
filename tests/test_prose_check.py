@@ -8,9 +8,11 @@ pattern.
 from __future__ import annotations
 
 import pathlib
+import re
 
 import pytest
 
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 REVIEW, INFO = "REVIEW", "INFO"
 
 
@@ -24,7 +26,6 @@ def test_the_rubric_block_parses_into_every_named_pattern(pc):
         "em-dash",
         "throat-clearing",
         "self-commentary",
-        "ornate-verb",
         "filler",
         "stacked-hedge",
         "llm-tell",
@@ -44,7 +45,6 @@ def test_a_rubric_without_the_block_is_an_error_not_an_empty_list(pc, tmp_path):
         ("The run failed — twice.", "em-dash"),
         ("It is worth noting that the cache was stale.", "throat-clearing"),
         ("This is the paper's least comfortable observation.", "self-commentary"),
-        ("We leverage the registry to resolve entries.", "ornate-verb"),
         ("We cache records in order to limit load.", "filler"),
         ("The throttle may potentially recur.", "stacked-hedge"),
         ("Happy to walk through it.", "llm-tell"),
@@ -81,10 +81,10 @@ def test_ieeetran_abstract_and_index_terms_dashes_are_not_flagged(pc):
 
 
 def test_hits_are_counted_and_carry_the_first_example(pc):
-    hits = pc.check("Leverage one. Then leveraging two.")
-    (hit,) = [h for h in hits if h.name == "ornate-verb"]
+    hits = pc.check("It is worth noting one. It is worth noting two.")
+    (hit,) = [h for h in hits if h.name == "throat-clearing"]
     assert hit.count == 2
-    assert "Leverage one" in hit.example
+    assert "noting one" in hit.example
 
 
 def test_a_long_sentence_is_reported(pc):
@@ -115,7 +115,7 @@ def test_a_word_hyphenated_across_lines_is_rejoined(pc):
 
 
 def test_markdown_code_and_link_targets_are_not_prose(pc):
-    text = "Run `leverage.py` and see [docs](https://x.org/in-order-to).\n```\nutilize()\n```\n"
+    text = "Run `tapestry.py` and see [docs](https://x.org/in-order-to).\n```\ntapestry()\n```\n"
     assert pc.check(pc.markdown_prose(text)) == []
 
 
@@ -149,7 +149,39 @@ def test_a_pattern_line_without_a_bar_is_an_error(pc, tmp_path):
 
 
 def test_the_glossary_llm_tells_are_checked(pc):
-    assert "llm-tell" in names(pc.check("We delve into the cache."))
+    assert "llm-tell" in names(pc.check("The cache is a tapestry."))
+
+
+FIELD_VOCABULARY = "Field vocabulary (never flag)"
+
+
+def glossary_sections(path):
+    parts = re.split(r"^## (.+)\n", path.read_text(encoding="utf-8"), flags=re.M)
+    return {
+        title: [
+            t
+            for line in body.splitlines()
+            if line.startswith("- ")
+            for t in re.findall(r"`([^`]+)`", line)
+        ]
+        for title, body in zip(parts[1::2], parts[2::2], strict=True)
+    }
+
+
+def test_the_two_glossary_copies_are_identical():
+    texts = {p.read_text(encoding="utf-8") for p in ROOT.glob("plugins/*/_shared/hate-words.md")}
+    assert len(texts) == 1
+
+
+def test_no_section_flags_a_word_the_lab_publishes(pc):
+    """The lab's own papers use these words, so a gate that flags one is wrong about the field."""
+    sections = glossary_sections(pc.GLOSSARY)
+    allowed = sections.pop(FIELD_VOCABULARY)
+    assert {"safety", "robust", "trustworthy"} <= set(allowed)
+    listed = [term for terms in sections.values() for term in terms]
+    flagged = [(w, t) for w in allowed for t in listed if re.fullmatch(t, w, re.I)]
+    assert flagged == []
+    assert [w for w in allowed if pc.check(f"The {w} system runs.")] == []
 
 
 def test_nor_is_a_tell_but_normal_is_not(pc):
@@ -224,7 +256,7 @@ def test_a_malformed_rubric_is_reported_not_fatal(lx, rn, monkeypatch, gates, tm
 
 def test_render_reports_prose_hits_in_the_markdown_source(rn, tmp_path):
     src = tmp_path / "doc.md"
-    src.write_text("# Title\n\nIt is worth noting that `leverage()` is code.\n", encoding="utf-8")
+    src.write_text("# Title\n\nIt is worth noting that `tapestry()` is code.\n", encoding="utf-8")
     lines = rn.prose_lines(src.read_text())
     assert len(lines) == 1
     assert "REVIEW prose" in lines[0] and "throat-clearing" in lines[0]

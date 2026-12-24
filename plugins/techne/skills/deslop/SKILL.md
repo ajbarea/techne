@@ -50,7 +50,7 @@ Rule of thumb: if deleting the comment wouldn't confuse a future reader, delete 
 
 The canonical pattern list lives at **`<plugin-root>/_shared/hate-words.md`** — update *that* file when adding new patterns, not this one. Subagents should `Grep` every section of the shared glossary (case-insensitive, across the scoped paths) to build a candidate list fast, then filter each hit against the Cut/Keep rules above.
 
-A hit is *not* automatically slop — it's just a cheap starting point. "Comprehensive" in a CLI `--help` string that really does list every flag is fine; "comprehensive solution" in a docstring is slop.
+A hit is *not* automatically slop — it's just a cheap starting point. "Holistic" in a paper about holistic grading is fine; "holistic solution" in a docstring is slop. The *Field vocabulary* section is the opposite of a pattern list: never flag a word in it.
 
 User-specific calibration — patterns the user flags most often from their own prompt-engineering flow:
 
