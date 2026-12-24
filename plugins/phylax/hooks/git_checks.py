@@ -1371,11 +1371,11 @@ class Guards:
     ) -> None:
         import secret_scan
 
-        event = {"kind": kind, "repo": str(top), "agent": self.who}
+        row = {"repo": str(top), "agent": self.who}
         try:
             name, findings = secret_scan.scan(kind, top, git_env, log_opts, tmp)
         except secret_scan.ScanError as exc:
-            secret_scan.log_event({**event, "outcome": "no_verdict", "reason": str(exc)})
+            secret_scan.log_refusal(kind, False, {**row, "reason": str(exc)})
             why = (
                 f"phylax: {what} was not run because the secret scan gave no verdict: {exc}. "
                 "Retry it as a command of its own; if it fails again, stop and ask the user. "
@@ -1386,14 +1386,8 @@ class Guards:
             return
         if not findings:
             return
-        secret_scan.log_event(
-            {
-                **event,
-                "outcome": "blocked",
-                "engine": name,
-                "findings": [f.as_dict() for f in findings],
-            }
-        )
+        row.update(engine=name, findings=[f.as_dict() for f in findings])
+        secret_scan.log_refusal(kind, True, row)
         shown = "; ".join(f.where() for f in findings[:5])
         more = f" and {len(findings) - 5} more" if len(findings) > 5 else ""
         why = (

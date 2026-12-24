@@ -667,10 +667,10 @@ def unchecked(why: str, data: object = None) -> None:
         from git_options import state_home
 
         session = data.get("session_id") if isinstance(data, dict) else None
-        row = {"event": "unchecked", "guard": OPTION, "reason": why, "session_id": session}
+        row = {"guard": OPTION, "reason": why, "session_id": session}
         path = state_home() + "/phylax/sent-drafts.jsonl"
-        said = "a final message was not checked; allowed"
-        jsonl_log.append(path, "phylax.sent_drafts", "WARN", said, row)
+        said = f"{OPTION} could not check a final message; allowed"
+        jsonl_log.append(path, "phylax.sent_drafts", "WARN", "unchecked", said, row)
     except Exception:
         pass
 

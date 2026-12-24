@@ -9,7 +9,11 @@ Branch `feat/phylax-log-shape-654`, one PR to techne. Part of #654.
   a final message `check_sent_drafts` could not check WARN. The rows' old keys and `event` names are unchanged, so
   `doctor.py` and klepsydra's `trace.py` read both.
 - It stays a writer of its own: a hook logs one line in its life, and applog would add a start and a stop line.
-- Two processes that find the log full no longer both rename it, which put a new log over the one just kept.
+- `secret-gate.jsonl` drops `outcome`: its values broke the schema, and `event` says the same. Nothing read it.
+- Two processes that find the log full no longer both rename it, which put a new log over the one just kept. A drive
+  without locks still rotates. The cap is 1 MB, as applog's.
+- `assert_log_line` (tests/conftest.py) compares a hook's whole line and validates it against the schema.
+- Review round 1 and the first mutation run (13 survivors) are answered. Next: round 2, CI, merge.
 
 ## Known gaps
 

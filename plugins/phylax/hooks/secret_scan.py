@@ -170,14 +170,15 @@ def log_path() -> Path:
     return Path(state) / "phylax" / "secret-gate.jsonl"
 
 
-def log_event(event: dict) -> None:
-    """Append one JSON line (a catch or a scan that gave no verdict) under jsonl_log's size
-    cap. A log that cannot be written never changes the verdict."""
+def log_refusal(kind: str, found: bool, row: dict) -> None:
+    """Append one JSON line for a refused KIND of call (commit or push): a secret was FOUND, or
+    the scan gave no verdict. A log that cannot be written never changes the verdict."""
     import jsonl_log
 
-    if event.get("outcome") == "blocked":
-        level, name, said = "WARN", "secret_gate.blocked", "a secret was found; the call is refused"
+    if found:
+        level, event, why = "WARN", "secret_gate.blocked", "a secret was found"
     else:
-        level, name, said = "ERROR", "secret_gate.no_verdict", "the scan gave no verdict"
-    row = {"event": name, **event}
-    jsonl_log.append(str(log_path()), "phylax.secret_gate", level, said, row)
+        level, event, why = "ERROR", "secret_gate.no_verdict", "the scan gave no verdict"
+    said = f"block_secrets refused a {kind}: {why}"
+    row = {"kind": kind, **row}
+    jsonl_log.append(str(log_path()), "phylax.secret_gate", level, event, said, row)
