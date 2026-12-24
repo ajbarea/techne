@@ -18,10 +18,11 @@ Branch `fix/phylax-redact-654`, one PR to techne. Part of #654.
 
 ## Next
 
-- The sixth fresh reader, then one per round until a round is clean, CI, merge.
+- The seventh fresh reader, then one per round until a round is clean, CI, merge.
 
 ## Known gaps
 
+- Quotes that patterns cannot read, as on main: the PR lists them, and #675 is the parser that would.
 - `api_key: value` without quotes stays, as before. A secret in no known form stays, as the module says. A Slack name with a digit (`xapp-config-2026`) is redacted too.
 
 ## Verify

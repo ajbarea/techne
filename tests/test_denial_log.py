@@ -439,6 +439,7 @@ REDACT_CASES = [
     (f"https://amy:{FAKE}@host/x", "https://[REDACTED]@host/x", FAKE),
     (f"mysql {PASSWORD_FLAG} {FAKE} -u me", f"{PASSWORD_FLAG} [REDACTED] -u me", FAKE),
     ("password=x run", "password=[REDACTED] run", "=x "),
+    ("printf 'password=\"abc\"\\nEXAMPLE1' > .f; psql -l", "' > .f; psql -l", "EXAMPLE1"),
     ('export GITHUB_TOKEN="two words" ok', "GITHUB_TOKEN=[REDACTED] ok", "two words"),
 ]
 
@@ -505,14 +506,6 @@ def test_a_search_for_a_quote_does_not_uncover_the_next_secret(dl, search, secre
         (
             "sed -i 's/api_key=\\\"/x/' f && git push --force",
             "sed -i 's/api_key=[REDACTED]' f && git push --force",
-        ),
-        (
-            'ssh h "PASSWORD=\\"two E1\\" ./x && psql -l"',
-            'ssh h "PASSWORD=[REDACTED] ./x && psql -l"',
-        ),
-        (
-            'ssh h "PASSWORD=\\"two E1\\" wget h"',
-            'ssh h "PASSWORD=[REDACTED] wget h"',
         ),
         ('echo "TOKEN=E1"; git push --force', 'echo "TOKEN=[REDACTED]"; git push --force'),
         ('sh "x \\"TOKEN=E1\\"; git push"', 'sh "x \\"TOKEN=[REDACTED]"; git push"'),
@@ -1403,12 +1396,13 @@ def test_a_quoted_value_is_redacted_in_an_input_with_both_quotes(dl, line):
         "jq '.mysql.password' c.json, then sshpass -p '{}' ssh h \"uptime\"",
         "docker login needs '-u' and '-p'. Then \"run\" mysql -p'{}' db",
         "Look for 'token=', then \"run\" sshpass -p '{}' ssh h",
+        'Fetch it with wget, password="abc"\nThe root login is amy / {}',
     ],
 )
-def test_a_quoted_word_in_a_prompt_does_not_uncover_the_next_secret(dl, prompt):
-    """The first pass reads the text as str() wrote it, where \\' starts no value."""
-    out = dl.shown({"tool_input": {"prompt": prompt.format("EXAMPLE1")}})
-    assert "EXAMPLE1" not in out
+def test_what_a_pass_over_the_plain_input_hides_stays_hidden(dl, prompt):
+    """The first pass reads the text as str() wrote it: \\' starts no value there, \\n ends none."""
+    text = prompt.format("EXAMPLE1")
+    assert "EXAMPLE1" not in dl.shown({"tool_input": {"prompt": text}})
 
 
 BEGIN = "-----BEGIN " + "PRIVATE KEY-----"

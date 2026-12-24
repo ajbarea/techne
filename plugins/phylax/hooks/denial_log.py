@@ -242,12 +242,7 @@ ANCHORED: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, str], .
     (
         (r"\bwget\b",),
         ("wget",),
-        (
-            (
-                r"(?i)(\b(?:http_|ftp_|proxy_)?password\s*=\s*)(?!\[REDACTED\]\\)[^'\"\s][^'\"\n]*",
-                r"\1[REDACTED]",
-            ),
-        ),
+        ((r"(?i)(\b(?:http_|ftp_|proxy_)?password\s*=\s*)[^'\"\s][^'\"\n]*", r"\1[REDACTED]"),),
     ),
     (
         # mysql, mysqladmin, mysqlimport, mysqlsh, mariadb...: -pX, "-pX", password X, u:p@host.
@@ -264,13 +259,7 @@ ANCHORED: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, str], .
         # libpq's 'password=X' and SQL in -c; -p is psql's port.
         (r"\bpsql\b",),
         ("psql",),
-        (
-            (
-                r"(?i)(\bpassword\s*=\s*)(?!\[REDACTED\]\\)(?:'[^']*(?:'|\Z)|[^\s'\"]+)",
-                r"\1[REDACTED]",
-            ),
-            SQL_PASSWORD,
-        ),
+        ((r"(?i)(\bpassword\s*=\s*)(?:'[^']*(?:'|\Z)|[^\s'\"]+)", r"\1[REDACTED]"), SQL_PASSWORD),
     ),
     (
         (r"\bdocker\b", r"\blogin\b"),
