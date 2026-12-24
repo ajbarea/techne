@@ -115,7 +115,8 @@ days by `make clean`.
   It masks values under a secret's name, and searches a string or bytes field only when it
   starts as JSON does. A token of a published form (Anthropic, GitHub, AWS, Slack) is masked in
   any text.
-  `scripts/sync_logger.py --add <path> <repo>` places a copy, and `--check` fails when one drifts.
+  `scripts/sync_logger.py --add <path> <repo>` places a copy.
+  → `logger-copy-drift`.
   A program that logs, starts processes or uses the network sets logging up at its entry point.
   → `no-log-setup`.
 - **structlog when a service needs bound context** (a request id carried into every line). structlog 26.1
