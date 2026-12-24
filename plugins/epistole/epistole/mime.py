@@ -189,12 +189,14 @@ def build(
     msg.set_content(body)
     msg.add_alternative(html, subtype="html")
     for path in attachments:
-        ctype, _ = mimetypes.guess_type(path.name)
-        maintype, subtype = (ctype or "application/octet-stream").split("/", 1)
-        msg.add_attachment(
-            path.read_bytes(), maintype=maintype, subtype=subtype, filename=path.name
-        )
+        attach(msg, path.name, path.read_bytes())
     return msg
+
+
+def attach(msg: EmailMessage, name: str, data: bytes) -> None:
+    ctype, _ = mimetypes.guess_type(name)
+    maintype, subtype = (ctype or "application/octet-stream").split("/", 1)
+    msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)
 
 
 def encode(msg: EmailMessage) -> str:

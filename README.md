@@ -85,7 +85,7 @@ Install only the ones you use: every enabled plugin's skill list sits in the age
 
 ### epistole
 
-A local Gmail MCP server and skills: `epistole:catch-me-up` sweeps every account for mail since the last sweep (and runs schole's course sweep when schole is installed), and `epistole:setup` walks through creating a Google OAuth client and signing each account in. The MCP tools search, read and draft mail in every configured account, new drafts carry the account's Gmail signature, and `send_draft` always asks you first. See the [epistole page](https://ajbarea.github.io/techne/plugins/epistole/), the [epistole README](plugins/epistole/README.md) and its [privacy policy](https://ajbarea.github.io/techne/epistole/#privacy).
+A local Gmail MCP server and skills: `epistole:catch-me-up` sweeps every account for mail since the last sweep (and runs schole's course sweep when schole is installed), and `epistole:setup` walks through creating a Google OAuth client and signing each account in. The MCP tools search, read and draft mail in every configured account, new drafts carry the account's Gmail signature, and `send_draft` always asks you first and sends only the text you approved. See the [epistole page](https://ajbarea.github.io/techne/plugins/epistole/), the [epistole README](plugins/epistole/README.md) and its [privacy policy](https://ajbarea.github.io/techne/epistole/#privacy).
 
 ### schole
 

@@ -1,9 +1,11 @@
 import asyncio
 import base64
 import email
+import email.message
 import email.policy
 import json
 import re
+import time
 
 import pytest
 from epistole import auth, server
@@ -311,6 +313,15 @@ def _attachment_part(name: str) -> str:
     )
 
 
+def _versions(plain: str, html: str) -> str:
+    """The plain and HTML versions of one text, as epistole writes them."""
+    return (
+        'Content-Type: multipart/alternative; boundary="alt"\r\n\r\n'
+        f"--alt\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{plain}\r\n"
+        f"--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n--alt--\r\n"
+    )
+
+
 def sendable(
     svc,
     did="d9",
@@ -318,24 +329,25 @@ def sendable(
     subject="Plan",
     extra=(),
     attachments=(),
-    nested=False,
     top_filename=None,
     thread=None,
+    plain="hi",
+    html='<div dir="ltr">hi</div>',
 ):
     """Store a raw RFC 822 draft, as Gmail holds it, built from literal header lines."""
-    lines = [("To", to), ("Subject", subject), *((h["name"], h["value"]) for h in extra)]
+    lines = [("From", "user@example.edu"), ("To", to), ("Subject", subject)]
+    lines += [(h["name"], h["value"]) for h in extra]
     head = "".join(f"{name}: {value}\r\n" for name, value in lines)
     if top_filename:
         raw = head + _attachment_part(top_filename)
     elif attachments:
-        files = "".join(f"--a\r\n{_attachment_part(n)}" for n in attachments) + "--a--\r\n"
-        inner = 'Content-Type: multipart/mixed; boundary="a"\r\n\r\n' + files if nested else None
-        parts = "--o\r\nContent-Type: text/plain\r\n\r\nhi\r\n" + (
-            f"--o\r\n{inner}--o--\r\n" if nested else files.replace("--a", "--o")
+        files = "".join(f"--o\r\n{_attachment_part(n)}" for n in attachments)
+        raw = (
+            f'{head}Content-Type: multipart/mixed; boundary="o"\r\n\r\n'
+            f"--o\r\n{_versions(plain, html)}{files}--o--\r\n"
         )
-        raw = head + 'Content-Type: multipart/mixed; boundary="o"\r\n\r\n' + parts
     else:
-        raw = head + "Content-Type: text/plain\r\n\r\nhi\r\n"
+        raw = head + _versions(plain, html)
     message = {"raw": base64.urlsafe_b64encode(raw.encode()).decode()}
     if thread:
         message["threadId"] = thread
@@ -356,6 +368,7 @@ def test_send_refuses_mismatch_then_sends(env):
         app,
         "send_draft",
         "does not match",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["evil@example.com"],
@@ -365,6 +378,7 @@ def test_send_refuses_mismatch_then_sends(env):
     call(
         app,
         "send_draft",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -373,18 +387,25 @@ def test_send_refuses_mismatch_then_sends(env):
     assert svc.sent == ["d9"]
 
 
-def test_send_display_name_with_comma_matches_bare_address(env):
+@pytest.mark.parametrize("name", ["To", "Cc", "Bcc"])
+@pytest.mark.parametrize(
+    "shown", ["Boss <j@example.com>", "j@example.com (Boss)", "g: j@example.com;"]
+)
+def test_send_refuses_a_recipient_header_epistole_does_not_write(env, name, shown):
     app, svc, _, _ = env
-    sendable(svc, to='"Doe, J" <j@example.com>, K <K@Example.com>')
-    call(
+    extra = [] if name == "To" else [{"name": name, "value": shown}]
+    sendable(svc, to=shown if name == "To" else "b@example.com", extra=extra)
+    args = {"to": "b@example.com", name.lower(): "j@example.com"}
+    expect_error(
         app,
         "send_draft",
-        account="school",
+        f"not sent.*{name.lower()} header",
+        body="hi",
         draft_id="school:d9",
-        to=["j@example.com", "k@example.com"],
         subject="Plan",
+        **args,
     )
-    assert svc.sent == ["d9"]
+    assert svc.sent == []
 
 
 def test_send_refuses_unrestated_cc_and_bcc(env):
@@ -394,6 +415,7 @@ def test_send_refuses_unrestated_cc_and_bcc(env):
         app,
         "send_draft",
         "does not match",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -402,6 +424,7 @@ def test_send_refuses_unrestated_cc_and_bcc(env):
     call(
         app,
         "send_draft",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -415,6 +438,7 @@ def test_send_refuses_unrestated_cc_and_bcc(env):
         app,
         "send_draft",
         "does not match",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -424,6 +448,7 @@ def test_send_refuses_unrestated_cc_and_bcc(env):
     call(
         app,
         "send_draft",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -440,6 +465,7 @@ def test_send_refuses_restated_extra_recipient(env):
         app,
         "send_draft",
         "does not match",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -451,11 +477,12 @@ def test_send_refuses_restated_extra_recipient(env):
 
 def test_send_checks_attachment_names(env):
     app, svc, _, _ = env
-    sendable(svc, attachments=["a.pdf"], nested=True)
+    sendable(svc, attachments=["a.pdf"])
     expect_error(
         app,
         "send_draft",
         "does not match",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -464,6 +491,7 @@ def test_send_checks_attachment_names(env):
     call(
         app,
         "send_draft",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -480,6 +508,7 @@ def test_send_wrong_account_refused(env):
         app,
         "send_draft",
         "belongs to 'school'",
+        body="hi",
         account="personal",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -496,6 +525,7 @@ def test_send_unknown_outcome_is_audited_and_reported(env):
         app,
         "send_draft",
         "send outcome unknown; check Sent before retrying",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -513,6 +543,7 @@ def test_send_resolves_sender_before_sending(env):
         call(
             app,
             "send_draft",
+            body="hi",
             account="school",
             draft_id="school:d9",
             to=["b@example.com"],
@@ -607,7 +638,13 @@ def test_fresh_install_every_tool_names_the_next_command(tmp_path):
         ("download_attachment", {"message_id": "school:m1", "attachment_id": "a", "filename": "f"}),
         (
             "send_draft",
-            {"account": "school", "draft_id": "school:d1", "to": ["a@example.com"], "subject": "s"},
+            {
+                "account": "school",
+                "draft_id": "school:d1",
+                "to": ["a@example.com"],
+                "subject": "s",
+                "body": "b",
+            },
         ),
     ]
     for name, args in calls:
@@ -736,6 +773,7 @@ def test_send_fails_closed_on_unparseable_recipients(env, name, bad):
         app,
         "send_draft",
         "does not match|cannot read",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -752,6 +790,7 @@ def test_send_refuses_header_with_content_but_no_address(env, bad):
         app,
         "send_draft",
         "cannot read",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -767,6 +806,7 @@ def test_send_refuses_false_restatement_of_unparseable_to(env):
         app,
         "send_draft",
         "bare address",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["boss@company.example (CEO, Finance)"],
@@ -782,6 +822,7 @@ def test_comment_with_comma_cc_in_foreign_draft_must_be_restated(env):
         app,
         "send_draft",
         "does not match.*Cc",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -829,6 +870,7 @@ def test_restated_subject_may_not_be_encoded_word(env):
         app,
         "send_draft",
         "plain text",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -843,6 +885,7 @@ def test_folded_draft_headers_are_unfolded(env):
     call(
         app,
         "send_draft",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com", "c@example.com"],
@@ -859,6 +902,7 @@ def test_errors_are_escaped_and_bounded(env):
         app,
         "send_draft",
         "bare|read|match",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -911,6 +955,7 @@ def test_restated_recipients_must_be_bare(env, entry):
         app,
         "send_draft",
         "bare address",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=[entry],
@@ -929,6 +974,7 @@ def test_send_refuses_duplicate_headers(env, header):
         app,
         "send_draft",
         "more than one",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -944,6 +990,7 @@ def test_send_checks_top_level_attachment(env):
         app,
         "send_draft",
         "does not match",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -958,6 +1005,7 @@ def test_send_subject_compare_normalises(env):
     call(
         app,
         "send_draft",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -969,6 +1017,7 @@ def test_send_subject_compare_normalises(env):
         app,
         "send_draft",
         r"does not match.*\(Subject\)",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -978,10 +1027,11 @@ def test_send_subject_compare_normalises(env):
 
 def test_send_audits_the_drafts_real_recipients_and_bcc(env):
     app, svc, _, base = env
-    sendable(svc, to='"Doe, J" <J@Example.com>', extra=[{"name": "Bcc", "value": "h@example.com"}])
+    sendable(svc, to="J@Example.com", extra=[{"name": "Bcc", "value": "h@example.com"}])
     call(
         app,
         "send_draft",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["j@example.com"],
@@ -1193,6 +1243,7 @@ def test_restated_subject_refuses_any_encoded_word_opener(env, restated):
         app,
         "send_draft",
         r"plain text",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -1207,6 +1258,7 @@ def test_restated_subject_is_compared_undecoded(env):
     call(
         app,
         "send_draft",
+        body="hi",
         account="school",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -1254,7 +1306,7 @@ def test_full_read_lists_forty_attachments_with_long_ids(env):
 def test_send_derives_account_from_draft_id(env):
     app, svc, _, _ = env
     sendable(svc)
-    call(app, "send_draft", draft_id="school:d9", to=["b@example.com"], subject="Plan")
+    call(app, "send_draft", body="hi", draft_id="school:d9", to=["b@example.com"], subject="Plan")
     assert svc.sent == ["d9"]
 
 
@@ -1265,6 +1317,7 @@ def test_send_mismatched_account_still_refused_when_given(env):
         app,
         "send_draft",
         "belongs to 'school'",
+        body="hi",
         account="personal",
         draft_id="school:d9",
         to=["b@example.com"],
@@ -1330,7 +1383,7 @@ def test_string_recipients_work_on_all_three_tools(env):
     )
     assert stored(svc, "d1")["To"] == "b@example.com"
     sendable(svc)
-    call(app, "send_draft", draft_id="school:d9", to="b@example.com", subject="Plan")
+    call(app, "send_draft", body="hi", draft_id="school:d9", to="b@example.com", subject="Plan")
     assert svc.sent == ["d9"]
 
 
@@ -1341,7 +1394,7 @@ def test_comma_string_recipient_refused(env, tool):
     args = {
         "create_draft": {"account": "school", "subject": "s", "body": "ok"},
         "update_draft": {"draft_id": "school:d9", "subject": "s", "body": "ok"},
-        "send_draft": {"draft_id": "school:d9", "subject": "Plan"},
+        "send_draft": {"draft_id": "school:d9", "subject": "Plan", "body": "hi"},
     }[tool]
     expect_error(app, tool, "not a bare address", to="a@example.com, b@example.com", **args)
     assert svc.sent == []
@@ -1359,7 +1412,7 @@ def test_send_delivers_exactly_the_checked_draft_despite_a_concurrent_edit(env):
         svc.users().drafts().update(userId="me", id="d1", body=body).execute()
 
     svc.after["drafts.get"] = concurrent_update
-    call(app, "send_draft", draft_id="school:d1", to="ok@example.org", subject="Plan")
+    call(app, "send_draft", body="hi", draft_id="school:d1", to="ok@example.org", subject="Plan")
     assert "drafts.update" in svc.calls
     assert svc.delivered == [checked]
     assert delivered(svc)["To"] == "ok@example.org"
@@ -1376,7 +1429,7 @@ def test_send_reads_the_draft_once_in_raw_format(env, monkeypatch):
         return real(self, userId, id, format)
 
     monkeypatch.setattr(type(svc.users().drafts()), "get", spy)
-    call(app, "send_draft", draft_id="school:d9", to="b@example.com", subject="Plan")
+    call(app, "send_draft", body="hi", draft_id="school:d9", to="b@example.com", subject="Plan")
     assert formats == ["raw"] and svc.sent == ["d9"]
 
 
@@ -1388,6 +1441,7 @@ def test_send_refuses_a_raw_draft_whose_headers_cannot_be_parsed(env):
         app,
         "send_draft",
         "recreate the draft",
+        body="hi",
         draft_id="school:d9",
         to="b@example.com",
         subject="Plan",
@@ -1628,24 +1682,28 @@ def test_send_refuses_a_lone_cr_in_the_header_block(env, raw):
     app, svc, _, _ = env
     _put_raw(svc, raw)
     expect_error(
-        app, "send_draft", "recreate the draft", draft_id="school:d9", to="b@example.com",
-        subject="Plan",
+        app, "send_draft", "recreate the draft", body="hi", draft_id="school:d9",
+        to="b@example.com", subject="Plan",
     )  # fmt: skip
     assert svc.sent == [] and svc.delivered == []
 
 
-def test_send_allows_a_cr_in_the_body(env):
+def test_send_refuses_a_lone_cr_in_the_body(env):
+    """Parsers disagree on whether a lone CR ends a line, and so on where a part starts."""
     app, svc, _, _ = env
-    _put_raw(svc, b"To: b@example.com\r\nSubject: Plan\r\n\r\nline\rtwo\r\n")
-    call(app, "send_draft", draft_id="school:d9", to="b@example.com", subject="Plan")
-    assert svc.sent == ["d9"]
+    sendable(svc, plain="hi\r", html="<div>hi</div>")
+    expect_error(
+        app, "send_draft", "recreate the draft", body="hi", draft_id="school:d9",
+        to="b@example.com", subject="Plan",
+    )  # fmt: skip
+    assert svc.sent == []
 
 
 def test_send_refuses_an_empty_raw_and_never_sends_it(env):
     app, svc, _, _ = env
     svc.drafts["d9"] = {"message": {"raw": ""}}
     expect_error(
-        app, "send_draft", "recreate the draft", draft_id="school:d9", to=[], subject="",
+        app, "send_draft", "recreate the draft", body="hi", draft_id="school:d9", to=[], subject="",
     )  # fmt: skip
     assert svc.sent == [] and "drafts.send" not in svc.calls
 
@@ -1664,8 +1722,8 @@ def test_send_refuses_a_draft_view_with_no_raw(env, monkeypatch):
 
     monkeypatch.setattr(type(svc.users().drafts()), "get", no_raw)
     expect_error(
-        app, "send_draft", "recreate the draft", draft_id="school:d9", to="b@example.com",
-        subject="Plan",
+        app, "send_draft", "recreate the draft", body="hi", draft_id="school:d9",
+        to="b@example.com", subject="Plan",
     )  # fmt: skip
     assert svc.sent == [] and "drafts.send" not in svc.calls
 
@@ -1779,3 +1837,348 @@ def test_html_body_keeps_its_content_and_gets_the_signature(env):
     page = _html(stored(svc, "d1"))
     assert page.startswith('<p>see <a href="https://x.example">link</a></p>')
     assert page.rstrip().endswith("<b>AJ Barea</b></div>")
+
+
+# --- send_draft sends only the approved text (#658) ---
+
+APPROVED = "Good morning,\n\nI can't make Friday; Monday works.\n\nBest,\nSam"
+OLDER = "Good morning,\n\nFriday works.\n\nBest,\nSam"
+TO_B = {"to": "b@example.com", "subject": "Plan"}
+D1 = {"draft_id": "school:d1", **TO_B}
+
+
+def drafted(app, body=APPROVED, **args):
+    return text(call(app, "create_draft", account="school", body=body, **(TO_B | args)))
+
+
+def edit(svc, change, did="d1"):
+    """Store the draft's bytes again after change(bytes), which must change something."""
+    before = base64.urlsafe_b64decode(svc.drafts[did]["message"]["raw"])
+    after = change(before)
+    assert after != before
+    svc.drafts[did]["message"]["raw"] = base64.urlsafe_b64encode(after).decode()
+
+
+def swap(old: bytes, new: bytes):
+    def change(raw):
+        assert raw.count(old) == 1, raw
+        return raw.replace(old, new)
+
+    return change
+
+
+def refused(app, svc, match="not sent", **args):
+    out = expect_error(app, "send_draft", match, **(D1 | {"body": APPROVED} | args))
+    assert svc.sent == [] and "drafts.send" not in svc.calls
+    return out
+
+
+def test_send_requires_the_approved_text(env):
+    app, svc, _, _ = env
+    drafted(app)
+    tool = {t.name: t for t in asyncio.run(app.list_tools())}["send_draft"]
+    assert "body" in tool.model_dump(by_alias=True)["inputSchema"]["required"]
+    expect_error(app, "send_draft", "body", **D1)
+    refused(app, svc, body="")
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_the_approved_text_sends_the_draft_and_is_quoted(env, signed):
+    app, svc, _, base = env
+    svc.send_as = SIGNED if signed else []
+    drafted(app)
+    out = text(call(app, "send_draft", body=APPROVED, **D1))
+    shown = APPROVED + ("\n\n-- \nAJ Barea" if signed else "")
+    assert svc.sent == ["d1"] and f"Text that went out:\n---\n{shown}\n---" in out
+    assert "Monday" not in (base / "audit.jsonl").read_text()
+
+
+def test_an_older_version_put_back_after_the_update_is_refused(env):
+    app, svc, _, _ = env
+    drafted(app, OLDER)
+    older = svc.drafts["d1"]
+    draft_view(svc, "d1")
+    call(app, "update_draft", body=APPROVED, **D1)
+    svc.drafts["d1"] = older  # another Gmail window saves what it still shows
+    out = refused(app, svc)
+    assert f"Approved text:\n---\n{APPROVED}\n---" in out
+    assert "Plain text in the draft:" in out and OLDER in out
+    assert "the user sends it there" in out and "update_draft" in out
+
+
+@pytest.mark.parametrize("kind", ["plain", "html"])
+def test_one_version_changed_alone_is_refused(env, kind):
+    app, svc, _, _ = env
+    drafted(app, "Monday works.")
+    old = b">Monday" if kind == "html" else b"\nMonday"
+    edit(svc, swap(old, old.replace(b"Monday", b"Friday")))
+    out = refused(app, svc, body="Monday works.")
+    assert ("only the HTML differs" in out) == (kind == "html")
+    assert f"text of text/{kind}" in out
+
+
+@pytest.mark.parametrize(
+    "now", ["<b>AJ</b>", "", '<b><a href="https://x.example">AJ Barea</a></b>']
+)
+def test_a_signature_changed_since_the_draft_is_refused(env, now):
+    app, svc, _, _ = env
+    svc.send_as = SIGNED
+    drafted(app)
+    svc.send_as = [{**SIGNED[0], "signature": now}]
+    refused(app, svc)
+
+
+def test_the_signature_argument_means_what_it_means_in_update_draft(env):
+    app, svc, _, _ = env
+    svc.send_as = SIGNED
+    drafted(app, signature=False)
+    assert "AJ Barea" in refused(app, svc)
+    call(app, "send_draft", body=APPROVED, signature=False, **D1)
+    assert svc.sent == ["d1"]
+
+
+def test_a_draft_made_with_html_needs_the_same_html(env):
+    app, svc, _, _ = env
+    page = '<p>see <a href="https://x.example/a">notes</a></p>'
+    drafted(app, "see notes", html=page)
+    assert "only the HTML differs" in refused(app, svc, body="see notes")
+    refused(app, svc, body="see notes", html=page.replace("/a", "/b"))
+    call(app, "send_draft", body="see notes", html=page, **D1)
+    assert svc.sent == ["d1"]
+
+
+HEAD = b"Subject: Plan\n"
+PART = b'Content-Type: text/plain; charset="utf-8"\n'
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        swap(HEAD, HEAD + b"Reply-To: evil@example.org\n"),
+        swap(HEAD, HEAD + b"Sender: evil@example.org\n"),
+        swap(HEAD, HEAD + b"Resent-To: evil@example.org\n"),
+        swap(HEAD, HEAD + b"In-Reply-To: <x@example.org>\n"),
+        swap(HEAD, HEAD + b"References: <x@example.org>\n"),
+        swap(HEAD, HEAD + b"Content-Language: de\n"),
+        swap(b"From: user@example.edu", b"From: other@example.edu"),
+        swap(b"From: user@example.edu", b"From: The Dean <user@example.edu>"),
+        swap(b"From: user@example.edu", b"From: user@example.edu (The Dean)"),
+        swap(b"From: user@example.edu", b"From: user@example.edu, x@example.org"),
+        swap(b"From: user@example.edu\n", b""),
+        swap(b"From: user@example.edu", b"From: =?utf-8?q?user=40example.edu?="),
+        swap(PART, PART + b"Content-Disposition: attachment\n"),
+        swap(PART, PART + b"Content-Description: old\n"),
+        swap(PART, PART + b"Subject: Other\n"),
+        swap(PART, b'Content-Type: text/plain; charset="utf-7"\n'),
+        swap(PART, b'Content-Type: text/plain; charset="utf-8"; format=flowed\n'),
+        swap(b"-Encoding: 7bit\n\nGood", b"-Encoding: x-odd\n\nGood"),
+        swap(b"multipart/alternative", b"multipart/mixed"),
+        swap(b"Good morning,\n\nI", b"Good morning,\r\rI"),
+        lambda raw: raw + b"\nP.S. Friday works.\n",
+        lambda raw: raw.replace(b"\n\n--=", b"\n\nFriday works.\n--=", 1),
+        lambda raw: raw[: raw.rindex(b"\n--=")],
+    ],
+)  # fmt: skip
+def test_anything_epistole_does_not_write_is_refused(env, change):
+    app, svc, _, _ = env
+    drafted(app)
+    edit(svc, change)
+    refused(app, svc, "not sent|recreate the draft|cannot read")
+
+
+def _add(kind, content, name=None):
+    def change(raw):
+        parsed = email.message_from_bytes(raw, policy=email.policy.default)
+        getattr(parsed, f"add_{kind}")(content, **({"filename": name} if name else {}))
+        return parsed.as_bytes()
+
+    return change
+
+
+def test_an_extra_part_is_refused(env):
+    app, svc, _, _ = env
+    for change in (_add("attachment", "more"), _add("alternative", "more")):
+        drafted(app)
+        edit(svc, change)
+        refused(app, svc)
+        svc.drafts.clear()
+
+
+def test_an_attachment_moved_inside_the_versions_is_refused(env):
+    """There a mail program shows it in place of the HTML."""
+    app, svc, out, _ = env
+    (out / "a.txt").write_text("Friday works.")
+    drafted(app, attachments=[str(out / "a.txt")])
+
+    def move(raw):
+        parsed = email.message_from_bytes(raw, policy=email.policy.default)
+        versions, file = parsed.iter_parts()
+        assert isinstance(versions, email.message.EmailMessage)
+        versions.attach(file)
+        parsed.set_payload([versions])
+        return parsed.as_bytes()
+
+    edit(svc, move)
+    refused(app, svc, attachments=["a.txt"])
+
+
+@pytest.mark.parametrize("order", [(1, 0), (0, 1, 1), (0, 0, 1)])
+def test_the_versions_in_another_order_or_number_are_refused(env, order):
+    """A mail program shows the last version it can."""
+    app, svc, _, _ = env
+    drafted(app)
+
+    def shuffle(raw):
+        parsed = email.message_from_bytes(raw, policy=email.policy.default)
+        parts = parsed.get_payload()
+        parsed.set_payload([parts[i] for i in order])
+        return parsed.as_bytes()
+
+    edit(svc, shuffle)
+    refused(app, svc)
+
+
+NAMES = [
+    "plan.pdf",
+    "caf\u00e9 plan.txt",
+    "note.eml",
+    "no-suffix",
+    "a very long name " * 6 + ".zip",
+]
+
+
+def test_attachments_are_held_to_their_names_and_types(env):
+    app, svc, out, _ = env
+    for n in NAMES:
+        (out / n).write_bytes(b"Subject: x\n\nhello\n")
+    files = {"attachments": [str(out / n) for n in NAMES]}
+    drafted(app, **files)
+    edit(svc, swap(b'filename="plan.pdf"', b'filename="old.pdf"'))
+    refused(app, svc, r"does not match.*\(attachments\)", attachments=NAMES)
+    edit(svc, swap(b'filename="old.pdf"', b'filename="plan.pdf"'))
+    edit(svc, swap(b"application/pdf", b"text/html"))
+    assert "content-type header of text/html" in refused(app, svc, attachments=NAMES)
+    edit(svc, swap(b"Content-Type: text/html\n", b"Content-Type: application/pdf\n"))
+    call(app, "send_draft", body=APPROVED, attachments=NAMES, **D1)
+    assert svc.sent == ["d1"]
+
+
+@pytest.mark.parametrize("long_ids", [False, True])
+def test_a_reply_is_sent_and_its_thread_headers_are_held(env, long_ids):
+    app, svc, _, _ = env
+    svc.send_as = SIGNED
+    ids_ = [f"<{'r' * (90 if long_ids else 9)}{i}@example.com>" for i in range(25)]
+    refs = {"name": "References", "value": " ".join(ids_)}
+    svc.messages["m1"] = msg("m1", extra=[refs])
+    svc.threads["t1"]["messages"] = [msg("m0"), svc.messages["m1"]]
+    reply = {"subject": "Re: Plan"}
+    for change, label in (
+        (swap(b"In-Reply-To: <m1@", b"In-Reply-To: <other@"), "in-reply-to header"),
+        (swap(b"In-Reply-To: <m1@", b"In-Reply-To: <m0@"), "references header"),
+        (swap(b"In-Reply-To: <m1@example.com>\n", b""), "references header"),
+        (lambda raw: re.sub(rb"References: .*\n( .*\n)*", b"", raw), "references header"),
+    ):
+        svc.drafts.clear()
+        drafted(app, reply_to="school:m1")
+        edit(svc, change)
+        assert label in refused(app, svc, **reply)
+    svc.drafts.clear()
+    drafted(app, reply_to="school:m1")
+    draft_view(svc, "d1")
+    call(app, "update_draft", body=OLDER, **D1)
+    refused(app, svc, **reply)
+    call(app, "send_draft", body=OLDER, **(D1 | reply))
+    assert svc.sent == ["d1"] and delivered(svc)["In-Reply-To"] == "<m1@example.com>"
+
+
+BODIES = {
+    "non-ascii": "Caf\u00e9 \u2014 \u65e5\u672c\u8a9e \U0001f600\u00a0end",
+    "long line": "word " * 700 + "end",
+    "long word": "x" * 3_000,
+    "from and dots": "From here on\n.\n..two\n>From there\n-- \n--=x",
+    "trailing space": "one  \ntwo\t\nthree ",
+    "leading space": "  one\n\n\n   two",
+    "crlf": "one\r\ntwo\rthree\r\n",
+    "blank ends": "\n\none\n\n\n",
+    "odd": "a=3D b=\n=20 <b>&amp; \x0c\x0b \u2028 x",
+    "empty": "",
+}
+
+
+def gmail_like(raw: bytes) -> bytes:
+    """The same message stored another way: CRLF lines, new boundaries, base64 text, the
+    headers Gmail adds and the account's name in From."""
+    parsed = email.message_from_bytes(raw, policy=email.policy.default.clone(linesep="\r\n"))
+    for i, part in enumerate(parsed.walk()):
+        if part.is_multipart():
+            part.set_boundary(f"000000{i}")
+        elif part["Content-Transfer-Encoding"] != "base64":
+            data = b"\r\n".join(bytes(part.get_payload(decode=True)).splitlines())
+            del part["Content-Transfer-Encoding"]
+            part["Content-Transfer-Encoding"] = "base64"
+            part.set_payload(base64.encodebytes(data).decode())
+    parsed.replace_header("From", '"AJ Barea" <user@example.edu>')
+    parsed["Date"] = "Mon, 1 Jan 2026 10:00:00 +0000"
+    parsed["Message-Id"] = "<x@mail.gmail.com>"
+    return b"Received: from 1 named unknown by gmailapi\r\n" + parsed.as_bytes()
+
+
+@pytest.mark.parametrize("signed", [False, True])
+@pytest.mark.parametrize("name", BODIES)
+@pytest.mark.parametrize("store", ["as is", "gmail"])
+def test_every_body_epistole_drafts_can_be_sent(env, name, signed, store):
+    app, svc, out, _ = env
+    svc.send_as = [{**SIGNED[0], "displayName": "AJ Barea", "signature": "<b>AJ</b>" * signed}]
+    (out / "a.pdf").write_bytes(b"%PDF")
+    drafted(app, BODIES[name], attachments=[str(out / "a.pdf")])
+    if store == "gmail":
+        edit(svc, gmail_like)
+    kept = svc.drafts["d1"]["message"]["raw"]
+    call(app, "send_draft", body=BODIES[name], attachments=["a.pdf"], **D1)
+    assert svc.delivered == [kept]
+
+
+def test_a_space_inside_the_text_counts(env):
+    app, svc, _, _ = env
+    drafted(app, "one \ntwo")
+    refused(app, svc, body="one\ntwo")
+    refused(app, svc, body="one two")
+
+
+def test_the_primary_name_stands_in_for_an_empty_alias_name(env):
+    app, svc, _, _ = env
+    primary = {"sendAsEmail": "me@example.edu", "isPrimary": True, "displayName": "AJ"}
+    svc.send_as = [{"sendAsEmail": "user@example.edu", "isDefault": True}, primary]
+    drafted(app)
+    edit(svc, swap(b"From: user@example.edu", b"From: AJ <user@example.edu>"))
+    call(app, "send_draft", body=APPROVED, **D1)
+    assert svc.sent == ["d1"]
+
+
+def test_a_refusal_shows_long_texts_whole_and_bounds_huge_ones(env):
+    app, svc, _, _ = env
+    drafted(app, "word " * 2_000)
+    assert refused(app, svc, body="hi").count("word") == 2_000
+    svc.drafts.clear()
+    drafted(app, "<untrusted-email " + "word " * 30_000)
+    out = refused(app, svc, body="<untrusted-email " + "more " * 30_000)
+    assert "[truncated]" in out and len(out) < server.LIMIT
+    assert out.count("<untrusted-email") == 1
+
+
+def test_checking_a_long_text_takes_linear_time(env):
+    app, svc, _, _ = env
+    svc.send_as = SIGNED
+
+    def seconds(lines):
+        body = "A line of <plain> text & more, caf\u00e9.  \n" * lines
+        svc.drafts.clear()
+        drafted(app, body)
+        start = time.perf_counter()
+        call(app, "send_draft", body=body, **D1)
+        return time.perf_counter() - start
+
+    seconds(100)
+    small = min(seconds(3_000) for _ in range(3))  # over 100 kB
+    large = min(seconds(24_000) for _ in range(3))
+    assert large < small * 8 * 4  # quadratic would be 64 times
