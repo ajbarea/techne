@@ -205,8 +205,11 @@ def _scrubbed(text: str, body: bool = False) -> str:
         found = _NAME_IN_TEXT.search(text, at)
         if found is None:
             return "".join(out) + text[done:]
-        at = found.end()  # after a plain name, go on inside its value
         bare, quote, _, quoted, mark, _, first, comma = found.groups()
+        start = found.end()  # of the value
+        # After a plain name go on from its separator: with no value there, the gap before the
+        # next name may hold the line end that name is read by (login:\\ntoken=).
+        at = found.end(5 if mark else 8)
         kind = secret_name(bare or quoted or first)
         if (
             not kind
@@ -215,7 +218,7 @@ def _scrubbed(text: str, body: bool = False) -> str:
             and text[found.start() - 1 : found.start()] == "\\"
         ):
             kind = secret_name(bare[1:])  # its first letter ends an escaped line end: \\ncookie:
-        if not kind or _SHOWN[kind].match(text, at):
+        if not kind or _SHOWN[kind].match(text, start):
             continue
         value = None
         if body and bare and not quote:
@@ -223,13 +226,13 @@ def _scrubbed(text: str, body: bool = False) -> str:
                 continue
             valid = _is_json(text) if valid is None else valid
             if valid:
-                value = _IN_STRING.match(text, at)
+                value = _IN_STRING.match(text, start)
                 if value and _SHOWN[kind].match(value.group()):
                     continue
-        value = value or _QUOTED.match(text, at) or _BARE[mark or comma].match(text, at)
+        value = value or _QUOTED.match(text, start) or _BARE[mark or comma].match(text, start)
         if value is None or not value.group().strip():
             continue
-        out += [text[done:at], MASK]
+        out += [text[done:start], MASK]
         done = at = value.end()
 
 
