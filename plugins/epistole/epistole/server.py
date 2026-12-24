@@ -11,7 +11,7 @@ import os
 import re
 from collections.abc import Callable
 from email import errors, policy
-from email.message import EmailMessage
+from email.message import EmailMessage, MIMEPart
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +33,7 @@ ATTACHMENT_CHARS_FULL = 30_000
 SEND_META = {"anthropic/requiresUserInteraction": True}
 TRUNCATED = "\n[truncated]"
 ERROR_CHARS = 1_500
+REFUSED_CHARS = 20_000  # of each text a refused send shows
 
 
 INSTRUCTIONS = (
@@ -160,13 +161,13 @@ _LONE_CR = re.compile(rb"\r(?!\n)")
 
 
 def _read_raw(raw: str) -> EmailMessage:
-    """Parse a draft's base64url RFC 822 bytes; a header section that ends early fails closed."""
+    """Parse a draft's base64url RFC 822 bytes; a header section that ends early fails closed,
+    and so does a lone CR, which not every parser takes for a line end."""
     data = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)) if raw else b""
     if not data:
         raise ValueError("the draft has no content to send; recreate the draft.")
-    ends = [i for i in (data.find(b"\r\n\r\n"), data.find(b"\n\n")) if i >= 0]
-    if _LONE_CR.search(data[: min(ends)] if ends else data):
-        raise ValueError("the draft's headers cannot be read; recreate the draft.")
+    if _LONE_CR.search(data):
+        raise ValueError("the draft holds a stray carriage return; recreate the draft.")
     msg = email.message_from_bytes(data, policy=policy.default)
     if any(isinstance(d, errors.MissingHeaderBodySeparatorDefect) for d in msg.defects):
         raise ValueError("the draft's headers cannot be read; recreate the draft.")
@@ -181,6 +182,78 @@ def _raw_headers(msg: EmailMessage) -> dict:
 
 def _raw_filenames(msg: EmailMessage) -> list[str]:
     return [name for part in msg.walk() if (name := part.get_filename())]
+
+
+# Top-level headers _facts leaves out: Gmail writes the first three, and send_draft checks
+# From and Subject itself.
+_SKIP = frozenset({"received", "date", "message-id", "from", "subject"})
+_ENCODINGS = {"7bit", "8bit", "binary", "quoted-printable", "base64"}
+# Only a boundary every parser reads alike is left out of the comparison.
+_BOUNDARY = re.compile(r"""; ?boundary=("[\w'()+,./:=?-]+"|[\w'+.-]+)""", re.ASCII)
+_BAD_QP = re.compile(r"=(?![0-9A-Fa-f]{2}|\r?\n)")
+_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_BASE64 = re.compile(r"[A-Za-z0-9+/=\s]*")
+
+
+def _content(part: MIMEPart) -> bytes:
+    """A part's decoded bytes, with LF line ends and no trailing newline."""
+    data = part.get_payload(decode=True)
+    return data.replace(b"\r\n", b"\n").rstrip(b"\n") if isinstance(data, bytes) else b""
+
+
+def _facts(part: MIMEPart, skip: frozenset[str] = _SKIP) -> list[tuple[str, Any]]:
+    """What a message says, part by part, as (label, value). Two messages with equal lists
+    differ at most in line ends, trailing newlines, transfer encoding, boundaries, the order of
+    headers and what is in the attachments."""
+    kind, named = part.get_content_type(), part.get_filename()
+    encoding = ""
+    facts: list[tuple[str, Any]] = []
+    # Python drops control characters that other mail programs read as part of a header.
+    damage: list[Any] = [k for k, v in part.raw_items() if _CONTROL.search(v)]
+    for key, text in sorted((k.lower(), " ".join(v.split())) for k, v in part.raw_items()):
+        value: Any = text
+        if key in skip or (key, text) == ("mime-version", "1.0"):
+            continue
+        if key == "content-type":
+            value = _BOUNDARY.sub("", text.lower(), count=1)
+        elif key in ("to", "cc", "bcc"):
+            value = {a.strip().lower() for a in text.split(",")}
+        elif key == "content-transfer-encoding" and not named and text.lower() in _ENCODINGS:
+            value, encoding = "any", text.lower()  # an attachment stays base64
+        facts.append((f"{key} header of {kind}", value))
+    if named:
+        content = part.get_payload(0) if part.is_multipart() else part.get_payload()
+        if not _BASE64.fullmatch(str(content)):  # lines another reader may take for a part
+            damage.append("not base64")
+    elif part.is_multipart():
+        facts.append(
+            (
+                f"text around the parts of {kind}",
+                [(t or "").strip() for t in (part.preamble, part.epilogue)],
+            )
+        )
+        for child in part.iter_parts():
+            facts += _facts(child, frozenset())
+    else:
+        facts.append((f"text of {kind}", _content(part)))
+        if encoding == "quoted-printable" and _BAD_QP.search(str(part.get_payload())):
+            damage.append("quoted-printable")  # Python and mail programs decode it differently
+    # Every part ends with this line, so parts nested another way give another list.
+    return [*facts, (f"damage in {kind}", [*damage, part.get_unixfrom(), len(part.defects)])]
+
+
+def _is_from(value: str, sender: str, name: str) -> bool:
+    """Whether a From header is the bare sender epistole writes, or it with the account's own
+    name, which Gmail may add."""
+    quoting = str.maketrans("", "", '"\\')
+    named = f"{' '.join(name.split())} <{sender}>".translate(quoting).lower()
+    text = _subject(value).translate(quoting).lower()  # the header as text, comments and all
+    return _parse("From", value) == {sender.lower()} and text in (sender.lower(), named)
+
+
+def _plain(msg: EmailMessage) -> str:
+    part = msg.get_body(("plain",))
+    return "(no plain text)" if part is None else _content(part).decode("utf-8", "replace")
 
 
 _ACTIVE: contextvars.ContextVar[str] = contextvars.ContextVar("epistole_alias", default="<alias>")
@@ -402,20 +475,24 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
             )
         return [mime.check_attachment(p, c.attach_dirs, root) for p in paths]
 
+    def _reply_to(m: dict) -> mime.Reply:
+        h = mime.headers(m.get("payload", {}))
+        return mime.Reply(
+            *(h.get(k, "") for k in ("message-id", "references", "subject", "in-reply-to"))
+        )
+
     def _reply(mb: Mailbox, raw: str | None) -> tuple[mime.Reply | None, str | None]:
         if not raw:
             return None, None
         m = mb.message(raw)
-        h = mime.headers(m.get("payload", {}))
-        return (
-            mime.Reply(
-                h.get("message-id", ""),
-                h.get("references", ""),
-                h.get("subject", ""),
-                h.get("in-reply-to", ""),
-            ),
-            m["threadId"],
-        )
+        return _reply_to(m), m["threadId"]
+
+    def _parent(mb: Mailbox, message_id: str, thread: str | None) -> mime.Reply | None:
+        """The message in the draft's thread that the draft answers; None if there is none."""
+        if not (message_id and thread):
+            return None
+        replies = (_reply_to(m) for m in mb.thread(thread).get("messages", []))
+        return next((r for r in replies if r.message_id.strip() == message_id.strip()), None)
 
     def _signature(mb: Mailbox, wanted: bool | None, reply: mime.Reply | None) -> str:
         """The Gmail signature to append: by default on new drafts and not on replies, the way
@@ -434,7 +511,8 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
         names = ", ".join(f.name for f in files)
         return (
             f"To: {to}; Cc: {cc}; Subject: {_subject(str(msg['Subject']))}; "
-            f"Attachments: {names}. Restate exactly these to send."
+            f"Attachments: {names}. Restate exactly these to send, with the same body, html "
+            "and signature."
         )
 
     @app.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False))
@@ -531,9 +609,12 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
         mb = box(c, alias)
         current = mb.get_draft(raw).get("message", {})
         h = mime.headers(current.get("payload", {}))
-        in_reply_to = h.get("in-reply-to", "").strip()
+        # _subject decodes them: Python 3.12 writes a long id as an encoded word.
+        in_reply_to, references = (
+            _subject(_one(current.get("payload", {}), k)) for k in ("In-Reply-To", "References")
+        )
         reply = (
-            mime.Reply(in_reply_to, h.get("references", ""), h.get("subject", ""), in_reply_to)
+            mime.Reply(in_reply_to, references, h.get("subject", ""), in_reply_to)
             if in_reply_to
             else None
         )
@@ -609,17 +690,24 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
         draft_id: str,
         to: str | list[str],
         subject: str,
+        body: str,
         account: str | None = None,
         cc: str | list[str] | None = None,
         bcc: str | list[str] | None = None,
         attachments: list[str] | None = None,
+        html: str | None = None,
+        signature: bool | None = None,
     ) -> str:
-        """Send an existing draft. account is optional (taken from draft_id; if given it must
-        match). Restate its To, Cc and Bcc recipients (one bare address or a list; bare means
-        user@example.com, no names or comments), its subject and its attachment file names;
-        the send is refused if any differs from the draft. Always asks the user first.
-        The draft is read once and exactly the message checked is sent, so an edit made
-        elsewhere after the check does not change what goes out."""
+        """Send an existing draft that create_draft or update_draft wrote. body is the text the
+        user approved, the same text given to that tool, without the signature; pass html and
+        signature too if they were given there. Restate the To, Cc and Bcc recipients (one bare
+        address or a list; bare means user@example.com, no names or comments), the subject and
+        the attachment file names. account is optional (taken from draft_id; if given it must
+        match). epistole builds the message again from these and refuses the send if the draft
+        is anything else, for example edited in Gmail or saved over by an older version. Always
+        asks the user first. The draft is read once and exactly the message checked is sent, so
+        an edit made elsewhere after the check does not change what goes out. The reply quotes
+        the text that went out."""
         c = cfg()
         account, raw = ids.resolve(draft_id, account, c.accounts)
         mb = box(c, account)
@@ -648,6 +736,42 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
                 f"draft {draft_id} does not match what you restated ({', '.join(wrong)}); "
                 "restate exactly what create_draft or update_draft reported."
             )
+        reply = _parent(mb, str(message["In-Reply-To"] or ""), draft.get("threadId"))
+        expected = mime.build(
+            sender=sender,
+            to=_check_recipients("To", to),
+            subject=draft_subject,
+            body=body,
+            cc=_check_recipients("Cc", cc),
+            html=html,
+            reply=reply,
+            signature=_signature(mb, signature, reply),
+        )
+        if bcc:
+            expected["Bcc"] = ", ".join(_check_recipients("Bcc", bcc))
+        for name in _raw_filenames(message):
+            mime.attach(expected, name, b"")
+        expected = _read_raw(mime.encode(expected))
+        got, want = _facts(message), _facts(expected)
+        differs = {label for label, value in got if (label, value) not in want}
+        differs |= {label for label, value in want if (label, value) not in got}
+        if not _is_from(_one(payload, "From"), sender, mb.sender_name):
+            differs.add("from header")
+        text = _plain(message)
+        if differs or got != want:
+            only_html = differs == {"text of text/html"}
+            raise ToolError(
+                f"draft {draft_id} was not sent: it is not what epistole writes for the approved "
+                f"text. Different: {_esc_clip(', '.join(sorted(differs)) or 'order', 1_000)}. "
+                + ("The plain text matches and only the HTML differs. " if only_html else "")
+                + "If the draft was edited in Gmail, either the user sends it there, or call "
+                "update_draft with the text the user approved, then send_draft. If it was not, "
+                "pass the same html and signature as when it was written; if that is refused too, "
+                "write it again with create_draft. Never approve the draft's text for the user.\n"
+                f"Approved text:\n---\n{_esc_clip(_plain(expected), REFUSED_CHARS)}\n---\n"
+                "Plain text in the draft:\n"
+                + mime.wrap_untrusted(_esc_clip(text, REFUSED_CHARS), draft_id)
+            )
         fields = {
             "account": account,
             "id": draft_id,
@@ -663,7 +787,10 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
             audit.record(root, "send_unknown", **fields)
             raise
         audit.record(root, "send", **fields)
-        return f"Sent {draft_id} from {sender} (message {ids.qualify(account, res['id'])})."
+        return (
+            f"Sent {draft_id} from {sender} (message {ids.qualify(account, res['id'])}). "
+            f"Text that went out:\n---\n{_esc_clip(text, LIMIT - 1_000)}\n---"
+        )
 
     return app
 
