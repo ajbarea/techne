@@ -9,6 +9,8 @@ Branch `fix/phylax-redact-654`, one PR to techne. Part of #654.
   with its escapes undone. The row shows real line ends. (Redacting each string alone, the first version, lost a key that
   spans two strings.)
 - Slack's `xapp-`, `xwfp-` and `xoxd-` tokens are redacted, by the last rule, and `xoxc-` and `xoxe-` by the older one.
+- A token right after a written-out `\n`, `\t`, `\r` or `\u000a` is redacted, in a command too. Forms no ordinary name holds match
+  anywhere; `sk-`, `sk_live_`, `xapp-` and the JWT keep their start rule, since `task-ant-colony-...` is a name.
 - The real hook on a refused Agent call with both tokens: main writes both, this branch neither.
 
 ## Next
@@ -17,7 +19,7 @@ Branch `fix/phylax-redact-654`, one PR to techne. Part of #654.
 
 ## Known gaps
 
-- A secret in no known form stays, as the module says. A Slack name with a digit (`xapp-config-2026`) is redacted too.
+- `api_key: value` without quotes stays, as before. A secret in no known form stays, as the module says. A Slack name with a digit (`xapp-config-2026`) is redacted too.
 
 ## Verify
 

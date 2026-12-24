@@ -316,6 +316,9 @@ def dl(monkeypatch, state):
         "ls docs/xwfp-workflow-notes",
         "echo xapp-1 xoxd- xwfp-",
         "ls myxapp-1234567890",
+        "git switch task-ant-colony-optimization-notes",
+        "pytest task_test_internationalization",
+        "ls surveyJsonLibrary.components.min.js",
     ],
 )
 def test_a_name_that_only_starts_like_a_token_is_kept(dl, command):
@@ -1318,6 +1321,37 @@ END = "-----END " + "PRIVATE KEY-----"
 def test_what_is_a_secret_only_with_the_text_around_it_is_redacted(dl, given, kept):
     out = dl.shown({"tool_input": given})
     assert "EXAMPLE1" not in out and kept in out
+
+
+TOKENS = {  # one of each form, whole, built from pieces
+    "github": TOKEN,
+    "github app": "ghs_" + "12345_" + "eyJhbGci.eyJFWEFN.c2ln_bm9-EXAMPLE1",
+    "github fine-grained": "github_" + "pat_" + "EXAMPLE1" * 8,
+    "gitlab": "glpat-" + "EXAMPLE1" * 3,
+    "anthropic": "sk-" + "ant-" + "EXAMPLE1" * 5,
+    "openai": "sk-" + "proj-" + "EXAMPLE1" * 5,
+    "stripe": "sk_" + "live_" + "EXAMPLE1" * 3,
+    "hugging face": "hf_" + "EXAMPLE1" * 4,
+    "pypi": "pypi-" + "AgE" + "EXAMPLE1" * 4,
+    "npm": "npm_" + "EXAMPLE1" * 4 + "abcd",
+    "aws": "AKIA" + "EXAMPLE1" * 2,
+    "aws session": "ASIA" + "EXAMPLE1" * 2,
+    "slack": "xoxb-" + "111-" + "EXAMPLE1" * 3,
+    "slack app": "xapp-" + "1-A1-" + "EXAMPLE1" * 6,
+    "google": "AIza" + "EXAMPLE1" * 4 + "abc",
+    "jwt": "eyJ" + "EXAMPLE1.eyJ" + "EXAMPLE1." + "EXAMPLE1",
+}
+
+
+@pytest.mark.parametrize(
+    "before", ["\\n", "\\t", "\\r", "\\r\\n", "\\\\n", "\\u000a", "\\u000A", "\n", " "]
+)
+@pytest.mark.parametrize("form", TOKENS)
+def test_a_token_after_a_written_out_escape_is_redacted(dl, form, before):
+    text = f'curl -d \'{{"m":"x{before}{TOKENS[form]}"}}\' https://h/x'
+    for given in ({"command": text}, {"prompt": text}, {"a": [{"b": text}]}):
+        out = dl.shown({"tool_input": given})
+        assert "EXAMPLE1" not in out and "[REDACTED]" in out and "https://h/x" in out
 
 
 @pytest.mark.parametrize(

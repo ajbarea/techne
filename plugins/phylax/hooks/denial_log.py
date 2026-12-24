@@ -37,6 +37,11 @@ CREDENTIAL = (
     rf"{_T}{{16,255}}{_T}*=*)"
 )
 
+# A written-out escape before a token: its letter (\n, \u000a) is no part of the token's name.
+# Only a prefix that ordinary names hold too (task-list, surveyJson) asks where it starts.
+_ESCAPED = r"(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})"
+_START = rf"(?:\b|{_ESCAPED})"
+
 TOKEN_PATTERNS = (
     (
         r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
@@ -45,20 +50,24 @@ TOKEN_PATTERNS = (
     # Since April 2026 a GitHub App's token is ghs_, its app's id, _ and a JWT.
     # research(2026-12): docs.github.com, about-authentication-to-github
     (
-        r"\b(?:gh[pousr]_(?:[A-Za-z0-9]{36,}|[A-Za-z0-9]{1,64}_eyJ[\w.-]*)|github_pat_[A-Za-z0-9_]{60,})",
+        r"(?:gh[pousr]_(?:[A-Za-z0-9]{36,}|[A-Za-z0-9]{1,64}_eyJ[\w.-]*)|github_pat_[A-Za-z0-9_]{60,})",
         "[REDACTED]",
     ),
-    (r"\bglpat-[A-Za-z0-9_-]{20,}", "[REDACTED]"),
-    (r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}", "[REDACTED]"),
-    (r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}", "[REDACTED]"),
-    (r"\bhf_[A-Za-z0-9]{30,}", "[REDACTED]"),
-    (r"\bpypi-AgE[A-Za-z0-9_-]{20,}", "[REDACTED]"),
-    (r"\bnpm_[A-Za-z0-9]{36}\b", "[REDACTED]"),
-    (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "[REDACTED]"),
+    (r"glpat-[A-Za-z0-9_-]{20,}", "[REDACTED]"),
+    (_START + r"sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}", "[REDACTED]"),
+    (_START + r"(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}", "[REDACTED]"),
+    (r"hf_[A-Za-z0-9]{30,}", "[REDACTED]"),
+    (r"pypi-AgE[A-Za-z0-9_-]{20,}", "[REDACTED]"),
+    (r"npm_[A-Za-z0-9]{36}\b", "[REDACTED]"),
+    (r"(?:AKIA|ASIA)[0-9A-Z]{16}\b", "[REDACTED]"),
     # research(2026-12): docs.slack.dev/authentication/tokens, using-token-rotation (xoxe-)
-    (r"\bxox[abceposr]-[A-Za-z0-9-]{10,}", "[REDACTED]"),
-    (r"\bAIza[0-9A-Za-z_-]{35}\b", "[REDACTED]"),
-    (r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*", "[REDACTED]"),
+    (r"xox[abceposr]-[A-Za-z0-9-]{10,}", "[REDACTED]"),
+    (r"AIza[0-9A-Za-z_-]{35}\b", "[REDACTED]"),
+    (
+        rf"(?:(?<![A-Za-z0-9_-])|{_ESCAPED})"
+        r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*",
+        "[REDACTED]",
+    ),
     # After a scheme word (token, Bearer) any 8+ character value, whole; a bare value is left,
     # so "Authorization: check scopes" stays.
     (r"(?i)(authorization\s*:\s*[a-z]+\s+)(?!\$)[^\s'\",}]{8,255}[^\s'\",}]*", r"\1[REDACTED]"),
@@ -108,7 +117,7 @@ TOKEN_PATTERNS = (
     # Slack's app and workflow tokens, and its browser cookie, as sent (%2B) or decoded (+). A
     # digit is asked for, so a branch named xapp-config-loader stays. It runs last: a name such
     # as xapp-prod1-secret= belongs to the rules above, which hide its value.
-    (r"\b(?:xapp|xwfp|xoxd)-(?=[A-Za-z_.%/+=-]{0,255}[0-9])[\w.%/+=-]{10,}", "[REDACTED]"),
+    (_START + r"(?:xapp|xwfp|xoxd)-(?=[A-Za-z_.%/+=-]{0,255}[0-9])[\w.%/+=-]{10,}", "[REDACTED]"),
 )
 
 
