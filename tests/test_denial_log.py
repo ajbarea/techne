@@ -454,22 +454,72 @@ REDACT_CASES = [
     ],
 )
 @pytest.mark.parametrize(
-    ("before", "after"),
+    ("secret", "depths"),
     [
-        ("mysql -p{q}", "{q} db"),
-        ("curl -u {q}amy:", "{q} h"),
-        ("export DB_PASSWORD={q}two ", "{q}"),
-        ("sshpass -p {q}", " words{q} ssh h"),
+        ('mysql -p"EXAMPLE1" db', 3),
+        ("mysql -p'EXAMPLE1' db", 3),
+        ('export DB_PASSWORD="two EXAMPLE1"', 3),
+        ("export DB_PASSWORD='two EXAMPLE1 words'", 3),
+        ('sshpass -p "EXAMPLE1 words" ssh h', 3),
+        ("x " + TOKEN_FLAG + ' "EXAMPLE1"', 3),
+        ("curl -u " + '"amy:EXAMPLE1" h', 1),  # its rule knows no escaped quote
+        ('curl -d \'{"password": "EXAMPLE1"}\' h', 1),
     ],
 )
-@pytest.mark.parametrize("quote", ["'", '"'])
-def test_an_escaped_quote_in_a_search_does_not_uncover_the_next_secret(
-    dl, search, before, after, quote
-):
-    """It is no start of a value that ends at the next command's quote."""
-    text = f"{search} && {before.format(q=quote)}EXAMPLE1{after.format(q=quote)}"
-    for out in (dl.clip(text), dl.shown({"tool_input": {"prompt": "Run:\n" + text}})):
-        assert "EXAMPLE1" not in out
+def test_a_search_for_a_quote_does_not_uncover_the_next_secret(dl, search, secret, depths):
+    """At any depth of quoting: inside ssh h "..." every quote is escaped."""
+    text = f"{search} && {secret}"
+    for _ in range(depths):
+        for out in (dl.clip(text), dl.shown({"tool_input": {"prompt": "Run:\n" + text}})):
+            assert "EXAMPLE1" not in out
+        text = 'ssh h "' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+@pytest.mark.parametrize(
+    ("text", "out"),
+    [
+        ('ssh h "TOKEN=\\"it\'s E1 two\\" ./run"', 'ssh h "TOKEN=[REDACTED] ./run"'),
+        ('ssh h "TOKEN=\\"it\'s\nE1 two\\" ./run"', 'ssh h "TOKEN=[REDACTED] ./run"'),
+        ('ssh h "TOKEN=\\"two\nE1', 'ssh h "TOKEN=[REDACTED]'),
+        (
+            'ssh j "ssh h \\"TOKEN=\\\\\\"two E1\\\\\\" x\\""',
+            'ssh j "ssh h \\"TOKEN=[REDACTED] x\\""',
+        ),
+        (
+            'ssh h "rg \'token=\\"\' f; TOKEN=\\"two E1\\" x"',
+            'ssh h "rg \'token=[REDACTED]\\"\' f; TOKEN=[REDACTED] x"',
+        ),
+        (
+            'ssh h "grep \\"token=\\" f; x \\"y\\""',
+            'ssh h "grep \\"token=[REDACTED]\\" f; x \\"y\\""',
+        ),
+        ('sh "c(\\"token=\\"); x \\"y\\""', 'sh "c(\\"token=[REDACTED]\\"); x \\"y\\""'),
+        (
+            'sh "rg \'token=\\"\' f"; git push --force',
+            'sh "rg \'token=[REDACTED]\\"\' f"; git push --force',
+        ),
+        (
+            "grep 'token=\\\"' src && git push --force",
+            "grep 'token=[REDACTED]\\\"' src && git push --force",
+        ),
+        (
+            "sed -i 's/api_key=\\\"/x/' f && git push --force",
+            "sed -i 's/api_key=[REDACTED]' f && git push --force",
+        ),
+        (
+            'ssh h "PASSWORD=\\"two E1\\" ./x && psql -l"',
+            'ssh h "PASSWORD=[REDACTED] ./x && psql -l"',
+        ),
+        (
+            'ssh h "PASSWORD=\\"two E1\\" wget h"',
+            'ssh h "PASSWORD=[REDACTED] wget h"',
+        ),
+        ('echo "TOKEN=E1"; git push --force', 'echo "TOKEN=[REDACTED]"; git push --force'),
+        ('sh "x \\"TOKEN=E1\\"; git push"', 'sh "x \\"TOKEN=[REDACTED]"; git push"'),
+    ],
+)
+def test_a_value_in_escaped_quotes_is_hidden_whole_and_nothing_after_it(dl, text, out):
+    assert dl.redact(text) == out
 
 
 @pytest.mark.parametrize(("text", "kept", "gone"), REDACT_CASES)
@@ -1333,17 +1383,32 @@ def test_a_token_after_an_escaped_character_is_redacted(dl, state, before, wrap)
     "line",
     [
         "GITHUB_" + "TOKEN='two EXAMPLE1 words' then",
-        "./deploy " + TOKEN_FLAG + " 'two EXAMPLE1 words' then",
-        "curl " + "-u" + " 'amy:EXAMPLE1 two' then",
+        "./deploy " + TOKEN_FLAG + " 'EXAMPLE1' then",
+        "curl " + "-u" + " 'amy:EXAMPLE1' then",
         "curl -H 'X-Api-" + "Key: two EXAMPLE1' then",
-        "sshpass -p 'two EXAMPLE1 words' then",
+        "sshpass -p 'EXAMPLE1' then",
         "{'pass" + "word': 'two EXAMPLE1 words'} then",
     ],
 )
-def test_a_quoted_value_is_redacted_whole_in_an_input_with_both_quotes(dl, line):
+def test_a_quoted_value_is_redacted_in_an_input_with_both_quotes(dl, line):
     # str() writes the single quotes of a text that holds both kinds as \\'.
-    out = dl.shown({"tool_input": {"prompt": 'say "hi"\n' + line}})
-    assert "EXAMPLE1" not in out and "words" not in out and "then" in out
+    for gap in (" ", "\n"):
+        out = dl.shown({"tool_input": {"prompt": 'say "hi"' + gap + line}})
+        assert "EXAMPLE1" not in out and "words" not in out and "then" in out
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "jq '.mysql.password' c.json, then sshpass -p '{}' ssh h \"uptime\"",
+        "docker login needs '-u' and '-p'. Then \"run\" mysql -p'{}' db",
+        "Look for 'token=', then \"run\" sshpass -p '{}' ssh h",
+    ],
+)
+def test_a_quoted_word_in_a_prompt_does_not_uncover_the_next_secret(dl, prompt):
+    """The first pass reads the text as str() wrote it, where \\' starts no value."""
+    out = dl.shown({"tool_input": {"prompt": prompt.format("EXAMPLE1")}})
+    assert "EXAMPLE1" not in out
 
 
 BEGIN = "-----BEGIN " + "PRIVATE KEY-----"

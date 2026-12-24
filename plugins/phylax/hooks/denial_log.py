@@ -65,8 +65,8 @@ TOKEN_PATTERNS = (
     (
         # KEY=value; a quote the cut left open runs to the end. A `$` value is a reference, a
         # literal (None, null, true) no secret, and a quote then a space closes a search
-        # pattern (`grep "api_key="`), not a value. An escaped quote ends at an escaped one: one
-        # in a pattern (`grep 'token=\"' f`) must not run to the quote of the next secret.
+        # pattern (`grep "api_key="`), not a value. The backslash of an escaped quote stays, for
+        # ESCAPED_VALUE.
         # A name with secret, token, password or api_key anywhere in it (AWS_SECRET_ACCESS_KEY,
         # GITHUB_TOKEN_VALUE), or ending in pat, pwd, pass, passphrase, key or auth, so
         # PATH and GIT_AUTHOR_NAME stay.
@@ -74,9 +74,8 @@ TOKEN_PATTERNS = (
         r"|(?:pat|pwd|pass(?:phrase)?|key|auth|credentials?)(?![A-Za-z0-9_-])))\s*="
         r"(?!\s|(?:none|null|nil|true|false|undefined)\b)"
         r"(?:'(?![\s)]|\Z)[^']*(?:'|\Z)|\"(?![\s)]|\Z)[^\"]*(?:\"|\Z)"
-        r"|\\+'(?![\s)]|\Z)[^']*(?:(?<=\\)'|\Z)|\\+\"(?![\s)]|\Z)[^\"]*(?:(?<=\\)\"|\Z)"
-        r"|[^\s'\",}$)][^\s'\",})]*)",
-        r"\1=[REDACTED]",
+        r"|(\\+)(?=['\"])|[^\s'\",}$)][^\s'\",})]*)",
+        r"\1=[REDACTED]\2",
     ),
     (
         # "key": "value" in JSON or a dict's repr: the key is quoted, so prose like
@@ -243,7 +242,12 @@ ANCHORED: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, str], .
     (
         (r"\bwget\b",),
         ("wget",),
-        ((r"(?i)(\b(?:http_|ftp_|proxy_)?password\s*=\s*)[^'\"\s][^'\"\n]*", r"\1[REDACTED]"),),
+        (
+            (
+                r"(?i)(\b(?:http_|ftp_|proxy_)?password\s*=\s*)(?!\[REDACTED\]\\)[^'\"\s][^'\"\n]*",
+                r"\1[REDACTED]",
+            ),
+        ),
     ),
     (
         # mysql, mysqladmin, mysqlimport, mysqlsh, mariadb...: -pX, "-pX", password X, u:p@host.
@@ -260,7 +264,13 @@ ANCHORED: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, str], .
         # libpq's 'password=X' and SQL in -c; -p is psql's port.
         (r"\bpsql\b",),
         ("psql",),
-        ((r"(?i)(\bpassword\s*=\s*)(?:'[^']*(?:'|\Z)|[^\s'\"]+)", r"\1[REDACTED]"), SQL_PASSWORD),
+        (
+            (
+                r"(?i)(\bpassword\s*=\s*)(?!\[REDACTED\]\\)(?:'[^']*(?:'|\Z)|[^\s'\"]+)",
+                r"\1[REDACTED]",
+            ),
+            SQL_PASSWORD,
+        ),
     ),
     (
         (r"\bdocker\b", r"\blogin\b"),
@@ -361,6 +371,16 @@ ANCHORED: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, str], .
 )
 
 
+# What KEY= leaves of a value in escaped quotes, up to the next escaped one. It runs after every
+# other rule: the quote in `grep 'token=\"' f` starts no value, and hiding from there earlier
+# would take the `mysql -p` that uncovers the next secret. It never crosses another such value. One
+# with no such end runs to the next quote, so what follows that search stays.
+ESCAPED_VALUE = (
+    r"(?s)(=\[REDACTED\])\\+(['\"])(?![\s)])"
+    r"(?:(?:(?!=\[REDACTED\]\\|\2).)*(?<=\\)\2|[^'\"]+)"
+)
+
+
 def redact(text: str) -> str:
     """TEXT with known token shapes, private keys, URL and command-line credentials and
     KEY=value secrets replaced. Best effort: a secret in no known shape stays."""
@@ -373,7 +393,7 @@ def redact(text: str) -> str:
         if any(t in low for t in triggers) and all(re.search(w, text) for w in words):
             for pattern, repl in flags:
                 text = re.sub(pattern, repl, text)
-    return text
+    return re.sub(ESCAPED_VALUE, r"\1", text) if "=[REDACTED]\\" in text else text
 
 
 def _window(text: str) -> str:
@@ -448,19 +468,19 @@ def command_of(data: dict) -> object:
 
 # What str() writes for a character of a string inside a list or a dict
 # (a pattern kept as a string, as above).
-ESCAPE = r"\\(?:[\\nrt]|x..|u....|U.{8})"
+ESCAPE = r"\\(?:[\\'nrt]|x..|u....|U.{8})"
 DECODE = codecs.getdecoder("unicode_escape")
 
 
 def shown(data: dict, command: str | None = None) -> str:
     """The call as a row shows it: COMMAND, else the command in DATA, else its whole input. An
     input is redacted as str() writes it, then again with its escapes undone: in \\nghp_... the n
-    hides where the token starts. An escaped quote is undone before both, since it ends a value."""
+    hides where the token starts."""
     value = command_of(data) if command is None else command
     if isinstance(value, str):
         return clip(value)
     text = str(value)
-    once = redact(_window(text.replace("\\'", "'")))
+    once = redact(_window(text))
     plain = re.sub(ESCAPE, lambda m: DECODE(m[0].encode())[0], once)
     return clip(plain, size=len(text))
 
