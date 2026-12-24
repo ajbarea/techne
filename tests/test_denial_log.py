@@ -741,7 +741,9 @@ def test_a_log_of_exactly_the_cap_is_not_rotated(monkeypatch, tmp_path):
     (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
     path = tmp_path / "log.jsonl"
     jl.append(str(path), "t", "INFO", "e", "m", {"n": 1})
-    jl.append(str(path), "t", "INFO", "e", "m", {"n": 2}, max_bytes=path.stat().st_size)
+    with monkeypatch.context() as m:
+        m.setattr(jl, "rotate", lambda *_: pytest.fail("a log at its cap is not full yet"))
+        jl.append(str(path), "t", "INFO", "e", "m", {"n": 2}, max_bytes=path.stat().st_size)
     assert not (tmp_path / "log.jsonl.1").exists()
     assert len(path.read_text().splitlines()) == 2
     jl.rotate(str(path), path.stat().st_size)  # another process may have made it this size
@@ -769,6 +771,22 @@ def test_a_log_rotated_and_filled_again_meanwhile_is_not_rotated(monkeypatch, tm
     monkeypatch.setattr(jl.fcntl, "flock", another_process_was_first)
     jl.rotate(str(path), 10)
     assert (kept.read_text(), path.read_text()) == ("old " * 9, "new " * 9)
+
+
+def test_a_full_log_that_cannot_be_moved_still_gets_the_line(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    path = tmp_path / "log.jsonl"
+    path.write_text("x" * 50 + "\n")
+    (tmp_path / "log.jsonl.1" / "in the way").mkdir(parents=True)
+    jl.append(str(path), "t", "INFO", "e", "m", {"n": 1}, max_bytes=10)
+    assert json.loads(path.read_text().splitlines()[1])["n"] == 1
+
+
+@pytest.mark.parametrize("page", ["docs/configuration.md", "docs/plugins/phylax.md"])
+def test_the_docs_give_the_logs_cap(monkeypatch, page):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    said = set(re.findall(r"\((\d+ [KM]B), then rotated", (ROOT / page).read_text()))
+    assert said == {f"{jl.LOG_MAX >> 20} MB"}
 
 
 def test_a_log_on_a_drive_without_locks_keeps_its_cap(monkeypatch, tmp_path):
