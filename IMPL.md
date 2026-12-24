@@ -14,7 +14,8 @@ Branch `feat/phylax-log-shape-654`, one PR to techne. Part of #654.
   without locks still rotates. The cap is 1 MB, as applog's.
 - `assert_log_line` (tests/conftest.py) compares a hook's whole line and validates it against the schema.
 - Review round 1 and the first mutation run (13 survivors) are answered. Round 2 found one stale number
-  in the docs and three nits, all fixed. Next: CI, merge.
+  in the docs and three nits, all fixed. The second mutation run left one survivor: `log_refusal` now takes
+  the outcome's name, not a flag. Next: CI, merge.
 
 ## Known gaps
 

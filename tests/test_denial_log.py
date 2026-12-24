@@ -851,8 +851,8 @@ def test_the_secret_gate_logs_whole_lines(monkeypatch, state):
     monkeypatch.setenv("TRACEPARENT", f"00-{'a' * 32}-{'b' * 16}-01")
     monkeypatch.setenv("XDG_STATE_HOME", str(state))
     (ss,) = load_phylax_hooks(monkeypatch, "secret_scan")
-    ss.log_refusal("commit", True, {"repo": "r", "findings": []})
-    ss.log_refusal("push", False, {"repo": "r", "reason": "timed out"})
+    ss.log_refusal("commit", "blocked", {"repo": "r", "findings": []})
+    ss.log_refusal("push", "no_verdict", {"repo": "r", "reason": "timed out"})
     found, unread = [json.loads(line) for line in ss.log_path().read_text().splitlines()]
     assert_log_line(
         found,

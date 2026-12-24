@@ -170,15 +170,19 @@ def log_path() -> Path:
     return Path(state) / "phylax" / "secret-gate.jsonl"
 
 
-def log_refusal(kind: str, found: bool, row: dict) -> None:
-    """Append one JSON line for a refused KIND of call (commit or push): a secret was FOUND, or
-    the scan gave no verdict. A log that cannot be written never changes the verdict."""
+# How a scan can end in a refusal: the line's level, its event and why.
+REFUSALS = {
+    "blocked": ("WARN", "secret_gate.blocked", "a secret was found"),
+    "no_verdict": ("ERROR", "secret_gate.no_verdict", "the scan gave no verdict"),
+}
+
+
+def log_refusal(kind: str, outcome: str, row: dict) -> None:
+    """Append one JSON line for a refused KIND of call (commit or push), under its OUTCOME's
+    name in REFUSALS. A log that cannot be written never changes the verdict."""
     import jsonl_log
 
-    if found:
-        level, event, why = "WARN", "secret_gate.blocked", "a secret was found"
-    else:
-        level, event, why = "ERROR", "secret_gate.no_verdict", "the scan gave no verdict"
+    level, event, why = REFUSALS[outcome]
     said = f"block_secrets refused a {kind}: {why}"
     row = {"kind": kind, **row}
     jsonl_log.append(str(log_path()), "phylax.secret_gate", level, event, said, row)
