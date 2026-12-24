@@ -12,7 +12,7 @@ Branch `feat/log-token-formats-654`, one PR to techne. Part of #654.
 
 ## Next
 
-- Review round 1 is answered (0 Blocking, 4 Should-fix). Round 2 (the last), CI, merge.
+- Both review rounds are answered (0 Blocking; round 2 found four nits). CI, merge.
 - The same in klepsydra's Rust and shell writers, with the new samples; then `sync_logger.py` for the copies in keryx,
   ariadne, pharos and klepsydra.
 - Nothing runs `sync_logger.py --check` by itself yet.
@@ -20,6 +20,8 @@ Branch `feat/log-token-formats-654`, one PR to techne. Part of #654.
 ## Known gaps
 
 - No name=value guessing in plain text: `password=hunter2` in a message stays.
+- A Slack browser cookie (`xoxd-`) that is already URL-decoded can hold `/`, `+` and `=`; its end stays.
+- phylax's own redactor knows only the older Slack forms, and misses a token after an escaped newline.
 - Python prints an uncaught error on the terminal by itself, tokens and all. The log line is masked.
 
 ## Verify

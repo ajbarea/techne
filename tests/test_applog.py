@@ -215,6 +215,21 @@ def test_a_traceback_cut_through_a_token_leaves_none_of_it(al, kind) -> None:
         assert len(stack.partition("characters]")[2]) == al.MAX_STACK
 
 
+def test_the_oversized_lines_second_cut_leaves_no_end_of_a_token(al) -> None:
+    record = logging.LogRecord("demo", 40, "", 0, "\U0001f642" * 5000, None, None)
+    vars(record)["exception.message"] = "\U0001f642" * 5000
+    vars(record)["exception.stacktrace"] = f"{chr(0x1F642) * 2500}\n{TOKEN}\n" + chr(0x1F642) * 980
+    line = al._json(al._entry(record, al.Log("demo", "1.0", None))).decode()
+    assert "cut to 1000 characters" in line
+    assert "EXA" not in line and "MPLE" not in line and "abcd" not in line
+
+
+def test_a_cut_masks_from_the_first_start_and_an_uncut_text_keeps_its_end(al) -> None:
+    assert al._head("a xoxe.xoxp-1-AB", 99) == "a [masked]"
+    assert al._searched('{"a": "see ghp_"}') == '{"a": "see ghp_"}'
+    assert al._searched('{"a": ghp_') == '{"a": ghp_'
+
+
 def test_a_hostile_text_costs_no_more_than_its_length(al) -> None:
     """Each start of a token in a long run of them must not read the run again."""
 

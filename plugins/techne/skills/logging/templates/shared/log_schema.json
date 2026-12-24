@@ -78,7 +78,7 @@
     ]
   },
   "x-tokens": {
-    "description": "Tokens whose form their vendor publishes. Each match of a form becomes [masked] in every text of a line, whatever its name: message, target, field names (before a name is made its own with field.), values, exception text, and the same event on a terminal. A text cut to its first characters is searched for names after the cut, and a token the cut goes through may be too short for its form: in the unbroken run of the characters named here that ends at the cut, all from the first start of a token on becomes [masked]. A traceback, which keeps its end, is masked before it is measured and cut.",
+    "description": "Tokens whose form their vendor publishes. Each match of a form becomes [masked] in every text of a line, whatever its name: message, target, field names (before a name is made its own with field.), values, exception text, and the same event on a terminal. The forms are applied last, after the search for names (x-masked). A text cut to its first characters is searched for names after the cut, and a token the cut goes through may be too short for its form: in the unbroken run of the characters named here that ends at the cut, all from the first start of a token on becomes [masked]. A traceback, which keeps its end, is masked before it is measured and cut.",
     "forms": [
       "sk-ant-[A-Za-z0-9_-]{16,}",
       "(?:gh[pousr]|github_pat)_(?:[A-Za-z0-9]{16,}|[A-Za-z0-9]+_eyJ)[A-Za-z0-9_.-]*",

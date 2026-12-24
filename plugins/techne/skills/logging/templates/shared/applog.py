@@ -563,7 +563,7 @@ def _json(line: dict) -> bytes:
             keep = {k: _cut(v, 1000) if isinstance(v, str) else v for k, v in keep.items()}
             stack = line.get("exception.stacktrace")
             if stack:
-                keep["exception.stacktrace"] = _tail(stack, 1000)
+                keep["exception.stacktrace"] = _tail(_no_tokens(stack), 1000)
             data = _dump({**keep, "log_error": f"{said}, and its texts cut to 1000 characters"})
     return data
 
