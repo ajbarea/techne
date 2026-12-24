@@ -73,13 +73,15 @@ def expect_error(app, name, match, **args):
     return str(info.value)
 
 
-def draft_view(svc, did):
-    """Make drafts.get return what drafts.create stored, as Gmail would."""
+def draft_view(svc, did, decoded=True):
+    """Make drafts.get return what drafts.create stored, as Gmail would. Google does not say
+    whether an encoded header comes back decoded."""
     raw = svc.drafts[did]["message"]["raw"]
     parsed = email.message_from_bytes(
         base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)), policy=email.policy.default
     )
-    headers = [{"name": k, "value": str(v)} for k, v in parsed.items()]
+    pairs = parsed.items() if decoded else parsed.raw_items()
+    headers = [{"name": k, "value": str(v)} for k, v in pairs]
     svc.draft_views[did] = {
         "id": did,
         "message": {
@@ -313,12 +315,15 @@ def _attachment_part(name: str) -> str:
     )
 
 
+def _text_part(kind: str) -> str:
+    return f'Content-Type: text/{kind}; charset="utf-8"\r\nContent-Transfer-Encoding: 8bit\r\n\r\n'
+
+
 def _versions(plain: str, html: str) -> str:
     """The plain and HTML versions of one text, as epistole writes them."""
     return (
         'Content-Type: multipart/alternative; boundary="alt"\r\n\r\n'
-        f"--alt\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{plain}\r\n"
-        f"--alt\r\nContent-Type: text/html; charset=utf-8\r\n\r\n{html}\r\n--alt--\r\n"
+        f"--alt\r\n{_text_part('plain')}{plain}\r\n--alt\r\n{_text_part('html')}{html}\r\n--alt--\r\n"
     )
 
 
@@ -1970,6 +1975,12 @@ PART = b'Content-Type: text/plain; charset="utf-8"\n'
         swap(PART, PART + b"Content-Description: old\n"),
         swap(PART, PART + b"Subject: Other\n"),
         swap(PART, b'Content-Type: text/plain; charset="utf-7"\n'),
+        swap(PART, b'Content-Type: text/plain; charset="utf-8" (utf-7)\n'),
+        swap(PART, b'Content-Type: text/plain; charset="utf-8"; charset="utf-7"\n'),
+        swap(PART, b"Content-Type: text/plain; charset*=us-ascii''utf-8\n"),
+        swap(b' boundary="', b' boundary=(x)"'),
+        swap(PART, PART + b"Content-Transfer-Encoding: base64\n"),
+        lambda raw: b"From me Friday\n" + raw,
         swap(PART, b'Content-Type: text/plain; charset="utf-8"; format=flowed\n'),
         swap(b"-Encoding: 7bit\n\nGood", b"-Encoding: x-odd\n\nGood"),
         swap(b"multipart/alternative", b"multipart/mixed"),
@@ -2059,12 +2070,17 @@ def test_attachments_are_held_to_their_names_and_types(env):
     edit(svc, swap(b"application/pdf", b"text/html"))
     assert "content-type header of text/html" in refused(app, svc, attachments=NAMES)
     edit(svc, swap(b"Content-Type: text/html\n", b"Content-Type: application/pdf\n"))
+    pdf = b"Content-Type: application/pdf\nContent-Transfer-Encoding: "
+    edit(svc, swap(pdf + b"base64", pdf + b"7bit"))
+    assert "content-transfer-encoding header" in refused(app, svc, attachments=NAMES)
+    edit(svc, swap(pdf + b"7bit", pdf + b"base64"))
     call(app, "send_draft", body=APPROVED, attachments=NAMES, **D1)
     assert svc.sent == ["d1"]
 
 
+@pytest.mark.parametrize("decoded", [False, True])
 @pytest.mark.parametrize("long_ids", [False, True])
-def test_a_reply_is_sent_and_its_thread_headers_are_held(env, long_ids):
+def test_a_reply_is_sent_and_its_thread_headers_are_held(env, long_ids, decoded):
     app, svc, _, _ = env
     svc.send_as = SIGNED
     ids_ = [f"<{'r' * (90 if long_ids else 9)}{i}@example.com>" for i in range(25)]
@@ -2084,11 +2100,24 @@ def test_a_reply_is_sent_and_its_thread_headers_are_held(env, long_ids):
         assert label in refused(app, svc, **reply)
     svc.drafts.clear()
     drafted(app, reply_to="school:m1")
-    draft_view(svc, "d1")
+    draft_view(svc, "d1", decoded)
     call(app, "update_draft", body=OLDER, **D1)
     refused(app, svc, **reply)
     call(app, "send_draft", body=OLDER, **(D1 | reply))
     assert svc.sent == ["d1"] and delivered(svc)["In-Reply-To"] == "<m1@example.com>"
+
+
+def test_update_draft_decodes_the_thread_headers(env):
+    """Python 3.12 writes a long id as an encoded word, and Gmail may hand it back as written."""
+    app, svc, _, _ = env
+    drafted(app, reply_to="school:m1")
+    draft_view(svc, "d1")
+    for h in svc.draft_views["d1"]["message"]["payload"]["headers"]:
+        if h["name"] in ("In-Reply-To", "References"):
+            h["value"] = "=?utf-8?q?=3Cm1=40example=2Ecom=3E?="
+    call(app, "update_draft", body=APPROVED, **D1)
+    call(app, "send_draft", body=APPROVED, **(D1 | {"subject": "Re: Plan"}))
+    assert svc.sent == ["d1"]
 
 
 BODIES = {
@@ -2138,11 +2167,40 @@ def test_every_body_epistole_drafts_can_be_sent(env, name, signed, store):
     assert svc.delivered == [kept]
 
 
-def test_a_space_inside_the_text_counts(env):
+def test_spaces_and_leading_blank_lines_count(env):
     app, svc, _, _ = env
-    drafted(app, "one \ntwo")
-    refused(app, svc, body="one\ntwo")
-    refused(app, svc, body="one two")
+    drafted(app, "\none \ntwo ")
+    for body in ("\none\ntwo ", "\none two ", "one \ntwo ", "\none \ntwo"):
+        # The plain text differs too, though one of these may look the same.
+        assert "only the HTML differs" not in refused(app, svc, body=body)
+
+
+def test_broken_quoted_printable_is_refused(env):
+    """Python reads == as =, and mail programs read ==50 as =P."""
+    app, svc, _, _ = env
+    body = "Caf\u00e9 total=5000 " + "word " * 300
+    drafted(app, body)
+    raw = base64.urlsafe_b64decode(svc.drafts["d1"]["message"]["raw"])
+    assert raw.count(b"total=3D5000") == 2
+    edit(svc, lambda raw: raw.replace(b"total=3D5000", b"total==5000"))
+    assert "damage in text/plain" in refused(app, svc, body=body)
+
+
+def test_a_repeated_recipient_can_be_sent_as_reported(env):
+    app, svc, _, _ = env
+    drafted(app, to=["b@example.com", "B@example.com"])
+    call(app, "send_draft", body=APPROVED, **D1)
+    assert svc.sent == ["d1"]
+
+
+def test_an_account_name_with_quotes_is_the_accounts_own(env):
+    app, svc, _, _ = env
+    svc.send_as = [{**SIGNED[0], "displayName": 'Sam "Red" O\\Neil', "signature": ""}]
+    drafted(app)
+    name = b'From: "Sam \\"Red\\" O\\\\Neil" <user@example.edu>'
+    edit(svc, swap(b"From: user@example.edu", name))
+    call(app, "send_draft", body=APPROVED, **D1)
+    assert svc.sent == ["d1"]
 
 
 def test_the_primary_name_stands_in_for_an_empty_alias_name(env):

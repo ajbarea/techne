@@ -188,6 +188,9 @@ def _raw_filenames(msg: EmailMessage) -> list[str]:
 # From and Subject itself.
 _SKIP = frozenset({"received", "date", "message-id", "from", "subject"})
 _ENCODINGS = {"7bit", "8bit", "binary", "quoted-printable", "base64"}
+# Only a boundary every parser reads alike is left out of the comparison.
+_BOUNDARY = re.compile(r"""; ?boundary=("[\w'()+,./:=?-]+"|[\w'+.-]+)(?=;|$)""", re.ASCII)
+_BAD_QP = re.compile(r"=(?![0-9A-Fa-f]{2}|\r?\n)")
 
 
 def _content(part: MIMEPart) -> bytes:
@@ -200,38 +203,45 @@ def _facts(part: MIMEPart, skip: frozenset[str] = _SKIP) -> list[tuple[str, Any]
     """What a message says, part by part, as (label, value). Two messages with equal lists
     differ at most in line ends, trailing newlines, transfer encoding, boundaries, the order of
     headers and what is in the attachments."""
-    kind = part.get_content_type()
+    kind, named = part.get_content_type(), part.get_filename()
+    encoding = str(part["Content-Transfer-Encoding"] or "").lower()
     facts: list[tuple[str, Any]] = []
-    for key, value in sorted((k.lower(), " ".join(v.split())) for k, v in part.raw_items()):
+    for key, text in sorted((k.lower(), " ".join(v.split())) for k, v in part.raw_items()):
+        value: Any = text
+        if key in skip or (key, text) == ("mime-version", "1.0"):
+            continue
         if key == "content-type":
-            h = part["Content-Type"]
-            params = {k.lower(): v.lower() for k, v in h.params.items()}
-            params.pop("boundary", None)
-            facts.append((f"{key} header of {kind}", (h.content_type, params, len(h.defects))))
+            value = _BOUNDARY.sub("", text.lower(), count=1)
         elif key in ("to", "cc", "bcc"):
-            facts.append((f"{key} header", sorted(a.strip().lower() for a in value.split(","))))
-        elif key != "content-transfer-encoding" or value.lower() not in _ENCODINGS:
-            if key not in skip and (key, value) != ("mime-version", "1.0"):
-                facts.append((f"{key} header of {kind}", value))
-    if part.get_filename():
-        return facts
-    if part.is_multipart():
-        around = [(t or "").strip() for t in (part.preamble, part.epilogue)]
-        facts.append((f"text around the parts of {kind}", around))
+            value = {a.strip().lower() for a in text.split(",")}
+        elif key == "content-transfer-encoding" and not named and text.lower() in _ENCODINGS:
+            value = "any"  # an attachment stays base64, so its unread content is only that
+        facts.append((f"{key} header of {kind}", value))
+    damage: list[Any] = [part.get_unixfrom()]
+    if part.is_multipart() and not named:
+        facts.append(
+            (
+                f"text around the parts of {kind}",
+                [(t or "").strip() for t in (part.preamble, part.epilogue)],
+            )
+        )
         for child in part.iter_parts():
             facts += _facts(child, frozenset())
-    else:
+    elif not named:
         facts.append((f"text of {kind}", _content(part)))
+        if encoding == "quoted-printable" and _BAD_QP.search(str(part.get_payload())):
+            damage.append("quoted-printable")  # Python and mail programs decode it differently
     # Every part ends with this line, so parts nested another way give another list.
-    return [*facts, (f"damage in {kind}", len(part.defects))]
+    return [*facts, (f"damage in {kind}", [*damage, len(part.defects)])]
 
 
 def _is_from(value: str, sender: str, name: str) -> bool:
     """Whether a From header is the bare sender epistole writes, or it with the account's own
     name, which Gmail may add."""
-    shown = {sender, f"{' '.join(name.replace('"', '').split())} <{sender}>"}
-    text = _subject(value).replace('"', "").lower()  # the header as text, comments and all
-    return _parse("From", value) == {sender.lower()} and text in {s.lower() for s in shown}
+    quoting = str.maketrans("", "", '"\\')
+    named = f"{' '.join(name.split())} <{sender}>".translate(quoting).lower()
+    text = _subject(value).translate(quoting).lower()  # the header as text, comments and all
+    return _parse("From", value) == {sender.lower()} and text in (sender.lower(), named)
 
 
 def _plain(msg: EmailMessage) -> str:
@@ -592,9 +602,10 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
         mb = box(c, alias)
         current = mb.get_draft(raw).get("message", {})
         h = mime.headers(current.get("payload", {}))
-        in_reply_to = h.get("in-reply-to", "").strip()
+        # _subject decodes them: Python 3.12 writes a long id as an encoded word.
+        in_reply_to, references = (_subject(h.get(k, "")) for k in ("in-reply-to", "references"))
         reply = (
-            mime.Reply(in_reply_to, h.get("references", ""), h.get("subject", ""), in_reply_to)
+            mime.Reply(in_reply_to, references, h.get("subject", ""), in_reply_to)
             if in_reply_to
             else None
         )
