@@ -348,7 +348,7 @@ ANCHORED: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, str], .
 # rules above hide stays hidden, whatever these match. A new rule belongs here.
 # The value that KEY= marked, up to the next escaped quote. The quote in `grep 'token=\"' f` starts
 # no value, so it never crosses another mark, and with no such end it stops at the next quote.
-ESCAPED_VALUE = r"(?s)=\[redacted\](['\"])(?![\s)])(?:(?:(?!=\[redacted\]|\1).)*(?<=\\)\1|[^'\"]+)"
+ESCAPED_VALUE = r"(?s)(=\[redacted\])(['\"])(?![\s)])(?:(?:(?!\1|\2).)*(?<=\\)\2|[^'\"]+)"
 # A token right after a written-out escape: its letter (\n, \u000a) hides where the token starts.
 _ESCAPED = r"(?:(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4}))"
 _FORMS = slice(1, 12)  # the token forms in TOKEN_PATTERNS
@@ -382,7 +382,7 @@ def redact(text: str) -> str:
             for pattern, repl in flags:
                 text = re.sub(pattern, repl, text)
     if "=[redacted]" in text:
-        text = re.sub(ESCAPED_VALUE, "=[REDACTED]", text).replace("=[redacted]", "=[REDACTED]")
+        text = re.sub(ESCAPED_VALUE, r"\1", text).replace("=[redacted]", "=[REDACTED]")
     for (pattern, repl), triggers in zip(LATE_PATTERNS, LATE_TRIGGERS):  # noqa: B905
         if triggered(low, triggers):
             text = re.sub(pattern, repl, text)

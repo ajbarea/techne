@@ -1823,7 +1823,7 @@ def all_patterns(dl):
             [
                 *dl.TOKEN_PATTERNS,
                 *(f for _, _, flags in dl.ANCHORED for f in flags),
-                (dl.ESCAPED_VALUE, "=[REDACTED]"),
+                (dl.ESCAPED_VALUE, r"\1"),
                 *dl.LATE_PATTERNS,
             ]
         )
