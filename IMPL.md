@@ -11,7 +11,7 @@ Branch `feat/logger-drift-654`, one PR to techne (#673). Part of #654.
   folder and other line ends are no finding.
 - `copies()` asks git for the three file types only, whatever the user's git settings (`submodule.recurse`, `color.ui`).
   A git error there costs this rule a warning, not the whole check.
-- Review round 1 (1 Blocking, 2 Should-fix, 5 nits) is answered.
+- Both review rounds are answered (r1: 1 Blocking, 2 Should-fix, 5 nits; r2, the last: 2 Should-fix, 3 nits).
 
 ## Next
 

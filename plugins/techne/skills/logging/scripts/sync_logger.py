@@ -40,10 +40,12 @@ class NoRepo(Exception):
 
 
 def git_files(repo: Path, *how: str) -> list[str]:
+    # GIT_LITERAL_PATHSPECS and its kin would read the file types below another way.
+    env = {k: v for k, v in without_repo_overrides().items() if not k.endswith("_PATHSPECS")}
     done = subprocess.run(
         ["git", "-C", str(repo), *how],
         capture_output=True,
-        env=without_repo_overrides(),
+        env=env,
         check=False,
     )
     if done.returncode > 1:  # git grep exits 1 when it finds nothing
@@ -63,8 +65,10 @@ def copies(repo: Path) -> tuple[list[Path], list[str]]:
     names = git_files(repo, "ls-files", "-coz", "--exclude-standard")
     found = {n for n in names if n.rsplit("/", 1)[-1] in FILES and not canonical(repo, n)}
     # The user's own git settings must not change the answer: --untracked fails with
-    # submodule.recurse, and color.ui colors the names. Only the copies' kinds of file are read.
-    how = ("--no-color", "--no-recurse-submodules", "-lzIF", "--untracked", "-e", HOME)
+    # submodule.recurse, color.ui colors the names and grep.fullName changes them. Only the
+    # copies' kinds of file are read, also one that .gitattributes calls binary.
+    how = ("--no-color", "--no-full-name", "--no-recurse-submodules", "-lzF", "--untracked")
+    how += ("-e", HOME)
     marked = git_files(repo, "grep", *how, "--", *(f"*{Path(n).suffix}" for n in FILES))
     renamed = [
         n

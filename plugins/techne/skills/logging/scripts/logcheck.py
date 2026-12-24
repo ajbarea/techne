@@ -1838,9 +1838,15 @@ def check_logger_copies(root: Path, files: list[str], report: Report) -> None:
         return warn(f"logger-copy-drift not checked: {e}")
     for path in found:
         f = path.relative_to(root).as_posix()
-        if f not in files or path.is_symlink() or not path.is_file() or not names_techne(path):
+        if f not in files or path.is_symlink() or not path.is_file():
             continue
-        if unix_lines(path) != unix_lines(sync_logger.SHARED / path.name):
+        try:
+            ours = sync_logger.SHARED / path.name
+            differs = names_techne(path) and unix_lines(path) != unix_lines(ours)
+        except OSError as e:
+            warn(f"{f}: not checked ({e})")
+            continue
+        if differs:
             report.add(
                 f, 1, "logger-copy-drift",
                 "this copy differs from techne's file → bring techne up to date, then run its "
@@ -1848,7 +1854,7 @@ def check_logger_copies(root: Path, files: list[str], report: Report) -> None:
             )  # fmt: skip
     for f in renamed:
         if f in files:
-            name = next(n for n in sync_logger.FILES if n.endswith(Path(f).suffix))
+            name = next(n for n in sync_logger.FILES if Path(n).suffix == Path(f).suffix.lower())
             report.add(
                 f, 1, "logger-copy-drift",
                 f"a copy of techne's file under another name, which no sync finds → name it {name}",

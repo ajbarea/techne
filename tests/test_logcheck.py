@@ -8,6 +8,7 @@ nearest input that should not, so a rule that cannot fail shows up as a red test
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -1625,6 +1626,18 @@ def test_a_git_error_costs_only_the_copy_rule(tmp_path: Path) -> None:
     subprocess.run(["git", "-C", str(root), "config", "grep.threads", "many"], check=True)
     out = run(root)
     assert "log-file-tracked" in out.stdout and "logger-copy-drift not checked" in out.stderr
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs a file it cannot read")
+def test_a_copy_that_cannot_be_read_costs_only_itself(tmp_path: Path) -> None:
+    root = make_repo(
+        tmp_path, {"a/applog.py": LOGGER, "b/applog.py": LOGGER + "\n", "app.log": "x\n"}
+    )
+    (root / "a/applog.py").chmod(0)
+    out = run(root)
+    (root / "a/applog.py").chmod(0o600)
+    assert "log-file-tracked" in out.stdout and "b/applog.py:1: logger-copy-drift" in out.stdout
+    assert "a/applog.py: not checked" in out.stderr
 
 
 def test_a_copy_that_is_a_link_or_deleted_is_not_read(tmp_path: Path) -> None:
