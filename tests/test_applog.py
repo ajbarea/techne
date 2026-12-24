@@ -29,6 +29,7 @@ import subprocess
 import sys
 import threading
 import time
+import timeit
 import types
 from collections import Counter
 from collections.abc import Iterator
@@ -147,6 +148,83 @@ def test_a_sample_line(al, monkeypatch, sample: dict) -> None:
     assert list(line)[: len(SCHEMA["required"])] == SCHEMA["required"]
 
 
+# Every kind at its real length, in two pieces, so that no scanner reads a token in this file.
+TOKENS = {
+    "sk-ant-": "api03-" + "EXAMPLE_" * 11 + "EXAMPLEAA",
+    "ghp_": "EXAMPLE1" * 4 + "abcd",
+    "gho_": "EXAMPLE1" * 4 + "abcd",
+    "ghu_": "EXAMPLE1" * 4 + "abcd",
+    "ghr_": "EXAMPLE1" * 4 + "abcd",
+    "ghs_": "12345_eyJEXAMPLE1" + ".eyJEXAMPLE2EXAMPLE3.EXAMPLE_4-EXAMPLE5",
+    "github_pat_": "EXAMPLE1EXAMPLE1EXAMPL_" + "EXAMPLE2" * 7 + "abc",
+    "xoxb-": "111-222-" + "EXAMPLE1" * 3,
+    "xoxp-": "111-222-333-" + "EXAMPLE1" * 4,
+    "xoxe.xoxp-": "1-" + "EXAMPLE1" * 20,
+    "xoxe.xapp-": "1-" + "EXAMPLE1" * 20,
+    "xoxd-": "EXAMPLE1%2B" + "EXAMPLE2" * 6 + "%3D",
+    "xapp-": "1-A111-222-" + "EXAMPLE1" * 8,
+    "xwfp-": "111-222-" + "EXAMPLE1" * 4,
+    "AKIA": "IOSFODNN7EXAMPLE",
+    "ASIA": "IOSFODNN7EXAMPLE",
+}
+TOKEN = "ghp_" + TOKENS["ghp_"]
+
+
+def test_a_token_never_reaches_stderr_or_the_goodbye_line(tmp_path) -> None:
+    done, rows = program(
+        tmp_path,
+        f"log.warning('refused {TOKEN}')\n"
+        f"log.warning('{'x' * 180} {TOKEN}')\n"
+        f"log.info('m', extra={{'data': b'at {TOKEN}'}})\n"
+        f"raise ValueError('{TOKEN}')\n",
+    )
+    shown = done.stderr.partition("Traceback")[0]  # Python prints an uncaught error by itself
+    assert shown.count("[masked]") == 3 and "EXAMPLE" not in shown
+    assert "EXAMPLE" not in json.dumps(rows) and rows[-1]["warnings"] == 2
+    assert {w["what"] for w in rows[-1]["warned_about"]} == {
+        "refused [masked]",
+        "x" * 180 + " [masked]",
+        "exception",
+    }
+
+
+@pytest.mark.parametrize("kind", TOKENS)
+def test_each_kind_of_token_is_known_by_itself(al, kind) -> None:
+    assert al._no_tokens(f"at {kind}{TOKENS[kind]} end") == "at [masked] end"
+
+
+@pytest.mark.parametrize("wrap", [str, str.encode, lambda t: f'{{"a": "{t}"}}'])
+@pytest.mark.parametrize("kind", TOKENS)
+def test_a_cut_through_a_token_leaves_none_of_it(al, kind, wrap) -> None:
+    token = kind + TOKENS[kind]
+    log = al.Log("demo", "1.0", None)
+    for room in range(1, len(token) + 12, 3):  # characters between the token's start and the cut
+        record = logging.LogRecord("demo", 20, "", 0, "m", None, None)
+        record.said = wrap("x " * 1000 + "y" * (al.MAX_TEXT - 2000 - room) + f" {token}" + " z" * 9)
+        line = al._json(al._entry(record, log)).decode()
+        assert "EXA" not in line and line.count("[cut, ") == 1, room
+
+
+@pytest.mark.parametrize("kind", TOKENS)
+def test_a_traceback_cut_through_a_token_leaves_none_of_it(al, kind) -> None:
+    record = logging.LogRecord("demo", 40, "", 0, "m", None, None)
+    for left in range(1, 60, 7):  # characters of the token after the cut
+        record.exc_text = f"{'x ' * 200}{kind}{TOKENS[kind]}\n" + "y" * (al.MAX_STACK - left)
+        stack = al._entry(record, al.Log("demo", "1.0", None))["exception.stacktrace"]
+        assert "EXA" not in stack and "MPLE" not in stack, left
+        assert len(stack.partition("characters]")[2]) == al.MAX_STACK
+
+
+def test_a_hostile_text_costs_no_more_than_its_length(al) -> None:
+    """Each start of a token in a long run of them must not read the run again."""
+
+    def took(n: int) -> float:
+        text = ("gh" + "p_") * n
+        return min(timeit.repeat(lambda: al._no_tokens(al._head(text, len(text))), number=20))
+
+    assert took(16000) < 12 * took(4000)
+
+
 def test_the_schema_refuses_a_wrong_line() -> None:
     good = SAMPLES[0]["line"]
     for change in (
@@ -178,6 +256,13 @@ def test_the_schema_states_the_limits_the_logger_uses(al) -> None:
     assert tuple(masked["endings"]) == tuple(sorted(al._ENDINGS))
     assert {tuple(p.split()) for p in masked["pairs"]} == al._SECRET_PAIRS
     assert set(masked["describing"]) == al._DESCRIBES
+    tokens = SCHEMA["x-tokens"]
+    assert ("|".join(tokens["forms"]), tokens["start"]) == (
+        al._TOKEN.pattern,
+        al._TOKEN_START.pattern,
+    )
+    assert re.sub(f"[{tokens['characters']}]", "", al._IN_TOKEN) == ""
+    assert len(set(al._IN_TOKEN)) == 26 + 26 + 10 + 4
 
 
 # --- values -----------------------------------------------------------------------------------

@@ -40,7 +40,12 @@ TOKEN_PATTERNS = (
         r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
         "[REDACTED]",
     ),
-    (r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})", "[REDACTED]"),
+    # Since April 2026 a GitHub App's token is ghs_, its app's id, _ and a JWT.
+    # research(2026-12): docs.github.com, about-authentication-to-github
+    (
+        r"\b(?:gh[pousr]_(?:[A-Za-z0-9]{36,}|[A-Za-z0-9]{1,64}_eyJ[\w.-]*)|github_pat_[A-Za-z0-9_]{60,})",
+        "[REDACTED]",
+    ),
     (r"\bglpat-[A-Za-z0-9_-]{20,}", "[REDACTED]"),
     (r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}", "[REDACTED]"),
     (r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}", "[REDACTED]"),
