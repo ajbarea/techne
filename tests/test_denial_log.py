@@ -304,8 +304,23 @@ def dl(monkeypatch, state):
     return mod
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat ghs_and_lows_by_city",
+        "cat daily_highs_and_lows_by_city_2026_and_every_year_before.csv",
+        "git log ghs_12345_eyes_only",
+        "python -c 'ghp_token_rotation_schedule_for_the_whole_team()'",
+        "echo ghs_",
+    ],
+)
+def test_a_name_that_only_starts_like_a_token_is_kept(dl, command):
+    assert dl.redact(command) == command
+
+
 REDACT_CASES = [
     ("git clone https://ghp_" + "a1" * 18 + "@github.com", "@github.com", "ghp_"),
+    ("echo ghs_12345_" + "eyJhbGci.eyJFWEFN.c2ln_bm9-x now", "echo [REDACTED] now", "ghs_"),
     ('curl -H "x-api-key: sk-ant-api03-' + "Ab_-" * 20 + '"', "x-api-key", "sk-ant"),
     ("ANTHROPIC_API_KEY=sk-ant-" + "z" * 30 + " claude", "ANTHROPIC_API_KEY=", "zzzz"),
     ("OPENAI_KEY=sk-proj-" + "q" * 40, "OPENAI_KEY", "qqqq"),

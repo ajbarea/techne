@@ -31,7 +31,8 @@ SHARED = Path(__file__).resolve().parents[1] / "templates" / "shared"
 FILES = ("applog.py", "log_schema.json", "log_samples.jsonl")
 
 
-HOME = "techne (plugins/techne/skills/logging/templates/shared/)"  # what every copy says
+# What every copy says; a file that only cites the folder does not say it is one.
+HOME = "canonical copy is in techne (plugins/techne/skills/logging/templates/shared/); edit it"
 
 
 class NoRepo(Exception):
@@ -61,12 +62,14 @@ def copies(repo: Path) -> tuple[list[Path], list[str]]:
     files that are copies by their own text under another name."""
     names = git_files(repo, "ls-files", "-coz", "--exclude-standard")
     found = {n for n in names if n.rsplit("/", 1)[-1] in FILES and not canonical(repo, n)}
-    marked = git_files(repo, "grep", "-lzIF", "--untracked", "-e", HOME)
+    # The user's own git settings must not change the answer: --untracked fails with
+    # submodule.recurse, and color.ui colors the names. Only the copies' kinds of file are read.
+    how = ("--no-color", "--no-recurse-submodules", "-lzIF", "--untracked", "-e", HOME)
+    marked = git_files(repo, "grep", *how, "--", *(f"*{Path(n).suffix}" for n in FILES))
     renamed = [
         n
         for n in marked
         if n not in found
-        and Path(n).suffix in {".py", ".json", ".jsonl"}  # not a page that names the folder
         and not canonical(repo, n)
         and HOME in (repo / n).read_text(encoding="utf-8", errors="replace")[:1000]
     ]

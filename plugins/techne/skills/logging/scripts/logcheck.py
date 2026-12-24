@@ -41,7 +41,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import filecmp
 import json
 import os
 import re
@@ -1833,24 +1832,32 @@ def check_log_files(files: list[str], report: Report) -> None:
 
 def check_logger_copies(root: Path, files: list[str], report: Report) -> None:
     """A file that only shares a copy's name is the repo's own, and a repo needs no copy."""
-    found, renamed = sync_logger.copies(root)
+    try:
+        found, renamed = sync_logger.copies(root)
+    except sync_logger.NoRepo as e:  # git's own error costs this rule, not the others
+        return warn(f"logger-copy-drift not checked: {e}")
     for path in found:
         f = path.relative_to(root).as_posix()
-        if f not in files or read(root, f) is None or not names_techne(path):
+        if f not in files or path.is_symlink() or not path.is_file() or not names_techne(path):
             continue
-        if not filecmp.cmp(sync_logger.SHARED / path.name, path, shallow=False):
+        if unix_lines(path) != unix_lines(sync_logger.SHARED / path.name):
             report.add(
                 f, 1, "logger-copy-drift",
                 "this copy differs from techne's file → bring techne up to date, then run its "
-                "sync_logger.py on this repo",
+                "plugins/techne/skills/logging/scripts/sync_logger.py on this repo",
             )  # fmt: skip
     for f in renamed:
         if f in files:
-            name = " or ".join(n for n in sync_logger.FILES if n.endswith(Path(f).suffix))
+            name = next(n for n in sync_logger.FILES if n.endswith(Path(f).suffix))
             report.add(
                 f, 1, "logger-copy-drift",
                 f"a copy of techne's file under another name, which no sync finds → name it {name}",
             )  # fmt: skip
+
+
+def unix_lines(path: Path) -> bytes:
+    """git may check a file out with CRLF; that is no change to it."""
+    return path.read_bytes().replace(b"\r\n", b"\n")
 
 
 def plural(n: int) -> str:

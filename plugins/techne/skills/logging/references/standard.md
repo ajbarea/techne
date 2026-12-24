@@ -113,7 +113,8 @@ days by `make clean`.
 - **The shared logger**, [`applog.py`](../templates/shared/applog.py), does this for one process on
   stdlib `logging`; the program hands ids on (`setup(run_id=...)`, `TRACEPARENT`).
   It masks values under a secret's name, and searches a string or bytes field only when it
-  starts as JSON does.
+  starts as JSON does. A token of a published form (Anthropic, GitHub, AWS, Slack) is masked in
+  any text.
   `scripts/sync_logger.py --add <path> <repo>` places a copy.
   → `logger-copy-drift`.
   A program that logs, starts processes or uses the network sets logging up at its entry point.

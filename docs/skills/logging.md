@@ -69,7 +69,7 @@ def main() -> int:
     return 0
 ```
 
-A terminal shows plain lines on stderr. The log folder gets JSON lines in a private file that rotates by size, and several processes may share it. Each line names its event, the program, its version and this start. A value under a name that looks secret is masked; so is one inside a text field that starts as JSON does. Prose in it, such as "invalid token: expired", stays. Message text and other strings are not searched. Start, normal exit and crashes are logged, so a run with no goodbye line was killed, left through `os._exit`, or is still going. The exception is a `multiprocessing` worker: Python prints its crash and calls no hook, so do its work inside `applog.unit`, which logs how it ended.
+A terminal shows plain lines on stderr. The log folder gets JSON lines in a private file that rotates by size, and several processes may share it. Each line names its event, the program, its version and this start. A value under a name that looks secret is masked; so is one inside a text field that starts as JSON does. Prose in it, such as "invalid token: expired", stays. An Anthropic, GitHub, AWS or Slack token is masked in any text. Message text and other strings are not searched for names. Start, normal exit and crashes are logged, so a run with no goodbye line was killed, left through `os._exit`, or is still going. The exception is a `multiprocessing` worker: Python prints its crash and calls no hook, so do its work inside `applog.unit`, which logs how it ended.
 
 ```
 python3 <techne>/plugins/techne/skills/logging/scripts/sync_logger.py --add src/myapp/applog.py <repo>
