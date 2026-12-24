@@ -1300,10 +1300,21 @@ def test_a_token_after_an_escaped_character_is_redacted(dl, state, before, wrap)
         assert "and go on" in row["command"]
 
 
-def test_a_quoted_value_inside_an_input_is_redacted_whole(dl):
-    text = 'say "hi"\nGITHUB_' + "TOKEN='two words' then"
-    out = dl.shown({"tool_input": {"prompt": text}})
-    assert "two" not in out and "words" not in out and "then" in out
+@pytest.mark.parametrize(
+    "line",
+    [
+        "GITHUB_" + "TOKEN='two EXAMPLE1 words' then",
+        "./deploy " + TOKEN_FLAG + " 'two EXAMPLE1 words' then",
+        "curl " + "-u" + " 'amy:EXAMPLE1 two' then",
+        "curl -H 'X-Api-" + "Key: two EXAMPLE1' then",
+        "sshpass -p 'two EXAMPLE1 words' then",
+        "{'pass" + "word': 'two EXAMPLE1 words'} then",
+    ],
+)
+def test_a_quoted_value_is_redacted_whole_in_an_input_with_both_quotes(dl, line):
+    # str() writes the single quotes of a text that holds both kinds as \\'.
+    out = dl.shown({"tool_input": {"prompt": 'say "hi"\n' + line}})
+    assert "EXAMPLE1" not in out and "words" not in out and "then" in out
 
 
 BEGIN = "-----BEGIN " + "PRIVATE KEY-----"
