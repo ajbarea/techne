@@ -1,28 +1,30 @@
-# The logging check finds a drifted copy of the shared logger (#654)
+# phylax's denial log redacts two more places a token can stand (#654)
 
-Branch `feat/logger-drift-654`, one PR to techne (#673). Part of #654.
+Branch `fix/phylax-redact-654`, one PR to techne. Part of #654.
 
 ## Done
 
-- `logcheck.py` has a rule `logger-copy-drift`: a tracked copy of `applog.py`, `log_schema.json` or `log_samples.jsonl`
-  that differs from the file beside the script, or has another name. `/techne:logging` and the sisters sweep (check 16)
-  already run this script, so nothing new has to be started.
-- A repo's own file of the same name, a file that only cites techne's folder, a repo with no copy, a link, a vendored
-  folder and other line ends are no finding.
-- `copies()` asks git for the three file types only, whatever the user's git settings (`submodule.recurse`, `color.ui`).
-  A git error there costs this rule a warning, not the whole check.
-- Both review rounds are answered (r1: 1 Blocking, 2 Should-fix, 5 nits; r2, the last: 2 Should-fix, 3 nits).
+- A refused call with no `command` (an Agent call, a draft) is logged as the text of its whole input. That text writes a
+  line end as the two characters `\n`, so the n hid where a token starts. `shown()` redacts the text as main does (no quote undone first: that
+  let a rule take the quote of the next secret), then again with its escapes undone. The row shows real line ends. (Redacting each string alone, the first version, lost a key that
+  spans two strings.)
+- Slack's `xapp-`, `xwfp-` and `xoxd-` tokens are redacted, and `xoxc-` and `xoxe-`, which main's `xox` rule leaves out.
+- A token right after a written-out `\n`, `\t`, `\r` or `\u000a` is redacted, in a command too.
+- **The rule that ends the loop**: main's rules run first, word for word, and everything new runs after all of them
+  (`ESCAPED_VALUE`, `LATE_PATTERNS`) and only takes text away. Seven rounds found cases where a new rule among main's took a
+  name or a quote that main's next rule needed. The one change inside main's list is KEY='s mark, `=[redacted]`, where it
+  took only the backslash of an escaped quote; `ESCAPED_VALUE` hides the rest of that value.
+- The real hook on a refused Agent call with both tokens: main writes both, this branch neither.
 
 ## Next
 
-- CI, merge. In klepsydra the copy comes with its Rust and shell writers.
+- CI, merge. The eighth reader found nothing that main hides, no crash and no slow input. What it named is fixed or a limit; the rest is #675.
 
 ## Known gaps
 
-- A copy deleted from the folder but not yet committed is reported by `sync_logger.py --check` only.
-- The sweep reads each sister's checkout as it is on the PC, so a checkout behind its main can be reported wrongly.
-- phylax's own redactor knows only the older Slack forms, and misses a token after an escaped newline: next PR.
+- Quotes that patterns cannot read, as on main: the PR lists them, and #675 is the parser that would.
+- `api_key: value` without quotes stays, as before. A secret in no known form stays, as the module says. A Slack name with a digit (`xapp-config-2026`) is redacted too.
 
 ## Verify
 
-`uv run pytest tests/test_logcheck.py tests/test_sync_logger.py tests/test_applog.py`, then `make lint`.
+`uv run pytest tests/test_denial_log.py`, then `make lint`.
