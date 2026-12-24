@@ -427,6 +427,9 @@ REDACT_CASES = [
     ("log xoxc-" + "111-222-" + "EXAMPLE1" * 4, "log [REDACTED]", "EXAMPLE1"),
     ("log xoxe-" + "1-" + "EXAMPLE1" * 8, "log [REDACTED]", "EXAMPLE1"),
     ("log xoxe.xoxp-" + "1-" + "EXAMPLE1" * 8, "log xoxe.[REDACTED]", "EXAMPLE1"),
+    ('ssh h "export API_KEY=\\"EXAMPLE1\\""', 'ssh h "export API_KEY=[REDACTED]"', "EXAMPLE1"),
+    ("sh -c 'API_KEY=\\'two EXAMPLE1\\''", "API_KEY=[REDACTED]", "EXAMPLE1"),
+    ("my_glpat-" + "runner-registration-token='two EXAMPLE1'", "=[REDACTED]", "EXAMPLE1"),
     ("xapp-prod1-secret='two EXAMPLE1 words'", "[REDACTED][REDACTED]", "EXAMPLE1"),
     ("log xapp-" + "1-A111-222-" + "EXAMPLE1" * 8 + " end", "log [REDACTED] end", "EXAMPLE1"),
     ("log xwfp-" + "111-222-" + "EXAMPLE1" * 4 + " end", "log [REDACTED] end", "EXAMPLE1"),
@@ -1364,6 +1367,7 @@ def test_a_token_after_a_written_out_escape_is_redacted(dl, form, before):
         "\x1b[0m \xa0",
         "\u2028 é 中",
         "\U000e0001",
+        "C:\\new\\table\\",
         "a\\n",
         "\ud800",
     ],
@@ -1373,6 +1377,17 @@ def test_an_input_shows_its_text_without_escapes(dl, text):
     given = {"prompt": text, "n": [1, {"a": None}]}
     out = dl.shown({"tool_input": given})
     assert out == "{'prompt': " + quote + text + quote + ", 'n': [1, {'a': None}]}"
+
+
+def test_a_token_is_seen_whole_when_the_row_ends_inside_it(dl):
+    command = "x " * (dl.COMMAND_MAX // 2 - 5) + "glpat-" + "EXAMPLE1" * 100 + " end"
+    out = dl.shown({"tool_input": {"command": command}})
+    assert "[REDACTED]" in out and "EXAMPLE1" not in out
+
+
+def test_a_command_is_shown_whatever_its_type(dl):
+    assert dl.shown({"tool_input": {"command": ["ls", "a\n" + TOKEN]}}) == "['ls', 'a\n[REDACTED]']"
+    assert dl.shown({"tool_input": {"command": "ls"}}, command="") == ""
 
 
 def test_a_long_input_is_cut_named_by_its_size_and_cheap(dl):

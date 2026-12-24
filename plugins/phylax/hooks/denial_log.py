@@ -47,27 +47,6 @@ TOKEN_PATTERNS = (
         r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
         "[REDACTED]",
     ),
-    # Since April 2026 a GitHub App's token is ghs_, its app's id, _ and a JWT.
-    # research(2026-12): docs.github.com, about-authentication-to-github
-    (
-        r"(?:gh[pousr]_(?:[A-Za-z0-9]{36,}|[A-Za-z0-9]{1,64}_eyJ[\w.-]*)|github_pat_[A-Za-z0-9_]{60,})",
-        "[REDACTED]",
-    ),
-    (r"glpat-[A-Za-z0-9_-]{20,}", "[REDACTED]"),
-    (_START + r"sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}", "[REDACTED]"),
-    (_START + r"(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}", "[REDACTED]"),
-    (r"hf_[A-Za-z0-9]{30,}", "[REDACTED]"),
-    (r"pypi-AgE[A-Za-z0-9_-]{20,}", "[REDACTED]"),
-    (r"npm_[A-Za-z0-9]{36}\b", "[REDACTED]"),
-    (r"(?:AKIA|ASIA)[0-9A-Z]{16}\b", "[REDACTED]"),
-    # research(2026-12): docs.slack.dev/authentication/tokens, using-token-rotation (xoxe-)
-    (r"xox[abceposr]-[A-Za-z0-9-]{10,}", "[REDACTED]"),
-    (r"AIza[0-9A-Za-z_-]{35}\b", "[REDACTED]"),
-    (
-        rf"(?:(?<![A-Za-z0-9_-])|{_ESCAPED})"
-        r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*",
-        "[REDACTED]",
-    ),
     # After a scheme word (token, Bearer) any 8+ character value, whole; a bare value is left,
     # so "Authorization: check scopes" stays.
     (r"(?i)(authorization\s*:\s*[a-z]+\s+)(?!\$)[^\s'\",}]{8,255}[^\s'\",}]*", r"\1[REDACTED]"),
@@ -93,7 +72,7 @@ TOKEN_PATTERNS = (
         r"(?i)\b([A-Za-z0-9_-]{0,64}(?:(?:api[_-]?key|passw(?:or)?d|secret|token)[A-Za-z0-9_-]{0,64}"
         r"|(?:pat|pwd|pass(?:phrase)?|key|auth|credentials?)(?![A-Za-z0-9_-])))\s*="
         r"(?!\s|(?:none|null|nil|true|false|undefined)\b)"
-        r"(?:'(?![\s)]|\Z)[^']*(?:'|\Z)|\"(?![\s)]|\Z)[^\"]*(?:\"|\Z)|[^\s'\",}$)][^\s'\",})]*)",
+        r"(?:\\*'(?![\s)]|\Z)[^']*(?:'|\Z)|\\*\"(?![\s)]|\Z)[^\"]*(?:\"|\Z)|[^\s'\",}$)][^\s'\",})]*)",
         r"\1=[REDACTED]",
     ),
     (
@@ -114,9 +93,31 @@ TOKEN_PATTERNS = (
         r"(?:'[^']*(?:'|\Z)|\"[^\"]*(?:\"|\Z)|[^-\s<>|$]\S*)",
         r"\1 [REDACTED]",
     ),
+    # The tokens' own forms run last: a name such as xapp-prod1-secret= belongs to the rules
+    # above, which hide its value.
+    # Since April 2026 a GitHub App's token is ghs_, its app's id, _ and a JWT.
+    # research(2026-12): docs.github.com, about-authentication-to-github
+    (
+        r"(?:gh[pousr]_(?:[A-Za-z0-9]{36,}|[A-Za-z0-9]{1,64}_eyJ[\w.-]*)|github_pat_[A-Za-z0-9_]{60,})",
+        "[REDACTED]",
+    ),
+    (r"glpat-[A-Za-z0-9_-]{20,}", "[REDACTED]"),
+    (_START + r"sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}", "[REDACTED]"),
+    (_START + r"(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}", "[REDACTED]"),
+    (r"hf_[A-Za-z0-9]{30,}", "[REDACTED]"),
+    (r"pypi-AgE[A-Za-z0-9_-]{20,}", "[REDACTED]"),
+    (r"npm_[A-Za-z0-9]{36}\b", "[REDACTED]"),
+    (r"(?:AKIA|ASIA)[0-9A-Z]{16}\b", "[REDACTED]"),
+    # research(2026-12): docs.slack.dev/authentication/tokens, using-token-rotation (xoxe-)
+    (r"xox[abceposr]-[A-Za-z0-9-]{10,}", "[REDACTED]"),
+    (r"AIza[0-9A-Za-z_-]{35}\b", "[REDACTED]"),
+    (
+        rf"(?:(?<![A-Za-z0-9_-])|{_ESCAPED})"
+        r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*",
+        "[REDACTED]",
+    ),
     # Slack's app and workflow tokens, and its browser cookie, as sent (%2B) or decoded (+). A
-    # digit is asked for, so a branch named xapp-config-loader stays. It runs last: a name such
-    # as xapp-prod1-secret= belongs to the rules above, which hide its value.
+    # digit is asked for, so a branch named xapp-config-loader stays.
     (_START + r"(?:xapp|xwfp|xoxd)-(?=[A-Za-z_.%/+=-]{0,255}[0-9])[\w.%/+=-]{10,}", "[REDACTED]"),
 )
 
@@ -131,6 +132,14 @@ _QUOTED_KEYS = ("key", "password", "passwd", "secret", "token", "auth")
 # (KEY= needs an `=`, so phylax's own "pass model:" runs nothing).
 TRIGGERS: tuple[tuple[str | tuple[str, ...], ...], ...] = (
     ("-----begin",),
+    ("authorization",),
+    ("bearer", "basic"),
+    ("://",),
+    ("://",),
+    ("-h", "--header", "extraheader"),
+    tuple((k, "=") for k in _KEY_WORDS),
+    tuple(k + q for k in _QUOTED_KEYS for q in "'\"\\"),  # a backslash: JSON in a shell string
+    tuple(("--", k) for k in ("key", "pass", "secret", "token", "bearer")),
     ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
     ("glpat-",),
     ("sk-",),
@@ -142,14 +151,6 @@ TRIGGERS: tuple[tuple[str | tuple[str, ...], ...], ...] = (
     ("xox",),
     ("aiza",),
     ("eyj",),
-    ("authorization",),
-    ("bearer", "basic"),
-    ("://",),
-    ("://",),
-    ("-h", "--header", "extraheader"),
-    tuple((k, "=") for k in _KEY_WORDS),
-    tuple(k + q for k in _QUOTED_KEYS for q in "'\"\\"),  # a backslash: JSON in a shell string
-    tuple(("--", k) for k in ("key", "pass", "secret", "token", "bearer")),
     ("xapp-", "xwfp-", "xoxd-"),
 )
 
@@ -444,7 +445,7 @@ def command_of(data: dict) -> object:
 
 # What str() writes for a character of a string inside a list or a dict
 # (a pattern kept as a string, as above).
-ESCAPE = r"\\(?:[\\'nrt]|x..|u....|U.{8})"
+ESCAPE = r"\\(?:[\\nrt]|x..|u....|U.{8})"
 DECODE = codecs.getdecoder("unicode_escape")
 
 
