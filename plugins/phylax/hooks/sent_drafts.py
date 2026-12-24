@@ -10,11 +10,12 @@ the user's last message, at most FRESH_SEC old, looked at the drafts:
 
 - a full listing (a Gmail connector's list_drafts without a query, or epistole's search for
   `in:drafts` alone) covers every sentence about that mailbox. Each connector lists one
-  account, so every connected one is needed unless the sentence names the listed one.
-  epistole with account "all" covers all its accounts. Gmail connectors' search_threads never
-  returns drafts, so it does not count.
-- a narrow look (a listing with a query, one opened draft, a draft made or updated) covers the
-  sentences that share a name or subject word with it, or name nobody.
+  account, so every connected one is needed unless the sentence names the listed one, or
+  someone whose draft it showed. epistole with account "all" covers all its accounts. Gmail
+  connectors' search_threads never returns drafts, so it does not count.
+- a narrow look (a listing with a query, one page of several, one opened draft, a draft made or
+  updated) covers the sentences whose addressee it showed, or that name no addressee, unless
+  they name another known mailbox. A search that found nothing showed no draft.
 
 A Stop hook runs after the message is shown: the refusal makes Claude correct it in the same
 turn, and hides nothing. With `stop_hook_active` set it never refuses. The wording match is a
@@ -42,6 +43,7 @@ BLOCK = 1 << 20
 TAIL_MAX = 32 * BLOCK  # the most transcript read from the end
 HEAD = BLOCK  # where Claude Code writes the connected tools and their accounts
 UNIT_MAX = 600
+GREETING_MAX = 120
 
 
 def emit_block(reason: str) -> None:
@@ -54,13 +56,25 @@ def emit_block(reason: str) -> None:
 # The patterns, compiled without regard to case on the first message that holds a mail word.
 MAIL = r"(?:e-?mail(?:s|ed)?|mails?|gmail|drafts?|drafted|repl(?:y|ies)|follow[- ]?ups?)"
 WHOSE = r"(?:your|my|his|her|their|the|[\w.]+'s?)"
-FOLDER = rf"\bin (?:{WHOSE} (?:\w+ ){{0,3}}(?:drafts|gmail)\b|(?-i:(?:\w+ )?(?:Drafts|Gmail))\b)"
+FOLDER = (
+    rf"\b(?:in|to) (?:{WHOSE} (?:\w+ ){{0,3}}(?:drafts|gmail)\b"
+    r"|(?-i:(?:\w+ )?(?:Drafts|Gmail))\b|drafts\b(?! of))"
+)
+SEND = r"(?:re-?)?send"
 VERB = r"(?:send|re-?send|hit send|press send|click send)"
 # What may come before an imperative at the start of a sentence: "Today:", "you can just".
 LEAD = (
     r"^(?:[^\w]*(?:[\w',&/ -]{1,60}[:.\u2014\u2013]\s*)?)?[^\w]*"
-    r"(?:(?:please|just|then|so|now|and|or|next|first|also|finally|today|tomorrow|you|only"
+    r"(?:(?:please|just|then|so|now|and|or|next|first|also|finally|tomorrow|you|only"
     r"|still|can|could|should|may|might|must|need to|needs to|have to|want to|\w+day|\w+,)\s+){0,6}"
+)
+YOURS = (
+    rf"\byou(?:'ll)?(?: (?:will|can|could|should|must|may|might|just|still|also|now|probably"
+    rf"|(?:need|have|want) to))* {VERB}\b"
+)
+MEDIUM = (
+    r"(?:discord|linkedin|whatsapp|slack|telegram|text message|dm|osf|github|issue|pr"
+    r"|pull request|survey)"
 )
 PATTERNS = {
     "mail": rf"\b{MAIL}\b",
@@ -68,59 +82,77 @@ PATTERNS = {
     "draft": r"\bdraft(?:s|ed)?\b",
     # "Send Ann the reply", "read it, then send", "ready for you to send", "needs sending".
     "send": (
-        rf"{LEAD}{VERB}\b|\b(?:and|then|just|please|to|or|so|can|you|should|must)\W{{1,4}}{VERB}\b"
-        rf"|,\s+{VERB}\b|\bneeds? sending\b|\bsending (?:the|it|that|this|them|your)\b"
+        rf"{LEAD}{VERB}\b|{YOURS}"
+        rf"|\b(?:and|then|just|please|free to|to|or|so|otherwise)\W{{1,4}}{VERB}\b"
+        rf"|(?:[,;:|]\s|\(|\d\)\s|\s[-\u2014\u2013]\s){VERB}\b"
+        r"|\bneeds? sending\b|\bsending (?:the|it|that|this|them|your)\b"
     ),
     "unsent": (
-        r"\bunsent\b|\bnot (?:yet )?sent\b|\b(?:has|have)(?:n't| not) been sent\b"
-        r"|\b(?:is|was|are|were)(?:n't| not) sent\b"
+        r"\bunsent\b|\bnot (?:yet )?sent\b|\b(?:has|have)(?:n't| not)(?: yet)? been sent\b"
+        r"|\b(?:have|is|was|are|were)n't sent\b"
+        rf"|(?:n't| not)(?: yet)? gone out\b|\bforget to {SEND}\b"
+        r"|\b(?:e-?mail|reply|follow-?up)\b[^.]{0,60}"
+        r"\b(?:saved|left|sits?|waits?|still|only|just|remains?) (?:as |in )?(?:a )?draft\b"
+        r"|\byou (?:did(?:n't| not) send|never sent)\b|\bnever (?:went out|got sent|been sent)\b"
         r"|\bdrafts(?: folder)? (?:(?:still|now|already|also) )?(?:has|have|holds?)\b"
-        rf"|\b{MAIL}\b[^.]{{0,60}}\b(?:is|are) (?:now |all )?ready\b(?! to (?!send|go)\w)"
-        r"|\bstill (?:to|needs?|has to|have to) (?:be )?(?:sent|send|go)\b"
+        rf"|\b{MAIL}\b[^.]{{0,60}}\b(?:is|are) (?:now |all |\w+ and )?ready\b(?! to \w)"
+        r"|\bstill (?:(?:needs?|has|have) )?to go\b"
+        rf"|\b{MAIL} (?:is|are) (?:all )?good to go\b"
         r"|\b(?:to|must|should) (?:still )?be sent\b|\bwaiting (?:for|on) (?:you|your)\b"
-        r"|\b(?:ready|waiting|there|yours?)\b[^.]{0,40}\bto (?:\w+ and )?(?:send|go)\b"
+        r"|\b(?:ready|waiting|there|yours?)\b[^.]{0,40}\bto (?:\w+ and )?go\b"
         r"|\bready (?:when|whenever) you\b"
     ),
     "present": (
         r"\b(?:is|are|'s|still|waiting|waits?|sits?|sitting|ready|left|put|saved|remains?"
-        r"|drafted|has|have|wrote|moved)\b|^\W*(?:the |your |a )?(?:draft|reply|e-?mail)"
+        r"|drafted|has|have|wrote|moved|forget|find)\b"
+        r"|^\W*(?:the |your |a )?(?:draft|reply|e-?mail)"
     ),
     # Nothing there, or no longer there.
     "gone": (
-        r"(?:\bno longer\b|\bnothing\b|n't\b|\bnot\b|\bgone\b|\bno\b|\bnone\b)[^.;]{0,30}"
-        + FOLDER
-        + r"|"
-        + FOLDER
-        + r"[^.;]{0,30}(?:\banymore\b|\bis empty\b)|\bdrafts(?: folder)? (?:is|are) empty\b"
+        r"\bno unsent\b|\bno (?:e-?mails?|drafts|replies) (?:needs?|are|left|waiting)\b"
+        r"|(?:n't|\b(?:not|no longer|nothing|none|gone))"
+        r" (?:is )?(?:(?:there|left|anywhere|waiting) )?(?:in|from)"
+        r" (?:[\w']+ ){0,2}(?:drafts|gmail)\b"
+        r"|(?:n't|\bnot) (?:see|find) (?:\w+ ){0,4}in (?:[\w']+ ){0,2}(?:drafts|gmail)\b"
+        r"|\bno (?:\w+ )?(?:reply|draft|e-?mail) (?:\w+ ){0,3}in (?:[\w']+ ){0,2}(?:drafts|gmail)\b"
+        r"|\b(?:drafts|gmail)\b[^.;]{0,30}\b(?:anymore|empty)\b"
     ),
     # Someone else sends, or nobody is told to.
     "other": (
-        rf"\b(?:do ?n't|do not|never|not to|wo ?n't|will not|cannot|can't|not|no need to"
-        rf"|need(?:n't| not))\s+(?:\w+\s+){{0,2}}{VERB}\b"
-        rf"|\b(?:i|we|i'll|he|she|they|who|it)(?:'ll| will| can| could| would|'d)?"
-        rf"(?: \w+)? {VERB}\b|\b{VERB} (?:me|us|you|back)\b|\bdid (?:you|i|we)\b"
-        rf"|\b(?:nothing|no one|nobody)\b[^.;:]{{0,40}} (?:{VERB}|sending)\b"
-        rf"|\b(?:hopes?|plans?|plan is|asks?|asked|him|her|them) to {VERB}\b"
+        rf"(?:n't|\b(?:not|never|cannot|no need to))\s+(?:\w+\s+){{0,2}}{SEND}\b"
+        rf"|\b(?:(?:i|we|he|she|they|who)(?:'d)?|it can|it could)"
+        rf"(?: \w+){{0,2}} {SEND}\b"
+        rf"|\b{SEND} (?:(?:(?:it|them) )?to me|me|us|you|back)\b|\bdid you (?:\w+ )?{SEND}\b"
+        rf"|\b(?:nothing|no one|nobody)\b[^.;:]{{0,40}} {SEND}(?:ing)?\b"
+        rf"|\b(?:hopes?|plans?|plan is|asks?|asked|him|her|them) to (?:\w+ )?{SEND}\b"
     ),
     "offer": (
-        r"\b(?:want|like) me to\b|\b(?:should|shall|can|could) i\b|\bif you(?:'d| would) like\b"
+        r"\b(?:want|like) me to\b|\b(?:should|shall|can|could) i\b"
         r"|\bsay (?:the word|yes|[\"'])"
-        r"|\bi(?: can| could|'d) (?:draft|write|put|type|check)\b"
+        r"|\bi(?: can| could|'d) (?:draft|write|put|save|type|check)\b"
     ),
-    # A draft that does not exist yet.
+    # A draft that does not exist yet; "you'll just need to open it and send it" and "I'll leave
+    # it in your drafts" are about one that does.
     "future": (
-        r"\b(?:will|would)\b|'ll\b|\bwo ?n't\b|\b(?:goes?|lands?|gets?) in(?:to)?\b"
-        r"|^\W*(?:when|after|if|once)\b(?! you)"
+        r"(?<!-)\b(?!you(?:'ll| will) (?:find|see)\b)(?!\w+(?:'ll| will) (?:leave|stay|wait)\b)"
+        r"(?!(?:you|it|e-?mail|reply|draft|follow-?up)(?:'ll| will)(?: \w+){0,2}"
+        r" (?:need|have|want) to\b)\w[\w-]*(?:'ll| will| would)\b"
+        r"|\bwo ?n't\b|\b(?:goes?|lands?|gets?) in(?:to)?\b"
     ),
+    # "You can send it", "until you send it", but not "I'll write it so you can send it".
+    "yours": rf"(?!(?<=so )you (?:can|could|just)\b){YOURS}",
+    # Where another clause starts, whose "will" or "not" is not this one's.
+    "break": r"[;:|(\u2014\u2013]|\s-\s|, (?=(?:so|but|and (?:the|your|it|both|two))\b)"
+    rf"|, (?=(?:(?:please|just) )?{VERB}\b)",
+    "condition": r"^\W*(?:when|after|if|once)\b(?! you)",
     # A sentence that names a coming event can still say what waits today.
     "still": r"\bstill\b|\bunsent\b|\bnot sent\b",
-    # Messages that are not mail, unless the sentence also names an email or a mail folder.
-    "elsewhere": (
-        r"\b(?:discord|linkedin|whatsapp|slack|telegram|text message|dm|osf|github|issue|pr"
-        r"|pull request|survey)\b"
-    ),
-    "email": r"\be-?mail(?:s|ed)?\b|\bgmail\b",
-    "it": rf"\b(?:{VERB}|sending)(?: (?:it|them|this|that|both|one|either))?\b",
+    # Messages that are not mail, unless the sentence also names an email or a mail folder, or
+    # only says what the message is about.
+    "elsewhere": rf"\b{MEDIUM}\b",
+    "topic": rf"\babout (?:(?!(?:on|in|via)\b)\w+ ){{0,3}}{MEDIUM}\b",
+    "email": r"\be-?mail|\bgmail\b",
+    "it": rf"\b{SEND}(?:ing)?\b|\bit(?:'s| is) (?:still )?(?:unsent|not sent)\b",
 }
 
 
@@ -141,7 +173,7 @@ def units(text: str) -> list[str]:
         if line.lstrip().startswith(">"):
             continue
         line = re.sub(r"`[^`]*`", " ", line)
-        line = re.sub(r"\]\([^)\s]*\)", "]", line)
+        line = re.sub(r"\]\([^)\s]{0,500}\)", "]", line)
         line = re.sub(r"https?://\S+", " ", line)
         line = re.sub(r"\b(Dr|Mr|Mrs|Ms|Prof|St|vs|No|a\.m|p\.m)\.(?=\s)", r"\1", line)
         line = line.replace("*", "").replace("__", "")
@@ -149,6 +181,38 @@ def units(text: str) -> list[str]:
             if unit.strip():
                 out.append(unit.strip()[:UNIT_MAX])
     return out
+
+
+def _claims(p: dict, unit: str, in_folder) -> list:
+    """The matches that say UNIT's email still has to be sent."""
+    found = list(p["unsent"].finditer(unit))
+    if in_folder and p["draft"].search(unit) and p["present"].search(unit):
+        found.append(in_folder)
+    # "I can't send it, so please send it yourself": the second one is the user's.
+    others = [other.span() for other in p["other"].finditer(unit)]
+    for told in p["send"].finditer(unit):
+        if not any(start < told.end() <= end for start, end in others):
+            found.append(told)
+    return found
+
+
+def _stands(p: dict, unit: str, claim) -> bool:
+    """Whether CLAIM is about now. Only its own clause can excuse it: "I won't send email, so the
+    reply waits for you" is a claim, and so is "It's still a draft, want me to send it?"."""
+    breaks = list(p["break"].finditer(unit))
+    start = max([b.end() for b in breaks if b.end() <= claim.end()], default=0)
+    end = min([b.start() for b in breaks if b.start() >= claim.end()], default=len(unit))
+    if p["gone"].search(unit, start, end) or p["offer"].search(unit, start, claim.end()):
+        return False
+    if p["still"].search(unit, start, end):
+        return True
+    # "Once he answers, a reply is ready to send": not yet. "Once you agree, send it": now.
+    told = p["send"].fullmatch(claim.group()) and not claim.group().lower().startswith("to ")
+    if p["condition"].search(unit) and not told:
+        return False
+    if any(yours.end() == claim.end() for yours in p["yours"].finditer(unit)):
+        return True
+    return not p["future"].search(unit, start, claim.end())
 
 
 def asks(text: str) -> list[str]:
@@ -166,16 +230,10 @@ def asks(text: str) -> list[str]:
         mail_seen = mail_seen or bool(about)
         if not about and not pointed:
             continue
-        if p["elsewhere"].search(unit) and not (p["email"].search(unit) or in_folder):
+        elsewhere = any(p["elsewhere"].search(part) for part in p["topic"].split(unit))
+        if elsewhere and not (p["email"].search(unit) or in_folder):
             continue
-        if p["offer"].search(unit) or p["gone"].search(unit):
-            continue
-        future = p["future"].search(unit) and not p["still"].search(unit)
-        if p["unsent"].search(unit) and not future:
-            found.append(unit)
-        elif in_folder and p["draft"].search(unit) and p["present"].search(unit) and not future:
-            found.append(unit)
-        elif p["send"].search(unit) and not future and not p["other"].search(unit):
+        if any(_stands(p, unit, claim) for claim in _claims(p, unit, in_folder)):
             found.append(unit)
     return found
 
@@ -198,8 +256,8 @@ NOT_TYPED = (
 
 def typed_by_user(entry: dict) -> bool:
     """Whether a transcript line is a message from the user: typed, queued mid-turn, or a slash
-    command. Tool results, notifications, other sessions' messages, scheduled prompts,
-    compaction summaries and hook feedback are not."""
+    command. Notifications, other sessions' messages, scheduled prompts, compaction summaries
+    and hook feedback are not; nor are tool results, whose lines recent_calls takes first."""
     if entry.get("isSidechain") or entry.get("isMeta") or entry.get("isCompactSummary"):
         return False
     source = entry
@@ -216,14 +274,11 @@ def typed_by_user(entry: dict) -> bool:
     else:
         return False
     origin = source.get("origin")
-    if isinstance(origin, dict) and origin.get("kind", "human") != "human":
+    if isinstance(origin, dict) and origin.get("kind") != "human":
         return False
     if isinstance(content, list):
-        blocks = [b for b in content if isinstance(b, dict)]
-        if any(b.get("type") == "tool_result" for b in blocks):
-            return False
         # A reminder Claude Code puts before the typed text is a block of its own.
-        texts = [str(b.get("text", "")) for b in blocks]
+        texts = [str(b.get("text")) for b in content if isinstance(b, dict)]
         content = next((t for t in texts if not t.lstrip().startswith(NOT_TYPED)), None)
     return isinstance(content, str) and not content.lstrip().startswith(NOT_TYPED)
 
@@ -244,19 +299,35 @@ def lines_from_end(fh, size: int):
 
 
 class Call:
-    """One mail call: the tool's name, its input, and its result's text."""
+    """One mail call: the tool's name, its input, and what its result holds."""
 
     def __init__(self, name: str, tool_input: dict, call_id: str) -> None:
         self.name, self.input, self.id = name, tool_input, call_id
-        self.result = ""
+        self.shown: list[tuple[str, str]] = []  # the result's texts, each with its JSON key
+        self.failed = False
 
 
-def _tool_uses(entry: dict) -> list[dict]:
+def _flatten(value: object, key: str = "") -> list[tuple[str, str]]:
+    """Every key and text of VALUE, with JSON that a text holds (an MCP result's, epistole's
+    inside its wrapper) read as part of it."""
+    if isinstance(value, dict):
+        return [p for k, v in value.items() if v for p in [(str(k), ""), *_flatten(v, str(k))]]
+    if isinstance(value, list):
+        return [p for v in value for p in _flatten(v)]
+    text = str(value)
+    if key in ("", "text", "result"):
+        try:
+            return _flatten(json.loads(text[text.index("{") : text.rindex("}") + 1]))
+        except ValueError:
+            pass
+    return [(key, text)]
+
+
+def _blocks(entry: dict) -> list[dict]:
+    """The content blocks of a transcript line's message."""
     message = entry.get("message")
     content = message.get("content") if isinstance(message, dict) else None
-    if not isinstance(content, list):
-        return []
-    return [b for b in content if isinstance(b, dict) and b.get("type") == "tool_use"]
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
 
 
 def _is_mail_call(name: str) -> bool:
@@ -265,15 +336,14 @@ def _is_mail_call(name: str) -> bool:
 
 def recent_calls(path: str, since: str) -> tuple[list[Call], bytes]:
     """The mail calls since the user's last message, and no older than SINCE (a UTC time as
-    the transcript writes it), whose result is not an error, plus the start of the transcript.
+    the transcript writes it), newest first, plus the start of the transcript.
     Raises OSError or ValueError when the transcript cannot be read as one."""
     calls: list[Call] = []
     results: list[bytes] = []
     read_any = False
     with open(path, "rb") as fh:
         head = fh.read(HEAD)
-        size = fh.seek(0, os.SEEK_END)
-        for line in lines_from_end(fh, size):
+        for line in lines_from_end(fh, os.path.getsize(path)):
             if b'"tool_result"' in line:
                 results.append(line)
                 continue
@@ -293,78 +363,136 @@ def recent_calls(path: str, since: str) -> tuple[list[Call], bytes]:
             stamp = entry.get("timestamp")
             if isinstance(stamp, str) and stamp < since:
                 break
-            for use in _tool_uses(entry):
+            for use in _blocks(entry):
                 name, tool_input = use.get("name"), use.get("input")
                 if isinstance(name, str) and _is_mail_call(name):
                     call_input = tool_input if isinstance(tool_input, dict) else {}
                     calls.append(Call(name, call_input, str(use.get("id"))))
     if not read_any and not results:
         raise ValueError("the transcript holds no messages")
-    return [c for c in calls if _finished(c, results)], head
+    _read_results(calls, results)
+    return calls, head
 
 
-def _finished(call: Call, results: list[bytes]) -> bool:
-    """Whether CALL's result is not an error, keeping its text. No result yet counts as done."""
+def _read_results(calls: list[Call], results: list[bytes]) -> None:
+    """Keep each call's result, and whether it failed. A call without a result yet did not."""
+    import re
+
+    by_id = {call.id: call for call in calls}
     for line in results:
-        if call.id.encode() not in line:
-            continue
+        ids = re.findall(rb'"tool_use_id":\s*"([^"]+)"', line)
         try:
-            content = json.loads(line)["message"]["content"]
-        except (ValueError, KeyError, TypeError):
+            if not any(i.decode() in by_id for i in ids):
+                continue
+            blocks = _blocks(json.loads(line))
+        except (ValueError, AttributeError):
             continue
-        for block in content if isinstance(content, list) else []:
-            if isinstance(block, dict) and block.get("tool_use_id") == call.id:
-                call.result = json.dumps(block.get("content"), ensure_ascii=False)
-                return not block.get("is_error")
-    return True
+        for block in blocks:
+            call = by_id.get(str(block.get("tool_use_id")))
+            if call:
+                call.shown = _flatten(block.get("content"))
+                call.failed = bool(block.get("is_error"))
 
 
 # --- what the calls show -----------------------------------------------------------------
 
 # Words that say nothing about which draft a sentence means.
 COMMON = frozenset(
-    "a about after again all also an and any are as asking asks at attached be been before but by"
-    " can cc com correct draft drafted drafts edu email emails evening everything first for from"
-    " fwd get gmail good has have he her here his hours how i if in inbox into is it its just last"
-    " later left like mail me message morning my need needs new next no not note now of on once"
-    " one only open or org other our out over please quick ready reply replies review right send"
-    " sending sent short she should so still subject text than thanks that the their them then"
-    " there these they thing things this those to today tomorrow tonight two unsent update up us"
-    " version waiting was we week were what when whenever which while who will with yes you your"
-    " yours re afternoon follow followup monday tuesday wednesday thursday friday saturday sunday"
-    " january february march april may june july august september october november december".split()
-)
-NOT_MAILBOX = frozenset(
-    "com edu org net gov co uk io gmail googlemail google mail email outlook www".split()
+    (
+        "a about action after again all also an and any are as asking asks at attached be been"
+        " before blocked bottom but by can cc com correct draft drafted drafts edu email emails"
+        " evening everything first for from fwd get gmail good has have he her here his hours"
+        " how i if in inbox into is it its just last later left like mail me message morning my"
+        " need needs new next no not note now of on once one only open or org other our out over"
+        " please quick ready reply replies review right send sending sent short she should so"
+        " still subject text than thanks that the their them then there these they thing things"
+        " this those to today tomorrow tonight two unsent update up us version waiting was we"
+        " week were what when whenever which while who will with yes you your yours re afternoon"
+        " follow followup monday tuesday wednesday thursday friday saturday sunday january"
+        " february march april may june july august september october november december google"
+        " googlemail outlook net gov read check give keep paste leave attach add both use look"
+        " see change make let put quickly done remember three four five saved made updated"
+        " created am pm ok pr et hw id do go dr mr mrs ms vs st status reminder remaining"
+        " pending summary todo tip step optional important urgent todos outstanding fyi deadline"
+        " prof professor result task fact context goal answer decision plan recap overview"
+        " problem question ask final revised caution warning info heads items line move needed"
+        " settings steps turn calendar docs drive sheets thank"
+    ).split()
 )
 
 
 def _words(text: str) -> set[str]:
-    """TEXT's words of three letters or more that could tell one draft from another. An
-    address gives its local part: every colleague shares the domain."""
+    """TEXT's words of two letters or more that could tell one draft from another."""
     import re
 
-    text = re.sub(r"@[\w.-]+", " ", text.lower())
-    return {w for w in re.findall(r"[^\W_]{3,}", text) if w not in COMMON}
+    return set(re.findall(r"[^\W_]{2,}", text.lower())) - COMMON
 
 
-def _names(text: str) -> set[str]:
-    """The capitalised words of TEXT, lower-cased, less the common ones."""
+# Who a sentence says an email is for: "send Dr Roe", "to Ann", "Ann is waiting",
+# "Ann's reply", "the Ann email", and "to Ann, Bo Roe and Dr Li", but not "to Ann's question".
+# A word in capitals (PDF) is no name.
+PERSON = r"[A-Z](?![A-Z])\w+(?: [A-Z](?![A-Z])\w+){0,2}"
+NAMES = rf"({PERSON}(?:(?:,| and|, and| &) {PERSON})*)"
+ADDRESSEE = (
+    rf"\b(?i:to|for|send|re-?send) {NAMES}\b(?!')"
+    rf"|^\W*{NAMES}(?= (?:is (?:still )?waiting|(?:still )?needs|wants|asked)\b)"
+    rf"|\b{NAMES}(?='s (?:reply|e-?mail|draft|follow-?up)\b)"
+    rf"|\b(?:[Tt]he|[Yy]our) {NAMES}(?= (?:reply|e-?mail|draft|follow-?up)\b)"
+)
+# "Ann: unsent", but "School: the reply to Ann" is about Ann.
+LABEL = rf"^\W*{NAMES}(?=\W*:)"
+# A mailbox named by a word of its address's domain, or by its epistole account.
+A_BOX = r"\w+ (?:gmail|drafts|inbox(?:es)?|mailbox(?:es)?|accounts?|mail)\b"
+IN_MAILBOX = (
+    rf"(?i)\b(?={A_BOX})(\w+)"
+    rf"|\b(?:in|from) {WHOSE} (\w+) (?=e-?mail\b)"
+)
+# "Your Work and personal Gmail", "your Work Gmail and your personal one" name a second.
+IN_TWO = (
+    rf"(?i)\b(\w+)(?:/|, |,? (?:and|or|&) )(?:(?:in|{WHOSE}) )*(?={A_BOX})"
+    rf"|\b{WHOSE} (\w+) ones?\b"
+)
+# epistole's create_draft names the address behind an account.
+CREATED_IN = r"\bcreated in (\S+) \([^@\s]+@([\w.-]+)\)"
+IN_DRAFTS = r"(?i)(?<![\w-])(?:in|is|label):drafts?\b"
+# "in:drafts OR in:sent" finds mail that was sent too, and its rows do not say which.
+OTHER_MAIL = (
+    r"(?i)(?<!-)\bin:(?!drafts?\b)|:drafts?\s+OR\b|\bOR\s+\(*(?:in|is|label):drafts?\b"
+    r"|\{[^}]*(?:in|is|label):drafts?\b"
+)
+# A query of which a hit need not match every name.
+EITHER = r"\bOR\b|[{|]|(?:^|[\s(])-"
+# What a listing says when an account failed, and when it is one page of several.
+ERRORS = "errors"
+MORE = {"not_shown", "next_page_token", "nextPageToken"}
+# Keys of a result that tell about the search, not about a draft.
+NOT_A_DRAFT = {ERRORS, "account", "error", *MORE}
+# A body may name anyone; its greeting names the reader. Tags are read as line ends.
+BODY_HEAD = 2000
+GREETING = (
+    r"\s*(?:(?i:hello|hi|hey|good (?:morning|afternoon|evening|day)), )?"
+    rf"[^,!;:\n]{{0,{GREETING_MAX}}}"
+)
+BODIES = ("body", "html", "plaintextBody", "htmlBody", "snippet")
+
+
+def _domain(domain: str) -> set[str]:
+    """The words that name a mailbox by its address's DOMAIN. One at gmail.com is personal."""
+    return _words(domain) or {"personal"}
+
+
+def _greeting(body: str) -> str:
     import re
 
-    return _words(" ".join(re.findall(r"\b[^\W\d_a-z]\w+", text)))
-
-
-def _flat(value: object) -> str:
-    return " ".join(map(str, value)) if isinstance(value, list) else str(value or "")
+    return re.findall(GREETING, re.sub(r"<[^<>]*>", "\n", body[:BODY_HEAD]))[0]
 
 
 def _drafts_query(query: str) -> str | None:
-    """The rest of an epistole QUERY that searches drafts, or None when it does not."""
+    """The rest of an epistole QUERY that searches drafts alone, or None when it does not."""
     import re
 
-    rest, n = re.subn(r"(?<![\w-])(?:in|is|label):drafts?\b", " ", query, flags=re.I)
-    return rest.strip() if n else None
+    rest, n = re.subn(IN_DRAFTS, " ", query)
+    return rest.strip(" ()") if n and not re.search(OTHER_MAIL, query) else None
 
 
 class Looks:
@@ -373,19 +501,27 @@ class Looks:
     def __init__(self, calls: list[Call], head: bytes) -> None:
         import re
 
-        names = [c.name.encode() for c in calls]
-        joined = head + b" ".join(b'"' + n + b'"' for n in names)
-        self.connectors = {
-            m.decode() for m in re.findall(rb'"(mcp__[\w-]+?__list_drafts)"', joined)
-        }
-        found = re.search(rb'"(mcp__[\w-]*epistole__search)"', joined)
-        self.epistole = found.group(1).decode() if found else None
+        names = head + json.dumps([call.name for call in calls]).encode()
+        # Each connector's list_drafts tool, with the words of its account's domain when known.
         self.accounts = self._accounts(head)
+        self.connectors = {m.decode() for m in re.findall(rb'"(mcp__[\w-]+?__list_drafts)"', names)}
+        self.connectors |= set(self.accounts)
+        found = re.search(rb'"(mcp__[\w-]*epistole__search)"', names)
+        self.epistole = found.group(1).decode() if found else ""
         self.everywhere = False
         self.listed: set[str] = set()  # connectors listed whole
         self.aliases: set[str] = set()  # epistole accounts listed whole
-        self.narrow: set[str] = set()
-        self.any_narrow = False
+        # Each look: the words that name its mailbox (None when any), the words of the drafts it
+        # showed, and whether it listed that mailbox whole.
+        self.looks: list[tuple[set[str] | None, set[str], bool]] = []
+        self.known = set().union(*self.accounts.values())  # words that name a mailbox
+        # Each epistole account whose address a call showed, with the words of its domain.
+        self.domains = {
+            alias.lower(): _domain(domain)
+            for call in calls
+            for _, text in call.shown
+            for alias, domain in re.findall(CREATED_IN, text)
+        }
         for call in calls:
             self._add(call)
 
@@ -398,41 +534,56 @@ class Looks:
         found = {}
         pattern = rb"## claude\.ai ([\w. -]{1,80}?)\\nAccount address: [\w.+-]+@([\w.-]+)"
         for name, domain in re.findall(pattern, head):
-            tool = "mcp__claude_ai_" + re.sub(r"[^\w-]", "_", name.decode()) + LISTING
-            labels = domain.decode().lower().split(".")
-            found[tool] = {w for w in labels if len(w) > 2 and w not in NOT_MAILBOX}
+            if name.startswith(b"Gmail"):
+                tool = "mcp__claude_ai_" + re.sub(r"[^\w-]", "_", name.decode()) + LISTING
+                found[tool] = _domain(domain.decode())
         return found
 
+    def _box(self, call: Call) -> set[str] | None:
+        """The words that name the mailbox CALL looked at, or None when it may be any."""
+        if "epistole" not in call.name:
+            return self.accounts.get(call.name.rpartition("__")[0] + LISTING)
+        alias = str(call.input.get("account") or "")
+        if not alias:  # taken from an id such as "work:r-123"
+            ref = str(call.input.get("draft_id") or call.input.get("reply_to"))
+            alias = ref.rpartition(":")[0]
+        alias = alias.lower()
+        return None if alias in ("", "all") else {alias} | self.domains.get(alias, set())
+
     def _add(self, call: Call) -> None:
+        if call.failed:
+            if call.name == self.epistole:
+                self.epistole = ""  # name another tool in the refusal
+            return
         import re
 
-        shown = _flat(call.input.get("query"))
+        box = self._box(call)
+        self.known |= box or set()
+        query = str(call.input.get("query") or "")
+        texts = [(key, text) for key, text in call.shown if key not in NOT_A_DRAFT]
+        whole = False
         if call.name.endswith(EPISTOLE_SEARCH):
-            rest = _drafts_query(shown)
+            rest = _drafts_query(query)
             if rest is None:
                 return
-            alias = _flat(call.input.get("account")).lower()
-            # An account that failed is listed under "errors", so the look was not whole.
-            if not rest and alias == "all" and not re.search(r'errors\\+"', call.result):
-                self.everywhere = True
-            elif not rest and alias != "all":
-                self.aliases.add(alias)
-            else:
-                self._one(rest, call.result)
+            if any(key == ERRORS for key, _ in call.shown):
+                self.epistole = ""
+            elif not rest and not _partial(call):
+                whole = True
+                self.everywhere |= box is None
+                self.aliases |= box or set()
         elif call.name.endswith(LISTING):
-            if shown.strip():
-                self._one(shown, call.result)
-            else:
+            if not query.strip() and not _partial(call):
+                whole = True
                 self.listed.add(call.name)
-        else:
-            fields = " ".join(_flat(call.input.get(k)) for k in ("to", "cc", "subject"))
-            # The greeting names the reader; the rest of a body may name anyone.
-            greeting = _flat(call.input.get("body")).lstrip().partition("\n")[0][:120]
-            self._one(fields, f"{greeting} {call.result}")
-
-    def _one(self, words: str, text: str) -> None:
-        self.any_narrow = True
-        self.narrow |= _words(words) | _names(text)
+        else:  # a draft made or changed is what its input says
+            texts = texts + _flatten(call.input)
+        words = _words(" ".join(_greeting(t) if key in BODIES else t for key, t in texts))
+        if words and not re.search(EITHER, query):
+            # epistole's rows do not say who a draft is to, but each fits the query.
+            words |= _words(query)
+        if words or whole:  # a search that found nothing showed no draft
+            self.looks.append((box, words, whole))
 
     def cover(self, unit: str) -> bool:
         """Whether a look covers UNIT, a sentence that says an email is still to be sent."""
@@ -440,39 +591,64 @@ class Looks:
 
         if self.everywhere:
             return True
-        if self.listed and self.listed >= self.connectors:
+        left = {
+            tool
+            for tool in self.connectors - self.listed
+            if not self.accounts.get(tool, set()) & self.aliases
+        }
+        if self.connectors and not left:
             return True
-        words = _words(unit)
-        if words & self.aliases:
+        boxes = {"".join(found).lower() for found in re.findall(IN_MAILBOX, unit)}
+        second = {"".join(found).lower() for found in re.findall(IN_TWO, unit)}
+        named = (boxes | second) & self.known
+        near = [look for look in self.looks if look[0] is None or not named or look[0] & named]
+        seen = [[whole for box, _, whole in near if name in (box or ())] for name in named]
+        if named and all(any(wholes) for wholes in seen):
             return True
-        if any(words & self.accounts.get(tool, set()) for tool in self.listed):
-            return True
-        if not self.any_narrow:
-            return False
-        # "It is in your drafts, with Ann copied" says more about the draft just looked at.
-        if re.match(r"\W*(?:it|this|they|these|both)\b", unit, re.I):
-            return True
-        # "your Work Gmail drafts" names a mailbox, not a draft, and a sentence's first word is
-        # capitalised whatever it is.
-        rest = re.sub(r"(?i)\b\w+ (?=(?:gmail|drafts|inbox|mailbox)\b)", "", unit)
-        first = re.match(r"\W*\w+", rest)
-        named = _names(rest[first.end() :] if first else rest)
-        return not named or bool(_words(rest) & self.narrow)
+        if any(not wholes for wholes in seen) and not any(box is None for box, _, _ in near):
+            return False  # "one in your Work drafts and one in your personal ones"
+        # "Your Work reply" names a mailbox, not a reader.
+        named_to = ["".join(found) for found in re.findall(ADDRESSEE, unit)]
+        named_to = named_to or re.findall(LABEL, unit)
+        people = [
+            _words(person) - self.known - boxes
+            for names in named_to
+            for person in re.split(r", and |, | and | & ", names)
+        ]
+        if any(people):
+            # Each by the first name or the last; "Ann" is also the start of annroe@example.org.
+            shown = set().union(*(words for _, words, _ in near))
+            return all(any(w.startswith(tuple(p)) for w in shown) for p in people if p)
+        # It names nobody, so it is about the draft just looked at. A list shows many.
+        return any(not whole for _, _, whole in near)
 
     def calls_to_make(self) -> str:
         if self.epistole:
-            return f'{self.epistole} with account "all" and query "in:drafts"'
+            return f'{self.epistole} with account "all", query "in:drafts" and max_results 50'
         missing = sorted(self.connectors - self.listed)
         if missing:
-            return " and ".join(missing)
+            return " and ".join(missing) + " with pageSize 50 and no query"
         return "your mail tool that lists the drafts folder, for every mailbox"
+
+
+def _partial(call: Call) -> bool:
+    """Whether a listing shows only some of the drafts it could: a later page, a page with more
+    after it, or as many rows from one account as were asked for (epistole says nothing then)."""
+    if call.input.get("page_token") or call.input.get("pageToken"):
+        return True
+    if any(key in MORE for key, _ in call.shown):
+        return True
+    rows = [text.partition(":")[0] for key, text in call.shown if key == "thread" and text]
+    asked = call.input.get("max_results")
+    page = min(asked, 50) if isinstance(asked, int) else 10  # as epistole reads it
+    return any(rows.count(a) >= page for a in rows)
 
 
 def reason_for(unit: str, looks: Looks) -> str:
     said = unit if len(unit) <= 160 else unit[:157] + "..."
     return (
-        f'phylax {OPTION}: your message says an email still has to be sent ("{said}"), but you '
-        "have not looked at the drafts since the user's last message, and they may have sent it "
+        f'phylax {OPTION}: your message says an email still has to be sent ("{said}"), but no '
+        "look at the drafts since the user's last message covers it, and they may have sent it "
         f"already. Call {looks.calls_to_make()} now, then search Sent for that person. If it was "
         "sent, tell the user your message was wrong; if it is still a draft, say you checked. "
         "If you have no mail tool, say you could not check. If that sentence is not about an "
@@ -510,7 +686,7 @@ def verdict(message: str, transcript: str, now: float) -> tuple[str, str] | None
 
 
 def main() -> int:
-    data = None
+    data: object = {}
     try:
         data = json.loads(sys.stdin.buffer.read())
         if data.get("stop_hook_active"):
@@ -518,7 +694,7 @@ def main() -> int:
         message = data.get("last_assistant_message")
         if not message:
             return 0  # a turn that ended without text
-        refused = verdict(message, str(data.get("transcript_path") or ""), time.time())
+        refused = verdict(message, str(data.get("transcript_path")), time.time())
     except Exception as exc:
         unchecked(f"cannot check the message ({type(exc).__name__}: {exc})", data)
         return 0

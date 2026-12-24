@@ -25,7 +25,7 @@ drafts.
 
 ## Next
 
-Reviews until one is clean, then the owner's merge.
+Reviews are finished (14 rounds; what was left is in the PR's Limits). CI, then the merge.
 
 ## Verify
 

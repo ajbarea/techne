@@ -1,6 +1,6 @@
 # phylax
 
-Opt-in Claude Code hooks: refuse attribution lines in commits and PRs, refuse staging COMMITS.md, refuse commits and pushes that carry a secret, refuse issue and PR bodies past their length budget, warn on commits in a main checkout, refuse a subagent call that would silently inherit the session's model, restart idle sessions onto an updated Claude Code, and route work to cheaper models while the usage allowance burns too fast.
+Opt-in Claude Code hooks: refuse attribution lines in commits and PRs, refuse staging COMMITS.md, refuse commits and pushes that carry a secret, refuse issue and PR bodies past their length budget, warn on commits in a main checkout, refuse a subagent call that would silently inherit the session's model, refuse a final message that calls an email unsent without a look at the drafts, restart idle sessions onto an updated Claude Code, and route work to cheaper models while the usage allowance burns too fast.
 
 ```
 /plugin marketplace add ajbarea/techne

@@ -109,17 +109,24 @@ The mod checks every Bash command that names `git` or `gh` anywhere, so `time gi
 
 | Call since your last message | What it covers |
 |---|---|
-| A Gmail connector's `list_drafts` without a query | That connector's mailbox. With several connectors, all of them are needed unless the sentence names the listed mailbox by a word of its address's domain. |
+| A Gmail connector's `list_drafts` without a query | That connector's mailbox, and sentences about a draft it showed. For any other sentence every connector is needed, unless the sentence names the listed mailbox, as in "your Work Gmail" for an address at `work.example.edu` or "your personal Gmail" for one at gmail.com. A sentence that names two mailboxes needs both. |
 | epistole's `search` for `in:drafts` alone | The account named, or every account with `all`, unless one of them failed. |
-| `list_drafts` or an `in:drafts` search with more words, `get_draft`, `create_draft`, `update_draft` | Sentences that share a name or subject word with it, or name nobody. |
-| A search of sent mail, or a Gmail connector's `search_threads` | Nothing: neither returns drafts. |
+| `list_drafts` or an `in:drafts` search with more words, one page of several, `get_draft`, `create_draft`, `update_draft` | A sentence whose addressee it showed ("send Nadia the reply", "Nadia's draft"), or that names no addressee, unless the sentence names another account it knows of. A search that finds nothing covers nothing. |
+| A search of sent mail, one that may return sent mail too (`in:drafts OR in:sent`), or a Gmail connector's `search_threads` | Nothing: a hit need not be a draft. |
 
 Its limits:
 
 - The message is on screen before the hook runs. The refusal makes Claude correct it in the same turn; it hides nothing.
 - The wording match is a heuristic for English. It prefers a needless lookup to a missed email, so some sentences about a form, a slide or a chat message trip it.
+- A sentence that names another kind of message, such as a pull request, a LinkedIn note or a survey, counts only when it also says email, Gmail or drafts folder.
 - It refuses at most once a turn. When another plugin's Stop hook refuses first, the message that follows is not checked.
+- With one epistole account only, `account: "all"` is still the call that covers a message that names no mailbox.
 - A drafts listing made by a subagent or a script the session ran is not seen, so it asks for one more.
+- epistole's `all` counts for every mailbox, even one that only a Gmail connector holds, since its answer does not list the accounts it searched. Listing every Gmail connector counts for every mailbox too, even one that only epistole holds.
+- An epistole account is known by its alias, and by its address once `create_draft` has shown it since your last message. A mailbox name that matches no account it knows ("your school Gmail" for `example.edu`) is not read as a different mailbox.
+- An addressee is a capitalised name ("send Nadia", "Nadia's reply"), not one all in capitals ("HR"); every one a sentence names needs a look. An everyday word ("Will", "April") is not read as a name, but a place or topic in a name's place is ("the trip to Boston", "School: the reply is ready"), so such a sentence can ask for one lookup too many. A name the draft shows only as an unrelated address ("jqr17@") does not match it.
+- A sentence that names nobody, such as a heading over a list of drafts, is covered by any one draft seen. The names in the list are not checked.
+- With more than 50 drafts in one mailbox, or more than epistole fits in one answer, no single page counts as the whole folder.
 - It reads the last 32 MB of the transcript.
 
 ## Restart on update
