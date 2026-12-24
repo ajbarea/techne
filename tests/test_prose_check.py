@@ -177,9 +177,9 @@ def test_no_section_flags_a_word_the_lab_publishes(pc):
     """The lab's own papers use these words, so a gate that flags one is wrong about the field."""
     sections = glossary_sections(pc.GLOSSARY)
     allowed = sections.pop(FIELD_VOCABULARY)
-    assert {"safety", "robust", "trustworthy"} <= set(allowed)
+    assert {"safety", "robust", "trustworthy", "leveraged", "utilization"} <= set(allowed)
     listed = [term for terms in sections.values() for term in terms]
-    flagged = [(w, t) for w in allowed for t in listed if re.fullmatch(t, w, re.I)]
+    flagged = [(w, t) for w in allowed for t in listed if re.search(rf"\b(?:{t})\b", w, re.I)]
     assert flagged == []
     assert [w for w in allowed if pc.check(f"The {w} system runs.")] == []
 

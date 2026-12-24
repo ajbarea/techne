@@ -11,23 +11,24 @@ solution" in a docstring is slop.
 
 ## Field vocabulary (never flag)
 
-Words the maintainer's lab uses in its published papers. They are normal in the
-field, so no section below may list one, and `tests/test_prose_check.py` fails if
-one comes back. A new lab paper that uses a listed word moves that word here.
+Words the maintainer's lab writes, in any paper, draft or thesis. They are normal in
+the field, so no section below may match one, and `tests/test_prose_check.py` fails if
+one comes back. A lab text that uses a listed word moves that word here.
 
 - `safety`, `safe`, `robust`, `robustly`, `robustness`, `trustworthy`, `trustworthiness`, `trust`
 - `secure`, `security`, `reliable`, `reliability`, `resilient`, `resilience`
 - `comprehensive`, `state-of-the-art`, `modern`, `up-to-date`, `synergy`
 - `crucial`, `paramount`, `delve`, `delves`, `harnessing the power`, `potentially`
-- `leverage`, `leveraging`, `utilize`, `utilizes`, `utilizing`, `facilitate`, `facilitates`
+- `leverage`, `leverages`, `leveraged`, `leveraging`, `facilitate`, `facilitates`, `facilitated`, `facilitating`
+- `utilize`, `utilizes`, `utilized`, `utilizing`, `utilization`, `utilise`, `utilised`
+- `vital`, `out-of-the-box`, `out of the box`, `production-ready`, `with ease`, `LLM`
 
 ## Marketing / hype padding
 
 - `elegant(ly)?`, `holistic`
 - `powerful`, `blazing(ly)?`, `lightning[- ]fast`, `battle[- ]tested`
-- `production[- ]ready`, `enterprise[- ]grade`, `industry[- ]standard`
-- `seamless(ly)?`, `effortlessly`, `with ease`, `painlessly`
-- `out[- ]of[- ]the[- ]box`
+- `enterprise[- ]grade`, `industry[- ]standard`
+- `seamless(ly)?`, `effortlessly`, `painlessly`
 - `cutting[- ]edge`, `next[- ]generation`
 - `future[- ]proof` (unless the code provably is)
 - `game[- ]?chang(er|ing)`, `revolutionary`, `transformative` (as adjectives for your own code)
@@ -41,7 +42,7 @@ Easy to grep for, high signal.
 
 - `tapestry`
 - `meticulous(ly)?`
-- `pivotal`, `vital` (as hedge emphasis in prose)
+- `pivotal` (as hedge emphasis in prose)
 - `navigat(e|es|ing) the (complexit(y|ies)|landscape|nuances|intricacies)`
 - `in the realm of`, `in the world of`, `in today'?s .* world`
 - `it'?s no secret that`, `it goes without saying`, `needless to say`
@@ -87,7 +88,7 @@ Resolution for each real hit:
 ## Self-referential AI framing
 
 - `AI (?:assistant|debugger|debug)`
-- `LLM`, `for (?:model|AI) consumption`
+- `for (?:model|AI) consumption`
 - `designed so an? (?:AI|assistant|model)`
 - `AI-DEBUG`, `AI HINTS?`
 
