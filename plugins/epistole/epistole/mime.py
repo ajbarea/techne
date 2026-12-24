@@ -146,7 +146,7 @@ def sign(body: str, html: str | None, signature: str) -> tuple[str, str | None]:
             break
     text = f"{body}\n\n-- \n{sig_text}\n" if sig_text else f"{body}\n"
     block = (
-        '<br clear="all"><div dir="ltr" class="gmail_signature" '
+        '<br clear="all"><div><br></div><div dir="ltr" class="gmail_signature" '
         f'data-smartmail="gmail_signature">{signature}</div>'
     )
     if not html:

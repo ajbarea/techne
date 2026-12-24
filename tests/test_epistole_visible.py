@@ -376,10 +376,40 @@ def test_quotes_and_rules_as_mail_programs_write_them():
     for rule in ('style="display:inline-block;width:98%" tabindex="-1"', 'size="1" width="100%"'):
         assert seen(f"a<hr {rule}>b") == "a\n\nb"
     assert seen('<ul type="disc"><li>a</li></ul>') == "- a"
+    # What an Apple Mail quote may hold inside a Gmail one.
+    bar = '<blockquote style="margin:0 0 0 .8ex;border-left:1px #ccc solid;padding-left:1ex">'
+    for line in (
+        '<p style="margin-left:0.5in">b</p>',
+        '<div style="max-width:600px;margin:0 auto">b</div>',
+        '<div align="center">b</div>',
+        "<div>" + "&nbsp;" * 8 + "b</div>",
+    ):
+        quoted = (
+            f'Hi{bar}On Monday:<blockquote type="cite"><p>a</p>{line}</blockquote></blockquote>'
+        )
+        assert "> > a\n" in seen(quoted)
+    outlook = '<div style="border:none;border-left:solid blue 1.5pt;padding:0 0 0 4pt">a'
+    assert seen(f"{outlook}{bar}b</blockquote></div>") == "a\n\n> b"
     mixed = '<blockquote type="cite"><div dir="auto">a</div></blockquote>'
     assert seen(f'<div align="right">x</div>{mixed}') == "x\n\n> a"
     assert seen('<span style="font-size:9px">Now </span><font size="7">PAY</font>') == "Now PAY"
     assert sendable("at 9:00 AM", "at 9:00 AM", "at 9:00\u202fAM")
+
+
+def test_an_answer_does_not_pass_as_quoted_text():
+    approved = "> Can you pay?\n> Yes, I will."
+    apart = "> Can you pay?\nYes, I will."
+    for html in (
+        "&gt; Can you pay?<br>Yes, I will.",
+        " &gt; Can you pay?<br>Yes, I will.",
+        "&nbsp;&gt; Can you pay?<br>Yes, I will.",
+        "<b>&gt; Can you pay?</b><br>Yes, I will.",
+        "<blockquote>Can you pay?</blockquote>Yes, I will.",
+    ):
+        assert not sendable(approved, approved, html)
+        assert sendable(apart, apart, html)
+    quote = "<blockquote>Can you pay?<br>Yes, I will.</blockquote>"
+    assert not sendable(approved, " > Can you pay?\nYes, I will.", quote)
 
 
 def test_a_quoted_reply_is_part_of_the_text():
@@ -400,7 +430,7 @@ def test_a_quoted_reply_is_part_of_the_text():
 def test_a_signature_gmail_marks_reads_like_its_plain_form():
     prefix = '<span class="gmail_signature_prefix">-- </span><br>'
     sig = '<div dir="ltr" class="gmail_signature" data-smartmail="gmail_signature">Sam</div>'
-    for html in (f"Hi<br>{sig}", f"Hi<div><br></div>{prefix}{sig}"):
+    for html in (f"Hi<br><br>{sig}", f"Hi<div><br></div>{prefix}{sig}"):
         assert sendable("Hi\n\n-- \nSam", "Hi\r\n\r\n-- \r\nSam", html)
         assert not sendable("Hi", "Hi", html)
         assert not sendable("Hi\n\n-- \nSam", "Hi", html)
@@ -413,9 +443,11 @@ def test_a_signature_gmail_marks_reads_like_its_plain_form():
     quoted = f"<div>Hi</div><blockquote>{bare}</blockquote>"
     assert sendable("Hi\n\n> Hi\n>\n> Sam", "Hi\n\n> Hi\n>\n> --\n> Sam", quoted)
     assert seen('Hi<div class="gmail_signature"><br></div>') == "Hi"
-    indented = 'Hi<br><div class="gmail_signature"><blockquote>Sam</blockquote></div>'
+    indented = 'Hi<br><br><div class="gmail_signature"><blockquote>Sam</blockquote></div>'
     assert sendable("Hi\n\n> Sam", "Hi\n\n-- \n> Sam", indented)
-    twice = "Hi<br><br>--<br>" + '<div class="gmail_signature">Sam</div>'
+    # Right below the text there is no break, so no "--" stands for one.
+    assert seen('Hi<div class="gmail_signature">Sam</div>') == "Hi Sam"
+    twice = "Hi<br><br>--<br><br>" + '<div class="gmail_signature">Sam</div>'
     assert sendable("Hi\n\n--\n\n-- \nSam", "Hi\n\n--\n\n-- \nSam", twice)
 
 
@@ -554,6 +586,31 @@ SHOWN_OTHERWISE = [
     "not&#11;able",
     "$10&shy;50",
     "We owe&#x1680;500.",
+    'not<hr style="display:inline;border:0">able',
+    'not<hr style="display:inline-block;border:0">able',
+    'not<hr style="display:inline-block;width:98%;width:auto" width="1">able',
+    '<div style="font-size:9px"><h1 style="font-size:100%"><span style="font-size:36px">not</span> '
+    '<span style="font-size:36px">able</span></h1></div>',
+    '<div style="font-size:9px"><font size="7">not</font>'
+    '<span style="font-size:24px;font-size:inherit"> </span><font size="7">able</font></div>',
+    '<font size="7">not<font size="5">&thinsp;</font>able</font>',
+    '<div style="font-size:9px"><table><tr><td><h1>not<span style="font-size:9px"> </span>able</h1>'
+    "</td></tr></table></div>",
+    '<div style="font-size:40px"><div style="margin-left:1em">a</div></div>'
+    "<blockquote>b</blockquote>",
+    '<div style="font-size:40px">&emsp;a</div><blockquote>b</blockquote>',
+    '<table cellspacing="39"><tr><td>a</td></tr></table><blockquote>b</blockquote>',
+    "<ul>a</ul><blockquote>b</blockquote>",
+    "<ul><div>a</div></ul><blockquote>b</blockquote>",
+    "<ul><li><p>a</p><p>b</p></li></ul><blockquote>c</blockquote>",
+    '<center><div style="max-width:300px" align="left">a</div></center><blockquote>b</blockquote>',
+    '<div align="center"><table width="400"><tr><td align="left">a</td></tr></table></div>'
+    "<blockquote>b</blockquote>",
+    '<div style="border-left:1px solid #ccc;padding-left:1ex">a</div>'
+    '<blockquote style="margin:0;border-left:1px solid #ccc;padding-left:1ex">b</blockquote>',
+    '<table><tr><td style="padding-bottom:47px">We do</td><td>not agree</td></tr></table>',
+    '<blockquote dir="rtl" style="margin:0;border-right:1px solid #ccc"><div dir="ltr">b</div>'
+    "</blockquote>",
     "not&hairsp;able",
     '<div style="font-size:48px">not<span style="font-size:9px"> </span>able</div>',
     '<h1>not<font size="1"> </font>able</h1>',

@@ -70,7 +70,8 @@ def _clean(text: str) -> str:
 
 # --- one form for plain text and rendered HTML ---
 
-_QUOTED = re.compile(r"((?:>[ \t]?)*)(.*)", re.DOTALL)
+# ">" quotes a line even after spaces or in bold, as it looks to a reader.
+_QUOTED = re.compile(rf"((?:[{_GAPS}\t{_ALL_MARKS}]*>)*)(.*)", re.DOTALL)
 
 
 def canonical(text: str) -> str:
@@ -85,7 +86,7 @@ def _paragraphs(text: str) -> str:
     for line in text.split("\n"):
         m = _QUOTED.fullmatch(line)
         assert m  # both groups can be empty
-        depth, words = m[1].count(">"), m[2].split()
+        depth, words = m[1].count(">"), ("".join(_MARKS.findall(m[1])) + m[2]).split()
         shown = _MARKS.sub("", "".join(words))
         if not shown:
             current = None
@@ -420,9 +421,16 @@ class _Box:
     last: str = ""  # a cell's last text
     signs: str | None = None  # the quoting of a signature that has not shown text yet
     border: list[_Border] = field(default_factory=lambda: [_Border() for _ in range(4)])
-    size: float = 16.0  # of its text
-    left: float = 0.0  # how far other than by a quote or a list its text is moved in
+    small: float = 16.0  # the least size its text can have, and the largest
+    big: float = 16.0
+    outer: tuple[float, float] = (16.0, 16.0)  # the same of the element around it
+    low: float = 0.0  # the least its text is moved in from the left, and the most
+    high: float = 0.0
+    bars: int = 0  # lines down its side and those of the elements around it
     aligned: bool = False  # its text does not start at the left
+    moved: bool = False  # nor does a block in it
+    wide: bool = False  # a rule as wide as the page
+    inline: bool = False  # a rule that text can stand beside
     barred: bool = False  # a quote with a line down its side
     raised: bool = False  # it says where its cells set their text
     grounds: set[_Rgb] = field(default_factory=lambda: {_WHITE})  # behind it and around it
@@ -462,10 +470,13 @@ class _Page:
         self.em_markers = 0.0  # the same, where the room follows the font
         self.longest = 0  # word, in characters
         self.blank_ems = 0.0  # the widest run of spaces, in font sizes
-        self.unbarred = inf  # the least indent of a quote shown by that alone
-        self.shift = 0.0  # the largest indent of text that is no quote
+        # The quotes: how deep each is, whether a line marks it, its indent and its lines.
+        self.quotes: list[tuple[int, bool, float, int]] = []
+        # For the text at each depth, its largest indent and most lines.
+        self.texts: dict[int, tuple[float, int]] = {}
         self.tall = False  # a cell with room to set its text higher or lower than the next
         self.cell_tops: set[float] = set()  # the padding above the text of each cell
+        self.cell_bottoms: set[float] = set()  # and below it
         self.ruled = False  # a line drawn under or over text
 
     def check(self) -> None:
@@ -486,10 +497,15 @@ class _Page:
         em = min(1.0, min(self.sizes) * min(self.headings) * self.code / 16)
         if max(self.markers, self.em_markers / em) * max(self.sizes) > 1:
             raise Unreadable("its HTML cuts off the number of a list item")
-        shift = self.shift + (self.blank_ems * largest if self.blank_ems > 1 else 0)
-        if self.unbarred - shift < 12:
-            raise Unreadable("its HTML has a <blockquote> no further in than other text")
-        uneven = max(self.cell_tops, default=0) - min(self.cell_tops, default=0) > 16
+        for depth, barred, left, bars in self.quotes:
+            for less in range(depth):
+                indent, lines = self.texts.get(less, (-inf, -1))
+                if lines >= bars if barred else left - indent < 12:
+                    raise Unreadable("its HTML has a <blockquote> that looks like the text by it")
+        uneven = any(
+            max(room, default=0) - min(room, default=0) > 16
+            for room in (self.cell_tops, self.cell_bottoms)
+        )
         mixed = {"top", "bottom"} <= self.cell_edges or (self.tall and len(self.cell_edges) > 1)
         if mixed or uneven:
             raise Unreadable("its HTML sets the cells of a table at different heights")
@@ -500,6 +516,11 @@ class _Page:
         blank = self.blank_lines * largest * max(1.25, *ratios, 0)
         if blank > MAX_ROOM_PX or self.blank_ems * largest > MAX_INDENT_PX:
             raise Unreadable("its HTML pushes text far away with blank lines or spaces")
+
+    def stand(self, depth: int, indent: float, bars: int) -> None:
+        """Note where a line of text at this depth of quoting begins."""
+        most, lines = self.texts.get(depth, (0.0, 0))
+        self.texts[depth] = max(most, indent), max(lines, bars)
 
     def font(self, faces: str) -> bool:
         names = [n.strip().strip("\"'").strip() for n in faces.lower().split(",")]
@@ -545,7 +566,10 @@ class _Page:
         if name == "font-family":
             return self.font(value)
         if name == "font-size":
-            return value in ("inherit", "100%", "1em") or self._sized(box, value)
+            if value in ("inherit", "100%", "1em"):
+                box.small, box.big = box.outer
+                return True
+            return self._sized(box, value)
         if name == "line-height":
             return self._line_height(value)
         if name.startswith(("margin", "padding", "border")):
@@ -555,7 +579,7 @@ class _Page:
                 return False
         if name.startswith("margin"):
             if "auto" in value:
-                box.left = inf
+                box.high = inf
             return self._spacing(box.margin, name.removeprefix("margin"), value)
         if name.startswith("padding"):
             return self._spacing(box.padding, name.removeprefix("padding"), value)
@@ -587,7 +611,7 @@ class _Page:
         if size is None or not MIN_TEXT_PX <= size <= MAX_TEXT_PX:
             return False
         self.sizes.add(size)
-        box.size = size
+        box.small = box.big = size
         return True
 
     def _line_height(self, value: str) -> bool:
@@ -650,10 +674,11 @@ class _Page:
     def _extent(self, box: _Box, name: str, value: str) -> bool:
         """Only what cannot make text overflow its box: an image's or a table's size, which grow
         with their text, and a wide limit on a column."""
+        if box.tag == "hr":
+            box.wide = bool(re.fullmatch(r"9[0-9]%|100%", value))
+            return name == "width" and (box.wide or value == "auto")
         if value in ("auto", "none", "100%"):
             return True
-        if box.tag == "hr":
-            return name == "width" and bool(re.fullmatch(r"9[0-9]%", value))
         size = _px(value)
         if size is None or size > 999:
             return False
@@ -665,8 +690,11 @@ class _Page:
         return wide and not box.in_cell
 
     def _display(self, box: _Box, value: str) -> bool:
-        if box.tag in ("img", "hr"):
+        if box.tag == "img":
             return value in ("inline", "inline-block", "block")
+        if box.tag == "hr":
+            box.inline = value == "inline-block"
+            return value in ("inline-block", "block")
         if box.tag in _INLINE:
             box.block = value == "block"
             return value in ("inline", "block")
@@ -798,24 +826,29 @@ class _Reader(HTMLParser):
     # Lines
 
     def _quote(self) -> str:
-        return "> " * sum(b.tag == "blockquote" for b in self.boxes)
+        return "> " * self._depth()
+
+    def _depth(self) -> int:
+        return sum(b.tag == "blockquote" for b in self.boxes)
 
     def _write(self, text: str) -> None:
         """Add TEXT to the line, after whatever is due before the next words."""
         words = _MARKS.sub("", text).strip()
         if words:
+            broken = self.gap or self.space + self.margin >= MIN_BREAK_PX
             for box in self.boxes:
-                if box.signs is not None:
+                if box.signs is not None and (
+                    broken or not self.lines or not self.lines[-1].strip("> ")
+                ):
                     # Gmail's plain text sets a signature off with a "-- " line. The HTML does
                     # not show it unless it is written there, so a text may leave it out.
                     self.lines.append(f"{box.signs}{_SPARE}--{_END_SPARE}")
-                    box.signs = None
+                box.signs = None
             beside = any(
                 row.shows and not cell.shows and cell.tag in ("td", "th")
                 for row, cell in pairwise(self.boxes)
             )
             parts = "".join(self._part(k, words) for k in range(len(self.boxes)))
-            broken = self.gap or self.space + self.margin >= MIN_BREAK_PX
             if broken and self.lines and not beside:
                 self.lines.append("")
             self.gap, self.space, self.margin = False, 0.0, 0.0
@@ -842,7 +875,7 @@ class _Reader(HTMLParser):
         if cell.shows:
             return ""
         if cell.column and not row.shows:  # moved in by an empty cell
-            self.page.shift = inf
+            self.page.stand(self._depth(), inf, 0)
         cell.shows = row.shows = True
         pipes, row.reached = cell.column - row.reached, cell.column
         return "| " * pipes
@@ -901,8 +934,8 @@ class _Reader(HTMLParser):
             ok = parent.tag in _TABLE[tag] and not (tag == "thead" and parent.children)
         elif tag in _PAGE:
             ok = parent.tag in _PAGE[tag] and not (self.lines or self.line.strip(" \t\n"))
-        elif tag == "li":
-            ok = ok and parent.tag in _LISTS
+        elif tag == "li" or parent.tag in _LISTS:
+            ok = ok and parent.tag in _LISTS and tag in _LISTS | {"li"}
         elif tag == "meta":
             ok = parent.tag in ("", "html", "head")
         if parent.tag == "head":
@@ -938,10 +971,15 @@ class _Reader(HTMLParser):
         if "bgcolor" in a and (ground := _colour(a["bgcolor"], attribute=True)):
             box.grounds.add(ground)
         box.in_cell = parent.in_cell or tag in ("td", "th")
-        box.size = parent.size * _HEADING_SIZES.get(tag, 1.0)
+        box.outer = parent.small, parent.big
+        box.small, box.big = (size * _HEADING_SIZES.get(tag, 1.0) for size in box.outer)
+        if tag == "table":  # without a doctype, a browser starts it at the page's size
+            box.small, box.big = min(box.small, 16.0), max(box.big, 16.0)
         box.aligned = parent.aligned or tag in ("center", "th")
+        box.moved = parent.moved or tag == "center"
         if "align" in a:
             box.aligned = a["align"].lower() in ("right", "center")
+            box.moved = box.moved or box.aligned
         for name, colours in (
             ("color", page.text),
             ("link", page.text),
@@ -958,8 +996,8 @@ class _Reader(HTMLParser):
         if tag == "a" and "href" in a:
             page.text.add(_LINK)
         if "size" in a and tag == "font":
-            box.size = (10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0)[int(a["size"]) - 1]
-            page.sizes.add(box.size)
+            box.small = box.big = (10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0)[int(a["size"]) - 1]
+            page.sizes.add(box.big)
         if tag in _HEADINGS:
             page.headings.add(_HEADING_SIZES[tag])
         if tag in _CODE:
@@ -1005,9 +1043,12 @@ class _Reader(HTMLParser):
         if tag in ("td", "th"):
             page.cell_edges |= set() if box.raised else {"middle"}
             page.cell_tops.add(box.padding[0])
+            page.cell_bottoms.add(box.padding[2])
             page.tall = page.tall or box.height > 40
         if tag == "hr" and box.margin[0] + box.margin[2] < MIN_BREAK_PX:
             raise Unreadable("its HTML has a rule with no room around it")
+        if box.inline and not box.wide:
+            raise Unreadable("its HTML has a rule that words can stand beside")
         if tag == "li" and box.way.kind != parent.way.kind:
             raise Unreadable("its HTML could cut off the marker of a right-to-left list item")
         if tag != "img" and box.height > MAX_CELL_PX:
@@ -1025,10 +1066,13 @@ class _Reader(HTMLParser):
         box.room = sides[3]
         box.em_room = bool(re.search(r"[0-9.](?:em|ex|ch)\b", a.get("style", "").lower()))
         sides = [side + box.edge(k) for k, side in enumerate(sides)]
-        if tag == "blockquote" and not box.barred:
-            page.unbarred = min(page.unbarred, sides[3])
-        moved_in = 0.0 if tag in _LISTS | {"blockquote"} else sides[3]
-        box.left += parent.left + moved_in
+        left = sides[3] + (box.spacing if tag in ("td", "th") else 0)
+        box.low = parent.low + left * (min(1.0, box.small / 16) if box.em_room else 1)
+        box.high += parent.high + left * (max(1.0, box.big / 16) if box.em_room else 1)
+        lined = box.barred if tag == "blockquote" else max(box.edge(1), box.edge(3)) >= 1
+        box.bars = parent.bars + (lined and tag not in _TABLE.keys() | {"table"})
+        if tag == "blockquote":
+            page.quotes.append((self._depth() + 1, box.barred, box.low, box.bars))
         box.indent = parent.indent + sides[1] + sides[3]
         beside = sides[1] + sides[3]
         if tag in ("td", "th"):
@@ -1146,36 +1190,51 @@ class _Reader(HTMLParser):
         self.blank = self.blank or (blank and not data.strip(" \t\n"))
         box = self.boxes[-1]
         if data.strip():
-            if self.closed or box.tag in _ROWS or box.tag in ("html", "head"):
+            if self.closed or box.tag in _ROWS | _LISTS or box.tag in ("html", "head"):
                 raise Unreadable("its HTML has text where a browser would move it")
             self.page.deepest = max(self.page.deepest, box.indent)
-            self.page.shift = max(self.page.shift, box.left)
-            back = box.way.kind == "rtl" or (box.way.kind == "auto" and _right_to_left(data))
-            if (box.aligned or back) and any(
-                b.tag == "blockquote" and not b.barred for b in self.boxes
-            ):
-                raise Unreadable("its HTML has a <blockquote> that does not look like one")
             if _right_to_left(data):
                 self.letters = box.way.letters = True
         if box.keep_lines:
             first, *rest = data.split("\n")
-            self._words(first, box.size)
+            self._words(first, box)
             for piece in rest:
                 self._end_line(forced=True)
-                self._words(piece, box.size)
+                self._words(piece, box)
         else:
-            self._words(re.sub(r"[ \t\n]+", " ", data), box.size)
+            self._words(re.sub(r"[ \t\n]+", " ", data), box)
 
-    def _words(self, text: str, size: float) -> None:
+    def _stand(self, text: str, box: _Box) -> None:
+        """Note where a line begins, and refuse a quote whose first words do not stand by its
+        line or at its indent."""
+        back = box.way.kind == "rtl" or (box.way.kind == "auto" and _right_to_left(text))
+        for quote in self.boxes:
+            if quote.tag == "blockquote" and not quote.shows:
+                far = quote.way.kind == "rtl" and not back and not box.aligned
+                if far if quote.barred else box.aligned or back:
+                    raise Unreadable("its HTML has a <blockquote> that does not look like one")
+        lead = text if box.keep_lines else text.lstrip(" ")
+        indent = box.high + _ems(lead[: len(lead) - len(lead.lstrip())]) * box.big
+        if box.moved and not box.aligned:
+            indent = inf
+        if self.item:  # its marker tells it from a quote
+            indent = 0.0
+        self.page.stand(self._depth(), indent, box.bars)
+
+    def _words(self, text: str, box: _Box) -> None:
         """Write text of one size. A space or a point much smaller than the words on both sides
         of it is easily missed."""
+        before = _MARKS.sub("", self.line)
+        if text.strip() and not before.strip():
+            self._stand(before + text, box)
         for part in re.findall(r"[^\W_]+|[\W_]+", text):
             if not part[0].isalnum():
-                self.thinnest = min(self.thinnest, size)
+                thin = 0.75 if re.search("[\u2009\u202f]", part) else 1.0
+                self.thinnest = min(self.thinnest, box.small * thin)
                 continue
-            if self.thinnest < min(self.word_size, size) / 2:
+            if self.thinnest < min(self.word_size, box.big) / 2:
                 raise Unreadable("its HTML has a space or a mark too small beside its words")
-            self.word_size, self.thinnest = size, inf
+            self.word_size, self.thinnest = box.big, inf
         self._write(text)
 
 
