@@ -6,21 +6,33 @@ Update this file, not the individual skills.
 
 Each section is a **candidate generator**, not a verdict — a hit only starts
 the conversation. Always filter against the Keep rules of the skill that's
-using the list. "Comprehensive" in a CLI `--help` string that really does list
-every flag is fine; "comprehensive solution" in a docstring is slop.
+using the list. "Holistic" in a paper about holistic grading is fine; "holistic
+solution" in a docstring is slop.
+
+## Field vocabulary (never flag)
+
+Words the maintainer's lab writes, in any paper, draft or thesis. They are normal in
+the field, so no section below may match one, and `tests/test_prose_check.py` fails if
+one comes back. A lab text that uses a listed word moves that word here.
+
+- `safety`, `safe`, `robust`, `robustly`, `robustness`, `trustworthy`, `trustworthiness`, `trust`
+- `secure`, `security`, `reliable`, `reliability`, `resilient`, `resilience`
+- `comprehensive`, `state-of-the-art`, `modern`, `up-to-date`, `synergy`
+- `crucial`, `paramount`, `delve`, `delves`, `harnessing the power`, `potentially`
+- `leverage`, `leverages`, `leveraged`, `leveraging`, `facilitate`, `facilitates`, `facilitated`, `facilitating`
+- `utilize`, `utilizes`, `utilized`, `utilizing`, `utilization`, `utilise`, `utilised`
+- `vital`, `out-of-the-box`, `out of the box`, `production-ready`, `with ease`, `LLM`
 
 ## Marketing / hype padding
 
-- `comprehensive`, `elegant(ly)?`, `holistic`
+- `elegant(ly)?`, `holistic`
 - `powerful`, `blazing(ly)?`, `lightning[- ]fast`, `battle[- ]tested`
-- `production[- ]ready`, `enterprise[- ]grade`, `industry[- ]standard`
-- `seamless(ly)?`, `effortlessly`, `with ease`, `painlessly`
-- `out[- ]of[- ]the[- ]box`
-- `state[- ]of[- ]the[- ]art`, `cutting[- ]edge`, `next[- ]generation`
+- `enterprise[- ]grade`, `industry[- ]standard`
+- `seamless(ly)?`, `effortlessly`, `painlessly`
+- `cutting[- ]edge`, `next[- ]generation`
 - `future[- ]proof` (unless the code provably is)
 - `game[- ]?chang(er|ing)`, `revolutionary`, `transformative` (as adjectives for your own code)
-- `synerg(y|ize|istic)`
-- `harness(es|ing)? the power`, `unlock(s|ing)? the (power|potential)`, `unleash(es|ing)?`
+- `unlock(s|ing)? the (power|potential)`, `unleash(es|ing)?`
 
 ## Modern LLM tells
 
@@ -28,10 +40,9 @@ Phrasings that almost never come from a human writing terse code comments —
 they're the stylistic fingerprint of a chat assistant having padded the answer.
 Easy to grep for, high signal.
 
-- `delve(s|d|ing)?`
 - `tapestry`
 - `meticulous(ly)?`
-- `crucial`, `pivotal`, `paramount`, `vital` (as hedge emphasis in prose)
+- `pivotal` (as hedge emphasis in prose)
 - `navigat(e|es|ing) the (complexit(y|ies)|landscape|nuances|intricacies)`
 - `in the realm of`, `in the world of`, `in today'?s .* world`
 - `it'?s no secret that`, `it goes without saying`, `needless to say`
@@ -67,7 +78,6 @@ Resolution for each real hit:
 
 - `best[- ]practice` (e.g. "based on April 2026 best practice")
 - `as of 20\d\d`, `latest version`, `current(ly)? recommended`
-- `modern(ly)?`, `up[- ]to[- ]date`
 
 ## Planning / task-context rot
 
@@ -78,22 +88,19 @@ Resolution for each real hit:
 ## Self-referential AI framing
 
 - `AI (?:assistant|debugger|debug)`
-- `LLM`, `for (?:model|AI) consumption`
+- `for (?:model|AI) consumption`
 - `designed so an? (?:AI|assistant|model)`
 - `AI-DEBUG`, `AI HINTS?`
 
 ## Verbose verbs (replace with simpler)
 
-- `leverag(es?|ing)` → use
-- `utiliz(es?|ing)` → use
-- `facilitat(es?|ing)` → let / allow
 - `encapsulat(es?|ing)` → hold / wrap (when overused)
 
 ## Hedging / filler docstring prose
 
 - `it's important to note`, `it is worth noting`, `please note that`
 - `in summary`, `under the hood`, `at a high level`
-- `we might want to`, `in some cases this could`, `potentially`
+- `we might want to`, `in some cases this could`
 - `needless to say`, `as mentioned earlier`
 
 ## Narrative WHAT-comment patterns

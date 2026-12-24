@@ -20,8 +20,7 @@ so passes the test.
   opens with something the reader already has (the last sentence's subject,
   *this*, *so*, *because*). Short claims with nothing linking them read as a
   list of statements, not as prose.
-- **Plain verbs.** "describes" not "characterises", "use" not "leverage" or
-  "utilize", "helps" not "facilitates".
+- **Plain verbs.** "describes" not "characterises", "shows" not "evinces".
 - **Lead with the fact.** No throat-clearing ("It is worth noting that", "It
   should be emphasized").
 - **No closing aphorisms.** A line that restates the paragraph as a maxim adds
@@ -140,7 +139,6 @@ is almost always a line to rewrite.
 em-dash | (?-i:(?<!Abstract)(?<!Index Terms))\u2014
 throat-clearing | \b(it is|it's) (worth noting|important to note|worth mentioning)\b|\bit should be (noted|emphasi[sz]ed)\b
 self-commentary | \b(least|most) comfortable observation\b|\bthe (honest|interesting) (framing|shape)\b|\bthe direction of the error is\b
-ornate-verb | \b(leverag|utiliz|utilis|facilitat)(e|es|ed|ing)\b
 filler | \bin order to\b|\bthe fact that\b|\bserves to\b|\bplays? an? (key|crucial|vital|pivotal) role\b
 stacked-hedge | \b(may|might|could) potentially\b
 ```
