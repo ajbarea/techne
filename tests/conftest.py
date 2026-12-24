@@ -124,6 +124,22 @@ def load_phylax_hooks(monkeypatch, *names: str) -> list[types.ModuleType]:
     return [importlib.import_module(name) for name in names]
 
 
+def assert_log_line(row: dict, **own) -> None:
+    """ROW is the whole of one line a phylax hook logged: it passes the shared log schema, and
+    apart from what differs in each run it holds OWN and nothing else. A line above INFO says in
+    its message which guard it is about."""
+    import jsonschema
+
+    shared = ROOT / "plugins/techne/skills/logging/templates/shared"
+    schema = json.loads((shared / "log_schema.json").read_text())
+    jsonschema.Draft202012Validator(schema).validate(row)
+    assert list(row)[: len(schema["required"])] == schema["required"]
+    run = {"ts": row["ts"], "run_id": row["run_id"], "service": "phylax", "version": "checkout"}
+    assert row == {**run, **own}
+    if own["level"] != "INFO":
+        assert own.get("guard", "block_secrets") in row["message"]
+
+
 def run_hook_handler(
     plugin: str,
     handler: Mapping,

@@ -12,7 +12,14 @@ import sys
 import time
 
 import pytest
-from conftest import ROOT, hook_env, hook_handlers, load_phylax_hooks, run_hook_handler
+from conftest import (
+    ROOT,
+    assert_log_line,
+    hook_env,
+    hook_handlers,
+    load_phylax_hooks,
+    run_hook_handler,
+)
 
 OPTION = "check_sent_drafts"
 SESSION = "0b8f5a2c-6d1e-4f3a-9c7b-2e4d6f8a1b3c"
@@ -1457,7 +1464,16 @@ def test_input_the_hook_cannot_read_is_allowed_and_logged(stop, payload, tmp_pat
     assert proc.stderr.startswith(f"phylax {OPTION}: cannot check the message ({said}: ")
     assert proc.stderr.endswith("; allowed\n") and "Traceback" not in proc.stderr
     (row,) = rows(tmp_path, "sent-drafts.jsonl")
-    assert (row["event"], row["guard"], row["session_id"]) == ("unchecked", OPTION, SESSION)
+    assert_log_line(
+        row,
+        level="WARN",
+        target="phylax.sent_drafts",
+        event="unchecked",
+        message=f"{OPTION} could not check a final message; allowed",
+        guard=OPTION,
+        reason=row["reason"],
+        session_id=SESSION,
+    )
     assert f"phylax {OPTION}: {row['reason']}; allowed\n" == proc.stderr
     assert rows(tmp_path, "denied-calls.jsonl") == []
 

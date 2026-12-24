@@ -4,6 +4,8 @@ next guarded call share one id, run through the hooks.json handlers as Claude Co
 from __future__ import annotations
 
 import datetime
+import errno
+import fcntl
 import json
 import os
 import pathlib
@@ -15,7 +17,14 @@ import time
 import zoneinfo
 
 import pytest
-from conftest import ROOT, hook_env, hook_handlers, load_phylax_hooks, run_hook_handler
+from conftest import (
+    ROOT,
+    assert_log_line,
+    hook_env,
+    hook_handlers,
+    load_phylax_hooks,
+    run_hook_handler,
+)
 
 SESSION = "0b8f5a2c-6d1e-4f3a-9c7b-2e4d6f8a1b3c"
 OTHER = "9f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"
@@ -701,36 +710,185 @@ def test_the_time_is_utc_to_the_millisecond(monkeypatch, tmp_path, now, want):
     monkeypatch.setattr(jl.time, "time", lambda: now)
     assert jl.utc_now() == want
     path = tmp_path / "log.jsonl"
-    jl.append(str(path), {"n": 1})
+    jl.append(str(path), "t", "INFO", "e", "m", {"n": 1})
     assert json.loads(path.read_text())["ts"] == want
 
 
 def test_the_log_rotates_past_its_cap(monkeypatch, tmp_path):
     (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
     path = str(tmp_path / "x" / "log.jsonl")
-    jl.append(path, {"n": 1}, max_bytes=10)
-    jl.append(path, {"n": 2}, max_bytes=10)
+    jl.append(path, "t", "INFO", "e", "m", {"n": 1}, max_bytes=10)
+    jl.append(path, "t", "INFO", "e", "m", {"n": 2}, max_bytes=10)
     assert json.loads((tmp_path / "x" / "log.jsonl.1").read_text())["n"] == 1
     (row,) = [json.loads(line) for line in open(path)]
     assert row["n"] == 2 and "ts" in row
 
 
+def test_the_log_rotates_where_there_are_no_file_locks(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    monkeypatch.setattr(jl, "fcntl", None)
+    opened = []
+    real = os.open
+    monkeypatch.setattr(jl.os, "open", lambda *a, **k: opened.append(a) or real(*a, **k))
+    path = tmp_path / "log.jsonl"
+    path.write_text("x" * 50)
+    jl.rotate(str(path), 10)
+    assert (tmp_path / "log.jsonl.1").read_text() == "x" * 50
+    assert not path.exists() and opened == []  # Windows would refuse to rename an open file
+
+
 def test_a_log_of_exactly_the_cap_is_not_rotated(monkeypatch, tmp_path):
     (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
     path = tmp_path / "log.jsonl"
-    jl.append(str(path), {"n": 1})
-    jl.append(str(path), {"n": 2}, max_bytes=path.stat().st_size)
+    jl.append(str(path), "t", "INFO", "e", "m", {"n": 1})
+    with monkeypatch.context() as m:
+        m.setattr(jl, "rotate", lambda *_: pytest.fail("a log at its cap is not full yet"))
+        jl.append(str(path), "t", "INFO", "e", "m", {"n": 2}, max_bytes=path.stat().st_size)
     assert not (tmp_path / "log.jsonl.1").exists()
     assert len(path.read_text().splitlines()) == 2
+    jl.rotate(str(path), path.stat().st_size)  # another process may have made it this size
+    assert path.exists()
 
 
-def test_the_secret_gate_log_goes_through_the_shared_writer(monkeypatch, tmp_path):
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+def test_a_log_another_process_just_rotated_is_not_rotated_again(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    path, kept = tmp_path / "log.jsonl", tmp_path / "log.jsonl.1"
+    kept.write_text("the full log\n")
+    path.write_text("new\n")
+    jl.rotate(str(path), 100)  # this process saw the old file, past the cap
+    assert (kept.read_text(), path.read_text()) == ("the full log\n", "new\n")
+
+
+def test_a_log_rotated_and_filled_again_meanwhile_is_not_rotated(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    path, kept = tmp_path / "log.jsonl", tmp_path / "log.jsonl.1"
+    path.write_text("old " * 9)
+
+    def another_process_was_first(*_):
+        os.replace(path, kept)
+        path.write_text("new " * 9)
+
+    monkeypatch.setattr(jl.fcntl, "flock", another_process_was_first)
+    jl.rotate(str(path), 10)
+    assert (kept.read_text(), path.read_text()) == ("old " * 9, "new " * 9)
+
+
+def test_a_full_log_that_cannot_be_moved_still_gets_the_line(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    path = tmp_path / "log.jsonl"
+    path.write_text("x" * 50 + "\n")
+    (tmp_path / "log.jsonl.1" / "in the way").mkdir(parents=True)
+    jl.append(str(path), "t", "INFO", "e", "m", {"n": 1}, max_bytes=10)
+    assert json.loads(path.read_text().splitlines()[1])["n"] == 1
+
+
+@pytest.mark.parametrize("page", ["docs/configuration.md", "docs/plugins/phylax.md"])
+def test_the_docs_give_the_logs_cap(monkeypatch, page):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    said = set(re.findall(r"\((\d+ [KM]B), then rotated", (ROOT / page).read_text()))
+    assert said == {f"{jl.LOG_MAX >> 20} MB"}
+
+
+def test_a_log_on_a_drive_without_locks_keeps_its_cap(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+
+    def no_locks(*_):
+        raise OSError(errno.ENOLCK, "no locks available")
+
+    monkeypatch.setattr(jl.fcntl, "flock", no_locks)
+    path = tmp_path / "log.jsonl"
+    path.write_text("x" * 50)
+    jl.rotate(str(path), 10)
+    assert (tmp_path / "log.jsonl.1").read_text() == "x" * 50 and not path.exists()
+
+
+def test_the_lock_is_asked_for_as_nfs_needs_it(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    modes = []
+    monkeypatch.setattr(
+        jl.fcntl, "flock", lambda fd, _: modes.append(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE)
+    )
+    path = tmp_path / "log.jsonl"
+    path.write_text("x" * 50)
+    jl.rotate(str(path), 10)
+    assert modes == [os.O_WRONLY]  # opened to read, NFS would refuse an exclusive lock
+
+
+def test_a_full_log_another_process_is_rotating_still_gets_the_line(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    path = tmp_path / "log.jsonl"
+    path.write_text("x" * 50 + "\n")
+    with path.open() as held:
+        fcntl.flock(held, fcntl.LOCK_SH)  # so only asking for LOCK_EX is refused
+        jl.append(str(path), "t", "INFO", "e", "m", {"n": 1}, max_bytes=10)
+    assert not (tmp_path / "log.jsonl.1").exists()
+    assert json.loads(path.read_text().splitlines()[1])["n"] == 1
+
+
+def test_processes_that_fill_a_log_at_once_lose_no_line(tmp_path):
+    hooks = ROOT / "plugins" / "phylax" / "hooks"
+    log = tmp_path / "log.jsonl"
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import jsonl_log\n"
+        "for n in range(200):\n"
+        "    row = {'who': sys.argv[3], 'n': n}\n"
+        "    jsonl_log.append(sys.argv[2], 't', 'INFO', 'e', 'm', row, max_bytes=100_000)\n"
+    )
+    procs = [
+        subprocess.Popen([sys.executable, "-I", "-c", code, str(hooks), str(log), str(i)])
+        for i in range(4)
+    ]
+    assert [p.wait(60) for p in procs] == [0] * 4
+    kept = tmp_path / "log.jsonl.1"
+    lines = [json.loads(x) for f in (kept, log) for x in f.read_text().splitlines()]
+    assert sorted((r["who"], r["n"]) for r in lines) == [
+        (str(i), n) for i in range(4) for n in range(200)
+    ]
+
+
+def test_the_secret_gate_logs_whole_lines(monkeypatch, state):
+    trace = {"trace_id": "a" * 32, "span_id": "b" * 16}
+    monkeypatch.setenv("TRACEPARENT", f"00-{'a' * 32}-{'b' * 16}-01")
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
     (ss,) = load_phylax_hooks(monkeypatch, "secret_scan")
-    ss.log_event({"outcome": "caught"})
-    (row,) = [json.loads(line) for line in ss.log_path().read_text().splitlines()]
-    assert row["outcome"] == "caught" and "ts" in row
+    ss.log_refusal("commit", "blocked", {"repo": "r", "findings": []})
+    ss.log_refusal("push", "no_verdict", {"repo": "r", "reason": "timed out"})
+    found, unread = [json.loads(line) for line in ss.log_path().read_text().splitlines()]
+    assert_log_line(
+        found,
+        **trace,
+        level="WARN",
+        target="phylax.secret_gate",
+        event="secret_gate.blocked",
+        message="block_secrets refused a commit: a secret was found",
+        kind="commit",
+        repo="r",
+        findings=[],
+    )
+    assert_log_line(
+        unread,
+        **trace,
+        level="ERROR",
+        target="phylax.secret_gate",
+        event="secret_gate.no_verdict",
+        message="block_secrets refused a push: the scan gave no verdict",
+        kind="push",
+        repo="r",
+        reason="timed out",
+    )
     assert ss.log_path().stat().st_mode & 0o777 == 0o600
+
+
+def test_an_installed_copy_logs_the_version_it_is_installed_as(tmp_path):
+    hooks = tmp_path / "phylax" / "0a1b2c3d4e5f" / "hooks"
+    hooks.mkdir(parents=True)
+    source = ROOT / "plugins/phylax/hooks/jsonl_log.py"
+    (hooks / "jsonl_log.py").write_text(source.read_text())
+    code = "import sys; sys.path.insert(0, sys.argv[1]); import jsonl_log as j; print(j.version())"
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", code, str(hooks)], capture_output=True, text=True, check=True
+    )
+    assert out.stdout.strip() == "0a1b2c3d4e5f"
 
 
 def test_a_deny_sweeps_records_a_session_left_behind(dl, state):
@@ -1038,8 +1196,12 @@ def test_next_call_rows_carry_every_field(dl, state, monkeypatch):
     t[0] = 1002.123456
     dl.check_next_call({**data, "tool_use_id": "toolu_6"}, "Bash", "git status")
     deny, nxt = rows(state)
-    assert deny == {
-        "ts": deny["ts"],
+    assert re.fullmatch(r"[a-f][0-9a-f]{11}", deny["run_id"])
+    assert nxt["run_id"] == deny["run_id"]
+    first = {
+        "level": "WARN",
+        "target": "phylax.denials",
+        "message": "block_commits_md refused a call",
         "epoch": 1000.0,
         "id": call_id,
         "event": "deny",
@@ -1051,8 +1213,10 @@ def test_next_call_rows_carry_every_field(dl, state, monkeypatch):
         "command": "git add COMMITS.md",
         "reason": "no",
     }
-    assert nxt == {
-        "ts": nxt["ts"],
+    second = {
+        "level": "INFO",
+        "target": "phylax.denials",
+        "message": "the session's next call after a refusal",
         "epoch": 1002.123456,
         "id": call_id,
         "event": "next_call",
@@ -1065,6 +1229,8 @@ def test_next_call_rows_carry_every_field(dl, state, monkeypatch):
         "same_action": False,
         "seconds_after": 2.123,
     }
+    assert_log_line(deny, **first)
+    assert_log_line(nxt, **second)
     assert re.fullmatch(r"1000-[0-9a-f]{8}", call_id)
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", deny["ts"])
 

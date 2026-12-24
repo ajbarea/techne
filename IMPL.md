@@ -1,23 +1,29 @@
-# epistole: send_draft sends only the approved text (#658)
+# phylax's log lines have the shared log schema's keys (#654, step 3)
 
-Branch `fix/send-draft-exact`, one PR to techne. It replaces #659, which judged any HTML by what a
-reader would see.
+Branch `feat/phylax-log-shape-654`, one PR to techne. Part of #654.
 
 ## Done
 
-- `send_draft` needs the approved `body`, and takes `html` and `signature` as `update_draft` does. It
-  builds the message again with `mime.build` and compares every header, part and text with the draft
-  (`server.py`, `_facts`). Anything epistole did not write is refused, and both texts are shown.
-- A reply is built again from the message it answers, read from the draft's thread.
-- Only line ends, trailing newlines, the transfer encoding, boundaries, `Received`, `Date`,
-  `Message-ID` and the account's own name in From may differ.
+- `plugins/phylax/hooks/jsonl_log.py` writes the schema's keys before each row's own: a denial is WARN, its next call
+  INFO, a secret found WARN, a scan with no verdict ERROR,
+  a final message `check_sent_drafts` could not check WARN. The rows' old keys and `event` names are unchanged, so
+  `doctor.py` and klepsydra's `trace.py` read both.
+- It stays a writer of its own: a hook logs one line in its life, and applog would add a start and a stop line.
+- `secret-gate.jsonl` drops `outcome`: its values broke the schema, and `event` says the same. Nothing read it.
+- Two processes that find the log full no longer both rename it, which put a new log over the one just kept. A drive
+  without locks still rotates. The cap is 1 MB, as applog's.
+- `assert_log_line` (tests/conftest.py) compares a hook's whole line and validates it against the schema.
+- Review round 1 and the first mutation run (13 survivors) are answered. Round 2 found one stale number
+  in the docs and three nits, all fixed. The second mutation run left one survivor: `log_refusal` now takes
+  the outcome's name, not a flag. Next: CI, merge.
 
 ## Known gaps
 
-- Google does not document how Gmail stores a draft. If it changes anything else, the send is
-  refused and the reply names it. One live create and send to oneself would settle it.
-- Attachments are checked by name and type, not by content.
+- Commands and reasons are redacted by `denial_log.py`, not by the shared masking rules. Published token formats in any
+  text come to the shared logger, the Rust and shell writers and the samples together, in a PR of their own.
+- Nothing runs `sync_logger.py --check` by itself yet.
+- `multiprocessing` prints a worker's crash itself and calls no hook, so the worker's work belongs in `applog.unit`.
 
 ## Verify
 
-`uv run pytest tests/test_epistole*.py`, then `make lint`.
+`uv run pytest tests/test_denial_log.py tests/test_secret_guard.py tests/test_phylax_doctor.py`, then `make lint`.
