@@ -1,29 +1,28 @@
-# Published token forms are masked in any text (#654)
+# The logging check finds a drifted copy of the shared logger (#654)
 
-Branch `feat/log-token-formats-654`, one PR to techne. Part of #654.
+Branch `feat/logger-drift-654`, one PR to techne (#673). Part of #654.
 
 ## Done
 
-- `applog.py` masks Anthropic, GitHub, AWS and Slack tokens in one pass over the finished line and over what it says on
-  stderr, so no field, name or message is missed. A text cut through a token keeps none of it.
-- The rules are in `log_schema.json` (`x-tokens`), three shared samples pin them, and the tests build every kind at its real
-  length from pieces: a scanner refuses a commit that holds one, and GitGuardian looks at each commit of a PR.
-- phylax's denial log knows GitHub's newer App token (`ghs_`, app id, `_`, JWT), which it kept whole before.
+- `logcheck.py` has a rule `logger-copy-drift`: a tracked copy of `applog.py`, `log_schema.json` or `log_samples.jsonl`
+  that differs from the file beside the script, or has another name. `/techne:logging` and the sisters sweep (check 16)
+  already run this script, so nothing new has to be started.
+- A repo's own file of the same name, a file that only cites techne's folder, a repo with no copy, a link, a vendored
+  folder and other line ends are no finding.
+- `copies()` asks git for the three file types only, whatever the user's git settings (`submodule.recurse`, `color.ui`).
+  A git error there costs this rule a warning, not the whole check.
+- Both review rounds are answered (r1: 1 Blocking, 2 Should-fix, 5 nits; r2, the last: 2 Should-fix, 3 nits).
 
 ## Next
 
-- Both review rounds are answered (0 Blocking; round 2 found four nits). CI, merge.
-- The same in klepsydra's Rust and shell writers, with the new samples; then `sync_logger.py` for the copies in keryx,
-  ariadne, pharos and klepsydra.
-- Nothing runs `sync_logger.py --check` by itself yet.
+- CI, merge. In klepsydra the copy comes with its Rust and shell writers.
 
 ## Known gaps
 
-- No name=value guessing in plain text: `password=hunter2` in a message stays.
-- A Slack browser cookie (`xoxd-`) that is already URL-decoded can hold `/`, `+` and `=`; its end stays.
-- phylax's own redactor knows only the older Slack forms, and misses a token after an escaped newline.
-- Python prints an uncaught error on the terminal by itself, tokens and all. The log line is masked.
+- A copy deleted from the folder but not yet committed is reported by `sync_logger.py --check` only.
+- The sweep reads each sister's checkout as it is on the PC, so a checkout behind its main can be reported wrongly.
+- phylax's own redactor knows only the older Slack forms, and misses a token after an escaped newline: next PR.
 
 ## Verify
 
-`uv run pytest tests/test_applog.py tests/test_sync_logger.py tests/test_denial_log.py`, then `make lint`.
+`uv run pytest tests/test_logcheck.py tests/test_sync_logger.py tests/test_applog.py`, then `make lint`.

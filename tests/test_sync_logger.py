@@ -125,9 +125,30 @@ def test_a_deleted_or_renamed_copy_does_not_pass(repo: Path) -> None:
 
 def test_a_page_that_names_the_folder_is_no_copy(repo: Path) -> None:
     run("--add", "applog.py", repo)
-    said = "The canonical copy is in techne (plugins/techne/skills/logging/templates/shared/)."
+    said = (
+        "The canonical copy is in techne (plugins/techne/skills/logging/templates/shared/); edit it"
+    )
     (repo / "README.md").write_text(said)
     assert run("--check", repo).stdout == "shared logger copies match\n"
+
+
+@pytest.mark.parametrize("name", ["LITERAL", "NOGLOB", "GLOB", "ICASE"])
+def test_gits_pathspec_variables_do_not_hide_a_renamed_copy(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    (repo / "a").mkdir()
+    (repo / "a/logger.py").write_bytes(LOGGER)
+    monkeypatch.setenv(f"GIT_{name}_PATHSPECS", "1")
+    assert "a/logger.py is a copy under another name" in run("--check", repo).stdout
+
+
+def test_a_copy_git_calls_binary_or_seen_from_a_subfolder_is_found(repo: Path) -> None:
+    (repo / "a").mkdir()
+    (repo / "a/lines.jsonl").write_bytes((SHARED / "log_samples.jsonl").read_bytes())
+    (repo / ".gitattributes").write_text("*.jsonl -diff\n")
+    subprocess.run(["git", "-C", str(repo), "config", "grep.fullName", "true"], check=True)
+    said = "lines.jsonl is a copy under another name"
+    assert said in run("--check", repo).stdout and said in run("--check", repo / "a").stdout
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs a folder it cannot read")
