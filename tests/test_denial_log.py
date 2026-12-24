@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import zoneinfo
+from itertools import chain
 
 import pytest
 from conftest import (
@@ -445,6 +446,29 @@ REDACT_CASES = [
 
 
 @pytest.mark.parametrize(
+    "text",  # {v} is the secret, so no scanner reads one after a password's name
+    [
+        # A command's or a setting's name is part of what the late token forms match.
+        "/opt/xapp-tools-2026/bin/mysql -p{v} db",
+        "./xapp-kpimon2/sshpass -p {v} ssh h",
+        "kubectl config set users.xapp-robot-2026.token {v}",
+        "my_gl" + "pat-" + "ci-runner-tools-image-mysql -p{v} db",
+        # A token's own form comes before the name rules, which stop inside a long value.
+        "https://{v}:gl" + "pat-" + "x" * 300 + "@h/x",
+        "sk_li" + "ve_" + "x" * 100 + "_secret={v}",
+        "sk-" + "ant-" + "x" * 24 + "-token=az login -p {v}",
+        # KEY= takes the backslash of an escaped quote, so the next rule finds the value's end.
+        'curl -d "{\\"password\\": \\"{v};token=\\\\\\"x\\\\\\"\\"}"',
+        'psql -c "IDENTIFIED WITH token=\\"a;b\\" AS key=\\"c\\" BY \'{v}\'"',
+    ],
+)
+def test_the_late_rules_do_not_uncover_what_the_others_hide(dl, text):
+    text = text.replace("{v}", FAKE)
+    assert FAKE not in dl.clip(text)
+    assert FAKE not in dl.shown({"tool_input": {"prompt": "Run: " + text}})
+
+
+@pytest.mark.parametrize(
     "search",
     [
         "grep -rn 'password=\\\"' src",
@@ -488,20 +512,24 @@ def test_a_search_for_a_quote_does_not_uncover_the_next_secret(dl, search, secre
         ),
         (
             'ssh h "rg \'token=\\"\' f; TOKEN=\\"two E1\\" x"',
-            'ssh h "rg \'token=[REDACTED]\\"\' f; TOKEN=[REDACTED] x"',
+            'ssh h "rg \'token=[REDACTED]"\' f; TOKEN=[REDACTED] x"',
+        ),
+        (
+            """sh "rg 'token=\\"' f; TOKEN=\\'a \\"two E1\\' x\"""",
+            """sh "rg 'token=[REDACTED]"' f; TOKEN=[REDACTED] x\"""",
         ),
         (
             'ssh h "grep \\"token=\\" f; x \\"y\\""',
-            'ssh h "grep \\"token=[REDACTED]\\" f; x \\"y\\""',
+            'ssh h "grep \\"token=[REDACTED]" f; x \\"y\\""',
         ),
-        ('sh "c(\\"token=\\"); x \\"y\\""', 'sh "c(\\"token=[REDACTED]\\"); x \\"y\\""'),
+        ('sh "c(\\"token=\\"); x \\"y\\""', 'sh "c(\\"token=[REDACTED]"); x \\"y\\""'),
         (
             'sh "rg \'token=\\"\' f"; git push --force',
-            'sh "rg \'token=[REDACTED]\\"\' f"; git push --force',
+            'sh "rg \'token=[REDACTED]"\' f"; git push --force',
         ),
         (
             "grep 'token=\\\"' src && git push --force",
-            "grep 'token=[REDACTED]\\\"' src && git push --force",
+            "grep 'token=[REDACTED]\"' src && git push --force",
         ),
         (
             "sed -i 's/api_key=\\\"/x/' f && git push --force",
@@ -1788,10 +1816,17 @@ def test_linearity_reads_a_coarse_clock_right(monkeypatch, small, large, linear)
 
 
 def all_patterns(dl):
-    """Every redaction pattern, each once: the general ones and each command-anchored flag
-    pattern (USERINFO and SQL_PASSWORD serve several commands)."""
+    """Every redaction pattern, each once: the general ones, each command-anchored flag
+    pattern (USERINFO and SQL_PASSWORD serve several commands) and the late ones."""
     return list(
-        dict.fromkeys([*dl.TOKEN_PATTERNS, *(f for _, _, flags in dl.ANCHORED for f in flags)])
+        dict.fromkeys(
+            [
+                *dl.TOKEN_PATTERNS,
+                *(f for _, _, flags in dl.ANCHORED for f in flags),
+                (dl.ESCAPED_VALUE, "=[REDACTED]"),
+                *dl.LATE_PATTERNS,
+            ]
+        )
     )
 
 
@@ -1831,12 +1866,13 @@ def test_every_redaction_pattern_stays_linear_on_a_long_tail(dl, tail):
 def test_every_pattern_has_triggers_that_never_hide_a_match(dl):
     # A pattern runs only when one of its triggers is in the text, so a trigger list that
     # misses a shape the pattern matches would silently skip that secret.
-    assert len(dl.TRIGGERS) == len(dl.TOKEN_PATTERNS)
+    tables = [(dl.TOKEN_PATTERNS, dl.TRIGGERS), (dl.LATE_PATTERNS, dl.LATE_TRIGGERS)]
+    assert all(len(patterns) == len(triggers) for patterns, triggers in tables)
     texts = [*ORDINARY, *ADVERSARIAL, *_HEADS]
     texts += [t for t, _, _ in REDACT_CASES]
     texts += [t.replace("%", "-").format(v=FAKE) for t in SWEEP]
     for text in texts:
-        for (pattern, _), triggers in zip(dl.TOKEN_PATTERNS, dl.TRIGGERS, strict=True):
+        for (pattern, _), triggers in chain(*(zip(*table, strict=True) for table in tables)):
             if re.search(pattern, text):
                 assert dl.triggered(text.lower(), triggers), (pattern, text[:80])
         for words, triggers, flags in dl.ANCHORED:

@@ -37,16 +37,27 @@ CREDENTIAL = (
     rf"{_T}{{16,255}}{_T}*=*)"
 )
 
-# A written-out escape before a token: its letter (\n, \u000a) is no part of the token's name.
-# Only a prefix that ordinary names hold too (task-list, surveyJson) asks where it starts.
-_ESCAPED = r"(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4})"
-_START = rf"(?:\b|{_ESCAPED})"
-
 TOKEN_PATTERNS = (
     (
         r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
         "[REDACTED]",
     ),
+    # Since April 2026 a GitHub App's token is ghs_, its app's id, _ and a JWT.
+    # research(2026-12): docs.github.com, about-authentication-to-github
+    (
+        r"\b(?:gh[pousr]_(?:[A-Za-z0-9]{36,}|[A-Za-z0-9]{1,64}_eyJ[\w.-]*)|github_pat_[A-Za-z0-9_]{60,})",
+        "[REDACTED]",
+    ),
+    (r"\bglpat-[A-Za-z0-9_-]{20,}", "[REDACTED]"),
+    (r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}", "[REDACTED]"),
+    (r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}", "[REDACTED]"),
+    (r"\bhf_[A-Za-z0-9]{30,}", "[REDACTED]"),
+    (r"\bpypi-AgE[A-Za-z0-9_-]{20,}", "[REDACTED]"),
+    (r"\bnpm_[A-Za-z0-9]{36}\b", "[REDACTED]"),
+    (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", "[REDACTED]"),
+    (r"\bxox[abposr]-[A-Za-z0-9-]{10,}", "[REDACTED]"),
+    (r"\bAIza[0-9A-Za-z_-]{35}\b", "[REDACTED]"),
+    (r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*", "[REDACTED]"),
     # After a scheme word (token, Bearer) any 8+ character value, whole; a bare value is left,
     # so "Authorization: check scopes" stays.
     (r"(?i)(authorization\s*:\s*[a-z]+\s+)(?!\$)[^\s'\",}]{8,255}[^\s'\",}]*", r"\1[REDACTED]"),
@@ -65,8 +76,8 @@ TOKEN_PATTERNS = (
     (
         # KEY=value; a quote the cut left open runs to the end. A `$` value is a reference, a
         # literal (None, null, true) no secret, and a quote then a space closes a search
-        # pattern (`grep "api_key="`), not a value. The backslash of an escaped quote stays, for
-        # ESCAPED_VALUE.
+        # pattern (`grep "api_key="`), not a value. [redacted] marks where only the backslash of an
+        # escaped quote was taken, for ESCAPED_VALUE.
         # A name with secret, token, password or api_key anywhere in it (AWS_SECRET_ACCESS_KEY,
         # GITHUB_TOKEN_VALUE), or ending in pat, pwd, pass, passphrase, key or auth, so
         # PATH and GIT_AUTHOR_NAME stay.
@@ -75,7 +86,7 @@ TOKEN_PATTERNS = (
         r"(?!\s|(?:none|null|nil|true|false|undefined)\b)"
         r"(?:'(?![\s)]|\Z)[^']*(?:'|\Z)|\"(?![\s)]|\Z)[^\"]*(?:\"|\Z)"
         r"|(\\+)(?=['\"])|[^\s'\",}$)][^\s'\",})]*)",
-        r"\1=[REDACTED]\2",
+        lambda m: m[1] + ("=[redacted]" if m[2] else "=[REDACTED]"),
     ),
     (
         # "key": "value" in JSON or a dict's repr: the key is quoted, so prose like
@@ -95,32 +106,6 @@ TOKEN_PATTERNS = (
         r"(?:'[^']*(?:'|\Z)|\"[^\"]*(?:\"|\Z)|[^-\s<>|$]\S*)",
         r"\1 [REDACTED]",
     ),
-    # The tokens' own forms run last: a name such as xapp-prod1-secret= belongs to the rules
-    # above, which hide its value.
-    # Since April 2026 a GitHub App's token is ghs_, its app's id, _ and a JWT.
-    # research(2026-12): docs.github.com, about-authentication-to-github
-    (
-        r"(?:gh[pousr]_(?:[A-Za-z0-9]{36,}|[A-Za-z0-9]{1,64}_eyJ[\w.-]*)|github_pat_[A-Za-z0-9_]{60,})",
-        "[REDACTED]",
-    ),
-    (r"glpat-[A-Za-z0-9_-]{20,}", "[REDACTED]"),
-    (_START + r"sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}", "[REDACTED]"),
-    (_START + r"(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}", "[REDACTED]"),
-    (r"hf_[A-Za-z0-9]{30,}", "[REDACTED]"),
-    (r"pypi-AgE[A-Za-z0-9_-]{20,}", "[REDACTED]"),
-    (r"npm_[A-Za-z0-9]{36}\b", "[REDACTED]"),
-    (r"(?:AKIA|ASIA)[0-9A-Z]{16}\b", "[REDACTED]"),
-    # research(2026-12): docs.slack.dev/authentication/tokens, using-token-rotation (xoxe-)
-    (r"xox[abceposr]-[A-Za-z0-9-]{10,}", "[REDACTED]"),
-    (r"AIza[0-9A-Za-z_-]{35}\b", "[REDACTED]"),
-    (
-        rf"(?:(?<![A-Za-z0-9_-])|{_ESCAPED})"
-        r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*",
-        "[REDACTED]",
-    ),
-    # Slack's app and workflow tokens, and its browser cookie, as sent (%2B) or decoded (+). A
-    # digit is asked for, so a branch named xapp-config-loader stays.
-    (_START + r"(?:xapp|xwfp|xoxd)-(?=[A-Za-z_.%/+=-]{0,255}[0-9])[\w.%/+=-]{10,}", "[REDACTED]"),
 )
 
 
@@ -134,14 +119,6 @@ _QUOTED_KEYS = ("key", "password", "passwd", "secret", "token", "auth")
 # (KEY= needs an `=`, so phylax's own "pass model:" runs nothing).
 TRIGGERS: tuple[tuple[str | tuple[str, ...], ...], ...] = (
     ("-----begin",),
-    ("authorization",),
-    ("bearer", "basic"),
-    ("://",),
-    ("://",),
-    ("-h", "--header", "extraheader"),
-    tuple((k, "=") for k in _KEY_WORDS),
-    tuple(k + q for k in _QUOTED_KEYS for q in "'\"\\"),  # a backslash: JSON in a shell string
-    tuple(("--", k) for k in ("key", "pass", "secret", "token", "bearer")),
     ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
     ("glpat-",),
     ("sk-",),
@@ -153,7 +130,14 @@ TRIGGERS: tuple[tuple[str | tuple[str, ...], ...], ...] = (
     ("xox",),
     ("aiza",),
     ("eyj",),
-    ("xapp-", "xwfp-", "xoxd-"),
+    ("authorization",),
+    ("bearer", "basic"),
+    ("://",),
+    ("://",),
+    ("-h", "--header", "extraheader"),
+    tuple((k, "=") for k in _KEY_WORDS),
+    tuple(k + q for k in _QUOTED_KEYS for q in "'\"\\"),  # a backslash: JSON in a shell string
+    tuple(("--", k) for k in ("key", "pass", "secret", "token", "bearer")),
 )
 
 
@@ -360,14 +344,29 @@ ANCHORED: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, str], .
 )
 
 
-# What KEY= leaves of a value in escaped quotes, up to the next escaped one. It runs after every
-# other rule: the quote in `grep 'token=\"' f` starts no value, and hiding from there earlier
-# would take the `mysql -p` that uncovers the next secret. It never crosses another such value. One
-# with no such end runs to the next quote, so what follows that search stays.
-ESCAPED_VALUE = (
-    r"(?s)(=\[REDACTED\])\\+(['\"])(?![\s)])"
-    r"(?:(?:(?!=\[REDACTED\]\\|\2).)*(?<=\\)\2|[^'\"]+)"
+# The rules below run after all of those above, on their output, and only take text away: what the
+# rules above hide stays hidden, whatever these match. A new rule belongs here.
+# The value that KEY= marked, up to the next escaped quote. The quote in `grep 'token=\"' f` starts
+# no value, so it never crosses another mark, and with no such end it stops at the next quote.
+ESCAPED_VALUE = r"(?s)=\[redacted\](['\"])(?![\s)])(?:(?:(?!=\[redacted\]|\1).)*(?<=\\)\1|[^'\"]+)"
+# A token right after a written-out escape: its letter (\n, \u000a) hides where the token starts.
+_ESCAPED = r"(?:(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4}))"
+_FORMS = slice(1, 12)  # the token forms in TOKEN_PATTERNS
+LATE_PATTERNS = (
+    *(
+        (_ESCAPED + form.removeprefix(r"\b").removeprefix("(?<![A-Za-z0-9_-])"), repl)
+        for form, repl in TOKEN_PATTERNS[_FORMS]
+    ),
+    # research(2026-12): docs.slack.dev/authentication/tokens, using-token-rotation (xoxe-)
+    (rf"(?:\b|{_ESCAPED})xox[ce]-[A-Za-z0-9-]{{10,}}", "[REDACTED]"),
+    # Slack's app and workflow tokens, and its browser cookie, as sent (%2B) or decoded (+). A
+    # digit is asked for, so a branch named xapp-config-loader stays.
+    (
+        rf"(?:\b|{_ESCAPED})(?:xapp|xwfp|xoxd)-(?=[A-Za-z_.%/+=-]{{0,255}}[0-9])[\w.%/+=-]{{10,}}",
+        "[REDACTED]",
+    ),
 )
+LATE_TRIGGERS = (*TRIGGERS[_FORMS], ("xoxc-", "xoxe-"), ("xapp-", "xwfp-", "xoxd-"))
 
 
 def redact(text: str) -> str:
@@ -382,7 +381,12 @@ def redact(text: str) -> str:
         if any(t in low for t in triggers) and all(re.search(w, text) for w in words):
             for pattern, repl in flags:
                 text = re.sub(pattern, repl, text)
-    return re.sub(ESCAPED_VALUE, r"\1", text) if "=[REDACTED]\\" in text else text
+    if "=[redacted]" in text:
+        text = re.sub(ESCAPED_VALUE, "=[REDACTED]", text).replace("=[redacted]", "=[REDACTED]")
+    for (pattern, repl), triggers in zip(LATE_PATTERNS, LATE_TRIGGERS):  # noqa: B905
+        if triggered(low, triggers):
+            text = re.sub(pattern, repl, text)
+    return text
 
 
 def _window(text: str) -> str:

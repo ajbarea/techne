@@ -9,16 +9,16 @@ Branch `fix/phylax-redact-654`, one PR to techne. Part of #654.
   let a rule take the quote of the next secret), then again with its escapes undone. The row shows real line ends. (Redacting each string alone, the first version, lost a key that
   spans two strings.)
 - Slack's `xapp-`, `xwfp-` and `xoxd-` tokens are redacted, and `xoxc-` and `xoxe-` by the older one.
-- A token right after a written-out `\n`, `\t`, `\r` or `\u000a` is redacted, in a command too. Forms no ordinary name holds match
-  anywhere; `sk-`, `sk_live_`, `xapp-` and the JWT keep their start rule, since `task-ant-colony-...` is a name.
-- The token forms run after the rules that know a name, so a name such as `xapp-prod1-secret=` still hides its value. A value
-  in escaped quotes (`KEY=\"...\"`) is hidden by `ESCAPED_VALUE`, after every other rule. Done inside the KEY= rule (rounds 1 to 3), the quote in
-  `grep 'token=\"' f` ran to the next command's quote and uncovered its secret, at one depth of quoting or the next.
+- A token right after a written-out `\n`, `\t`, `\r` or `\u000a` is redacted, in a command too.
+- **The rule that ends the loop**: main's rules run first, word for word, and everything new runs after all of them
+  (`ESCAPED_VALUE`, `LATE_PATTERNS`) and only takes text away. Seven rounds found cases where a new rule among main's took a
+  name or a quote that main's next rule needed. The one change inside main's list is KEY='s mark, `=[redacted]`, where it
+  took only the backslash of an escaped quote; `ESCAPED_VALUE` hides the rest of that value.
 - The real hook on a refused Agent call with both tokens: main writes both, this branch neither.
 
 ## Next
 
-- The seventh fresh reader, then one per round until a round is clean, CI, merge.
+- The eighth fresh reader. Only something main hides, a crash or slow input starts another round; the rest is #675. Then CI, merge.
 
 ## Known gaps
 
