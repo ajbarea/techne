@@ -114,7 +114,8 @@ days by `make clean`.
   stdlib `logging`; the program hands ids on (`setup(run_id=...)`, `TRACEPARENT`).
   It masks values under a secret's name, and searches a string or bytes field only when it
   starts as JSON does.
-  `scripts/sync_logger.py --add <path> <repo>` places a copy, and `--check` fails when one drifts.
+  `scripts/sync_logger.py --add <path> <repo>` places a copy.
+  → `logger-copy-drift`.
   A program that logs, starts processes or uses the network sets logging up at its entry point.
   → `no-log-setup`.
 - **structlog when a service needs bound context** (a request id carried into every line). structlog 26.1

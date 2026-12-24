@@ -26,6 +26,8 @@ Rules:
     log-file-tracked      a .log file is committed
     refusal-without-inputs  a refusal (refused, denied, blocked, rejected, mismatch...) is logged
                           or printed with no value in it, or a logger reports it below warning
+    logger-copy-drift     a copy of techne's shared logger, its schema or its samples differs from
+                          the file beside this script, or has another name, which no sync finds
 
 A line holding `logcheck: ignore` or `logcheck: ignore[rule, ...]` suppresses findings on the
 call or command it is part of. The `## logging` section of .claude/skill-context.md takes
@@ -39,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import filecmp
 import json
 import os
 import re
@@ -59,7 +62,9 @@ import tomllib
 
 sys.dont_write_bytecode = True  # the plugin cache stays as installed
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "_shared"))
+import sync_logger  # noqa: E402
 from git_env import without_repo_overrides  # noqa: E402  # ty: ignore[import-not-found]
+from synced_copy import names_techne  # noqa: E402  # ty: ignore[import-not-found]
 
 RULES = (
     "lint-python",
@@ -72,6 +77,7 @@ RULES = (
     "ci-logs-not-uploaded",
     "log-file-tracked",
     "refusal-without-inputs",
+    "logger-copy-drift",
 )
 VENDORED = {
     "node_modules", "vendor", "third_party", "dist", "build", "site", "target", ".venv", "venv",
@@ -1766,6 +1772,7 @@ def check(root: Path) -> list[Finding]:
     check_lint_js(root, files, report)
     check_log_setup(root, files, report)
     check_log_files(files, report)
+    check_logger_copies(root, files, report)
     for f in files:
         name = PurePosixPath(f).name
         if f.endswith(".log"):
@@ -1821,6 +1828,28 @@ def check_log_files(files: list[str], report: Report) -> None:
                 f', or, if they are kept as evidence, add "- skip: {where}/" under ## logging'
             )
         report.add(min(logs), 1, "log-file-tracked", message)
+
+
+def check_logger_copies(root: Path, files: list[str], report: Report) -> None:
+    """A file that only shares a copy's name is the repo's own, and a repo needs no copy."""
+    found, renamed = sync_logger.copies(root)
+    for path in found:
+        f = path.relative_to(root).as_posix()
+        if f not in files or read(root, f) is None or not names_techne(path):
+            continue
+        if not filecmp.cmp(sync_logger.SHARED / path.name, path, shallow=False):
+            report.add(
+                f, 1, "logger-copy-drift",
+                "this copy differs from techne's file → bring techne up to date, then run its "
+                "sync_logger.py on this repo",
+            )  # fmt: skip
+    for f in renamed:
+        if f in files:
+            name = " or ".join(n for n in sync_logger.FILES if n.endswith(Path(f).suffix))
+            report.add(
+                f, 1, "logger-copy-drift",
+                f"a copy of techne's file under another name, which no sync finds → name it {name}",
+            )  # fmt: skip
 
 
 def plural(n: int) -> str:

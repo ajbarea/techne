@@ -1534,3 +1534,52 @@ def test_the_refusal_fix_never_asks_for_a_secret(tmp_path: Path) -> None:
         "secret, or a digest or signature made from one, is named, never shown"
         in finding["message"]
     )
+
+
+# --- logger-copy-drift: a copy of the shared logger is techne's file, byte for byte -------------
+
+SHARED = LOGCHECK_SCRIPT.parents[1] / "templates" / "shared"
+LOGGER = (SHARED / "applog.py").read_text(encoding="utf-8")
+SCHEMA = (SHARED / "log_schema.json").read_text(encoding="utf-8")
+SAMPLES = (SHARED / "log_samples.jsonl").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("path", "text", "hit"),
+    [
+        ("src/app/applog.py", LOGGER, False),
+        ("src/app/applog.py", LOGGER + "\n", True),
+        ("tests/fixtures/log_schema.json", SCHEMA, False),
+        ("tests/fixtures/log_schema.json", SCHEMA.replace("4096", "4097", 1), True),
+        ("tests/fixtures/log_samples.jsonl", SAMPLES, False),
+        ("tests/fixtures/log_samples.jsonl", SAMPLES + "{}\n", True),
+        ("src/app/applog.py", "LIMIT = 1\n", False),  # the repo's own file
+        ("src/app/logger.py", LOGGER, True),  # another name, which no sync finds
+        ("vendor/applog.py", LOGGER + "\n", False),
+        ("vendor/logger.py", LOGGER, False),
+    ],
+)
+def test_logger_copy_drift(tmp_path: Path, path: str, text: str, hit: bool) -> None:
+    got = [f for f in findings(tmp_path, {path: text}) if f[2] == "logger-copy-drift"]
+    assert got == ([(path, 1, "logger-copy-drift")] if hit else [])
+
+
+def test_logger_copy_drift_names_the_way_out_and_can_be_ignored(tmp_path: Path) -> None:
+    root = make_repo(tmp_path, {"ruff.toml": 'lint.select = ["G", "LOG"]\n'})
+    (root / "log_schema.json").write_text(SCHEMA + "\n", encoding="utf-8")
+    assert run(root).returncode == 0  # not tracked yet
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+    out = run(root)
+    assert out.returncode == 1 and "sync_logger.py" in out.stdout
+    assert "logger-copy-drift 1" in run(root, "--summary", ".").stdout
+    (root / ".claude").mkdir()
+    (root / ".claude/skill-context.md").write_text("## logging\n\n- ignore: logger-copy-drift\n")
+    assert run(root).returncode == 0
+
+
+def test_a_copy_that_is_a_link_or_deleted_is_not_read(tmp_path: Path) -> None:
+    root = make_repo(tmp_path, {"ruff.toml": 'lint.select = ["G", "LOG"]\n', "a/applog.py": LOGGER})
+    (root / "a/applog.py").unlink()
+    (root / "log_schema.json").symlink_to("/dev/zero")
+    subprocess.run(["git", "-C", str(root), "add", "log_schema.json"], check=True)
+    assert run(root).returncode == 0

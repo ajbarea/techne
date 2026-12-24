@@ -40,10 +40,11 @@ It reads tracked files only, skips vendored and build folders, and exits 0 when 
 | `ci-logs-not-uploaded` | a job writes a log file and uploads nothing when it fails |
 | `log-file-tracked` | a `.log` file is committed |
 | `refusal-without-inputs` | a refusal (refused, denied, blocked, rejected, mismatch) is logged with no value in it, or below warning |
+| `logger-copy-drift` | a copy of techne's shared logger, its schema or its samples differs from techne's file, or has another name |
 
 Code-level rules (f-strings in log calls, root-logger calls, stray prints) are left to each stack's linter, which already runs in `make lint` and CI; the check makes sure those rules are on.
 
-A line with `logcheck: ignore[<rule>]` in a comment is skipped. A repo opts out of a rule (including the repo-wide `lint-*` and `log-file-tracked`), or skips a path, in the `## logging` section of `.claude/skill-context.md`:
+A line with `logcheck: ignore[<rule>]` in a comment is skipped. A repo opts out of a rule (including the repo-wide `lint-*`, `log-file-tracked` and `logger-copy-drift`), or skips a path, in the `## logging` section of `.claude/skill-context.md`:
 
 ```
 ## logging
@@ -75,7 +76,7 @@ python3 <techne>/plugins/techne/skills/logging/scripts/sync_logger.py --add src/
 python3 <techne>/plugins/techne/skills/logging/scripts/sync_logger.py --check <repo>
 ```
 
-The first command places a copy. The second exits 1 when a copy has drifted, was renamed or is gone. Both run from a techne checkout or the installed plugin. [`log_samples.jsonl`](https://github.com/ajbarea/techne/blob/main/plugins/techne/skills/logging/templates/shared/log_samples.jsonl) and `log_schema.json` say what a line must be, so a writer in Rust or shell can be tested against the same cases.
+The first command places a copy. The second exits 1 when a copy has drifted, was renamed or is gone; the check above reports the first two as `logger-copy-drift`. Both run from a techne checkout or the installed plugin. [`log_samples.jsonl`](https://github.com/ajbarea/techne/blob/main/plugins/techne/skills/logging/templates/shared/log_samples.jsonl) and `log_schema.json` say what a line must be, so a writer in Rust or shell can be tested against the same cases.
 
 ## The standard
 

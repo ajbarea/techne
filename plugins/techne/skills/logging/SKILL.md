@@ -48,11 +48,12 @@ workflow annotations, for a CI step. Exit 2 means the path is not a git reposito
 | `ci-logs-not-uploaded` | a job writes a log file and uploads nothing when it fails |
 | `log-file-tracked` | a `.log` file is committed |
 | `refusal-without-inputs` | a refusal (refused, denied, blocked, rejected, mismatch) is logged with no value in it, or below warning |
+| `logger-copy-drift` | a copy of techne's shared logger, its schema or its samples differs from techne's file, or has another name |
 
 A line finding that is right for this repo anyway gets `logcheck: ignore[<rule>]` in a comment
-on that line, with the reason beside it. The repo-wide rules (`lint-*`, `log-file-tracked`)
-and whole folders are opted out in `## logging` (`- ignore:` or `- skip:`). Never add one to
-make the check pass.
+on that line, with the reason beside it. The repo-wide rules (`lint-*`, `log-file-tracked`,
+`logger-copy-drift`) and whole folders are opted out in `## logging`
+(`- ignore:` or `- skip:`). Never add one to make the check pass.
 
 ## 2. Review what the check cannot judge
 
@@ -98,9 +99,10 @@ python3 "<skill-dir>/scripts/sync_logger.py" --add src/<package>/applog.py <repo
 ```
 
 Its header says how to use it. A copy is never edited: change the canonical file in techne, then run
-the script on the repo. `--check <repo>` reports a copy that drifted, was renamed or is gone; it
-needs techne beside it, so it runs in a sweep, not in the repo's own CI. A writer in another language is tested
-against `templates/shared/log_samples.jsonl` and `log_schema.json`, copied the same way.
+the script on the repo. The check above reports a copy that drifted or was renamed
+(`logger-copy-drift`), so the sisters sweep finds it in every repo. `--check <repo>` also fails
+for a copy that is gone. A writer in another language is tested against
+`templates/shared/log_samples.jsonl` and `log_schema.json`, copied the same way.
 
 Then prove the logs work: reproduce one real failure (a missing file, a bad config value, a
 failed subprocess) and confirm the log alone names the cause, the input and where it happened,
