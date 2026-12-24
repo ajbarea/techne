@@ -179,6 +179,21 @@ CASES = [
         {"email_greeting": "true"},
         '"permissionDecision": "deny"',
     ),
+    # The end of every turn: most final messages hold no mail word, and must cost no more than
+    # reading the input.
+    Case(
+        "sent_drafts-no-mail",
+        "phylax",
+        "Stop",
+        None,
+        "sent_drafts.py",
+        {
+            "hook_event_name": "Stop",
+            "stop_hook_active": False,
+            "last_assistant_message": "All tests pass and the branch is pushed. " * 50,
+        },
+        {"check_sent_drafts": "true"},
+    ),
     Case(
         "board_add-bash",
         "techne",

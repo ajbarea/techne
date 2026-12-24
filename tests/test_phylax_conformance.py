@@ -127,6 +127,11 @@ PROBES = {
 }
 
 
+# Guards on the Stop event, which take no tool call; the test named here trips each one through
+# hooks.json.
+STOP_GUARDS = {"check_sent_drafts": "test_sent_drafts.py"}
+
+
 def handlers_for(tool: str) -> list[dict]:
     """The PreToolUse handlers whose matcher Claude Code would match against TOOL."""
     groups = json.loads(HOOKS_JSON.read_text())["hooks"]["PreToolUse"]
@@ -149,7 +154,9 @@ def outcome(proc: subprocess.CompletedProcess) -> str | None:
 def test_every_listed_guard_has_a_probe():
     listed = table_options()
     assert listed, "the Guards table was not found"
-    assert set(listed) == set(PROBES)
+    assert set(listed) == set(PROBES) | set(STOP_GUARDS)
+    for option, test in STOP_GUARDS.items():
+        assert option in (ROOT / "tests" / test).read_text()
 
 
 def test_every_listed_guard_is_a_plugin_option():
@@ -157,7 +164,7 @@ def test_every_listed_guard_is_a_plugin_option():
     assert all(options.get(o, {}).get("type") == "boolean" for o in table_options())
 
 
-@pytest.mark.parametrize("option", table_options())
+@pytest.mark.parametrize("option", PROBES)
 def test_each_listed_guard_fires_through_hooks_json(tmp_path, option):
     probe, want = PROBES[option]
     tool, tool_input, cwd = probe(tmp_path)

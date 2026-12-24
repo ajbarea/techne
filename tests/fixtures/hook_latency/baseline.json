@@ -1,5 +1,5 @@
 {
-  "measured": "2026-11-04: the median ratio to the python3 floor over 15 runs after 2 warm-up, from tests/test_hook_latency.py. 3.12 and 3.14: AJ's PC (WSL2, 6 cores). ci-3.14: GitHub's ubuntu-latest runner, the higher of validate runs 41846057897 and 41862165076 per case (the described case from the second only), read from their pytest summaries.",
+  "measured": "2026-11-04: the median ratio to the python3 floor over 15 runs after 2 warm-up, from tests/test_hook_latency.py. 3.12 and 3.14: AJ's PC (WSL2, 6 cores). ci-3.14: GitHub's ubuntu-latest runner, the higher of validate runs 41846057897 and 41862165076 per case (the described case from the second only), read from their pytest summaries. sent_drafts-no-mail was added on 2026-12-23, measured the same way (ci-3.14 from validate run 51452466051).",
   "headroom": 1.25,
   "ratios": {
     "3.12": {
@@ -13,7 +13,8 @@
       "email_greeting-draft": 1.66,
       "board_add-bash": 1.35,
       "resume_brief-start": 3.72,
-      "git_guards-no-git-described": 1.29
+      "git_guards-no-git-described": 1.29,
+      "sent_drafts-no-mail": 1.49
     },
     "3.14": {
       "git_guards-no-git": 1.1,
@@ -26,7 +27,8 @@
       "email_greeting-draft": 1.85,
       "board_add-bash": 1.59,
       "resume_brief-start": 4.64,
-      "git_guards-no-git-described": 1.58
+      "git_guards-no-git-described": 1.58,
+      "sent_drafts-no-mail": 1.96
     },
     "ci-3.14": {
       "git_guards-no-git": 1.07,
@@ -39,7 +41,8 @@
       "email_greeting-draft": 2.03,
       "board_add-bash": 1.66,
       "resume_brief-start": 4.51,
-      "git_guards-no-git-described": 1.66
+      "git_guards-no-git-described": 1.66,
+      "sent_drafts-no-mail": 1.85
     }
   }
 }

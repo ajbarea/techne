@@ -1,27 +1,33 @@
-# The shared logger's masking: a value without quotes in cut-off text (#665)
+# phylax check_sent_drafts (#660)
 
-Branch `fix/applog-cut-665`, one PR to techne. Part of #654.
+Branch `feat/sent-draft-check`, one PR to techne ("Closes #660"). A Stop hook refuses a final
+message, once, that calls an email unsent when no call since the user's last message looked at the
+drafts.
 
 ## Done
 
-- `templates/shared/applog.py`: a `name=value` or a pair's value that meets an escaped line end is
-  masked to the end of the text, as one that opens a bracket already was. In a JSON text cut short, a
-  `name=value` that meets a closing bracket is too: the bracket may be the secret's own.
-- One sample line with fifteen fields holds every writer to it, and a second one holds them to a name after an escaped
-  backslash (`login:\\token=`), which the Rust and shell writers read without its first letter.
-- The repair only makes a mask longer, so it cannot show what was hidden.
+- `plugins/phylax/hooks/sent_drafts.py`, option `check_sent_drafts` (off by default), wired in
+  hooks.json, plugin.json, the doctor, docs and README. `record_denial(pending=False)` in
+  `denial_log.py`: a refused Stop has no next call.
+- Wording tuned on half of a private corpus of real final messages, then labelled by hand on the
+  other half; the numbers are in the PR. The corpus is private: quote none of it here.
+- `tests/test_sent_drafts.py`: wording, which calls count, whose message is the last, reading from
+  the end, and the hook through hooks.json. Mutation run with `scripts/mutation.py --module`.
+- Several Stop hooks at once, measured on Claude Code 2.1.354 with a fake API: all run to the end,
+  one refusal is enough, every reason arrives in the same request, and the next stop has
+  `stop_hook_active` true for all of them.
 
 ## Known gaps
 
-- A pair's value, `('token', ab)rest`, and one in an object's text, `Cfg(token=ab)rest`, still end at a
-  closing bracket, since there it most often is the end. So does `'token'=ab)rest` in whole JSON.
-- `multiprocessing` prints a worker's crash itself and calls no hook, so the worker's work belongs in
-  `applog.unit`. Message text, exception text, command
-  lines and strings that do not start as JSON does are not searched for secrets, nor is a header
-  kept as `{"name": ..., "value": ...}`.
-- Nothing runs `sync_logger.py --check` by itself yet. klepsydra's copy of the samples, and its Rust
-  and shell writers, change in a PR of their own.
+- When another plugin's Stop hook refuses first, the follow-up message is not checked.
+- Listings by a subagent or a script are not seen. English wording only.
+- agy and Copilot run no Stop hook of phylax's (#377).
+
+## Next
+
+Reviews are finished (14 rounds; what was left is in the PR's Limits). CI, then the merge.
 
 ## Verify
 
-`uv run pytest tests/test_applog.py tests/test_sync_logger.py`, then `make lint`.
+`uv run pytest tests/test_sent_drafts.py tests/test_phylax_conformance.py`, then
+`make lint guards test-hooks-oldest`.

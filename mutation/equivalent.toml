@@ -424,3 +424,39 @@ why = "lesson_link.known_slugs: codec names are case-insensitive"
 [[mutant]]
 hash = "8c93dd1383741660e4e918175b620fdf6b5aa4e7f7b9e27d59dae9c2740c806c"
 why = "lesson_link._prose_lines: str.count with start None counts from 0"
+
+[[mutant]]
+hash = "2a08fa6ac561b4f2a563433642d4795a0c77b8cb5e1fb4e6fb3c3874b646d5ae"
+why = "sent_drafts._claims: a match of another sender starts with a whole word or \"n't\", never right where the word \"send\" ends"
+
+[[mutant]]
+hash = "c54f3a82f0cc1eb5ba78ca4311d8a7cc373008cd116e8a0a77dd395132e719b7"
+why = "sent_drafts._stands: a claim ends in a word and a break in punctuation or a space, so they never end together"
+
+[[mutant]]
+hash = "a995157cd5226d0465b63cbdd351a660c3e23c229b59db807187324b8051bcb0"
+why = "sent_drafts.asks: mail_seen is only tested for truth"
+
+[[mutant]]
+hash = "bae9053052ab62ff42d678391b51b302e8b92c09d3c1cacc8dabd986d66f5d40"
+why = "sent_drafts.main: unchecked reads the session id of a dict only, and {} has none"
+
+[[mutant]]
+hash = "8e2c8be4d7c60f35c17ee881d494717878c12eac41a5bcc5d787318e5604eef4"
+why = "sent_drafts.main: record_denial only tests pending for truth"
+
+[[mutant]]
+hash = "2b442ef74b6b5c3d2fa6948ca573f50473e66aec4c9a6733a2594ccbe504f7ce"
+why = "sent_drafts.recent_calls: read_any is only tested for truth"
+
+[[mutant]]
+hash = "58e63e1ac9dfc16d0c7d83dd7d74b2d7c1e50bc991f1a62d480c46be5eb916d2"
+why = "sent_drafts.Looks._add: whole is only tested for truth"
+
+[[mutant]]
+hash = "fd42764ae70404b96aa83912e454fa8c5517542f6ef5cba336ae0cb807524b7d"
+why = "sent_drafts.Looks._add: epistole is tested for truth or against a tool name"
+
+[[mutant]]
+hash = "140fbc3977139eecc5833058029a9ede3641f0b242e141875addd7e733bf12c7"
+why = "sent_drafts.Looks._add: epistole is tested for truth or against a tool name"

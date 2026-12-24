@@ -1,6 +1,6 @@
 ---
 name: setup
-description: "Check and set up phylax, the opt-in Claude Code hooks that block attribution lines in commits and PRs, block staging COMMITS.md, warn on main-checkout commits, refuse subagent calls that would silently inherit the session's model, refuse email drafts that do not open with the greeting for the time of day, restart idle sessions onto an updated Claude Code, and route work to cheaper models while the usage allowance burns too fast. Shows which options are on and checks what each needs: the Claude Code version for the guard mod, python3, git, for restart_on_update tmux or Windows Terminal and its state folder, and for budget_mode the current level and the status line step that saves the usage. Use after installing phylax, when a guard or a restart does not seem to fire, or when asked how to switch phylax's options on."
+description: "Check and set up phylax, the opt-in Claude Code hooks that block attribution lines in commits and PRs, block staging COMMITS.md, warn on main-checkout commits, refuse subagent calls that would silently inherit the session's model, refuse email drafts that do not open with the greeting for the time of day, check the drafts before a message calls an email unsent, restart idle sessions onto an updated Claude Code, and route work to cheaper models while the usage allowance burns too fast. Shows which options are on and checks what each needs: the Claude Code version for the guard mod, python3, git, for restart_on_update tmux or Windows Terminal and its state folder, and for budget_mode the current level and the status line step that saves the usage. Use after installing phylax, when a guard or a restart does not seem to fire, or when asked how to switch phylax's options on."
 ---
 
 # Set up phylax
@@ -18,6 +18,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts/doctor.py" \
   'block_pkill_full=${user_config.block_pkill_full}' \
   'require_subagent_model=${user_config.require_subagent_model}' \
   'email_greeting=${user_config.email_greeting}' \
+  'check_sent_drafts=${user_config.check_sent_drafts}' \
   'restart_on_update=${user_config.restart_on_update}' \
   'budget_mode=${user_config.budget_mode}' \
   'budget_lean_pace=${user_config.budget_lean_pace}' \

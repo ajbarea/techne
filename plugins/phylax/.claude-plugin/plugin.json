@@ -1,6 +1,6 @@
 {
   "name": "phylax",
-  "description": "Opt-in Claude Code hooks: refuse attribution lines in commits and PRs, refuse staging COMMITS.md, refuse commits and pushes that carry a secret, refuse issue and PR bodies past their length budget, warn on commits in a main checkout, refuse a subagent call that would silently inherit the session's model, restart idle sessions onto an updated Claude Code, and route work to cheaper models while the usage allowance burns too fast.",
+  "description": "Opt-in Claude Code hooks: refuse attribution lines in commits and PRs, refuse staging COMMITS.md, refuse commits and pushes that carry a secret, refuse issue and PR bodies past their length budget, warn on commits in a main checkout, refuse a subagent call that would silently inherit the session's model, refuse a final message that calls an email unsent without a look at the drafts, restart idle sessions onto an updated Claude Code, and route work to cheaper models while the usage allowance burns too fast.",
   "author": {
     "name": "AJ",
     "email": "ajbareaa@gmail.com"
@@ -75,6 +75,12 @@
       "title": "Email greeting: time zone",
       "description": "The IANA time zone email_greeting reads the clock in, such as America/New_York. Empty means this machine's local time.",
       "default": ""
+    },
+    "check_sent_drafts": {
+      "type": "boolean",
+      "title": "Check the drafts before calling an email unsent",
+      "description": "When a final message tells you an email or draft is still waiting to be sent, and Claude has not looked at the drafts folder since your last message, refuse the stop once and name the call to make. The message is already on screen by then, so Claude corrects it in the same turn. The wording match is a heuristic: a false alarm costs one lookup.",
+      "default": false
     },
     "restart_on_update": {
       "type": "boolean",
