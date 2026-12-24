@@ -443,6 +443,35 @@ REDACT_CASES = [
 ]
 
 
+@pytest.mark.parametrize(
+    "search",
+    [
+        "grep -rn 'password=\\\"' src",
+        "sed -i 's/api_key=\\\"/x/' f",
+        'sed -i "s/token=\\\'/x/" f',
+        'rg "secret=\\"" src',
+        'rg "password=\\\'" src',
+    ],
+)
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("mysql -p{q}", "{q} db"),
+        ("curl -u {q}amy:", "{q} h"),
+        ("export DB_PASSWORD={q}two ", "{q}"),
+        ("sshpass -p {q}", " words{q} ssh h"),
+    ],
+)
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_an_escaped_quote_in_a_search_does_not_uncover_the_next_secret(
+    dl, search, before, after, quote
+):
+    """It is no start of a value that ends at the next command's quote."""
+    text = f"{search} && {before.format(q=quote)}EXAMPLE1{after.format(q=quote)}"
+    for out in (dl.clip(text), dl.shown({"tool_input": {"prompt": "Run:\n" + text}})):
+        assert "EXAMPLE1" not in out
+
+
 @pytest.mark.parametrize(("text", "kept", "gone"), REDACT_CASES)
 def test_redact_removes_each_secret_shape(dl, text, kept, gone):
     out = dl.redact(text)

@@ -12,12 +12,13 @@ Branch `fix/phylax-redact-654`, one PR to techne. Part of #654.
 - A token right after a written-out `\n`, `\t`, `\r` or `\u000a` is redacted, in a command too. Forms no ordinary name holds match
   anywhere; `sk-`, `sk_live_`, `xapp-` and the JWT keep their start rule, since `task-ant-colony-...` is a name.
 - The token forms run after the rules that know a name, so a name such as `xapp-prod1-secret=` still hides its value. A value
-  in escaped quotes (`KEY=\"...\"`) is hidden.
+  in escaped quotes (`KEY=\"...\"`) is hidden, up to an escaped quote: one in `grep 'token=\"' f` ran to the next command's quote and uncovered its
+  secret (third reader).
 - The real hook on a refused Agent call with both tokens: main writes both, this branch neither.
 
 ## Next
 
-- The third fresh reader, then one per round until a round is clean, CI, merge.
+- The fourth fresh reader, then one per round until a round is clean, CI, merge.
 
 ## Known gaps
 

@@ -65,14 +65,17 @@ TOKEN_PATTERNS = (
     (
         # KEY=value; a quote the cut left open runs to the end. A `$` value is a reference, a
         # literal (None, null, true) no secret, and a quote then a space closes a search
-        # pattern (`grep "api_key="`), not a value.
+        # pattern (`grep "api_key="`), not a value. An escaped quote ends at an escaped one: one
+        # in a pattern (`grep 'token=\"' f`) must not run to the quote of the next secret.
         # A name with secret, token, password or api_key anywhere in it (AWS_SECRET_ACCESS_KEY,
         # GITHUB_TOKEN_VALUE), or ending in pat, pwd, pass, passphrase, key or auth, so
         # PATH and GIT_AUTHOR_NAME stay.
         r"(?i)\b([A-Za-z0-9_-]{0,64}(?:(?:api[_-]?key|passw(?:or)?d|secret|token)[A-Za-z0-9_-]{0,64}"
         r"|(?:pat|pwd|pass(?:phrase)?|key|auth|credentials?)(?![A-Za-z0-9_-])))\s*="
         r"(?!\s|(?:none|null|nil|true|false|undefined)\b)"
-        r"(?:\\*'(?![\s)]|\Z)[^']*(?:'|\Z)|\\*\"(?![\s)]|\Z)[^\"]*(?:\"|\Z)|[^\s'\",}$)][^\s'\",})]*)",
+        r"(?:'(?![\s)]|\Z)[^']*(?:'|\Z)|\"(?![\s)]|\Z)[^\"]*(?:\"|\Z)"
+        r"|\\+'(?![\s)]|\Z)[^']*(?:(?<=\\)'|\Z)|\\+\"(?![\s)]|\Z)[^\"]*(?:(?<=\\)\"|\Z)"
+        r"|[^\s'\",}$)][^\s'\",})]*)",
         r"\1=[REDACTED]",
     ),
     (
