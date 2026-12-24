@@ -668,7 +668,9 @@ def unchecked(why: str, data: object = None) -> None:
 
         session = data.get("session_id") if isinstance(data, dict) else None
         row = {"event": "unchecked", "guard": OPTION, "reason": why, "session_id": session}
-        jsonl_log.append(state_home() + "/phylax/sent-drafts.jsonl", row)
+        path = state_home() + "/phylax/sent-drafts.jsonl"
+        said = "a final message was not checked; allowed"
+        jsonl_log.append(path, "phylax.sent_drafts", "WARN", said, row)
     except Exception:
         pass
 

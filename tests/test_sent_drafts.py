@@ -1458,6 +1458,7 @@ def test_input_the_hook_cannot_read_is_allowed_and_logged(stop, payload, tmp_pat
     assert proc.stderr.endswith("; allowed\n") and "Traceback" not in proc.stderr
     (row,) = rows(tmp_path, "sent-drafts.jsonl")
     assert (row["event"], row["guard"], row["session_id"]) == ("unchecked", OPTION, SESSION)
+    assert (row["level"], row["target"]) == ("WARN", "phylax.sent_drafts")
     assert f"phylax {OPTION}: {row['reason']}; allowed\n" == proc.stderr
     assert rows(tmp_path, "denied-calls.jsonl") == []
 

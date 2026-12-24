@@ -701,36 +701,120 @@ def test_the_time_is_utc_to_the_millisecond(monkeypatch, tmp_path, now, want):
     monkeypatch.setattr(jl.time, "time", lambda: now)
     assert jl.utc_now() == want
     path = tmp_path / "log.jsonl"
-    jl.append(str(path), {"n": 1})
+    jl.append(str(path), "t", "INFO", "m", {"n": 1})
     assert json.loads(path.read_text())["ts"] == want
 
 
 def test_the_log_rotates_past_its_cap(monkeypatch, tmp_path):
     (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
     path = str(tmp_path / "x" / "log.jsonl")
-    jl.append(path, {"n": 1}, max_bytes=10)
-    jl.append(path, {"n": 2}, max_bytes=10)
+    jl.append(path, "t", "INFO", "m", {"n": 1}, max_bytes=10)
+    jl.append(path, "t", "INFO", "m", {"n": 2}, max_bytes=10)
     assert json.loads((tmp_path / "x" / "log.jsonl.1").read_text())["n"] == 1
     (row,) = [json.loads(line) for line in open(path)]
     assert row["n"] == 2 and "ts" in row
 
 
+def test_the_log_rotates_where_there_are_no_file_locks(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    monkeypatch.setattr(jl, "fcntl", None)
+    opened = []
+    real = os.open
+    monkeypatch.setattr(jl.os, "open", lambda *a, **k: opened.append(a) or real(*a, **k))
+    path = tmp_path / "log.jsonl"
+    path.write_text("x" * 50)
+    jl.rotate(str(path), 10)
+    assert (tmp_path / "log.jsonl.1").read_text() == "x" * 50
+    assert not path.exists() and opened == []  # Windows would refuse to rename an open file
+
+
 def test_a_log_of_exactly_the_cap_is_not_rotated(monkeypatch, tmp_path):
     (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
     path = tmp_path / "log.jsonl"
-    jl.append(str(path), {"n": 1})
-    jl.append(str(path), {"n": 2}, max_bytes=path.stat().st_size)
+    jl.append(str(path), "t", "INFO", "m", {"n": 1})
+    jl.append(str(path), "t", "INFO", "m", {"n": 2}, max_bytes=path.stat().st_size)
     assert not (tmp_path / "log.jsonl.1").exists()
     assert len(path.read_text().splitlines()) == 2
 
 
-def test_the_secret_gate_log_goes_through_the_shared_writer(monkeypatch, tmp_path):
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+def test_a_log_another_process_just_rotated_is_not_rotated_again(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    path, kept = tmp_path / "log.jsonl", tmp_path / "log.jsonl.1"
+    kept.write_text("the full log\n")
+    path.write_text("new\n")
+    jl.rotate(str(path), 100)  # this process saw the old file, past the cap
+    assert (kept.read_text(), path.read_text()) == ("the full log\n", "new\n")
+
+
+def test_a_full_log_another_process_is_rotating_still_gets_the_line(monkeypatch, tmp_path):
+    fcntl = pytest.importorskip("fcntl")
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    path = tmp_path / "log.jsonl"
+    path.write_text("x" * 50 + "\n")
+    with path.open() as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        jl.append(str(path), "t", "INFO", "m", {"n": 1}, max_bytes=10)
+    assert not (tmp_path / "log.jsonl.1").exists()
+    assert json.loads(path.read_text().splitlines()[1])["n"] == 1
+
+
+def test_processes_that_fill_a_log_at_once_lose_no_line(tmp_path):
+    hooks = ROOT / "plugins" / "phylax" / "hooks"
+    log = tmp_path / "log.jsonl"
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import jsonl_log\n"
+        "for n in range(200):\n"
+        "    row = {'who': sys.argv[3], 'n': n}\n"
+        "    jsonl_log.append(sys.argv[2], 't', 'INFO', 'm', row, max_bytes=100_000)\n"
+    )
+    procs = [
+        subprocess.Popen([sys.executable, "-I", "-c", code, str(hooks), str(log), str(i)])
+        for i in range(4)
+    ]
+    assert [p.wait(60) for p in procs] == [0] * 4
+    kept = tmp_path / "log.jsonl.1"
+    lines = [json.loads(x) for f in (kept, log) for x in f.read_text().splitlines()]
+    assert sorted((r["who"], r["n"]) for r in lines) == [
+        (str(i), n) for i in range(4) for n in range(200)
+    ]
+
+
+def test_each_line_has_the_shared_schemas_keys(monkeypatch, tmp_path, dl, state):
+    shared = ROOT / "plugins/techne/skills/logging/templates/shared"
+    schema = json.loads((shared / "log_schema.json").read_text())
+    monkeypatch.setenv("TRACEPARENT", f"00-{'a' * 32}-{'b' * 16}-01")
+    dl.record_denial({"session_id": SESSION}, "block_commits_md", "why", "git add COMMITS.md")
+    dl.check_next_call({"session_id": SESSION}, "Bash", "git status")
     (ss,) = load_phylax_hooks(monkeypatch, "secret_scan")
-    ss.log_event({"outcome": "caught"})
-    (row,) = [json.loads(line) for line in ss.log_path().read_text().splitlines()]
-    assert row["outcome"] == "caught" and "ts" in row
+    ss.log_event({"kind": "push", "outcome": "blocked", "findings": []})
+    ss.log_event({"kind": "push", "outcome": "no_verdict", "reason": "timed out"})
+    gate = [json.loads(line) for line in ss.log_path().read_text().splitlines()]
+    for row in (*rows(state), *gate):
+        assert list(row)[: len(schema["required"])] == schema["required"]
+        assert re.fullmatch(schema["properties"]["ts"]["pattern"], row["ts"])
+        assert row["level"] in schema["properties"]["level"]["enum"]
+        assert (row["service"], row["version"]) == ("phylax", "checkout")
+        assert (row["trace_id"], row["span_id"]) == ("a" * 32, "b" * 16)
+    assert [(r["level"], r["event"]) for r in (*rows(state), *gate)] == [
+        ("WARN", "deny"),
+        ("INFO", "next_call"),
+        ("WARN", "secret_gate.blocked"),
+        ("ERROR", "secret_gate.no_verdict"),
+    ]
+    assert rows(state)[0]["message"] == "block_commits_md refused a call"
     assert ss.log_path().stat().st_mode & 0o777 == 0o600
+
+
+def test_an_installed_copy_logs_the_version_it_is_installed_as(tmp_path):
+    hooks = tmp_path / "phylax" / "0a1b2c3d4e5f" / "hooks"
+    hooks.mkdir(parents=True)
+    source = ROOT / "plugins/phylax/hooks/jsonl_log.py"
+    (hooks / "jsonl_log.py").write_text(source.read_text())
+    code = "import sys; sys.path.insert(0, sys.argv[1]); import jsonl_log as j; print(j.version())"
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", code, str(hooks)], capture_output=True, text=True, check=True
+    )
+    assert out.stdout.strip() == "0a1b2c3d4e5f"
 
 
 def test_a_deny_sweeps_records_a_session_left_behind(dl, state):
@@ -1038,7 +1122,13 @@ def test_next_call_rows_carry_every_field(dl, state, monkeypatch):
     t[0] = 1002.123456
     dl.check_next_call({**data, "tool_use_id": "toolu_6"}, "Bash", "git status")
     deny, nxt = rows(state)
+    run = {"service": "phylax", "version": "checkout", "run_id": deny["run_id"]}
+    assert re.fullmatch(r"[a-f][0-9a-f]{11}", deny["run_id"])
     assert deny == {
+        **run,
+        "level": "WARN",
+        "target": "phylax.denials",
+        "message": "block_commits_md refused a call",
         "ts": deny["ts"],
         "epoch": 1000.0,
         "id": call_id,
@@ -1052,6 +1142,10 @@ def test_next_call_rows_carry_every_field(dl, state, monkeypatch):
         "reason": "no",
     }
     assert nxt == {
+        **run,
+        "level": "INFO",
+        "target": "phylax.denials",
+        "message": "the session's next call after a refusal",
         "ts": nxt["ts"],
         "epoch": 1002.123456,
         "id": call_id,

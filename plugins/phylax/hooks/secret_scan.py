@@ -175,4 +175,9 @@ def log_event(event: dict) -> None:
     cap. A log that cannot be written never changes the verdict."""
     import jsonl_log
 
-    jsonl_log.append(str(log_path()), event)
+    if event.get("outcome") == "blocked":
+        level, name, said = "WARN", "secret_gate.blocked", "a secret was found; the call is refused"
+    else:
+        level, name, said = "ERROR", "secret_gate.no_verdict", "the scan gave no verdict"
+    row = {"event": name, **event}
+    jsonl_log.append(str(log_path()), "phylax.secret_gate", level, said, row)

@@ -522,7 +522,10 @@ def record_denial(
         call_id = f"{int(now)}-{os.urandom(4).hex()}"
         shown = clip(command if command is not None else command_of(data))
         row = _row(data, now, id=call_id, event="deny", guard=guard, command=shown)
-        jsonl_log.append(log_path(), {**row, "reason": clip(reason)})
+        said = f"{guard} refused a call"
+        jsonl_log.append(
+            log_path(), "phylax.denials", "WARN", said, {**row, "reason": clip(reason)}
+        )
         if not pending:
             return call_id
         path = _pending_file(actor_of(data))
@@ -563,6 +566,7 @@ def check_next_call(data: dict, tool_name: str, command: str | None = None) -> N
         row = _row(data, now, id=call_id, event="next_call", tool_name=tool_name, command=shown)
         row["same_action"] = same_action(str(denied), shown, str(guard))
         row["seconds_after"] = round(now - ts, 3)
-        jsonl_log.append(log_path(), row)
+        said = "the session's next call after a refusal"
+        jsonl_log.append(log_path(), "phylax.denials", "INFO", said, row)
     except Exception:
         pass

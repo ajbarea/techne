@@ -1,33 +1,23 @@
-# phylax check_sent_drafts (#660)
+# phylax's log lines have the shared log schema's keys (#654, step 3)
 
-Branch `feat/sent-draft-check`, one PR to techne ("Closes #660"). A Stop hook refuses a final
-message, once, that calls an email unsent when no call since the user's last message looked at the
-drafts.
+Branch `feat/phylax-log-shape-654`, one PR to techne. Part of #654.
 
 ## Done
 
-- `plugins/phylax/hooks/sent_drafts.py`, option `check_sent_drafts` (off by default), wired in
-  hooks.json, plugin.json, the doctor, docs and README. `record_denial(pending=False)` in
-  `denial_log.py`: a refused Stop has no next call.
-- Wording tuned on half of a private corpus of real final messages, then labelled by hand on the
-  other half; the numbers are in the PR. The corpus is private: quote none of it here.
-- `tests/test_sent_drafts.py`: wording, which calls count, whose message is the last, reading from
-  the end, and the hook through hooks.json. Mutation run with `scripts/mutation.py --module`.
-- Several Stop hooks at once, measured on Claude Code 2.1.354 with a fake API: all run to the end,
-  one refusal is enough, every reason arrives in the same request, and the next stop has
-  `stop_hook_active` true for all of them.
+- `plugins/phylax/hooks/jsonl_log.py` writes the schema's keys before each row's own: a denial is WARN, its next call
+  INFO, a secret found WARN, a scan with no verdict ERROR,
+  a final message `check_sent_drafts` could not check WARN. The rows' old keys and `event` names are unchanged, so
+  `doctor.py` and klepsydra's `trace.py` read both.
+- It stays a writer of its own: a hook logs one line in its life, and applog would add a start and a stop line.
+- Two processes that find the log full no longer both rename it, which put a new log over the one just kept.
 
 ## Known gaps
 
-- When another plugin's Stop hook refuses first, the follow-up message is not checked.
-- Listings by a subagent or a script are not seen. English wording only.
-- agy and Copilot run no Stop hook of phylax's (#377).
-
-## Next
-
-Reviews are finished (14 rounds; what was left is in the PR's Limits). CI, then the merge.
+- Commands and reasons are redacted by `denial_log.py`, not by the shared masking rules. Published token formats in any
+  text come to the shared logger, the Rust and shell writers and the samples together, in a PR of their own.
+- Nothing runs `sync_logger.py --check` by itself yet.
+- `multiprocessing` prints a worker's crash itself and calls no hook, so the worker's work belongs in `applog.unit`.
 
 ## Verify
 
-`uv run pytest tests/test_sent_drafts.py tests/test_phylax_conformance.py`, then
-`make lint guards test-hooks-oldest`.
+`uv run pytest tests/test_denial_log.py tests/test_secret_guard.py tests/test_phylax_doctor.py`, then `make lint`.
