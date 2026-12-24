@@ -62,6 +62,7 @@ import tomllib
 
 sys.dont_write_bytecode = True  # the plugin cache stays as installed
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "_shared"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a caller that imports this file
 import sync_logger  # noqa: E402
 from git_env import without_repo_overrides  # noqa: E402  # ty: ignore[import-not-found]
 from synced_copy import names_techne  # noqa: E402  # ty: ignore[import-not-found]
