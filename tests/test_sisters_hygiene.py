@@ -535,6 +535,65 @@ def test_stashes_and_a_dirty_main_checkout_are_reported_not_touched(fleet):
 # ----------------------------------------------------------------- apply --
 
 
+def every_file(*roots: Path) -> dict[str, tuple]:
+    """Each path under ROOTS with its time and content."""
+    return {
+        str(p): (p.lstat().st_mtime_ns, p.read_bytes() if p.is_file() else b"")
+        for root in roots
+        for p in (root, *root.rglob("*"))
+    }
+
+
+def test_no_fetch_writes_nothing_and_still_judges(fleet, hy, tmp_path):
+    """Each branch below is a way the survey could write: a ref to prune, a merge tree and an
+    index tree to store."""
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    fleet.prs["feat/open"] = pr(2, "OPEN", fleet.branch("feat/open", "o1"))
+    fleet.prs["gone"] = pr(3, "CLOSED", fleet.branch("gone", "g1"))
+    sh(fleet.path, "push", "-q", "origin", "feat/open", "gone")
+    wt = add_worktree(fleet, "a", "feat/a")
+    (wt / "base").write_text("staged")
+    sh(wt, "add", "base")
+    commit(fleet.path, "later")  # so that merging feat/open makes a tree nobody has
+    sh(fleet.path, "push", "-q", "origin", "main")
+    origin = tmp_path / "origin.git"
+    sh(origin, "branch", "-q", "-D", "gone")
+
+    before = every_file(fleet.path, origin)
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=False)
+    assert every_file(fleet.path, origin) == before
+    assert not repo.error, repo.error
+    groups = {(i.kind, i.name): i.group for i in repo.items}
+    assert groups[("worktree", ".claude/worktrees/a")] == "review"
+    assert groups[("remote-branch", "gone")] == "review"  # still known here
+    assert ("remote-branch", "gone") not in fleet.survey()  # the default survey pruned it
+
+
+def test_no_fetch_holds_what_landed_since_the_last_fetch(fleet, hy):
+    fleet.branch("spent", "s1")
+    sh(fleet.path, "push", "-q", "origin", "spent:main")  # landed, and this clone knows it
+    sh(fleet.path, "update-ref", "refs/remotes/origin/main", "main")  # as if it did not
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=False)
+    assert {i.name: i.group for i in repo.items}["spent"] == "review"
+    assert fleet.survey()[("local-branch", "spent")].group == "remove"
+
+
+def test_no_fetch_reports_a_partial_clone_as_unknown(fleet, hy):
+    sh(fleet.path, "config", "remote.origin.promisor", "true")
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=False)
+    assert "partial clone" in repo.error
+    assert repo.items == []
+
+
+@pytest.mark.parametrize("mode", [["--auto"], ["--hook"], ["--apply", "plan.json"]])
+def test_no_fetch_never_goes_with_a_removal(hy, monkeypatch, capsys, mode):
+    monkeypatch.setattr(sys, "argv", ["hygiene.py", "--no-fetch", *mode])
+    with pytest.raises(SystemExit) as exc:
+        hy.main()
+    assert exc.value.code == 2
+    assert "--no-fetch is for the report" in capsys.readouterr().err
+
+
 def test_apply_removes_exactly_what_was_approved(fleet, hy, tmp_path, capsys):
     fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
     fleet.prs["feat/b"] = pr(2, "MERGED", fleet.branch("feat/b", "b1"))

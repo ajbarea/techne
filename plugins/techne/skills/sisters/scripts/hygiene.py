@@ -2,7 +2,7 @@
 """Branch, worktree and stash hygiene across the sister repos, with a guarded clean mode.
 
 Usage:
-    hygiene.py [--repo NAME ...] [--json] [--plan-out FILE]
+    hygiene.py [--repo NAME ...] [--json] [--plan-out FILE] [--no-fetch]
     hygiene.py --apply FILE
     hygiene.py --auto [--path DIR ...] [--min-interval SECONDS] [--hook]
     hygiene.py --env
@@ -36,6 +36,11 @@ every repo in it afresh, and runs only the actions that are still in the remove
 group with the same tip. Every deletion is compare-and-delete on that tip, so a
 branch that moved after the plan was shown is left alone, and a branch another
 worktree still has checked out, rebasing or bisecting is kept.
+
+--no-fetch makes the survey read-only: the default one runs `git fetch --prune`, which drops
+the refs of branches deleted on GitHub. It judges against origin as last fetched, so work
+that landed since is held, and it reports a partial clone as an error, since reading one
+can fetch. It goes with the report only, never with --apply or --auto.
 
 --auto skips the plan: it surveys the roster plus each --path repo, removes the
 remove group straight away (execute() checks again at the last moment), and prints
@@ -812,6 +817,18 @@ def promisor(wpath: str) -> bool:
     return bool(found and found.strip())
 
 
+def scratch_objects(path: str, tmp: str) -> dict[str, str] | None:
+    """The environment in which git reads PATH's objects and stores any it makes in TMP, a
+    throwaway folder; None when git cannot say where PATH's objects are."""
+    objects = (_git_ok(path, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+               or "").strip()  # fmt: skip
+    if not objects:
+        return None
+    own = os.path.join(tmp, "objects")
+    os.mkdir(own)  # git will not create its object directory
+    return {"GIT_OBJECT_DIRECTORY": own, "GIT_ALTERNATE_OBJECT_DIRECTORIES": alternate(objects)}
+
+
 def index_tree(wpath: str) -> str:
     """The tree of WPATH's index, or "". Nothing in the repo is written: `write-tree` runs on a
     copy of the index (on the index itself it would take index.lock and reset the idle clock
@@ -820,9 +837,7 @@ def index_tree(wpath: str) -> str:
     gitdir = gitdir_of(wpath)
     if promisor(wpath):
         return ""  # write-tree could fetch a missing blob: a partial clone proves nothing
-    objects = (_git_ok(wpath, "rev-parse", "--path-format=absolute", "--git-path", "objects")
-               or "").strip()  # fmt: skip
-    if not gitdir or not objects:
+    if not gitdir:
         return ""
     with tempfile.TemporaryDirectory(prefix="techne-index-") as tmp:
         copy = os.path.join(tmp, "index")
@@ -830,13 +845,10 @@ def index_tree(wpath: str) -> str:
             shutil.copyfile(os.path.join(gitdir, "index"), copy)
         except OSError:
             return ""
-        os.mkdir(os.path.join(tmp, "objects"))  # git will not create its object directory
-        scratch = {
-            "GIT_INDEX_FILE": copy,
-            "GIT_OBJECT_DIRECTORY": os.path.join(tmp, "objects"),
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES": alternate(objects),
-        }
-        proc = sp(["git", "-C", wpath, "write-tree"], env=scratch)
+        scratch = scratch_objects(wpath, tmp)
+        if scratch is None:
+            return ""
+        proc = sp(["git", "-C", wpath, "write-tree"], env=scratch | {"GIT_INDEX_FILE": copy})
     tree = proc.stdout.strip()
     return tree if proc.returncode == 0 and _SHA.fullmatch(tree) else ""
 
@@ -1189,11 +1201,16 @@ def leftover(after: str, pr: dict | None, hold: list[str]) -> str:
 
 
 def collect(
-    name: str, path: str, slug: str, me: str, prs: dict[str, dict], repo: Repo | None = None
-) -> list[Item]:
-    """Survey one repo. REPO, when given, keeps the default branch that execute() uses again."""
+    name: str, path: str, slug: str, me: str, prs: dict[str, dict], repo: Repo | None = None,
+    fetch: bool = True,
+) -> list[Item]:  # fmt: skip
+    """Survey one repo. REPO, when given, keeps the default branch that execute() uses again.
+    Without FETCH nothing in the repo is written, see --no-fetch."""
     items: list[Item] = []
-    git(path, "fetch", "--quiet", "--prune", "origin")
+    if fetch:
+        git(path, "fetch", "--quiet", "--prune", "origin")
+    elif promisor(path):
+        raise RuntimeError("a partial clone cannot be surveyed with --no-fetch: reading may fetch")
     default = default_branch(slug)
     base = f"origin/{default}"
     now, busy = time.time(), busy_paths()
@@ -1390,7 +1407,12 @@ def landed_prs(path: str, default: str, prs: dict[str, dict], me: str) -> list[I
             continue
         if (pr.get("author") or {}).get("login") != me:
             continue  # someone else's PR is theirs to close
-        proc = sp(["git", "-C", path, "merge-tree", "--write-tree", base, f"origin/{branch}"])
+        with tempfile.TemporaryDirectory(prefix="techne-merge-") as tmp:  # it stores the tree
+            scratch = scratch_objects(path, tmp)
+            if scratch is None:
+                return items
+            merge = ["merge-tree", "--write-tree", base, f"origin/{branch}"]
+            proc = sp(["git", "-C", path, *merge], env=scratch)
         lines = proc.stdout.splitlines()
         if proc.returncode == 0 and lines and lines[0].strip() == base_tree:
             reason = f"open, but its changes are already in {default}; close it"
@@ -1525,7 +1547,7 @@ def print_env() -> None:
     print(sh_function("sister_slug", slugs))
 
 
-def survey(targets: list[Target], me: str) -> list[Repo]:
+def survey(targets: list[Target], me: str, fetch: bool = True) -> list[Repo]:
     repos = []
     for name, slug, path, *refused in targets:
         repo = Repo(name, slug, path)
@@ -1534,7 +1556,7 @@ def survey(targets: list[Target], me: str) -> list[Repo]:
             repos.append(repo)
             continue
         try:
-            repo.items = collect(name, path, slug, me, fetch_prs(slug), repo)
+            repo.items = collect(name, path, slug, me, fetch_prs(slug), repo, fetch)
         except (RuntimeError, OSError) as exc:  # one broken repo never stops the rest
             repo.error = str(exc)
         repos.append(repo)
@@ -2047,6 +2069,9 @@ def main() -> int:
     parser.add_argument("--repo", action="append", default=[], help="sister name; repeatable")
     parser.add_argument("--json", action="store_true", help="print the full survey as JSON")
     parser.add_argument("--plan-out", type=Path, help="write the safe-to-remove items here")
+    parser.add_argument(
+        "--no-fetch", action="store_true", help="survey without writing anything in the repos"
+    )
     parser.add_argument("--env", action="store_true", help="print the audit's shell variables")
     parser.add_argument("--apply", type=Path, metavar="PLAN", help="remove what PLAN approved")
     parser.add_argument(
@@ -2060,6 +2085,8 @@ def main() -> int:
     )
     parser.add_argument("--hook", action="store_true", help="--auto as a SessionStart hook")
     args = parser.parse_args()
+    if args.no_fetch and (args.auto or args.hook or args.apply):
+        parser.error("--no-fetch is for the report: a removal checks against a fresh origin")
     if args.auto or args.hook:
         return auto_main(args)
     if args.env:
@@ -2068,7 +2095,7 @@ def main() -> int:
     if args.apply:
         return apply(args.apply)
     targets, me = load_sisters(args.repo)
-    repos = survey(targets, me)
+    repos = survey(targets, me, fetch=not args.no_fetch)
     if args.json:
         print(json.dumps([asdict(r) for r in repos], indent=2))
     else:
