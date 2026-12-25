@@ -15,10 +15,12 @@ from rules and logging every call.
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import os
 import pathlib
+import pwd
 import re
 import shlex
 import shutil
@@ -27,7 +29,7 @@ import sys
 import time
 import tomllib
 import types
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 
 import pytest
 
@@ -304,6 +306,38 @@ def _private_state_home(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
 
 
+REAL_HOME = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir)
+REAL_ROSTER = REAL_HOME / ".claude" / "techne.toml"  # what no test may ever clean
+
+# Programs kept in the home folder, under the setting each reads for its place, looked up once,
+# before the home is replaced: https://playwright.dev/docs/browsers#managing-browser-binaries and
+# https://rust-lang.github.io/rustup/environment-variables.html. Not CARGO_HOME, which can hold
+# credentials.toml; an offline build needs nothing from it.
+CACHES = REAL_HOME / ("Library/Caches" if sys.platform == "darwin" else ".cache")
+TOOLS = {
+    name: os.environ.get(name) or str(folder)
+    for name, folder in {
+        "PLAYWRIGHT_BROWSERS_PATH": CACHES / "ms-playwright",
+        "RUSTUP_HOME": REAL_HOME / ".rustup",
+    }.items()
+    if name in os.environ or folder.is_dir()
+}
+
+
+@pytest.fixture(autouse=True)
+def _empty_home(monkeypatch, tmp_path_factory):
+    """Every test, and every script it runs, has an empty home: no roster of repos, no login.
+    Only the programs in TOOLS are still found. It starts in an empty folder too: a git call that
+    loses its `-C PATH` would otherwise act on the checkout the suite runs in."""
+    start = tmp_path_factory.mktemp("cwd")
+    monkeypatch.chdir(start)
+    # git looks no higher, should pytest's temporary folder itself stand in a checkout
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(start.parent))
+    for name, folder in TOOLS.items():
+        monkeypatch.setenv(name, folder)
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("empty-home")))
+
+
 def locked_versions(lock: pathlib.Path) -> dict[str, set[str]]:
     """Package name -> the versions a uv.lock pins for it."""
     out: dict[str, set[str]] = {}
@@ -378,9 +412,32 @@ def sl() -> types.ModuleType:
     return _load("techne_slides", SLIDES_SCRIPT)
 
 
+def load_hygiene(name: str) -> types.ModuleType:
+    """hygiene.py, which removes worktrees, without this machine's list of repos. A test that
+    reaches a removal by mistake, or because the guard it is about is broken, then finds none."""
+    module = _load(name, HYGIENE_SCRIPT)
+    vars(module)["TECHNE_TOML"] = pathlib.Path(os.devnull) / "techne.toml"  # never exists
+    for entry in ("run_auto", "apply", "remove_folder"):
+        vars(module)[entry] = never_on_the_real_roster(module, getattr(module, entry))
+    return module
+
+
+def never_on_the_real_roster(module: types.ModuleType, entry: types.FunctionType) -> Callable:
+    """ENTRY, a way to a removal, failing the test when it would act on this machine's repos. It
+    stands here, not in hygiene.py: a check inside the code under test breaks along with it."""
+
+    @functools.wraps(entry)
+    def checked(*args, **kwargs):
+        if os.path.realpath(module.TECHNE_TOML) == os.path.realpath(REAL_ROSTER):
+            pytest.fail(f"{entry.__name__} was called with this machine's own roster")
+        return entry(*args, **kwargs)
+
+    return checked
+
+
 @pytest.fixture(scope="session")
 def hy() -> types.ModuleType:
-    return _load("techne_hygiene", HYGIENE_SCRIPT)
+    return load_hygiene("techne_hygiene")
 
 
 @pytest.fixture(scope="session")

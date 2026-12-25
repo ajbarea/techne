@@ -20,7 +20,9 @@ Known limits, which the docs state too. These kinds pass without proof:
 - files added to a built wheel or sdist that is still one;
 - an installed Python file over 8 MB with its recorded size and an old time;
 - an npm package edited within a minute of its install, or one that is only a `package.json`,
-  once a later install follows; or edited before the whole `node_modules` was copied.
+  once a later install follows;
+- files whose times were all renewed together after an edit, by a copy or by `touch`, where the
+  proof is their order: npm's packages, and LaTeX's `.bbl` with its log and latexmk's list.
 
 research(2026-12):
 - Cargo's target layout: https://doc.rust-lang.org/cargo/reference/build-cache.html
@@ -231,7 +233,8 @@ VENV_PYTHON = re.compile(r"bin/(?:py|𝜋)thon[\d.]*")
 @functools.cache
 def fresh_uv(python: str) -> dict[str, re.Pattern[bytes]]:
     """Every file uv writes in a new environment for PYTHON, by path, as a pattern in which only
-    the folder and the prompt may differ. Empty when uv cannot make one."""
+    the folder and the prompt may differ, neither with a quote in it,
+    which would end the value. Empty when uv cannot make one."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("UV_") and k != "VIRTUAL_ENV"}
     found = {}
     with tempfile.TemporaryDirectory(prefix="techne-uv-") as tmp:
@@ -247,7 +250,7 @@ def fresh_uv(python: str) -> dict[str, re.Pattern[bytes]]:
         for path in new.rglob("*"):
             if path.is_file() and not path.is_symlink():
                 parts = [re.escape(part) for part in re.split(varies, path.read_bytes())]
-                found[str(path.relative_to(new))] = re.compile(rb"[^\n]*".join(parts))
+                found[str(path.relative_to(new))] = re.compile(rb"""[^'"\n]*""".join(parts))
     return found
 
 
@@ -281,11 +284,24 @@ def venv_scripts(folder: str, cfg: dict[str, str]) -> Callable[[str], bool]:
                 text = Path(folder, rel).read_bytes()
             except OSError:
                 continue
-            fixed = [re.escape(part) for part in re.split(rb"__VENV_[A-Z_]+__", template)]
-            return re.fullmatch(rb"[^\n]*".join(fixed), text) is not None
+            return re.fullmatch(filled(template), text) is not None
         return False
 
     return proven
+
+
+def filled(template: bytes) -> bytes:
+    """The pattern of TEMPLATE with its placeholders filled in. Inside double quotes a value ends
+    with them; elsewhere it is one word or one quoted text, so that nothing can follow it."""
+    pattern, line = b"", b""
+    for part in re.split(rb"(__VENV_[A-Z_]+__)", template):
+        if part.startswith(b"__VENV_"):
+            quoted = line.count(b'"') % 2
+            pattern += rb'[^"\n]*' if quoted else rb"""(?:'[^'\n]*'|"[^"\n]*"|[^\s;&|<>#'"]*)"""
+        else:
+            pattern += re.escape(part)
+        line = (line + part).rpartition(b"\n")[2]
+    return pattern
 
 
 def recorded(path: str, claims: list[tuple[str, str, float]]) -> bool:

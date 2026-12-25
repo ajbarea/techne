@@ -22,9 +22,13 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
-from conftest import HYGIENE_SCRIPT, ROOT
+from conftest import HYGIENE_SCRIPT, REAL_ROSTER, ROOT
+
+if TYPE_CHECKING:
+    from hygiene import Item
 
 ME = "ajbarea"
 NO_ISSUES = {"data": {"repository": {"issues": {"nodes": []}}}}
@@ -53,6 +57,42 @@ def pr(number: int, state: str, head: str, author: str = ME, base: str = "main")
         "baseRefName": base,
         "author": {"login": author},
     }
+
+
+@pytest.fixture(autouse=True)
+def _private_cache(monkeypatch, tmp_path):
+    """The log, lock and stamp of `--auto` are never this machine's."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+
+
+def test_no_test_can_reach_this_machines_repos(hy, tmp_path):
+    """Breaking the guard against `--no-fetch --auto` once ran the real cleanup from its test."""
+    assert not hy.TECHNE_TOML.exists()
+    assert hy.cache_dir().is_relative_to(tmp_path)
+    assert not list(Path.home().iterdir())
+    assert not list(Path.cwd().iterdir())
+    with pytest.raises(SystemExit):
+        hy.run_auto([], [], 0)
+
+
+@pytest.mark.parametrize("entry", ["run_auto", "auto_main", "apply", "remove_folder"])
+def test_a_removal_on_the_real_roster_fails_its_test(hy, monkeypatch, entry):
+    """Shown on a stand-in for the real one, and with the removal itself taken out."""
+    monkeypatch.setattr(hy, "TECHNE_TOML", REAL_ROSTER)
+
+    def went_on(*args, **kwargs):
+        raise AssertionError("it went on")
+
+    monkeypatch.setattr(hy, "load_sisters", went_on)
+    monkeypatch.setattr(hy, "sp", went_on)
+    args = {
+        "run_auto": ([], [], 0),
+        "auto_main": (hook_args(),),
+        "apply": (Path("plan.json"),),
+        "remove_folder": ("/repo", "/repo/wt", "/repo/.git/worktrees/wt"),
+    }[entry]
+    with pytest.raises(pytest.fail.Exception, match="this machine's own roster"):
+        getattr(hy, entry)(*args)
 
 
 @pytest.fixture
@@ -95,7 +135,7 @@ def fleet(tmp_path, monkeypatch, hy):
             sh(clone, "checkout", "-q", "main")
             return tip
 
-        def survey(self) -> dict[tuple[str, str], object]:
+        def survey(self) -> dict[tuple[str, str], Item]:
             (repo,) = hy.survey(hy.load_sisters([])[0], ME)
             assert not repo.error, repo.error
             return {(i.kind, i.name): i for i in repo.items}
@@ -294,13 +334,13 @@ def test_a_detached_worktree_with_its_own_commits_is_held(fleet):
     assert fleet.survey()[("worktree", ".claude/worktrees/preview")].group == "review"
 
 
-def test_a_worktree_whose_directory_is_gone_is_pruned(fleet):
+def test_a_worktree_whose_directory_is_gone_is_for_a_person(fleet):
     import shutil
 
     fleet.branch("x")
     path = add_worktree(fleet, "gone", "x")
     shutil.rmtree(path)
-    assert fleet.survey()[("prune", ".claude/worktrees/gone")].group == "remove"
+    assert fleet.survey()[("prune", ".claude/worktrees/gone")].group == "review"
 
 
 # ---------------------------------------------------------- stale index --
@@ -530,6 +570,672 @@ def test_stashes_and_a_dirty_main_checkout_are_reported_not_touched(fleet):
     assert items[("stash", "stash@{0}")].group == "info"
     assert "keep me" in items[("stash", "stash@{0}")].reason
     assert items[("dirty-main", "main")].group == "info"
+
+
+# ------------------------------------------------------------- --no-fetch --
+
+
+def every_file(*roots: Path) -> dict[str, tuple]:
+    """Each path under ROOTS with its time and content."""
+    return {
+        str(p): (p.lstat().st_mtime_ns, p.read_bytes() if p.is_file() else b"")
+        for root in roots
+        for p in (root, *root.rglob("*"))
+    }
+
+
+def test_no_fetch_writes_nothing_and_still_judges(fleet, hy, tmp_path):
+    """Each branch below is a way the survey could write: a ref to prune, a merge tree and an
+    index tree to store."""
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    fleet.prs["feat/open"] = pr(2, "OPEN", fleet.branch("feat/open", "o1"))
+    fleet.prs["gone"] = pr(3, "CLOSED", fleet.branch("gone", "g1"))
+    sh(fleet.path, "push", "-q", "origin", "feat/open", "gone")
+    wt = add_worktree(fleet, "a", "feat/a")
+    (wt / "base").write_text("staged")
+    sh(wt, "add", "base")
+    commit(fleet.path, "later")  # so that merging feat/open makes a tree nobody has
+    sh(fleet.path, "push", "-q", "origin", "main")
+    origin = tmp_path / "origin.git"
+    sh(origin, "branch", "-q", "-D", "gone")
+
+    before = every_file(fleet.path, origin)
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=False)
+    assert every_file(fleet.path, origin) == before
+    assert not repo.error, repo.error
+    groups = {(i.kind, i.name): i.group for i in repo.items}
+    assert groups[("worktree", ".claude/worktrees/a")] == "review"
+    assert groups[("remote-branch", "gone")] == "review"  # closed, and still known here
+    assert ("remote-branch", "gone") not in fleet.survey()  # the default survey pruned it
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["plain", "split index"])
+def test_no_fetch_writes_nothing_beside_a_stale_index(fleet, hy, split):
+    """git's diff and write-tree both renew the index they read, and a split one's shared part."""
+    if split:
+        for key, value in {
+            "core.splitIndex": "true",
+            "splitIndex.sharedIndexExpire": "now",
+            "splitIndex.maxPercentChange": "0",
+        }.items():
+            sh(fleet.path, "config", key, value)
+    fleet.branch("feat/moved", "m1", "m2")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    advance_branch_elsewhere(fleet, "feat/moved", {"m1": "updated", "m2": "updated"})
+    (wt / "m1").write_text("local unsaved edit")
+    os.utime(wt / "base", (1, 1))  # touched and the same, which is what diff renews
+    fleet.prs["feat/staged"] = pr(1, "MERGED", fleet.branch("feat/staged", "s1"))
+    staged = add_worktree(fleet, "staged", "feat/staged")
+    advance_branch_elsewhere(fleet, "feat/staged", {"s1": "updated"})
+    (staged / "new").write_text("x")
+    sh(staged, "add", "new")  # its cached tree is out of date, so write-tree makes one
+    hook = fleet.path / ".git/hooks/post-index-change"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text('#!/bin/sh\ntouch "$(git rev-parse --git-common-dir)/hook-ran"\n')
+    hook.chmod(0o755)
+
+    def but_dates():  # reading a split index renews the date of its shared part
+        return {
+            p: (0 if "sharedindex" in p else t, text)
+            for p, (t, text) in every_file(fleet.path).items()
+        }
+
+    before = but_dates()
+    items = survey_unfetched(hy)
+    assert but_dates() == before
+    assert hy.STALE_INDEX in items[("worktree", ".claude/worktrees/moved")].reason
+    assert "2 file(s) still hold" in items[("worktree", ".claude/worktrees/moved")].reason
+    sh(wt, "status")
+    sh(staged, "status")
+
+
+def test_no_fetch_takes_no_copy_of_a_main_that_moved_as_proof(fleet, hy, tmp_path):
+    """The file in the build folder is main's, as this clone knows it; origin dropped it since."""
+    (fleet.path / ".gitignore").write_text("build/\n")
+    sh(fleet.path, "add", ".gitignore")
+    kept = commit(fleet.path, "n.txt")
+    sh(fleet.path, "push", "-q", "origin", "main")
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    (wt / "build").mkdir()
+    (wt / "build/n.txt").write_text("n.txt")
+    name = ("worktree", ".claude/worktrees/a")
+    assert survey_unfetched(hy)[name].group == "remove"
+    sh(tmp_path / "origin.git", "update-ref", "refs/heads/main", f"{kept}~1")
+    item = survey_unfetched(hy)[name]
+    assert (item.group, item.auto) == ("review", False)
+    assert "build/n.txt" in item.reason
+
+
+def test_an_edit_in_the_second_of_a_checkout_is_still_seen_as_stale(fleet, hy):
+    """git reads a file again when it is no older than the index: a copy has to keep its time."""
+    fleet.branch("feat/moved", "m1", "m2")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    advance_branch_elsewhere(fleet, "feat/moved", {"m1": "M1", "m2": "M2"})  # the same size
+    sh(wt, "reset", "-q", "--hard")
+    index = Path(sh(wt, "rev-parse", "--path-format=absolute", "--git-path", "index"))
+    past = 1_700_000_000
+    for name in ("m1", "m2"):
+        (wt / name).write_text(name.upper())
+        os.utime(wt / name, (past, past))
+    sh(wt, "update-index", "--refresh")
+    for name in ("m1", "m2"):
+        (wt / name).write_text(name)  # the old version, in the very second of the checkout
+        os.utime(wt / name, (past, past))
+    os.utime(index, (past, past))
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert "2 file(s) still hold" in reason
+
+
+def test_no_fetch_stores_nothing_for_a_sparse_index(fleet, hy):
+    (fleet.path / "d").mkdir()
+    (fleet.path / "e").mkdir()
+    for name in ("d/one", "e/two"):
+        commit(fleet.path, name)
+    sh(fleet.path, "push", "-q", "origin", "main")
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    sh(wt, "sparse-checkout", "set", "--cone", "--sparse-index", "d")
+    (wt / "d/new").write_text("staged")
+    sh(wt, "add", "d/new")
+    (wt / "e").mkdir()
+    (wt / "e/two").write_text("on disk where the sparse index has only a folder")
+    before = set(every_file(fleet.path))
+    assert survey_unfetched(hy)[("worktree", ".claude/worktrees/a")].group == "review"
+    assert set(every_file(fleet.path)) == before
+
+
+@pytest.mark.parametrize("kind", ["branch", "tag"])
+def test_a_name_that_reads_like_origins_main_proves_nothing(fleet, hy, kind):
+    """git takes a tag or a local branch called `origin/main` before the ref it knows origin by."""
+    (fleet.path / ".gitignore").write_text("build/\n")
+    sh(fleet.path, "add", ".gitignore")
+    sh(fleet.path, "commit", "-q", "-m", "ignore")
+    sh(fleet.path, "push", "-q", "origin", "main")
+    tip = fleet.branch("feat/a", "a1")
+    sh(fleet.path, "push", "-q", "origin", "feat/a")
+    fleet.prs["feat/b"] = pr(2, "MERGED", fleet.branch("feat/b", "b1"))
+    wt = add_worktree(fleet, "b", "feat/b")
+    (wt / "build").mkdir()
+    (wt / "build/a1").write_text("a1")  # a file of feat/a alone
+    sh(fleet.path, kind, "origin/main", "feat/a")
+    sh(fleet.path, kind, "origin/feat/a", "main")
+    for survey in (lambda: survey_unfetched(hy), fleet.survey):
+        items = survey()
+        item = items[("local-branch", "feat/a")]
+        assert (item.group, item.reason) == ("review", "no PR; 1 commit(s) not in main")
+        item = items[("worktree", ".claude/worktrees/b")]
+        assert (item.group, item.auto) == ("review", False), item.reason
+        fleet.prs["feat/a"] = pr(1, "OPEN", tip)
+        assert ("pr", "#1") not in survey(), "not landed: only the look-alike holds it"
+        del fleet.prs["feat/a"]
+
+
+def test_a_landed_pr_is_known_whatever_a_local_branch_is_called(fleet, hy):
+    tip = fleet.branch("feat/a", "a1")
+    sh(fleet.path, "push", "-q", "origin", "feat/a", "feat/a:main")
+    fleet.prs["feat/a"] = pr(1, "OPEN", tip)
+    sh(fleet.path, "checkout", "-q", "-b", "origin/feat/a", "main")
+    commit(fleet.path, "other")
+    sh(fleet.path, "checkout", "-q", "main")
+    assert ("pr", "#1") in survey_unfetched(hy)
+
+
+def test_the_landed_check_stores_no_merge_in_the_default_mode_either(fleet, hy):
+    tip = fleet.branch("feat/a", "a1")
+    sh(fleet.path, "push", "-q", "origin", "feat/a")
+    fleet.prs["feat/a"] = pr(1, "OPEN", tip)
+    commit(fleet.path, "moved-on")
+    sh(fleet.path, "push", "-q", "origin", "main")  # so that the merge is a tree of its own
+    objects = fleet.path / ".git/objects"
+    before = {p for p in objects.rglob("*") if p.is_file()}
+    fleet.survey()
+    assert {p for p in objects.rglob("*") if p.is_file()} == before
+
+
+def test_a_submodules_own_work_holds_a_merged_worktree(fleet, hy, tmp_path):
+    """A commit on a branch of the submodule, with the recorded one checked out again: git status
+    shows nothing, and the pull request never had it."""
+    lib = tmp_path / "lib"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(lib)], check=True)
+    commit(lib, "l1")
+    fleet.branch("feat/a")
+    wt = add_worktree(fleet, "a", "feat/a")
+    sh(wt, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", str(lib), "sub")
+    sh(wt, "commit", "-q", "-m", "sub")
+    fleet.prs["feat/a"] = pr(1, "MERGED", sh(wt, "rev-parse", "HEAD"))
+    sh(wt / "sub", "checkout", "-q", "-b", "mine")
+    commit(wt / "sub", "only-here")
+    sh(wt / "sub", "checkout", "-q", "main")
+    assert not sh(wt, "status", "--porcelain")
+    for items in (survey_unfetched(hy), fleet.survey()):
+        item = items[("worktree", ".claude/worktrees/a")]
+        assert (item.group, item.auto) == ("review", False)
+        assert hy.SUBMODULE + hy.BY_FORCE in item.reason
+
+
+def test_a_repo_git_cannot_name_owns_no_worktree(hy, monkeypatch):
+    monkeypatch.setattr(hy, "common_dir", lambda path: "")
+    assert hy.of_another_clone("/repo/wt", "/repo")
+
+
+GONE = ("prune", ".claude/worktrees/a")
+
+
+def surveys(fleet, hy) -> list[dict]:
+    return [survey_unfetched(hy), fleet.survey()]
+
+
+@pytest.mark.parametrize("state", ["MERGED", "OPEN", "", "detached"])
+def test_the_record_of_a_gone_worktree_is_never_removed(fleet, hy, auto, tmp_path, state, capsys):
+    """git calls it prunable, as nothing stands at the old path. Once pruned, `git worktree repair`
+    could not link a moved folder again, and a detached commit would be on no ref."""
+    tip = fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    if state == "detached":
+        sh(wt, "checkout", "-q", "--detach")
+        commit(wt, "only-here")
+    elif state:
+        fleet.prs["feat/a"] = pr(1, state, tip)
+    wt.rename(tmp_path / "moved")
+    for items in surveys(fleet, hy):
+        assert (items[GONE].group, items[GONE].auto, items[GONE].left) == ("review", False, "held")
+        assert "git worktree repair" in items[GONE].reason
+        if state != "detached":
+            assert items[("local-branch", "feat/a")].group == "review", "its record uses it"
+    text = auto()
+    assert text.count("1 worktree record(s), `.claude/worktrees/a`") == 1
+    plan = tmp_path / "old-plan.json"  # as an earlier version wrote one
+    entry = {"repo": "repo", "kind": "prune", "name": GONE[1], "sha": ""}
+    plan.write_text(json.dumps({"remove": [entry]}))
+    hy.apply(plan)
+    assert "kept prune" in capsys.readouterr().out
+    assert "feat/a" in local_branches(fleet.path)
+    sh(fleet.path, "worktree", "repair", str(tmp_path / "moved"))
+    assert sh(tmp_path / "moved", "rev-parse", "HEAD")
+
+
+def test_many_gone_records_are_one_line(fleet, auto):
+    for n, name in enumerate("abcde"):
+        fleet.prs[f"feat/{name}"] = pr(n + 1, "MERGED", fleet.branch(f"feat/{name}", name))
+        shutil.rmtree(add_worktree(fleet, name, f"feat/{name}"))
+    bare = add_worktree(fleet, "z", "--detach")
+    (bare / ".git").unlink()
+    lines = [ln for ln in auto().splitlines() if "worktrees/" in ln or "feat/" in ln]
+    gone, stands = sorted(lines, key=lambda ln: "stands" in ln)
+    assert gone.startswith("- repo: 5 worktree record(s), ")
+    assert gone.count(".claude/worktrees/") == 3
+    assert "repair NEW_FOLDER" in gone
+    assert stands.startswith(
+        "- repo: 1 worktree record(s), `.claude/worktrees/z`: its folder stands"
+    )
+
+
+@pytest.mark.parametrize("driver", ["strip", "lfs", "unused"])
+def test_what_a_clean_filter_takes_out_of_a_file_holds_it(fleet, hy, auto, driver, monkeypatch):
+    """As nbstripout does with a notebook's outputs: git status shows nothing."""
+    monkeypatch.setenv("GIT_LITERAL_PATHSPECS", "1")  # a user's own setting
+    if driver != "unused":
+        (fleet.path / ".git/info/attributes").write_text(f"*.nb filter={driver}\n")
+    sh(fleet.path, "config", f"filter.{driver}.clean", "sed /^out/d")
+    sh(fleet.path, "config", f"filter.{driver}.smudge", "cat")
+    fleet.branch("feat/a")
+    wt = add_worktree(fleet, "a", "feat/a")
+    write_and_commit(wt, "book.nb", "in\n")
+    fleet.prs["feat/a"] = pr(1, "MERGED", sh(wt, "rev-parse", "HEAD"))
+    if driver == "strip":
+        (wt / "book.nb").write_text("in\nout: hours of work\n")
+        sh(wt, "add", "book.nb")
+    assert not sh(wt, "status", "--porcelain")
+    for items in surveys(fleet, hy):
+        found = items[("worktree", ".claude/worktrees/a")]
+        assert (found.group == "review") is (driver == "strip"), found
+        assert ("a clean filter may hide a change in book.nb (`strip`)" in found.reason) is (
+            driver == "strip"
+        )
+    auto()
+    assert wt.exists() is (driver == "strip")
+
+
+@pytest.mark.parametrize("moved", ["the folder", "its parent"])
+def test_a_worktree_reached_through_a_link_is_held(fleet, hy, auto, tmp_path, moved):
+    """Moved, with a link left behind: a process inside it is seen under the new path only."""
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    place = wt if moved == "the folder" else wt.parent
+    place.rename(tmp_path / "new")
+    place.symlink_to(tmp_path / "new")
+    for items in surveys(fleet, hy):
+        found = items[("worktree", ".claude/worktrees/a")]
+        assert (found.group, found.auto) == ("review", False)
+        assert hy.LINKED in found.reason
+    auto()
+    assert (wt / "a1").exists()
+
+
+@pytest.mark.parametrize("change", ["commit", "another"])
+def test_a_worktree_that_is_no_longer_the_surveyed_one_stays(fleet, hy, change):
+    """The plan waited for a yes, and what stands at the path is idle again."""
+    wt = add_worktree(fleet, "a", "--detach")
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME)
+    (item,) = [i for i in repo.items if i.kind == "worktree"]
+    assert item.group == "remove"
+    if change == "commit":
+        commit(wt, "only-here")
+    else:
+        fleet.branch("feat/b", "b1")
+        sh(fleet.path, "worktree", "remove", str(wt))
+        add_worktree(fleet, "a", "feat/b")
+    age(wt)
+    with pytest.raises(RuntimeError, match="at the survey"):
+        hy.execute(repo, item)
+    assert wt.exists()
+
+
+@pytest.mark.parametrize("name", ["a,b", "a\\b", "a)b"])
+def test_a_filter_git_cannot_look_up_holds_the_worktree(fleet, name):
+    sh(fleet.path, "config", f"filter.{name}.clean", "cat")
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    add_worktree(fleet, "a", "feat/a")
+    found = fleet.survey()[("worktree", ".claude/worktrees/a")]
+    assert found.group == "review"
+    assert f"git cannot list those of `{name}`" in found.reason
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_a_gone_worktree_does_not_silence_a_branch_in_use_elsewhere(fleet, hy, shared):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    sh(wt, "-c", "sequence.editor=sed -i 1ibreak", "rebase", "-q", "-i", "main")
+    shutil.rmtree(
+        share_worktree(fleet, "z", "feat/a") if shared else add_worktree(fleet, "z", "--detach")
+    )
+    for items in surveys(fleet, hy):
+        assert items[("local-branch", "feat/a")].left == "held"
+
+
+def test_a_gone_worktree_does_not_silence_unmerged_commits(fleet, auto):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    fleet.prs["feat/b"] = pr(2, "CLOSED", fleet.branch("feat/b", "b1"))
+    for name in "ab":
+        wt = add_worktree(fleet, name, f"feat/{name}")
+        if name == "a":
+            commit(wt, "later")
+        shutil.rmtree(wt)
+    text = auto()
+    assert "`feat/a`: 1 commit(s) added after PR #1 merged" in text
+    assert "`feat/b`: PR #2 closed without merging" in text
+    assert "2 worktree record(s)" in text
+
+
+def test_a_filter_that_is_a_process_counts(fleet, hy):
+    (fleet.path / ".git/info/attributes").write_text("a1 filter=long\n")
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    sh(fleet.path, "config", "filter.long.process", "long-running")
+    assert hy.filtered(str(wt)) == "a1 (`long`)"
+
+
+def test_an_alias_of_a_branch_is_never_removed(fleet, hy, auto, tmp_path):
+    """`git update-ref -d` follows a symbolic ref, and `git worktree list` names the branch behind
+    one, so nobody seems to use it."""
+    tip = fleet.branch("feat/new", "n1")
+    sh(fleet.path, "symbolic-ref", "refs/heads/feat/old", "refs/heads/feat/new")
+    sh(fleet.path, "symbolic-ref", "refs/heads/master", "refs/heads/main")
+    sh(fleet.path, "update-ref", "refs/odd", "main")
+    sh(fleet.path, "symbolic-ref", "refs/heads/to-odd", "refs/odd")
+    sh(fleet.path, "symbolic-ref", "HEAD", "refs/heads/master")
+    add_worktree(fleet, "old", "feat/old")
+    fleet.prs["feat/old"] = pr(1, "MERGED", tip)
+    for items in surveys(fleet, hy):
+        for name, of in (("feat/old", "feat/new"), ("master", "main"), ("to-odd", "refs/odd")):
+            found = items[("local-branch", name)]
+            assert (found.group, found.auto) == ("review", False)
+            assert f"of `{of}`" in found.reason
+    auto()
+    assert hy.apply(fleet.plan(tmp_path)) == 0
+    assert {"main", "master", "feat/new", "feat/old"} <= local_branches(fleet.path)
+    alias = hy.Item("local-branch", "feat/old", "remove", "", sha=tip)  # made since the survey
+    hy.execute(hy.Repo("repo", f"{ME}/repo", str(fleet.path)), alias)
+    assert "feat/new" in local_branches(fleet.path)
+
+
+def test_deleting_a_remote_branch_publishes_no_tag(fleet, auto, tmp_path):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    sh(fleet.path, "push", "-q", "origin", "feat/a")
+    sh(fleet.path, "tag", "-a", "-m", "mine", "private", "main")
+    sh(fleet.path, "config", "push.followTags", "true")
+    auto()
+    left = sh(tmp_path / "origin.git", "for-each-ref", "--format=%(refname)")
+    assert "feat/a" not in left
+    assert "private" not in left
+
+
+@pytest.mark.parametrize("gone", [False, True])
+@pytest.mark.parametrize("order", [("a", "live"), ("live", "a")])  # git may list either first
+def test_a_folder_two_records_name_is_held(fleet, hy, tmp_path, order, gone):
+    """LIVE was moved to where a finished worktree stood, and `git worktree repair` run there: the
+    finished one's merged pull request must not speak for the work of the other."""
+    for name in order:
+        fleet.branch(f"feat/{name}", "a1")
+        add_worktree(fleet, name, f"feat/{name}")
+    done, live = (fleet.path / ".claude/worktrees" / name for name in ("a", "live"))
+    # The same files as the finished one's, so that no look at the files tells them apart.
+    sh(live, "commit", "-q", "--allow-empty", "-m", "only here")
+    fleet.prs["feat/live"] = pr(2, "OPEN", sh(live, "rev-parse", "HEAD"))
+    fleet.prs["feat/a"] = pr(1, "MERGED", sh(done, "rev-parse", "HEAD"))
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME)
+    (item,) = [i for i in repo.items if i.name == ".claude/worktrees/a"]
+    shutil.rmtree(done)
+    live.rename(done)
+    sh(fleet.path, "worktree", "repair", str(done))
+    assert sh(fleet.path, "worktree", "list").count("worktrees/a ") == 2
+    if gone:
+        done.rename(tmp_path / "moved")
+    for items in surveys(fleet, hy):
+        for (kind, name), found in items.items():
+            if name == ".claude/worktrees/a" or (kind, name) == ("local-branch", "feat/a"):
+                assert found.group == "review", found
+    with pytest.raises(RuntimeError, match="two of git's records"):
+        hy.execute(repo, item)
+
+
+@pytest.mark.parametrize("stands", ["edits", "notes", "a file"])
+def test_a_folder_that_stands_without_its_git_file_is_not_gone(fleet, hy, stands):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    if stands == "edits":
+        (wt / ".git").unlink()
+        (wt / "a1").write_text("half an idea")
+    else:
+        shutil.rmtree(wt)
+        if stands == "notes":
+            wt.mkdir()
+        (wt / "notes" if stands == "notes" else wt).write_text("mine")
+    for items in surveys(fleet, hy):
+        assert (items[GONE].group, items[GONE].left) == ("review", "held")
+        assert "directory is gone" not in items[GONE].reason
+        assert items[("local-branch", "feat/a")].group == "review"
+
+
+def test_the_default_mode_leaves_an_old_record_to_be_judged(fleet, hy, tmp_path):
+    """git's own maintenance, which a fetch or a commit starts, drops one after three months."""
+    wt = add_worktree(fleet, "a", "--detach")
+    commit(wt, "only-here")
+    record = Path(sh(wt, "rev-parse", "--absolute-git-dir"))
+    commit(fleet.path, "news")
+    sh(fleet.path, "push", "-q", "origin", "main")
+    sh(fleet.path, "update-ref", "refs/remotes/origin/main", "HEAD~1")  # for the fetch to bring
+    sh(fleet.path, "config", "maintenance.autoDetach", "false")
+    wt.rename(tmp_path / "moved")
+    old = time.time() - 200 * 86400
+    for p in (*record.rglob("*"), record):
+        os.utime(p, (old, old))
+    assert fleet.survey()[GONE].group == "review"
+    assert record.is_dir()
+
+
+@pytest.mark.parametrize("unknown", [False, True])
+def test_another_clones_worktree_at_a_finished_ones_place_is_held(fleet, hy, tmp_path, unknown):
+    """Its folder was deleted by hand and git was not told, then the path was used again. UNKNOWN:
+    that clone has a commit this one lacks, which must not hide the rest of the repo."""
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    fleet.prs["feat/b"] = pr(2, "MERGED", fleet.branch("feat/b", "b1"))
+    sh(fleet.path, "push", "-q", "origin", "feat/a")
+    wt = add_worktree(fleet, "a", "feat/a")
+    shutil.rmtree(wt)
+    other = tmp_path / "other"
+    sh(tmp_path, "clone", "-q", str(tmp_path / "origin.git"), str(other))
+    sh(other, "worktree", "add", "-q", str(wt), "feat/a")
+    if unknown:
+        commit(wt, "theirs")
+    for survey in (lambda: survey_unfetched(hy), fleet.survey):
+        items = survey()
+        item = items[("worktree", ".claude/worktrees/a")]
+        assert (item.group, item.auto) == ("review", False)
+        assert hy.OTHER_CLONE in item.reason
+        assert items[("local-branch", "feat/b")].group == "remove"
+
+
+def test_a_worktree_without_an_index_does_not_stop_the_repo(fleet, hy):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    Path(sh(wt, "rev-parse", "--path-format=absolute", "--git-path", "index")).unlink()
+    assert survey_unfetched(hy)[("worktree", ".claude/worktrees/a")].group == "review"
+
+
+def test_no_fetch_fetches_no_object_a_submodule_lacks(fleet, hy):
+    with hy.read_only(str(fleet.path)):
+        assert hy.git_base_env()["GIT_NO_LAZY_FETCH"] == "1"
+
+
+def test_a_worktree_without_an_index_has_no_tree(fleet, hy):
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    assert hy.index_tree(str(wt)) == sh(wt, "rev-parse", "HEAD^{tree}")
+    Path(sh(wt, "rev-parse", "--path-format=absolute", "--git-path", "index")).unlink()
+    assert hy.index_tree(str(wt)) == ""  # not the empty tree, which a commit can hold
+
+
+def test_no_fetch_does_not_wait_for_an_origin_that_hangs(fleet, hy, monkeypatch):
+    monkeypatch.setattr(hy, "CALL_TIMEOUT", 0.5)
+    sh(fleet.path, "config", "remote.origin.uploadpack", "sleep 5; git-upload-pack")
+    began = time.monotonic()
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=False)
+    assert "timed out" in repo.error
+    assert time.monotonic() - began < 4
+
+
+def test_git_settings_of_the_users_own_stay(fleet, hy, monkeypatch):
+    for key, value in {"COUNT": "1", "KEY_0": "x.mine", "VALUE_0": "kept"}.items():
+        monkeypatch.setenv(f"GIT_CONFIG_{key}", value)
+    with hy.read_only(str(fleet.path)):
+        assert hy.git(str(fleet.path), "config", "x.mine").strip() == "kept"
+        assert hy.git(str(fleet.path), "config", "core.fsmonitor").strip() == "false"
+
+
+def test_no_fetch_only_renews_the_date_of_an_object_it_makes_again(fleet, hy):
+    """The merge of a landed PR is a tree the repo has, and git touches it instead of storing it."""
+    tip = fleet.branch("feat/a", "a1")
+    sh(fleet.path, "push", "-q", "origin", "feat/a", "feat/a:main")
+    fleet.prs["feat/a"] = pr(1, "OPEN", tip)
+    before = {path: text for path, (_, text) in every_file(fleet.path).items()}
+    assert ("pr", "#1") in survey_unfetched(hy)
+    assert {path: text for path, (_, text) in every_file(fleet.path).items()} == before
+
+
+def test_no_fetch_holds_what_landed_since_the_last_fetch(fleet, hy):
+    fleet.branch("spent", "s1")
+    sh(fleet.path, "push", "-q", "origin", "spent:main")  # landed, and this clone knows it
+    sh(fleet.path, "update-ref", "refs/remotes/origin/main", "main")  # as if it did not
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=False)
+    assert {i.name: i.group for i in repo.items}["spent"] == "review"
+    assert fleet.survey()[("local-branch", "spent")].group == "remove"
+
+
+def survey_unfetched(hy) -> dict[tuple[str, str], Item]:
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=False)
+    assert not repo.error, repo.error
+    return {(i.kind, i.name): i for i in repo.items}
+
+
+def as_last_fetched(fleet, branch: str, sha: str) -> None:
+    """Origin has moved on, and this clone still knows BRANCH at SHA."""
+    sh(fleet.path, "update-ref", f"refs/remotes/origin/{branch}", sha)
+
+
+def test_no_fetch_holds_a_remote_branch_pushed_to_after_its_merge(fleet, hy):
+    tip = fleet.branch("feat/a", "a1")
+    fleet.prs["feat/a"] = pr(1, "MERGED", tip)
+    sh(fleet.path, "push", "-q", "origin", "feat/a")
+    assert survey_unfetched(hy)[("remote-branch", "feat/a")].group == "remove"
+    sh(fleet.path, "checkout", "-q", "feat/a")
+    commit(fleet.path, "a2")
+    sh(fleet.path, "push", "-q", "origin", "feat/a")
+    sh(fleet.path, "reset", "-q", "--hard", tip)
+    sh(fleet.path, "checkout", "-q", "main")
+    as_last_fetched(fleet, "feat/a", tip)
+    items = survey_unfetched(hy)
+    held = items[("remote-branch", "feat/a")]
+    assert (held.group, held.auto) == ("review", False)
+    assert hy.MOVED in held.reason
+    # The branch here is the very commit that merged: nothing on origin changes that.
+    assert items[("local-branch", "feat/a")].group == "remove"
+
+
+def test_no_fetch_holds_a_remote_branch_that_is_gone(fleet, hy, tmp_path):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    sh(fleet.path, "push", "-q", "origin", "feat/a")
+    sh(tmp_path / "origin.git", "branch", "-q", "-D", "feat/a")
+    assert survey_unfetched(hy)[("remote-branch", "feat/a")].group == "review"
+
+
+def test_no_fetch_holds_what_a_rewritten_main_dropped(fleet, hy):
+    base = sh(fleet.path, "rev-parse", "main")
+    dropped = fleet.branch("spent", "s1")
+    path = fleet.path / ".claude/worktrees/look"
+    sh(fleet.path, "worktree", "add", "-q", "--detach", str(path), dropped)
+    sh(fleet.path, "push", "-q", "origin", "spent:main")
+    for kind, name in (("local-branch", "spent"), ("worktree", ".claude/worktrees/look")):
+        assert survey_unfetched(hy)[(kind, name)].group == "remove"
+    sh(fleet.path, "push", "-q", "--force", "origin", f"{base}:main")
+    as_last_fetched(fleet, "main", dropped)
+    items = survey_unfetched(hy)
+    for kind, name in (("local-branch", "spent"), ("worktree", ".claude/worktrees/look")):
+        assert items[(kind, name)].group == "review"
+        assert hy.MOVED in items[(kind, name)].reason
+
+
+def test_no_fetch_does_not_trust_an_orphans_proof_when_origin_moved(hy):
+    def item(reason: str):
+        return hy.Item("worktree", "w", "remove", reason, auto=True)
+
+    plain, orphan, stale = item("PR #1 merged"), item(hy.ORPHANED + "x"), item("; stale index: x")
+    hy.hold_moved([plain, orphan, stale], {"backup"})
+    assert [i.group for i in (plain, orphan, stale)] == ["remove", "review", "review"]
+    fresh = item(hy.ORPHANED + "x")
+    hy.hold_moved([fresh], set())
+    assert fresh.group == "remove"
+
+
+def test_no_fetch_without_an_answer_from_origin_is_an_error(fleet, hy, tmp_path):
+    fleet.branch("spent")
+    sh(fleet.path, "remote", "set-url", "origin", str(tmp_path / "nowhere.git"))
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=False)
+    assert "ls-remote" in repo.error
+    assert repo.items == []
+
+
+def test_a_landed_pr_with_a_later_push_is_not_called_landed(fleet, hy):
+    tip = fleet.branch("feat/a", "a1")
+    sh(fleet.path, "push", "-q", "origin", "feat/a", "feat/a:main")
+    fleet.prs["feat/a"] = pr(1, "OPEN", tip)
+    assert ("pr", "#1") in survey_unfetched(hy)
+    fleet.prs["feat/a"] = pr(1, "OPEN", "b" * 40)  # GitHub has a commit this clone lacks
+    assert ("pr", "#1") not in survey_unfetched(hy)
+
+
+def test_no_fetch_calls_no_pr_landed_on_a_main_that_moved(fleet, hy):
+    base = sh(fleet.path, "rev-parse", "main")
+    tip = fleet.branch("feat/a", "a1")
+    sh(fleet.path, "push", "-q", "origin", "feat/a", "feat/a:main")
+    fleet.prs["feat/a"] = pr(1, "OPEN", tip)
+    assert ("pr", "#1") in survey_unfetched(hy)
+    sh(fleet.path, "push", "-q", "--force", "origin", f"{base}:main")
+    as_last_fetched(fleet, "main", tip)
+    assert ("pr", "#1") not in survey_unfetched(hy)
+
+
+def test_the_flag_reaches_the_survey_and_starts_no_watcher(
+    fleet, hy, monkeypatch, capsys, tmp_path
+):
+    fleet.prs["gone"] = pr(1, "MERGED", fleet.branch("gone", "g1"))
+    sh(fleet.path, "push", "-q", "origin", "gone")
+    sh(tmp_path / "origin.git", "branch", "-q", "-D", "gone")
+    sh(fleet.path, "config", "core.fsmonitor", "true")
+    before = every_file(fleet.path)
+    monkeypatch.setattr(sys, "argv", ["hygiene.py", "--json", "--no-fetch"])
+    assert hy.main() == 0
+    assert every_file(fleet.path) == before  # the pruned ref would show, and the watcher's files
+    names = [i["name"] for i in json.loads(capsys.readouterr().out)[0]["items"]]
+    assert "gone" in names
+    assert hy._env is None
+
+
+def test_no_fetch_reports_a_partial_clone_as_unknown(fleet, hy):
+    sh(fleet.path, "config", "remote.origin.promisor", "true")
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=False)
+    assert "partial clone" in repo.error
+    assert repo.items == []
+
+
+@pytest.mark.parametrize("mode", [["--auto"], ["--hook"], ["--apply", "plan.json"]])
+def test_no_fetch_never_goes_with_a_removal(hy, monkeypatch, capsys, mode):
+    monkeypatch.setattr(sys, "argv", ["hygiene.py", "--no-fetch", *mode])
+    with pytest.raises(SystemExit) as exc:
+        hy.main()
+    assert exc.value.code == 2
+    assert "--no-fetch is for the report" in capsys.readouterr().err
 
 
 # ----------------------------------------------------------------- apply --
@@ -1413,12 +2119,12 @@ def test_auto_never_removes_what_merely_sits_inside_main(fleet, auto):
     assert {"fresh", "old-no-pr"} <= local_branches(fleet.path)
 
 
-def test_a_worktree_missing_from_disk_is_pruned_by_auto(fleet, auto):
+def test_a_worktree_missing_from_disk_is_listed_by_auto(fleet, auto):
     fleet.branch("x")
     path = add_worktree(fleet, "gone", "x")
     shutil.rmtree(path)
-    assert "worktree `.claude/worktrees/gone`" not in auto()  # pruned, listed as removed
-    assert not sh(fleet.path, "worktree", "prune", "--dry-run", "-v")
+    assert "1 worktree record(s), `.claude/worktrees/gone`: directory is gone" in auto()
+    assert ".claude/worktrees/gone" in sh(fleet.path, "worktree", "list")
 
 
 def test_auto_prints_nothing_when_there_is_nothing_to_say(fleet, auto):
@@ -2857,16 +3563,8 @@ def test_a_gone_worktrees_branch_is_still_reported(fleet):
     wt = add_worktree(fleet, "gone", "gone")
     shutil.rmtree(wt)
     items = fleet.survey()
-    assert items[("prune", ".claude/worktrees/gone")].group == "remove"
-    assert items[("local-branch", "gone")].group == "remove"  # its gone holder is pruned first
-
-
-def test_apply_prunes_a_gone_worktree_before_deleting_its_branch(fleet, hy, tmp_path):
-    fleet.prs["gone"] = pr(1, "MERGED", fleet.branch("gone", "g1"))
-    shutil.rmtree(add_worktree(fleet, "gone", "gone"))
-    assert hy.apply(fleet.plan(tmp_path)) == 0
-    assert "gone" not in local_branches(fleet.path)
-    assert ".claude/worktrees/gone" not in sh(fleet.path, "worktree", "list")
+    assert items[("prune", ".claude/worktrees/gone")].group == "review"
+    assert "in use by .claude/worktrees/gone" in items[("local-branch", "gone")].reason
 
 
 def test_an_unborn_branch_worktree_is_never_removed_as_merged(fleet, hy, auto):
@@ -3186,14 +3884,6 @@ def test_a_detached_worktree_midway_through_a_merge_or_pick_is_held(fleet, hy, h
     item = fleet.survey()[("worktree", ".claude/worktrees/d")]
     assert item.group == "review"
     assert hy.IN_PROGRESS_HOLD in item.reason
-
-
-def test_auto_prunes_a_gone_worktree_before_deleting_its_branch(fleet, auto):
-    fleet.prs["gone"] = pr(1, "MERGED", fleet.branch("gone", "g1"))
-    shutil.rmtree(add_worktree(fleet, "gone", "gone"))
-    text = auto()
-    assert "gone" not in local_branches(fleet.path)
-    assert "still uses" not in text
 
 
 def test_a_deadline_after_the_removal_keeps_it_in_the_report(fleet, hy, monkeypatch):
@@ -3575,9 +4265,24 @@ def test_a_squash_pr_proves_an_index_left_at_the_branch_point(fleet, hy):
     assert stale.exists()
 
 
+def after_the_last_look(hy, monkeypatch, change) -> None:
+    """Run CHANGE between the last check of a worktree and its removal."""
+    looked = hy.worktree_blockers
+
+    def late(*args, **kw):
+        found = looked(*args, **kw)
+        if kw.get("look") is False:
+            change()
+        return found
+
+    monkeypatch.setattr(hy, "worktree_blockers", late)
+
+
 def test_a_proof_needs_head_on_a_branch(fleet, hy, monkeypatch):
     repo, item, stale = proven_item(fleet, hy, monkeypatch)
-    sh(stale, "update-ref", "--no-deref", "HEAD", item.sha)  # detached at the same commit
+    after_the_last_look(  # detached at the same commit
+        hy, monkeypatch, lambda: sh(stale, "update-ref", "--no-deref", "HEAD", item.sha)
+    )
     with pytest.raises(RuntimeError, match="HEAD moved since the check"):
         hy.execute(repo, item)
 
@@ -3788,14 +4493,14 @@ def test_a_proof_follows_gits_own_submodule_rule(fleet, hy, state):
     assert bool(hold.proof) is (state == "unpopulated")  # git removes an empty gitlink folder
 
 
-def test_auto_prunes_a_gone_sibling_before_removing_a_worktree(fleet, auto):
+def test_auto_keeps_a_branch_a_gone_sibling_still_has(fleet, auto):
     fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
     live = add_worktree(fleet, "a1", "feat/a")
     shutil.rmtree(share_worktree(fleet, "z-gone", "feat/a"))
     text = auto()
     assert not live.exists()
-    assert "feat/a" not in local_branches(fleet.path)
-    assert "still uses" not in text
+    assert "feat/a" in local_branches(fleet.path)
+    assert "still uses" in text
 
 
 def test_a_reflog_naming_too_many_commits_is_held_and_says_so(fleet, hy, monkeypatch):
@@ -3854,7 +4559,9 @@ def test_an_unreadable_index_counts_as_holding_a_submodule(fleet, hy, monkeypatc
 
 def test_a_switch_to_another_branch_at_the_same_commit_stops_the_removal(fleet, hy, monkeypatch):
     repo, item, stale = proven_item(fleet, hy, monkeypatch)
-    sh(stale, "switch", "-q", "-c", "other")  # same commit, another branch
+    after_the_last_look(  # same commit, another branch
+        hy, monkeypatch, lambda: sh(stale, "switch", "-q", "-c", "other")
+    )
     with pytest.raises(RuntimeError, match="HEAD moved since the check"):
         hy.execute(repo, item)
     assert sh(stale, "symbolic-ref", "HEAD") == "refs/heads/other"
