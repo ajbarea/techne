@@ -10,12 +10,13 @@ Folders whose tools leave no proof (`out`, `build`, `site`, `htmlcov`, `mutants`
 A time proves something only against another file of the same run, and never with room for a hand:
 `install && edit` takes milliseconds.
 
-Known limits, which the docs state too. These pass without proof:
-- a tool's small state files of a fixed name (`pyvenv.cfg`, `.astro/*.d.ts`, `.husky/_/h`,
-  `.eslintcache`, `*.pyc`, `playwright-report/data/<40 hex>.*`, a split suite's `prelude.sh`), and
-  in Cargo's `target` its own names and hashed folders;
-- text added to a file that still begins as its tool begins it: a dev runner's log, a split test
-  shard, LaTeX's `.log`, `.aux` or `.toc`;
+Known limits, which the docs state too. These kinds pass without proof:
+- a tool's own small files, taken by a fixed name, such as `pyvenv.cfg`, `.astro/*.d.ts`,
+  `.husky/_/h`, `.eslintcache`, `*.pyc`, `*.egg-info/PKG-INFO`, LaTeX's `.blg`, a Lighthouse or
+  Playwright report's data and a split suite's `prelude.sh`; and in Cargo's `target` its own names
+  and hashed folders;
+- text added to a file that still begins as its tool begins it, such as a dev runner's log, a split
+  test shard, a Playwright report's page or LaTeX's `.log`, `.aux`, `.out`, `.toc`, `.fls`;
 - files added to a built wheel or sdist that is still one;
 - an installed Python file over 8 MB with its recorded size and an old time;
 - an npm package edited within a minute of its install, or one that is only a `package.json`,
@@ -499,8 +500,10 @@ def lone_file(root: str, rel: str) -> bool:
             tex = Path(path[: -len(end)] + ".tex")
             # An included chapter has an .aux of its own and no \\documentclass.
             beside = tex.is_file() if end == ".aux" else is_latex_main(tex)
-            if end == ".bbl" and not latexmk_knows(path):
-                return False  # corrected by hand after BibTeX, or typed
+            # Corrected by hand after BibTeX, or typed: too late for its log, or in the same tick
+            # with another checksum. Each alone fails, as a later latexmk lists what it finds.
+            if end == ".bbl" and not (same_run(path, path[:-4] + ".blg") and latexmk_knows(path)):
+                return False
             return beside and re.match(begins, head(path)) is not None
     return False
 

@@ -235,6 +235,28 @@ def test_a_bibliography_is_latexmks_only_with_its_checksum(bo, tmp_path):
     )
     assert ask(bo, tmp_path, "main.bbl") == ""
     write(tmp_path / "main.bbl", "\\bibitem{a} B.")
+    write(tmp_path / "main.blg", "")  # no earlier than the edit, as in one tick of the clock
+    assert ask(bo, tmp_path, "main.bbl") == "main.bbl"
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_a_bibliography_of_ones_own_that_latexmk_read_is_found(bo, tmp_path, typed):
+    """latexmk lists whatever it reads, so a corrected or typed one has its checksum too."""
+    write(tmp_path / "main.tex", "\\documentclass{article}")
+    write(tmp_path / "main.bbl", "\\bibitem{a} Mine.")
+    if not typed:  # BibTeX ran before the correction, and not again
+        write(tmp_path / "main.blg", "")
+        at(tmp_path / "main.blg", (tmp_path / "main.bbl").stat().st_mtime - 60)
+    now = hashlib.md5((tmp_path / "main.bbl").read_bytes()).hexdigest()
+    write(tmp_path / "main.fdb_latexmk", f'# Fdb version 4\n  "main.bbl" 17.5 14 {now} ""\n')
+    assert ask(bo, tmp_path, "main.bbl") == "main.bbl"
+
+
+def test_the_checksum_of_another_file_proves_nothing(bo, tmp_path):
+    for name in ("main.tex", "main.bbl", "main.blg"):
+        write(tmp_path / name, "\\documentclass{article}")
+    now = hashlib.md5((tmp_path / "main.bbl").read_bytes()).hexdigest()
+    write(tmp_path / "main.fdb_latexmk", f'# Fdb version 4\n  "main.tex" 17.5 14 {now} ""\n')
     assert ask(bo, tmp_path, "main.bbl") == "main.bbl"
 
 

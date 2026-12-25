@@ -809,6 +809,16 @@ def test_a_build_file_name_that_is_not_utf8_is_shown_and_held(fleet):
     reason.encode("utf-8")
 
 
+def test_the_reason_of_an_unreadable_folder_can_be_printed(hy, monkeypatch, tmp_path):
+    def fail(*_):
+        raise hy.build_output.CannotTell(os.fsdecode(b"build/caf\xe9\n- forged: Permission denied"))
+
+    monkeypatch.setattr(hy.build_output, "unproven", fail)
+    unknown = hy.hand_made(str(tmp_path), ["build/"], "")[1]
+    unknown.encode("utf-8")
+    assert "\n" not in unknown
+
+
 @pytest.mark.parametrize("error", [OSError(5, "Input/output error"), NotImplementedError("zip")])
 def test_an_error_in_the_look_is_unknown_not_clean(hy, monkeypatch, tmp_path, error):
     def fail(*_):

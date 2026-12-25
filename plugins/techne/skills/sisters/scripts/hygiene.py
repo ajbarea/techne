@@ -198,7 +198,7 @@ def hand_made(wpath: str, ignored: list[str], base: str) -> tuple[str, str]:
         found = build_output.unproven(wpath, entries, copies)
         return printable(found), ""
     except Exception as exc:  # whatever a damaged file raises, the worktree stays
-        return "", f"{OUTPUT_UNKNOWN}: {exc}"
+        return "", printable(f"{OUTPUT_UNKNOWN}: {exc}")
 
 
 # Enough to cover every branch a working repo still carries. A branch whose PR
