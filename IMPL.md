@@ -18,13 +18,14 @@ Branch `fix/hygiene-never-prune-687`, one PR to techne, part of klepsydra#621. `
 - ✅ Code, planted cases and docs are in PR #692. Suite, `make lint` and every mutant clean in the box (`nfmut*.py`; put `uv` on `PATH` there, or its tests are skipped and a mutant survives).
 - ✅ Review rounds 1 to 4: every finding fixed with a test and a mutant; the commits and the findings ledger have the details. Nearly all were one class, a name counted as keeping a commit that git may drop. Its roots now: `lasting_names()` with `overwritten()` for what keeps a commit, `lands()` with `refspecs_from_origin()` for what git drops along with a branch.
 - ✅ `fuzz_never_lost.py` compares random repos with the user's own prune: d8095b8b loses commits in 8 of 50, this code in none, in all six modes. A commit that a branch of origin holds at that moment is no loss, by design.
-- 📋 Round 5: a fresh Opus reader at 879df3a9, the last commit that changes code.
+- ✅ Round 5 (fresh Opus reader at 879df3a9) was clean. Its small findings are techne#693, two of them rare ways to lose a commit: branch `fix/hygiene-last-paths-693`, worktree `last-paths-693`, stacked on #692. All five are fixed, `nfmut9.py` has 19 mutants, all caught. With `AGAIN=1` (a second remote for the same repo) 197a2c45 loses commits in 18 of 50 random repos, this code in none.
+- 📋 A fresh Opus reader for the #693 branch.
 - `.claude/worktrees/rev-692-r1` (detached) is the readers' checkout: remove it after the merge.
 
 ## Next, in this order
 
-1. Rounds until one is clean, each fix with a test that fails without it. Every check green, no open comment, merge #692.
-2. Tell the orchestrator before slice 3: he installs it and compares the survey with `survey-267faef7-1225.json`.
+1. Merge #692 on green. Move the #693 branch onto main (`git rebase --onto origin/main 197a2c45`), one PR, rounds until one is clean, merge.
+2. Tell the orchestrator at each merge, before slice 3: he installs it and compares the survey with `survey-267faef7-1225.json`.
 3. klepsydra: move the pin in `scripts/ci-gate-finished.sh` (now 538db60b), then slices 3 and 4 of klepsydra#621 and #1064. Their state is in klepsydra's IMPL.md and in the issue. The mutant there for "origin does not answer" names `origin_moved`, which is now `on_origin_now`.
 
 ## For the week of reports
@@ -34,7 +35,7 @@ First real run of `fleet tidy report`, 2026-12-25: 0 finished, 68 kept and named
 ## Verify
 
 - Tests and mutants of `hygiene.py` run only in a `bwrap` box where `/home`, `/mnt` and the network do not exist: a broken copy once ran the real cleanup from its own test and removed three worktrees. Recipe: `~/.local/state/fleet-orchestrator/sandbox-destructive-tests.md`.
-- `~/.local/state/fleet-orchestrator/hygiene-box/` has the mutants (`nfmut.py`, `nfmut2.py`, and `nfmut3.py` to `nfmut8.py` for this PR), `box.sh SRC BOX COMMAND` (copies a checkout into the sandbox, proves it, runs the command), `both_versions.py` (a pytest plugin that asks the released version the same on every planted repo) and `compare.py` (two `--json` surveys). pytest prints no closing line in this repo: read the exit code.
+- `~/.local/state/fleet-orchestrator/hygiene-box/` has the mutants (`nfmut.py`, `nfmut2.py`, and `nfmut3.py` to `nfmut9.py` for #692 and #693), `box.sh SRC BOX COMMAND` (copies a checkout into the sandbox, proves it, runs the command), `both_versions.py` (a pytest plugin that asks the released version the same on every planted repo) and `compare.py` (two `--json` surveys). pytest prints no closing line in this repo: read the exit code.
 - Then `make lint`, and the `validate` check on the PR.
 
 ## Later

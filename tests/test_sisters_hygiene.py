@@ -2548,22 +2548,111 @@ def test_a_run_touches_no_ref_but_those_it_names(fleet, hy, auto, tmp_path, spec
     assert bool(sh(tmp_path / "origin.git", "for-each-ref", "refs/heads/feat/r")) == bool(spec)
 
 
-def test_a_second_remote_at_origins_url_ties_a_ref_to_its_branch_too(fleet, auto, tmp_path):
-    """Its next prune would drop the old tip that only its own ref still names."""
-    old = fleet.branch("feat/r", "r")
+def test_a_branch_on_origin_is_held_only_while_its_copy_is_here(fleet, auto, tmp_path):
+    tip = fleet.branch("feat/r", "r")
     sh(fleet.path, "push", "-q", "origin", "feat/r")
-    url = sh(fleet.path, "config", "remote.origin.url")
-    sh(fleet.path, "remote", "add", "again", url)
-    sh(fleet.path, "remote", "add", "up", str(other_clone(tmp_path)))
-    sh(fleet.path, "update-ref", "refs/remotes/up/feat/r", old)
-    fleet.prs["feat/r"] = pr(1, "MERGED", old)
-    assert fleet.survey()[("remote-branch", "feat/r")].group == "remove"
-    sh(fleet.path, "fetch", "-q", "again")
+    sh(fleet.path, "branch", "-q", "-D", "feat/r")
+    fleet.prs["feat/r"] = pr(1, "MERGED", tip)
+    first_refspec(fleet.path, "+refs/heads/*:refs/backup/*")
+    sh(fleet.path, "update-ref", "refs/backup/feat/r", tip)
     item = fleet.survey()[("remote-branch", "feat/r")]
     assert (item.group, item.auto, item.left) == ("review", False, "held")
-    assert "ties `refs/remotes/again/feat/r` here to it" in item.reason
+    assert "ties `refs/backup/feat/r` here to it" in item.reason
+    sh(fleet.path, "update-ref", "-d", "refs/backup/feat/r")
     auto()
-    assert sh(tmp_path / "origin.git", "rev-parse", "feat/r") == old
+    assert not sh(tmp_path / "origin.git", "for-each-ref", "refs/heads/feat/r")
+
+
+@pytest.mark.parametrize("url", ["the same", "another spelling"])
+@pytest.mark.parametrize("log", [True, False])
+def test_what_only_another_remotes_ref_names_is_saved_too(fleet, auto, tmp_path, url, log):
+    """It can be the same repository, whose next prune drops that ref once the branch is gone."""
+    sh(fleet.path, "config", f"url.{tmp_path}/.insteadOf", "mine:")
+    same = sh(fleet.path, "config", "remote.origin.url")
+    sh(fleet.path, "remote", "add", "again", same if url == "the same" else "mine:origin.git")
+    other = other_clone(tmp_path)
+    sh(other, "checkout", "-q", "-b", "feat/r")
+    olds = []
+    for n in range(2):
+        sh(other, "reset", "-q", "--hard", "origin/main")
+        olds.append(commit(other, f"old{n}"))
+        sh(other, "push", "-q", "-f", "origin", "feat/r")
+        sh(fleet.path, "fetch", "-q", "again")
+    if not log:
+        (fleet.path / ".git/logs/refs/remotes/again/feat/r").unlink()
+    sh(other, "reset", "-q", "--hard", "origin/main")
+    fleet.prs["feat/r"] = pr(1, "MERGED", commit(other, "new"))
+    sh(other, "push", "-q", "-f", "origin", "feat/r")
+    auto()
+    assert not sh(tmp_path / "origin.git", "for-each-ref", "refs/heads/feat/r")
+    sh(fleet.path, "fetch", "-q", "--all", "--prune")
+    assert "refs/remotes/again/feat/r" not in all_refs(fleet.path)
+    assert set(olds if log else olds[1:]) <= set(saved_commits(fleet.path))
+
+
+@pytest.mark.parametrize("form", ["files", "reftable"])
+def test_the_tip_the_surveys_own_fetch_moved_a_branch_from_is_saved(fleet, auto, tmp_path, form):
+    """With reflogs off, that fetch writes the first entry, and only its old side names the tip."""
+    sh(fleet.path, "config", "core.logAllRefUpdates", "false")
+    old = fleet.branch("feat/r", "old")
+    sh(fleet.path, "push", "-q", "origin", "feat/r")
+    sh(fleet.path, "branch", "-q", "-D", "feat/r")
+    shutil.rmtree(fleet.path / ".git/logs")
+    if form == "reftable":
+        sh(fleet.path, "refs", "migrate", "--ref-format=reftable")
+    other = other_clone(tmp_path)
+    sh(other, "checkout", "-q", "-B", "feat/r", "origin/main")
+    new = commit(other, "new")
+    sh(other, "push", "-q", "-f", "origin", "feat/r")
+    fleet.survey()
+    fleet.prs["feat/r"] = pr(1, "MERGED", new)
+    auto()
+    assert "refs/remotes/origin/feat/r" not in all_refs(fleet.path)
+    assert old in saved_commits(fleet.path)
+
+
+@pytest.mark.parametrize("end", ["\u2028", "\x85", "\x0b", "\x0c", "\x1c"])
+def test_a_stash_message_with_an_odd_line_end_is_one_line(fleet, end):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    (fleet.path / "base").write_text("edited")
+    sh(fleet.path, "stash", "push", "-q", "-m", f"one{end}two")
+    items = fleet.survey()
+    assert ("stash", "stash@{0}") in items
+    assert items[("local-branch", "feat/a")].group == "remove"
+
+
+@pytest.mark.parametrize("how", ["rebase", "bisect", "update-refs"])
+def test_a_branch_whose_name_ends_in_a_space_is_in_use_too(fleet, hy, how):
+    name = "trail\u00a0"
+    fleet.branch(name, "a1")
+    wt = add_worktree(fleet, "a", name)
+    gitdir = Path(sh(wt, "rev-parse", "--absolute-git-dir"))
+    sh(wt, "checkout", "-q", "--detach")
+    if how == "bisect":
+        (gitdir / "BISECT_START").write_text(f"{name}\n", encoding="utf-8")
+    else:
+        (gitdir / "rebase-merge").mkdir()
+        file = "head-name" if how == "rebase" else "update-refs"
+        (gitdir / "rebase-merge" / file).write_text(f"refs/heads/{name}\n", encoding="utf-8")
+    assert hy.branches_in_use(str(fleet.path))[f"refs/heads/{name}"] == [str(wt)]
+
+
+@pytest.mark.parametrize("alias", ["refs/heads/al", "refs/tags/t", "refs/remotes/up/HEAD"])
+def test_a_branch_on_origin_that_an_alias_here_leads_to_stays(fleet, auto, tmp_path, alias):
+    tip = fleet.branch("feat/r", "r")
+    sh(fleet.path, "push", "-q", "origin", "feat/r")
+    sh(fleet.path, "branch", "-q", "-D", "feat/r")
+    fleet.prs["feat/r"] = pr(1, "MERGED", tip)
+    sh(fleet.path, "symbolic-ref", alias, "refs/remotes/origin/feat/r")
+    item = fleet.survey()[("remote-branch", "feat/r")]
+    assert (item.group, item.auto) == ("review", False)
+    assert f"`{alias}` here is an alias of it" in item.reason
+    auto()
+    assert sh(fleet.path, "rev-parse", alias) == tip
+    sh(fleet.path, "symbolic-ref", "--delete", alias)
+    sh(fleet.path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/feat/r")
+    auto()
+    assert not sh(tmp_path / "origin.git", "for-each-ref", "refs/heads/feat/r"), "git's own alias"
 
 
 @pytest.mark.parametrize(

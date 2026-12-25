@@ -1142,22 +1142,16 @@ def lands(refspec: str, ref: str) -> str:
     return to.replace("*", ref[len(before) : len(ref) - len(after)], 1)
 
 
-def refspecs_from_origin(path: str) -> list[str]:
-    """How a fetch writes origin's branches here: by the refspecs of origin, and of any other
-    remote that is the same repository."""
-    said = _git_ok(path, "config", "-z", "--get-regexp", r"^remote\..*\.(url|fetch)$") or ""
-    at: dict[str, set[str]] = {}
-    specs: list[tuple[str, str]] = []
-    for entry in filter(None, said.split("\0")):
-        key, _, value = entry.partition("\n")
-        remote, _, what = key.removeprefix("remote.").rpartition(".")
-        if what == "fetch":
-            specs.append((remote, value))
-        else:
-            slug = github_slug(value)
-            at.setdefault(remote, set()).add("/".join(slug).lower() if slug else value)
-    same = {"origin"} | {name for name, urls in at.items() if urls & at.get("origin", set())}
-    return [spec for remote, spec in specs if remote in same]
+def refspecs(path: str, origin: bool) -> list[str]:
+    """The fetch refspecs of ORIGIN, or else those of every other remote."""
+    said = _git_ok(path, "config", "-z", "--get-regexp", r"^remote\..*\.fetch$") or ""
+    entries = (entry.partition("\n") for entry in filter(None, said.split("\0")))
+    return [spec for key, _, spec in entries if (key == "remote.origin.fetch") == origin]
+
+
+def copies_of(branch: str, specs: list[str]) -> set[str]:
+    """The refs here, but for refs/remotes/origin/BRANCH, that SPECS would write a BRANCH to."""
+    return {lands(spec, f"refs/heads/{branch}") for spec in specs} - {"", on_origin(branch)}
 
 
 def overwritten(path: str) -> list[str]:
@@ -1200,7 +1194,7 @@ def lasting_names(path: str, at_origin: Mapping[str, str], branch: str = "") -> 
 
 def logged(path: str, gitdir: str, ref: str) -> set[str]:
     """Every commit that REF's reflog names. Its file in GITDIR gives the old and the new commit of
-    each entry; git, asked when there is no file (reftable), the new ones."""
+    each entry; git, asked when there is no file (reftable), the new ones and the oldest old one."""
     name = ref
     if ref == "HEAD" and os.path.basename(os.path.dirname(gitdir)) == "worktrees":
         name = f"worktrees/{os.path.basename(gitdir)}/HEAD"  # as git finds it from PATH
@@ -1209,6 +1203,10 @@ def logged(path: str, gitdir: str, ref: str) -> set[str]:
         words = [w for line in text.split("\n") for w in line.split(" ")[:2]]
     except FileNotFoundError:
         words = git(path, "reflog", "show", "--format=%H", name, "--").split()
+        if words:  # one past the last entry is what that one moved the ref away from
+            words += (
+                _git_ok(path, "rev-parse", "--verify", f"{name}@{{{len(words)}}}") or ""
+            ).split()
     return {w for w in words if _SHA.fullmatch(w) and not NULL_SHA.fullmatch(w)}
 
 
@@ -1265,6 +1263,11 @@ def only_logged(
     found = of_worktree(path, gitdir_of(item.path)) if item.kind == "worktree" else set()
     if branch:
         found |= branch_log(path, ref)
+    if item.kind == "remote-branch":
+        # Another remote may be the same repository by another URL: its next prune drops these.
+        for copy in copies_of(branch, refspecs(path, origin=False)):
+            tip = _git_ok(path, "rev-parse", "--verify", "--quiet", f"{copy}^{{commit}}") or ""
+            found |= {*tip.split(), *branch_log(path, copy)}
     return unnamed(path, found, heads, at_origin, branch)
 
 
@@ -1461,17 +1464,17 @@ def branches_in_use(
         refs = []
         for name in ("rebase-merge/head-name", "rebase-apply/head-name"):
             try:
-                refs.append(Path(gitdir, name).read_text(errors="replace").strip())
+                refs.append(Path(gitdir, name).read_text(errors="replace").rstrip("\n"))
             except OSError:
                 pass
         try:  # `git rebase --update-refs`: blocks of ref, old commit, new commit
             todo = Path(gitdir, "rebase-merge", "update-refs").read_text(errors="replace")
-            refs += [ln.strip() for ln in todo.splitlines() if ln.startswith("refs/")]
+            refs += [ln for ln in lines_of(todo) if ln.startswith("refs/")]
         except OSError:
             pass
         try:  # the branch name a bisect started from, or a commit when it was detached
             started = Path(gitdir, "BISECT_START").read_text(errors="surrogateescape")
-            refs.append("refs/heads/" + started.strip())
+            refs.append("refs/heads/" + started.rstrip("\n"))
         except OSError:
             pass
         for ref in refs:
@@ -1909,11 +1912,14 @@ def collect(
     goes_on = set(living)
     living |= {b: f"{n} pull requests of it have merged" for b, n in prs.merges.items() if n > 1}
     living |= {b: f"PR #{n} was opened against it" for b, n in prs.based.items()}
+    named: dict[str, str] = {}  # each branch of origin that an alias here leads to
     stays: set[str] = set()  # finished but for that: nothing for a person to clear
     for line in lines_of(git(path, "for-each-ref", "--format=%(symref) %(refname)")):
         of, _, alias = line.partition(" ")
         if of.startswith("refs/heads/"):
             living[of.removeprefix("refs/heads/")] = f"`{alias}` is an alias of it"
+        elif of.startswith(on_origin("")) and alias != on_origin("HEAD"):
+            named[of.removeprefix(on_origin(""))] = f"`{alias}` here is an alias of it"
 
     judged: dict[str, tuple[str, str]] = {}
     for branch, sha in locals_.items():
@@ -2034,20 +2040,19 @@ def collect(
 
     # Git drops these when the branch leaves origin: the first at once, the rest at the next prune.
     refs = set(lines_of(git(path, "for-each-ref", "--format=%(refname)")))
-    specs = refspecs_from_origin(path)
+    specs = refspecs(path, origin=True)
     for branch, sha in known.items():
         if branch == default or branch not in there:
             continue
-        copies = {lands(spec, f"refs/heads/{branch}") for spec in specs} - {on_origin(branch)}
         pr = prs.get(branch)
         group, reason = judge_branch(path, sha, default, pr, me, remote=True)
         mine = bool(pr and pr.get("author", {}).get("login") == me)
         left = leftover(group, pr, []) if group == "review" and mine else ""
         if branch in goes_on and left == "held":
             left = ""  # it has commits after its release nearly always
-        if group == "remove" and branch in living:
-            group, reason = "review", f"{reason}, but {living[branch]}"
-        if group == "remove" and (copies := sorted(copies & refs)):
+        if group == "remove" and (why := living.get(branch) or named.get(branch)):
+            group, reason = "review", f"{reason}, but {why}"
+        if group == "remove" and (copies := sorted(copies_of(branch, specs) & refs)):
             group, left = "review", "held"
             reason += (
                 f", but a fetch setting ties `{copies[0]}` here to it, and git would drop both"
@@ -2064,7 +2069,7 @@ def collect(
             )
         )
 
-    for line in git(path, "stash", "list", "--format=%gd%x09%ct%x09%gs").splitlines():
+    for line in lines_of(git(path, "stash", "list", "--format=%gd%x09%ct%x09%gs")):
         ref, ts, msg = line.split("\t", 2)
         days = int((now - int(ts)) // 86400)
         items.append(Item("stash", ref, "info", f"{days}d old: {msg}"))
