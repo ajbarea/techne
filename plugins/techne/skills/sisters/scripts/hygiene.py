@@ -781,8 +781,9 @@ def _reflog_tip_from_git(wpath: str) -> str:
     git writes for a move to where HEAD already is (after another checkout moved the branch,
     that commit differs from the entry before it). A reset to the same commit spelled another
     way (`git reset @`) is not known without the old commit, so it counts as a move."""
-    raw = _git_ok(wpath, "reflog", "show", f"-n{REFLOG_READ}", "--format=%H%x00%gs", "HEAD")
-    entries = [ln.partition("\0")[::2] for ln in (raw or "").splitlines()]
+    last = ["reflog", "show", "--no-show-signature", f"-n{REFLOG_READ}"]
+    raw = _git_ok(wpath, *last, "--format=%H%x00%gs", "HEAD")
+    entries = [ln.partition("\0")[::2] for ln in lines_of(raw or "")]
     for n, (tip, subject) in enumerate(entries):
         older = entries[n + 1][0] if n + 1 < len(entries) else None
         if tip != older and not _NOOP.fullmatch(subject):
@@ -1202,11 +1203,20 @@ def logged(path: str, gitdir: str, ref: str) -> set[str]:
         text = Path(gitdir, "logs", ref).read_text(errors="replace")
         words = [w for line in text.split("\n") for w in line.split(" ")[:2]]
     except FileNotFoundError:
-        words = git(path, "reflog", "show", "--format=%H", name, "--").split()
-        if words:  # one past the last entry is what that one moved the ref away from
-            words += (
-                _git_ok(path, "rev-parse", "--verify", f"{name}@{{{len(words)}}}") or ""
-            ).split()
+        said = git(path, "reflog", "show", "--no-show-signature", "--format=%H %gd", name, "--")
+        words, last = [], -1
+        for line in lines_of(said):
+            sha, _, entry = line.partition(" ")
+            words.append(sha)
+            last = int(entry.rpartition("@{")[2].rstrip("}"))
+        # By git's own numbers, as it passes over an entry that leads to no commit (a rename). One
+        # past the oldest entry is the commit that this one moved the ref away from.
+        while words:
+            last += 1
+            old = _git_ok(path, "rev-parse", "--verify", "--quiet", f"{name}@{{{last}}}")
+            if old is None:
+                break
+            words.append(old.strip())
     return {w for w in words if _SHA.fullmatch(w) and not NULL_SHA.fullmatch(w)}
 
 
@@ -2040,7 +2050,7 @@ def collect(
 
     # Git drops these when the branch leaves origin: the first at once, the rest at the next prune.
     refs = set(lines_of(git(path, "for-each-ref", "--format=%(refname)")))
-    specs = refspecs(path, origin=True)
+    specs, others = refspecs(path, origin=True), refspecs(path, origin=False)
     for branch, sha in known.items():
         if branch == default or branch not in there:
             continue
@@ -2052,7 +2062,10 @@ def collect(
             left = ""  # it has commits after its release nearly always
         if group == "remove" and (why := living.get(branch) or named.get(branch)):
             group, reason = "review", f"{reason}, but {why}"
-        if group == "remove" and (copies := sorted(copies_of(branch, specs) & refs)):
+        copies = copies_of(branch, specs)
+        # Another remote's own refs are its business, and saved; the user's branch or tag is not.
+        copies |= {c for c in copies_of(branch, others) if not c.startswith("refs/remotes/")}
+        if group == "remove" and (copies := sorted(copies & refs)):
             group, left = "review", "held"
             reason += (
                 f", but a fetch setting ties `{copies[0]}` here to it, and git would drop both"
@@ -2069,10 +2082,13 @@ def collect(
             )
         )
 
-    for line in lines_of(git(path, "stash", "list", "--format=%gd%x09%ct%x09%gs")):
+    stashes = _git_ok(path, "stash", "list", "--format=%gd%x09%ct%x09%gs")
+    if stashes is None:
+        raise RuntimeError(f"git stash list in {path} failed")
+    for line in lines_of(stashes):
         ref, ts, msg = line.split("\t", 2)
         days = int((now - int(ts)) // 86400)
-        items.append(Item("stash", ref, "info", f"{days}d old: {msg}"))
+        items.append(Item("stash", ref, "info", f"{days}d old: {printable(msg)}"))
 
     try:
         dirty = git(main_tree, "status", "--porcelain").strip()

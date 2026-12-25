@@ -2611,6 +2611,103 @@ def test_the_tip_the_surveys_own_fetch_moved_a_branch_from_is_saved(fleet, auto,
     assert old in saved_commits(fleet.path)
 
 
+def at_days_ago(path: Path, days: int, *args: str) -> None:
+    when = f"{int(time.time()) - days * 86400} +0000"
+    env = {**os.environ, "GIT_COMMITTER_DATE": when, "GIT_AUTHOR_DATE": when}
+    subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True, env=env)
+
+
+@pytest.mark.parametrize("form", ["files", "reftable"])
+@pytest.mark.parametrize("renamed", [False, True])
+def test_the_commit_that_the_oldest_entry_left_names_is_saved(fleet, auto, form, renamed):
+    """Git has expired that commit's own entry, and does not list each entry of a rename."""
+    if form == "reftable":
+        sh(fleet.path, "refs", "migrate", "--ref-format=reftable")
+    at_days_ago(fleet.path, 100, "checkout", "-q", "-b", "wip")
+    at_days_ago(fleet.path, 40, "commit", "-q", "--allow-empty", "-m", "lost")
+    lost = sh(fleet.path, "rev-parse", "HEAD")
+    at_days_ago(fleet.path, 5, "commit", "-q", "--amend", "--allow-empty", "-m", "kept")
+    tip = sh(fleet.path, "rev-parse", "HEAD")
+    name = "feat/z" if renamed else "wip"
+    if renamed:
+        at_days_ago(fleet.path, 3, "branch", "-m", name)
+    at_days_ago(fleet.path, 3, "checkout", "-q", "main")
+    sh(fleet.path, "gc", "-q", "--prune=now")
+    assert lost not in sh(fleet.path, "reflog", "show", "--format=%H", name)
+    fleet.prs[name] = pr(1, "MERGED", tip)
+    auto()
+    assert name not in local_branches(fleet.path)
+    assert lost in saved_commits(fleet.path)
+
+
+@pytest.mark.parametrize("index", ["shown", "gap"])
+def test_the_old_side_is_read_by_gits_own_numbers(hy, monkeypatch, tmp_path, index):
+    """Not by counting: signatures (log.showSignature) and passed-over entries are no commits."""
+    a, b, old = "a" * 40, "b" * 40, "c" * 40
+    asked = []
+
+    def ok(path, *args):
+        asked.append(args[-1])
+        return {"r@{3}": old, "r@{4}": "0" * 40}.get(args[-1])
+
+    said = f"{a} r@{{0}}\n{b} r@{{{2 if index == 'gap' else 1}}}\n"
+    monkeypatch.setattr(hy, "_git_ok", ok)
+    monkeypatch.setattr(hy, "git", lambda path, *args: said)
+    found = hy.logged(str(tmp_path), str(tmp_path), "r")
+    assert found == ({a, b, old} if index == "gap" else {a, b})
+    assert asked == (["r@{3}", "r@{4}", "r@{5}"] if index == "gap" else ["r@{2}"])
+
+
+def test_a_signature_shown_in_the_log_is_no_commit(fleet, hy, tmp_path):
+    if not shutil.which("ssh-keygen"):
+        pytest.skip("no ssh-keygen")
+    key = tmp_path / "key"
+    make = ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)]
+    subprocess.run(make, check=True)
+    sh(fleet.path, "refs", "migrate", "--ref-format=reftable")
+    for name, value in {
+        "gpg.format": "ssh", "user.signingkey": f"{key}.pub", "commit.gpgsign": "true",
+        "log.showSignature": "true",
+    }.items():  # fmt: skip
+        sh(fleet.path, "config", name, value)
+    shas = {commit(fleet.path, n) for n in ("one", "two")}
+    git_dir = str(fleet.path / ".git")
+    assert shas <= hy.logged(str(fleet.path), git_dir, "refs/heads/main")
+    here = sh(fleet.path, "rev-parse", "HEAD")
+    assert hy._reflog_tip_from_git(str(fleet.path)) == here
+    stayed = "checkout: moving from a\u2028b to a\u2028b"  # what another checkout moved is no move
+    sh(fleet.path, "update-ref", "-m", stayed, "HEAD", "HEAD^")
+    assert hy._reflog_tip_from_git(str(fleet.path)) == here
+
+
+def test_a_stash_message_that_is_not_utf8_does_not_hide_the_repo(fleet):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    (fleet.path / "base").write_text("edited")
+    subprocess.run(
+        ["git", "-C", str(fleet.path), "stash", "push", "-q", "-m", b"caf\xe9"], check=True
+    )
+    items = fleet.survey()
+    assert "caf\\xe9" in items[("stash", "stash@{0}")].reason
+    assert items[("local-branch", "feat/a")].group == "remove"
+
+
+@pytest.mark.parametrize("to", ["heads", "tags"])
+def test_another_remote_that_writes_my_own_refs_holds_the_branch(fleet, auto, to):
+    """Its next prune would delete my branch, checked out or not."""
+    tip = fleet.branch("feat/r", "r")
+    sh(fleet.path, "push", "-q", "origin", "feat/r")
+    sh(fleet.path, "remote", "add", "again", sh(fleet.path, "config", "remote.origin.url"))
+    sh(fleet.path, "config", "remote.again.fetch", f"+refs/heads/feat/*:refs/{to}/feat/*")
+    mine = sh(fleet.path, "commit-tree", "-m", "mine", "-p", tip, f"{tip}^{{tree}}")
+    sh(fleet.path, "update-ref", f"refs/{to}/feat/r", mine)
+    fleet.prs["feat/r"] = pr(1, "MERGED", tip)
+    assert f"ties `refs/{to}/feat/r` here" in fleet.survey()[("remote-branch", "feat/r")].reason
+    auto()
+    assert all_refs(fleet.path)[f"refs/{to}/feat/r"] == mine
+    sh(fleet.path, "fetch", "-q", "--prune", "again")
+    assert f"refs/{to}/feat/r" in all_refs(fleet.path)
+
+
 @pytest.mark.parametrize("end", ["\u2028", "\x85", "\x0b", "\x0c", "\x1c"])
 def test_a_stash_message_with_an_odd_line_end_is_one_line(fleet, end):
     fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
