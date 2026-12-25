@@ -2640,22 +2640,86 @@ def test_the_commit_that_the_oldest_entry_left_names_is_saved(fleet, auto, form,
     assert lost in saved_commits(fleet.path)
 
 
-@pytest.mark.parametrize("index", ["shown", "gap"])
-def test_the_old_side_is_read_by_gits_own_numbers(hy, monkeypatch, tmp_path, index):
-    """Not by counting: signatures (log.showSignature) and passed-over entries are no commits."""
-    a, b, old = "a" * 40, "b" * 40, "c" * 40
-    asked = []
+def left_in_the_middle(fleet, form: str) -> tuple[Path, str]:
+    """A worktree whose HEAD log names a commit as an old side only: another checkout moved its
+    branch there, and then it left. The branch, and so its log, is gone since."""
+    if form == "reftable":
+        sh(fleet.path, "refs", "migrate", "--ref-format=reftable")
+    fleet.branch("x", "x1")
+    wt = add_worktree(fleet, "a", "x")
+    lost = sh(fleet.path, "commit-tree", "-m", "lost", "-p", "x", "x^{tree}")
+    sh(fleet.path, "update-ref", "refs/heads/x", lost)
+    sh(wt, "reset", "-q", "--hard", "main")
+    sh(wt, "checkout", "-q", "-b", "feat/y")
+    tip = commit(wt, "y")
+    sh(fleet.path, "branch", "-q", "-D", "x")
+    sh(wt, "update-ref", "ORIG_HEAD", tip)
+    assert lost not in sh(wt, "reflog", "show", "--format=%H", "HEAD")
+    fleet.prs["feat/y"] = pr(1, "MERGED", tip)
+    return wt, lost
 
-    def ok(path, *args):
-        asked.append(args[-1])
-        return {"r@{3}": old, "r@{4}": "0" * 40}.get(args[-1])
 
-    said = f"{a} r@{{0}}\n{b} r@{{{2 if index == 'gap' else 1}}}\n"
-    monkeypatch.setattr(hy, "_git_ok", ok)
-    monkeypatch.setattr(hy, "git", lambda path, *args: said)
-    found = hy.logged(str(tmp_path), str(tmp_path), "r")
-    assert found == ({a, b, old} if index == "gap" else {a, b})
-    assert asked == (["r@{3}", "r@{4}", "r@{5}"] if index == "gap" else ["r@{2}"])
+@pytest.mark.parametrize("form", ["files", "reftable"])
+def test_a_commit_that_an_entry_only_left_is_saved(fleet, auto, form):
+    wt, lost = left_in_the_middle(fleet, form)
+    auto()
+    assert not wt.exists()
+    assert lost in saved_commits(fleet.path)
+
+
+@pytest.mark.parametrize("form", ["files", "reftable"])
+def test_a_commit_that_an_entry_of_a_gone_worktree_only_left_is_listed(fleet, form):
+    wt, lost = left_in_the_middle(fleet, form)
+    del fleet.prs["feat/y"]
+    shutil.rmtree(wt)
+    assert lost[:12] in fleet.survey()[GONE].reason
+
+
+@pytest.mark.parametrize("form", ["files", "reftable"])
+def test_a_live_log_is_not_said_to_be_the_gone_worktrees(fleet, form):
+    """What the entries of another worktree lead to is that one's, not the gone record's."""
+    if form == "reftable":
+        sh(fleet.path, "refs", "migrate", "--ref-format=reftable")
+    fleet.branch("feat/a", "a1")
+    fleet.branch("feat/b", "b1")
+    gone, live = add_worktree(fleet, "a", "feat/a"), add_worktree(fleet, "b", "feat/b")
+    other = commit(live, "other")
+    sh(live, "reset", "-q", "--hard", "HEAD^")
+    shutil.rmtree(gone)
+    assert other[:12] not in fleet.survey()[GONE].reason
+
+
+@pytest.mark.parametrize("form", ["files", "reftable"])
+def test_a_commit_that_the_log_of_an_old_ref_only_left_is_listed(fleet, tmp_path, form):
+    if form == "reftable":
+        sh(fleet.path, "refs", "migrate", "--ref-format=reftable")
+    lost = sh(fleet.path, "commit-tree", "-m", "lost", "-p", "main", "main^{tree}")
+    sh(fleet.path, "config", "core.logAllRefUpdates", "false")
+    sh(fleet.path, "update-ref", "refs/remotes/origin/x", lost)
+    sh(fleet.path, "update-ref", "--create-reflog", "refs/remotes/origin/x", "main")
+    sh(tmp_path / "origin.git", "branch", "x/y", "main")
+    assert f"only it still names {lost[:12]}" in fleet.survey()[("old-ref", "origin/x")].reason
+
+
+def test_an_ordinary_clean_up_in_a_reftable_repo_saves_nothing(fleet, auto):
+    sh(fleet.path, "refs", "migrate", "--ref-format=reftable")
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    fleet.branch("feat/b", "b1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    commit(add_worktree(fleet, "b", "feat/b"), "more")
+    auto()
+    assert not wt.exists()
+    assert not sh(fleet.path, "for-each-ref", "refs/techne/")
+
+
+def test_a_stash_that_git_cannot_list_says_why(fleet, hy):
+    (fleet.path / "base").write_text("edited")
+    sh(fleet.path, "stash")
+    sha = sh(fleet.path, "rev-parse", "refs/stash")
+    (fleet.path / ".git/objects" / sha[:2] / sha[2:]).unlink()
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME)
+    assert "git stash list in " in repo.error
+    assert "bad object refs/stash" in repo.error
 
 
 def test_a_signature_shown_in_the_log_is_no_commit(fleet, hy, tmp_path):

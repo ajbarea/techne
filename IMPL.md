@@ -19,8 +19,8 @@ Branch `fix/hygiene-last-paths-693`, after #692, one PR to techne, part of kleps
 - ✅ Review rounds 1 to 4: every finding fixed with a test and a mutant; the commits and the findings ledger have the details. Nearly all were one class, a name counted as keeping a commit that git may drop. Its roots now: `lasting_names()` with `overwritten()` for what keeps a commit, `lands()` with `refspecs_from_origin()` for what git drops along with a branch.
 - ✅ `fuzz_never_lost.py` compares random repos with the user's own prune: d8095b8b loses commits in 8 of 50, this code in none, in all six modes. A commit that a branch of origin holds at that moment is no loss, by design.
 - ✅ Round 5 (fresh Opus reader at 879df3a9) was clean. Its small findings are techne#693, two of them rare ways to lose a commit: branch `fix/hygiene-last-paths-693`, worktree `last-paths-693` on main. All five are fixed, `nfmut9.py` has 18 mutants, all caught. With `AGAIN=1` (a second remote for the same repo) 197a2c45 loses commits in 18 of 50 random repos, this code in none.
-- ✅ #694 round 1 (fresh Opus reader at 8f221b63): 1 Should-fix. `git reflog show` passes over an entry of a rename in a reftable repo, so counting lines missed the oldest old commit. Fixed by git's own numbers, with 2 Minors (another remote that writes the user's own branches holds again; a stash message in other bytes). `nfmut10.py`: 16 mutants, all caught. With `MV=1` (renames, expired entries) 8f221b63 loses commits in 2 of 50, this code in none.
-- 📋 #694 round 2: a fresh Opus reader.
+- ✅ #694 rounds 1 and 2 (fresh Opus readers at 8f221b63 and c3bc74dc): a Should-fix each, both from reading a reftable's log by the new side of its entries. Now `logged()` stays exact, for ruling commits out, and `in_reflogs()` (`git rev-list --reflog`) gives all that git keeps, for saving. `nfmut10.py`: 18 mutants, all caught. With `MV=1` (renames, expired entries, a branch moved under a worktree) c3bc74dc loses commits in 1 of 50, this code in none.
+- 📋 #694 round 3: a fresh Opus reader.
 - `.claude/worktrees/rev-692-r1` (detached) is the readers' checkout: remove it after the merge.
 
 ## Next, in this order
@@ -43,6 +43,5 @@ First real run of `fleet tidy report`, 2026-12-25: 0 finished, 68 kept and named
 
 - The looks of one run could outlast its deadline on a much larger roster (all of techne's checkouts take 115 s of 240 s).
 - A worktree folder whose name is not UTF-8 makes its whole repo unread.
-- In a reftable repo, a commit whose own reflog entry git has already expired is not found (the docs say so).
 - A repo that GitHub closed to this login reads as no answer, so `--auto` is silent about it.
 - Every built docs site is held. A list written by the docs build would prove it.

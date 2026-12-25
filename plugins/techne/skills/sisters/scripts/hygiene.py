@@ -1195,7 +1195,7 @@ def lasting_names(path: str, at_origin: Mapping[str, str], branch: str = "") -> 
 
 def logged(path: str, gitdir: str, ref: str) -> set[str]:
     """Every commit that REF's reflog names. Its file in GITDIR gives the old and the new commit of
-    each entry; git, asked when there is no file (reftable), the new ones and the oldest old one."""
+    each entry; git, asked when there is no file (reftable), the new ones."""
     name = ref
     if ref == "HEAD" and os.path.basename(os.path.dirname(gitdir)) == "worktrees":
         name = f"worktrees/{os.path.basename(gitdir)}/HEAD"  # as git finds it from PATH
@@ -1203,21 +1203,25 @@ def logged(path: str, gitdir: str, ref: str) -> set[str]:
         text = Path(gitdir, "logs", ref).read_text(errors="replace")
         words = [w for line in text.split("\n") for w in line.split(" ")[:2]]
     except FileNotFoundError:
-        said = git(path, "reflog", "show", "--no-show-signature", "--format=%H %gd", name, "--")
-        words, last = [], -1
-        for line in lines_of(said):
-            sha, _, entry = line.partition(" ")
-            words.append(sha)
-            last = int(entry.rpartition("@{")[2].rstrip("}"))
-        # By git's own numbers, as it passes over an entry that leads to no commit (a rename). One
-        # past the oldest entry is the commit that this one moved the ref away from.
-        while words:
-            last += 1
-            old = _git_ok(path, "rev-parse", "--verify", "--quiet", f"{name}@{{{last}}}")
-            if old is None:
-                break
-            words.append(old.strip())
+        words = git(path, "reflog", "show", "--format=%H", name, "--").split()
     return {w for w in words if _SHA.fullmatch(w) and not NULL_SHA.fullmatch(w)}
+
+
+def in_reflogs(path: str) -> set[str]:
+    """Every commit that some reflog of a reftable repo keeps from git's gc: git tells the old
+    commit of an entry there, but not which log it is in. Nothing in a repo whose reflogs are
+    files, as logged() reads those in full."""
+    form = _git_ok(path, "config", "--get", "extensions.refStorage") or "files"
+    if form.strip().partition(":")[0].lower() == "files":
+        return set()
+    with git_env({}, GIT_NO_LAZY_FETCH="1"):
+        return set(git(path, "rev-list", "--no-walk", "--ignore-missing", "--reflog").split())
+
+
+def left_behind(path: str) -> set[str]:
+    """Those of in_reflogs() that no entry leads to, so that logged() finds them in no log."""
+    every = in_reflogs(path)
+    return every - set(git(path, "reflog", "show", "--all", "--format=%H").split() if every else ())
 
 
 def branch_log(path: str, ref: str) -> set[str]:
@@ -1278,7 +1282,8 @@ def only_logged(
         for copy in copies_of(branch, refspecs(path, origin=False)):
             tip = _git_ok(path, "rev-parse", "--verify", "--quiet", f"{copy}^{{commit}}") or ""
             found |= {*tip.split(), *branch_log(path, copy)}
-    return unnamed(path, found, heads, at_origin, branch)
+    # Its log may hold any of these, and one too many saved is no harm.
+    return unnamed(path, found | in_reflogs(path), heads, at_origin, branch)
 
 
 def keep_commits(repo: Repo, item: Item) -> str:
@@ -1758,7 +1763,9 @@ def in_the_way(
     ref = on_origin(old)
     also = {*prs.heads, f"--glob={KEPT_REFS}"}
     first = keep_first(
-        lambda: unnamed(path, {tip} | branch_log(path, ref), also, at_origin), "it", doubt
+        lambda: unnamed(path, {tip} | branch_log(path, ref) | left_behind(path), also, at_origin),
+        "it",
+        doubt,
     )
     new = ", ".join(f"`{n}`" for n in names[:3]) + (" and more" if len(names) > 3 else "")
     drop = shlex.join(["git", "-C", path, "update-ref", "--no-deref", "-d", ref, tip])
@@ -1850,7 +1857,7 @@ def only_recorded(
     dirs = [str(d) for d in Path(common_dir(path)).glob("worktrees/*")]
     found = {head} - {""}
     for gitdir in (d for d in dirs if gitdir_target(d) == here):
-        found |= of_worktree(path, gitdir)
+        found |= of_worktree(path, gitdir) | left_behind(path)
     also = {*branch_log(path, ref), *heads, f"--glob={KEPT_REFS}"}
     return unnamed(path, found, also, at_origin)
 
@@ -2082,10 +2089,10 @@ def collect(
             )
         )
 
-    stashes = _git_ok(path, "stash", "list", "--format=%gd%x09%ct%x09%gs")
-    if stashes is None:
-        raise RuntimeError(f"git stash list in {path} failed")
-    for line in lines_of(stashes):
+    stashes = sp(["git", "-C", path, "stash", "list", "--format=%gd%x09%ct%x09%gs"], raw=True)
+    if stashes.returncode != 0:
+        raise RuntimeError(f"git stash list in {path}: {os.fsdecode(stashes.stderr).strip()}")
+    for line in lines_of(os.fsdecode(stashes.stdout)):
         ref, ts, msg = line.split("\t", 2)
         days = int((now - int(ts)) // 86400)
         items.append(Item("stash", ref, "info", f"{days}d old: {printable(msg)}"))
