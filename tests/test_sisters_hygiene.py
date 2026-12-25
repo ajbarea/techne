@@ -2495,6 +2495,139 @@ def test_a_folder_of_plain_files_holds_nothing(fleet, auto):
     assert not wt.exists()
 
 
+def first_refspec(path: Path, spec: str) -> None:
+    """Git goes by the first one that matches."""
+    old = sh(path, "config", "--get-all", "remote.origin.fetch").split("\n")
+    sh(path, "config", "--unset-all", "remote.origin.fetch")
+    for each in (spec, *old):
+        sh(path, "config", "--add", "remote.origin.fetch", each)
+
+
+def all_refs(path: Path) -> dict[str, str]:
+    rows = sh(path, "for-each-ref", "--format=%(refname) %(objectname)").split("\n")
+    return dict(row.split(" ") for row in rows)
+
+
+@pytest.mark.parametrize("mode", ["auto", "apply"])
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "refs/heads/feat/*:refs/heads/feat/*", "+refs/heads/feat/r:refs/heads/mine",
+        "+refs/heads/*:refs/remotes/all/*", "+refs/heads/*:refs/backup/*",
+        "+refs/heads/*:refs/tags/*", None,
+    ],
+)  # fmt: skip
+def test_a_run_touches_no_ref_but_those_it_names(fleet, hy, auto, tmp_path, spec, first, mode):
+    """Every step that writes here, at once: the fetch, a worktree, a branch, a push that deletes.
+    What a refspec of the user's maps a deleted branch to holds a commit that is nowhere else."""
+    for name in ("wt", "local", "r"):
+        fleet.prs[f"feat/{name}"] = pr(len(name), "MERGED", fleet.branch(f"feat/{name}", name))
+    wt = add_worktree(fleet, "a", "feat/wt")
+    tip = sh(fleet.path, "rev-parse", "feat/r")
+    sh(fleet.path, "push", "-q", "origin", "feat/r")
+    lost = sh(fleet.path, "commit-tree", "-m", "unpushed", "-p", tip, f"{tip}^{{tree}}")
+    mapped = ("heads/feat/r", "heads/mine", "remotes/all/feat/r", "backup/feat/r", "tags/feat/r")
+    for ref in mapped:
+        sh(fleet.path, "update-ref", "--create-reflog", f"refs/{ref}", lost)
+    if spec and first:
+        first_refspec(fleet.path, spec)
+    elif spec:
+        sh(fleet.path, "config", "--add", "remote.origin.fetch", spec)
+    news(tmp_path)
+    before = all_refs(fleet.path)
+    auto() if mode == "auto" else hy.apply(fleet.plan(tmp_path))
+    after = all_refs(fleet.path)
+    assert not wt.exists()
+    named = {"refs/heads/feat/wt", "refs/heads/feat/local"}
+    named |= set() if spec else {"refs/remotes/origin/feat/r"}
+    assert before.keys() - after.keys() == named
+    moved = {ref for ref in after if after[ref] != before.get(ref)}
+    assert moved == {"refs/remotes/origin/main", "refs/remotes/origin/HEAD"}, "HEAD leads to main"
+    # With such a refspec the branch stays on origin: the user's own next prune would do the same.
+    assert bool(sh(tmp_path / "origin.git", "for-each-ref", "refs/heads/feat/r")) == bool(spec)
+
+
+def test_a_second_remote_at_origins_url_ties_a_ref_to_its_branch_too(fleet, auto, tmp_path):
+    """Its next prune would drop the old tip that only its own ref still names."""
+    old = fleet.branch("feat/r", "r")
+    sh(fleet.path, "push", "-q", "origin", "feat/r")
+    url = sh(fleet.path, "config", "remote.origin.url")
+    sh(fleet.path, "remote", "add", "again", url)
+    sh(fleet.path, "remote", "add", "up", str(other_clone(tmp_path)))
+    sh(fleet.path, "update-ref", "refs/remotes/up/feat/r", old)
+    fleet.prs["feat/r"] = pr(1, "MERGED", old)
+    assert fleet.survey()[("remote-branch", "feat/r")].group == "remove"
+    sh(fleet.path, "fetch", "-q", "again")
+    item = fleet.survey()[("remote-branch", "feat/r")]
+    assert (item.group, item.auto, item.left) == ("review", False, "held")
+    assert "ties `refs/remotes/again/feat/r` here to it" in item.reason
+    auto()
+    assert sh(tmp_path / "origin.git", "rev-parse", "feat/r") == old
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "+refs/heads/*:refs/remotes/origin/*", "refs/heads/feat/*:refs/heads/feat/*",
+        "+refs/heads/fe*/r:refs/x/*/y", "feat/r:mine", "+heads/feat/r:tags/t", "refs/heads/feat/r",
+        "refs/heads/feat/r:", "^refs/heads/feat/*", "refs/heads/f*at/r:refs/x/*",
+        "refs/heads/feat/r*:refs/x/a*", "refs/heads/feat/r*r:refs/x/*", "refs/tags/*:refs/tags/*",
+        "+refs/*:refs/mirror/*", "main:mine", "refs/heads/f*/main:refs/x/*",
+    ],
+)  # fmt: skip
+def test_where_a_refspec_writes_a_branch_is_where_git_writes_it(fleet, hy, tmp_path, spec):
+    tip = sh(fleet.path, "commit-tree", "-m", "r", "-p", "HEAD", "HEAD^{tree}")
+    sh(fleet.path, "push", "-q", str(tmp_path / "origin.git"), f"{tip}:refs/heads/feat/r")
+    sh(fleet.path, "update-ref", "-d", "refs/remotes/origin/feat/r")  # git knows origin's URL
+    sh(fleet.path, "config", "--unset-all", "remote.origin.fetch")
+    subprocess.run(["git", "-C", str(fleet.path), "fetch", "-q", "--no-tags", "origin", spec])
+    wrote = [ref for ref, sha in all_refs(fleet.path).items() if sha == tip]
+    assert [ref for ref in [hy.lands(spec, "refs/heads/feat/r")] if ref] == wrote
+
+
+@pytest.mark.parametrize("spec", [":mine", "main", "main:", "HEAD:mine", "+main:heads/mine"])
+def test_what_a_refspec_writes_to_is_what_git_writes_to(fleet, hy, spec):
+    before = all_refs(fleet.path).keys()
+    sh(fleet.path, "config", "--unset-all", "remote.origin.fetch")
+    sh(fleet.path, "fetch", "-q", "--no-tags", "origin", spec)
+    new = all_refs(fleet.path).keys() - before
+    assert {ref for ref in [hy.written_by(spec)] if ref} == new
+
+
+@pytest.mark.parametrize("how", ["replace", "graft"])
+def test_a_commit_that_only_a_replacement_ties_in_is_saved(fleet, auto, how):
+    """The next fetch may drop the replacement, and GitHub never had it."""
+    tip = fleet.branch("feat/a", "a1")
+    fleet.prs["feat/a"] = pr(1, "MERGED", tip)
+    wt = add_worktree(fleet, "a", "feat/a")
+    lost = commit(wt, "lost")
+    sh(wt, "reset", "-q", "--hard", tip)
+    top = commit(fleet.path, "top")
+    sh(fleet.path, "push", "-q", "origin", "main")
+    if how == "replace":
+        sh(fleet.path, "replace", "--graft", top, lost)
+    else:
+        (fleet.path / ".git/info/grafts").write_text(f"{top} {lost}\n")
+    assert f"such as {lost[:12]}" in auto()
+    assert not wt.exists()
+
+
+@pytest.mark.parametrize("space", ["\u00a0", "\u3000", "\u2028", "\x85"])
+@pytest.mark.parametrize("where", ["here", "on origin"])
+def test_a_name_with_a_space_git_allows_is_one_name(fleet, auto, space, where):
+    name = f"feat{space}x"
+    fleet.branch(name, "a1")
+    fleet.prs["feat"] = pr(1, "MERGED", fleet.branch("feat", "b1"))
+    if where == "on origin":
+        sh(fleet.path, "push", "-q", "origin", name)
+        sh(fleet.path, "branch", "-q", "-D", name)
+    kind = "local-branch" if where == "here" else "remote-branch"
+    assert (kind, name) in fleet.survey()
+    auto()
+    assert "refs/heads/feat" not in all_refs(fleet.path)
+
+
 def test_a_damaged_ref_in_the_way_does_not_hide_the_repo(fleet, hy, tmp_path):
     lost, _ = force_pushed_away(fleet, "x")
     sh(tmp_path / "origin.git", "branch", "-q", "-D", "x")
@@ -4123,7 +4256,7 @@ def repo_git_calls(calls) -> list:
 def test_git_runs_with_a_timeout_and_without_prompts_under_auto(fleet, auto, hy, monkeypatch):
     monkeypatch.delenv("GIT_SSH_COMMAND", raising=False)
     monkeypatch.delenv("GIT_SSH", raising=False)
-    monkeypatch.setenv("GIT_NO_REPLACE_OBJECTS", "1")  # repo-local, harmless to the fleet
+    monkeypatch.setenv("GIT_REPLACE_REF_BASE", "refs/replace/")  # repo-local, harmless here
     fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
     sh(fleet.path, "push", "-q", "origin", "feat/a")
     add_worktree(fleet, "a", "feat/a")
@@ -4138,7 +4271,7 @@ def test_git_runs_with_a_timeout_and_without_prompts_under_auto(fleet, auto, hy,
     assert all(kw["timeout"] for c, kw in ours if c not in deletes)
     assert all(kw["timeout"] == hy.DELETE_TIMEOUT for c, kw in ours if c in deletes)
     assert all(kw["env"]["GIT_TERMINAL_PROMPT"] == "0" for _, kw in ours)
-    assert not any("GIT_NO_REPLACE_OBJECTS" in kw["env"] for _, kw in ours)
+    assert not any("GIT_REPLACE_REF_BASE" in kw["env"] for _, kw in ours)
     # Every git call, not only fetch and push: a partial clone fetches objects on demand.
     repo_calls = repo_git_calls(calls)
     assert any("push" in c for c, _ in repo_calls)
@@ -4146,7 +4279,7 @@ def test_git_runs_with_a_timeout_and_without_prompts_under_auto(fleet, auto, hy,
     calls.clear()
     hy.git(str(fleet.path), "status")  # outside --auto: no timeout, no prompt change
     assert calls[0][1]["timeout"] is None
-    assert calls[0][1]["env"] == hy.without_repo_overrides()
+    assert calls[0][1]["env"] == hy.own_env()
 
 
 @pytest.mark.parametrize("where", ["GIT_SSH_COMMAND", "GIT_SSH", "core.sshCommand"])

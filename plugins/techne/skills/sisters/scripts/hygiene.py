@@ -369,10 +369,18 @@ def over_deadline() -> bool:
     return _deadline is not None and time.time() >= _deadline
 
 
+def own_env() -> dict[str, str]:
+    """The user's environment for git, but with every commit as it is stored. A replacement
+    (`git replace`) or a graft can make a commit look merged or kept that is neither. The path of
+    the grafts file leads nowhere: git warns of one it can open, even an empty one."""
+    nowhere = os.path.join(os.devnull, "none")
+    return {**without_repo_overrides(), "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": nowhere}
+
+
 def git_base_env() -> dict[str, str]:
     """The environment every git call runs in: the --auto one when set, else the user's without
     the variables that point git at another repository."""
-    return without_repo_overrides() if _env is None else _env
+    return own_env() if _env is None else _env
 
 
 @contextlib.contextmanager
@@ -600,10 +608,16 @@ def judge_branch(
     return "review", f"no PR; {ahead} commit(s) not in {default}"
 
 
+def lines_of(text: str) -> list[str]:
+    """TEXT's lines as git ends them. A name may hold what Unicode calls a line end or a space, so
+    neither splitlines() nor a bare split() is safe on one."""
+    return [line for line in text.split("\n") if line]
+
+
 def worktrees(path: str) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     cur: dict[str, str] = {}
-    for line in [*git(path, "worktree", "list", "--porcelain").splitlines(), ""]:
+    for line in [*git(path, "worktree", "list", "--porcelain").split("\n"), ""]:
         if not line:
             if cur:
                 out.append(cur)
@@ -1104,14 +1118,46 @@ KEPT_REFS = "refs/techne/removed/"
 NO = {"false", "no", "off", "0", ""}  # what git reads as false
 
 
+def in_full(name: str) -> str:
+    """A ref as a refspec may shorten it, the way git completes it."""
+    if name.startswith("refs/"):
+        return name
+    return f"refs/{'' if name.startswith(('heads/', 'tags/', 'remotes/')) else 'heads/'}{name}"
+
+
 def written_by(refspec: str) -> str:
     """The ref here, or the pattern of them, that REFSPEC writes to, in full; "" when none."""
-    source, colon, to = refspec.rpartition(":")
-    if not colon or not to or source.startswith("^"):
+    _, colon, to = refspec.rpartition(":")  # `:mine` writes HEAD to `mine`; a `^...` has no colon
+    return in_full(to) if colon and to else ""
+
+
+def lands(refspec: str, ref: str) -> str:
+    """The ref here to which REFSPEC writes origin's REF, or ""."""
+    source, to = in_full(refspec.removeprefix("+").rpartition(":")[0]), written_by(refspec)
+    before, star, after = source.partition("*")
+    if not star:
+        return to if source == ref else ""
+    if len(ref) < len(source) - 1 or not (ref.startswith(before) and ref.endswith(after)):
         return ""
-    if to.startswith("refs/"):
-        return to
-    return f"refs/{to}" if to.startswith(("heads/", "tags/", "remotes/")) else f"refs/heads/{to}"
+    return to.replace("*", ref[len(before) : len(ref) - len(after)], 1)
+
+
+def refspecs_from_origin(path: str) -> list[str]:
+    """How a fetch writes origin's branches here: by the refspecs of origin, and of any other
+    remote that is the same repository."""
+    said = _git_ok(path, "config", "-z", "--get-regexp", r"^remote\..*\.(url|fetch)$") or ""
+    at: dict[str, set[str]] = {}
+    specs: list[tuple[str, str]] = []
+    for entry in filter(None, said.split("\0")):
+        key, _, value = entry.partition("\n")
+        remote, _, what = key.removeprefix("remote.").rpartition(".")
+        if what == "fetch":
+            specs.append((remote, value))
+        else:
+            slug = github_slug(value)
+            at.setdefault(remote, set()).add("/".join(slug).lower() if slug else value)
+    same = {"origin"} | {name for name, urls in at.items() if urls & at.get("origin", set())}
+    return [spec for remote, spec in specs if remote in same]
 
 
 def overwritten(path: str) -> list[str]:
@@ -1140,7 +1186,7 @@ def lasting_names(path: str, at_origin: Mapping[str, str], branch: str = "") -> 
     out, taken = [], overwritten(path)
     form = "--format=%(symref) %(refname)"
     for space, every in (("refs/heads/", "--branches"), ("refs/tags/", "--tags")):
-        rows = (line.partition(" ") for line in git(path, "for-each-ref", form, space).splitlines())
+        rows = (line.partition(" ") for line in lines_of(git(path, "for-each-ref", form, space)))
         leave = {ref.removeprefix(space) for target, _, ref in rows if target}
         leave |= {branch} if branch and space == "refs/heads/" else set()
         for to in taken:
@@ -1247,7 +1293,7 @@ def save_commits(repo: Repo, item: Item, tips: list[str]) -> str:
     path = repo.path
     name = (item.branch if item.kind == "worktree" else item.name) or "detached"
     known = git(path, "for-each-ref", "--format=%(refname)", f"--contains={tips[0]}", KEPT_REFS)
-    ref = next((r for r in known.split() if not git(path, "rev-list", *tips, "--not", r)), "")
+    ref = next((r for r in lines_of(known) if not git(path, "rev-list", *tips, "--not", r)), "")
     if not ref:
         said = f"What only the reflogs of {item.kind} {printable(item.name)} named at its removal"
         me = {
@@ -1627,7 +1673,7 @@ def on_origin_now(path: str) -> dict[str, str]:
     asked = sp(["git", "-C", path, "ls-remote", "--heads", "origin"], limit=CALL_TIMEOUT)
     if asked.returncode != 0:
         raise RuntimeError(f"git ls-remote in {path}: {asked.stderr.strip()}")
-    rows = (line.split("\t", 1) for line in asked.stdout.splitlines())
+    rows = (line.split("\t", 1) for line in lines_of(asked.stdout))
     return {ref.removeprefix("refs/heads/"): sha for sha, ref in rows}
 
 
@@ -1636,8 +1682,8 @@ def last_fetched(path: str) -> tuple[dict[str, str], dict[str, str]]:
     (`git symbolic-ref`) that stand among them, but for HEAD."""
     known, aliases = {}, {}
     form = "--format=%(refname:lstrip=3) %(objectname) %(symref)"
-    for line in git(path, "for-each-ref", form, on_origin("")).splitlines():
-        branch, sha, *alias = line.split()
+    for line in lines_of(git(path, "for-each-ref", form, on_origin(""))):
+        branch, sha, alias = line.split(" ")
         (aliases if alias else known)[branch] = sha
     aliases.pop("HEAD", None)
     known.pop("HEAD", None)
@@ -1849,11 +1895,11 @@ def collect(
 
     locals_, aliases = {}, {}
     form = "--format=%(refname:lstrip=2) %(objectname) %(symref)"
-    for line in git(path, "for-each-ref", form, "refs/heads/").splitlines():
-        branch, sha, *alias = line.split()
+    for line in lines_of(git(path, "for-each-ref", form, "refs/heads/")):
+        branch, sha, alias = line.split(" ")
         locals_[branch] = sha
         if alias:
-            aliases[branch] = alias[0].removeprefix("refs/heads/")
+            aliases[branch] = alias.removeprefix("refs/heads/")
 
     # A merged PR does not finish a branch that others start from (a `develop` whose release was
     # merged), nor one that an alias names, which would then lead nowhere.
@@ -1864,7 +1910,7 @@ def collect(
     living |= {b: f"{n} pull requests of it have merged" for b, n in prs.merges.items() if n > 1}
     living |= {b: f"PR #{n} was opened against it" for b, n in prs.based.items()}
     stays: set[str] = set()  # finished but for that: nothing for a person to clear
-    for line in git(path, "for-each-ref", "--format=%(symref) %(refname)").splitlines():
+    for line in lines_of(git(path, "for-each-ref", "--format=%(symref) %(refname)")):
         of, _, alias = line.partition(" ")
         if of.startswith("refs/heads/"):
             living[of.removeprefix("refs/heads/")] = f"`{alias}` is an alias of it"
@@ -1986,9 +2032,13 @@ def collect(
             )
         )  # fmt: skip
 
+    # Git drops these when the branch leaves origin: the first at once, the rest at the next prune.
+    refs = set(lines_of(git(path, "for-each-ref", "--format=%(refname)")))
+    specs = refspecs_from_origin(path)
     for branch, sha in known.items():
         if branch == default or branch not in there:
             continue
+        copies = {lands(spec, f"refs/heads/{branch}") for spec in specs} - {on_origin(branch)}
         pr = prs.get(branch)
         group, reason = judge_branch(path, sha, default, pr, me, remote=True)
         mine = bool(pr and pr.get("author", {}).get("login") == me)
@@ -1997,6 +2047,11 @@ def collect(
             left = ""  # it has commits after its release nearly always
         if group == "remove" and branch in living:
             group, reason = "review", f"{reason}, but {living[branch]}"
+        if group == "remove" and (copies := sorted(copies & refs)):
+            group, left = "review", "held"
+            reason += (
+                f", but a fetch setting ties `{copies[0]}` here to it, and git would drop both"
+            )
         items.append(
             Item(
                 "remote-branch",
@@ -2330,6 +2385,7 @@ def execute(repo: Repo, item: Item) -> str:
         ref = f"refs/heads/{item.name}"
         saved = keep_commits(repo, item)
         # --no-verify: a pre-push hook has nothing to check on a delete.
+        # Git deletes its ref here too: only the one of origin's, as collect() held it otherwise.
         git(
             repo.path,
             "push",
@@ -2705,7 +2761,7 @@ def run_auto(paths: list[str], names: list[str], min_interval: int) -> str:
         if sweep:
             stamp.touch()
         _deadline = time.time() + AUTO_DEADLINE
-        _env = {**without_repo_overrides(), "GIT_TERMINAL_PROMPT": "0"}
+        _env = {**own_env(), "GIT_TERMINAL_PROMPT": "0"}
         try:
             return clean_targets(paths, names, sweep, log)
         finally:
@@ -2715,7 +2771,7 @@ def run_auto(paths: list[str], names: list[str], min_interval: int) -> str:
 def clean_targets(paths: list[str], names: list[str], sweep: bool, log: Path) -> str:
     global _env
     targets, me = auto_targets(paths, names, sweep)
-    base = _env if _env is not None else without_repo_overrides()
+    base = _env if _env is not None else own_env()
     removed: list[str] = []
     held: list[str] = []
     closed: list[str] = []
