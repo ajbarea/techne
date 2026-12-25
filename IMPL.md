@@ -1,32 +1,46 @@
-# Nothing only this clone has is lost: `hygiene.py` and #545, #685, #686
+# The survey never prunes: `hygiene.py` and #687
 
-Branch `fix/hygiene-local-only-545`, one PR to techne, part of klepsydra#621. Automatic cleanup (`clean_finished_work`) stays off until #545 and #685 are closed and klepsydra's holding folder can
-undo a removal.
+Branch `fix/hygiene-never-prune-687`, one PR to techne, part of klepsydra#621. `--auto`, `--apply` and clean mode stay banned for everyone until the orchestrator says the ban is over, and until then the survey runs on real repos with `--no-fetch` only, from the installed 267faef7 copy.
 
-## Done
+## Conditions for turning cleanup on
 
-- **Commits only a reflog names** (after a reset, an amend, a rebase) are saved before anything goes. `keep_commits()` puts one ref, `refs/techne/removed/REPO/BRANCH/DATE-ID`, on a commit whose parents they are, reads it back, and only then lets the removal start; any failure holds the item and says so. The report gives the `git branch back-ID/BRANCH REF` that restores them. It reads the HEAD reflog, the branch's or remote branch's reflog, `ORIG_HEAD` and `FETCH_HEAD`, and leaves out what the head of any PR holds. Nothing deletes such a ref, and a ref keeps a commit for good, a reflog 30 days ([git gc](https://git-scm.com/docs/git-gc)).
-- **A ref saves commits alone**, so everything else holds: hidden edits, refs of the worktree's own (`own_refs()`), a rebase or bisect under way, edits a merge set aside (`MERGE_AUTOSTASH`), a filter, a name that differs only in case.
-- **Edits `git status` does not show** hold the worktree: `unlike_index()` compares every tracked file with the index. `status` and `git worktree remove` run with `core.ignoreCase`, `core.fsmonitor` and `core.untrackedCache` off.
-- **#685**: a branch that lives on is never offered: one a PR was opened against, one with two merged PRs, one an alias names, or one whose name says so (`LONG_LIVED`), with a PR or without. A long-lived branch of another name is not known before its second release.
-- **#686**: the line for a gone worktree names every commit that only its record (reflog included) still names; three words and three untested guards.
-- Review 1 (4011ea4f): nothing Blocking, 4 Should-fix, 6 nits, all fixed. The four older faults are #687, which must be closed before cleanup is switched on too.
-- Review 2 (be92b506): nothing Blocking, 4 Should-fix, 7 nits, all fixed or documented.
-- In the box only: 82 new mutants and the 71 of #684, all caught. Beside every survey of the suite the released 538db60b was asked the same: the new version never offers an item the old one does not.
+1. ✅ The head of an open pull request is saved like any other commit (in this PR).
+2. ✅ The survey never prunes (in this PR).
+3. 📋 #687 is closed, the orchestrator has installed that version, compared its survey of the real repos with `survey-267faef7-1225.json`, and says so.
 
-## Next
+## Done in this PR
 
-- A third independent review (in the box); fix and repeat until one comes back clean. Then the PR, every check green, merge. After the merge the orchestrator installs it on both accounts, runs the installed copy with `--json --no-fetch` on the real roster and compares it with 538db60b (`survey-538db60b-1225.json`). Then klepsydra's pin in `scripts/ci-gate-finished.sh` moves. `--auto`, `--apply` and clean mode stay banned until that comparison is done and #687 is closed.
-- Then stop: #687 goes to a fresh session, not this one (orchestrator, 2026-12-25). What it has to know:
-  - The survey never prunes, also when the user's `fetch.prune` or `remote.origin.prune` asks for it (`git fetch --no-prune`). `references/checks.md` calls it with `--no-fetch` until that is merged, and until then everyone uses `--no-fetch` only.
-  - Without a prune, branches GitHub deleted stay under `refs/remotes/origin/`. Ask `git ls-remote --heads origin` which still exist, or each is offered for removal again and again.
-  - A stale `origin/x` blocks the fetch of a new `origin/x/y`: a planted case, and a message that says so.
-  - `unnamed()` counts a commit that a remote branch names as safe. With no prune that stays true; with one it does not.
-- Later: the looks of one run could outlast its deadline on a much larger roster (all of techne's checkouts take 115 s of 240 s).
-- Later: one unreadable worktree makes its whole repo an error, and `--auto` then skips the repo without a word. A worktree folder whose name is not UTF-8 stops the whole report.
-- For the week of reports (first real run 2026-12-25: 0 finished, 68 kept and named). Two questions, and the holds stay as they are until then: 39 worktrees detached at commits not in main, mostly old review copies; and merged worktrees held only by things like `_site/`, `src-tauri/gen/` or `.git-agy-brief.md`.
-- Later: every built docs site is held. A list written by the docs build would prove it.
+- The survey asks `git ls-remote` first and fetches only when a branch is new or moved, with `--no-prune`. A branch gone from origin keeps its ref here, is not listed, and counts as no name for a commit. One in the way of a new branch is listed as `old-ref`.
+- Every row of #687 and of its comment, each with a planted case. Found on the way: files in the folder of a submodule nobody checked out are invisible to `git status`, and `git worktree remove` deletes them; held now.
+
+## State, 2026-12-25
+
+- ✅ Code, planted cases and docs are in PR #692. Suite, `make lint` and every mutant clean in the box (`nfmut*.py`; put `uv` on `PATH` there, or its tests are skipped and a mutant survives).
+- ✅ Review rounds 1 to 4: every finding fixed with a test and a mutant; the commits and the findings ledger have the details. Nearly all were one class, a name counted as keeping a commit that git may drop. Its roots now: `lasting_names()` with `overwritten()` for what keeps a commit, `lands()` with `refspecs_from_origin()` for what git drops along with a branch.
+- ✅ `fuzz_never_lost.py` compares random repos with the user's own prune: d8095b8b loses commits in 8 of 50, this code in none, in all six modes. A commit that a branch of origin holds at that moment is no loss, by design.
+- 📋 Round 5: a fresh Opus reader at 879df3a9, the last commit that changes code.
+- `.claude/worktrees/rev-692-r1` (detached) is the readers' checkout: remove it after the merge.
+
+## Next, in this order
+
+1. Rounds until one is clean, each fix with a test that fails without it. Every check green, no open comment, merge #692.
+2. Tell the orchestrator before slice 3: he installs it and compares the survey with `survey-267faef7-1225.json`.
+3. klepsydra: move the pin in `scripts/ci-gate-finished.sh` (now 538db60b), then slices 3 and 4 of klepsydra#621 and #1064. Their state is in klepsydra's IMPL.md and in the issue. The mutant there for "origin does not answer" names `origin_moved`, which is now `on_origin_now`.
+
+## For the week of reports
+
+First real run of `fleet tidy report`, 2026-12-25: 0 finished, 68 kept and named. Two questions, and the holds stay as they are until then: 39 worktrees detached at commits not in main, mostly old review copies; and merged worktrees held only by things like `_site/`, `src-tauri/gen/` or `.git-agy-brief.md`.
 
 ## Verify
 
-Tests and mutants of `hygiene.py` run only in a `bwrap` box where `/home`, `/mnt` and the network do not exist: a broken copy once ran the real cleanup from its own test. Then `make lint`.
+- Tests and mutants of `hygiene.py` run only in a `bwrap` box where `/home`, `/mnt` and the network do not exist: a broken copy once ran the real cleanup from its own test and removed three worktrees. Recipe: `~/.local/state/fleet-orchestrator/sandbox-destructive-tests.md`.
+- `~/.local/state/fleet-orchestrator/hygiene-box/` has the mutants (`nfmut.py`, `nfmut2.py`, and `nfmut3.py` to `nfmut8.py` for this PR), `box.sh SRC BOX COMMAND` (copies a checkout into the sandbox, proves it, runs the command), `both_versions.py` (a pytest plugin that asks the released version the same on every planted repo) and `compare.py` (two `--json` surveys). pytest prints no closing line in this repo: read the exit code.
+- Then `make lint`, and the `validate` check on the PR.
+
+## Later
+
+- The looks of one run could outlast its deadline on a much larger roster (all of techne's checkouts take 115 s of 240 s).
+- A worktree folder whose name is not UTF-8 makes its whole repo unread.
+- In a reftable repo, a commit whose own reflog entry git has already expired is not found (the docs say so).
+- A repo that GitHub closed to this login reads as no answer, so `--auto` is silent about it.
+- Every built docs site is held. A list written by the docs build would prove it.

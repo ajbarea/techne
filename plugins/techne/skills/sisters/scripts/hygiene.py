@@ -42,20 +42,26 @@ worktree still has checked out, rebasing or bisecting is kept. Commits that only
 of what goes still name (after a reset, an amend or a rebase) are saved first, under one ref in
 refs/techne/removed/, which nothing here ever deletes.
 
---no-fetch makes the survey read-only: the default one runs `git fetch --prune`, which drops
-the refs of branches deleted on GitHub. It asks origin for its branches (`git ls-remote`,
-which stores nothing) and holds whatever rests on one that moved since the last fetch. An
-origin that does not answer is an error, and so is a partial clone, since reading one can
-fetch. All that can change is the date of an object or a shared index already there, which git
-renews when it makes or reads the same again, and what a clean filter of yours stores (Git
-LFS keeps a copy of a changed file). It goes with the report only, never with --apply or --auto.
+The survey asks origin for its branches (`git ls-remote`) and fetches when one is new or moved,
+never with a prune, whatever fetch.prune says: that would drop the reflog of a branch GitHub
+deleted, and with it the last record of a commit. The ref of such a branch stays here, is not
+reported, and keeps no commit; one that moved there and was not fetched keeps none either. One that
+keeps git from storing a new branch (`x` and `x/y`) is reported as `old-ref`.
+
+--no-fetch makes the survey read-only: it only asks origin, and holds whatever rests on a branch
+that moved since the last fetch. An origin that does not answer is an error, and so is a partial
+clone, since reading one can fetch. All that can change is the date of an object or a shared
+index already there, which git renews when it makes or reads the same again, and what a clean
+filter of yours stores (Git LFS keeps a copy of a changed file). It goes with the report only,
+never with --apply or --auto.
 
 --auto skips the plan: it surveys the roster plus each --path repo, removes the
 remove group straight away (execute() checks again at the last moment), and prints
 what a merge left behind that will not clear on its own. It prints nothing when
 there is nothing to say, and never fails: a missing gh, no network or an old
-python3 ends it quietly. --hook is the SessionStart form: it reads the hook JSON
-on stdin, adds its cwd, and prints the report as hook output.
+python3 ends it quietly. A repo that git cannot read is named. --hook is the
+SessionStart form: it reads the hook JSON on stdin, adds its cwd, and prints the
+report as hook output.
 
 Two kinds are report-only, never removed: `issue` (an open issue that a merged PR
 mentions or connects to, with no comment since the merge) and `pr` (an open PR
@@ -82,7 +88,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Collection, Generator
+from collections.abc import Callable, Collection, Generator, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -172,30 +178,6 @@ def regenerable(ignored: str, root: str | None = None) -> bool:
     )
 
 
-def hidden_changes(wpath: str) -> str:
-    """The first tracked file that differs from the index although git was told not to look
-    (`update-index --skip-worktree` or `--assume-unchanged`), so that `status` is silent."""
-    rows = _git_ok(wpath, "ls-files", "-v", "-s", "-z")
-    if rows is None:
-        return "git cannot list them"
-    flagged = {}
-    for row in filter(None, rows.split("\0")):  # H 100644 <sha> 0<tab>name
-        fields, _, name = row.partition("\t")
-        tag, _, sha, _ = fields.split(" ")
-        if (tag == "S" or tag.islower()) and os.path.lexists(os.path.join(wpath, name)):
-            flagged[name] = sha  # a sparse checkout's are not on disk
-    names = list(flagged)
-    for at in range(0, len(names), 200):
-        some = names[at : at + 200]
-        here = (_git_ok(wpath, "hash-object", "--", *some) or "").split()
-        if len(here) != len(some):
-            return f"one of {len(some)}, such as {printable(some[0])}"  # git cannot read one
-        for name, sha in zip(some, here, strict=True):
-            if sha != flagged[name]:
-                return printable(name)
-    return ""
-
-
 def filtered(wpath: str) -> str:
     """The first tracked file under a clean filter of the user's own, such as nbstripout: `status`
     compares what the filter leaves, so what it takes out may exist only in the file. Git LFS
@@ -226,25 +208,31 @@ def blob_of(path: str, algo: str) -> str:
         return hashlib.file_digest(f, lambda: hashlib.new(algo, b"blob %d\0" % size)).hexdigest()
 
 
-def unlike_index(wpath: str) -> str:
+def unlike_index(wpath: str, told: bool = False) -> str:
     """The first tracked file whose content is not the one in the index, whatever `status` says: it
     trusts the file's saved time, so a clean filter that was uninstalled, or that a PR took out of
     `.gitattributes`, or a file watcher that missed an edit, leaves the only copy of something in a
-    file it calls clean. Reads every tracked file, so only for a worktree nothing else holds."""
-    rows = _git_ok(wpath, "ls-files", "-s", "-z")
+    file it calls clean. Reads every tracked file, so only for a worktree nothing else holds. With
+    TOLD, only those git was told not to look at (`update-index --skip-worktree` or
+    `--assume-unchanged`), on which `status` is always silent."""
+    rows = _git_ok(wpath, "ls-files", "-v", "-s", "-z")
     if rows is None:
         return "git cannot list them"
     other = {}
-    for row in filter(None, rows.split("\0")):  # 100644 <sha> 0<tab>name
+    for row in filter(None, rows.split("\0")):  # H 100644 <sha> 0<tab>name
         fields, _, name = row.partition("\t")
-        mode, sha, _ = fields.split(" ")
-        if mode == "160000":
-            continue  # a submodule: has_submodule() looks for one
+        tag, mode, sha, _ = fields.split(" ")
+        if told and tag != "S" and not tag.islower():
+            continue
         path = os.path.join(wpath, name)
         try:
+            if mode == "160000":
+                if in_the_place_of_a_submodule(path):
+                    return printable(name)
+                continue
             now = blob_of(path, "sha256" if len(sha) == 64 else "sha1")
         except (FileNotFoundError, NotADirectoryError):
-            continue  # not here, so nothing of it can be lost
+            continue  # not here, as in a sparse checkout, so nothing of it can be lost
         except OSError:
             return printable(name)
         if now != sha:
@@ -264,10 +252,38 @@ def unlike_index(wpath: str) -> str:
     return ""
 
 
+def in_the_place_of_a_submodule(path: str) -> bool:
+    """Something of a person's stands at PATH, where a submodule nobody checked out has an empty
+    folder: git shows none of it, and deletes it with the worktree. has_submodule() looks for one
+    that is checked out."""
+    if populated(path) or not os.path.lexists(path):
+        return False
+    return os.path.islink(path) or not os.path.isdir(path) or bool(os.listdir(path))
+
+
 def printable(name: str) -> str:
     """NAME for a report: a byte that is not UTF-8 must not stop it, nor a newline forge a line."""
     text = os.fsencode(name).decode("utf-8", "backslashreplace")
     return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in text)
+
+
+def one_line(exc: Exception) -> str:
+    """What EXC says, for a report's line; git may say it in many."""
+    text = printable(" ".join(str(exc).split()))
+    return text if len(text) <= 300 else f"{text[:300]}..."
+
+
+def hidden_git(wpath: str, ignored: list[str]) -> str:
+    """The first folder in WPATH that has a `.git` of its own although `status` is silent: a
+    repository begun inside a tracked folder, whose commits are nowhere else, or a damaged one.
+    What is in an IGNORED folder, hand_made() has looked through."""
+    skip = {os.path.join(wpath, unquote(e).rstrip("/")) for e in ignored}
+    unread: list[OSError] = []
+    for at, folders, files in os.walk(wpath, onerror=unread.append):
+        if at != wpath and (".git" in folders or ".git" in files):
+            return printable(os.path.relpath(at, wpath))
+        folders[:] = [f for f in folders if f != ".git" and os.path.join(at, f) not in skip]
+    return printable(str(unread[0].filename)) if unread else ""
 
 
 OUTPUT_UNKNOWN = "cannot tell whether its build folders hold only build output"
@@ -300,7 +316,7 @@ LONG_LIVED = re.compile(
 
 @dataclass
 class Item:
-    # worktree | local-branch | remote-branch | prune | stash | dirty-main | issue | pr
+    # worktree | local-branch | remote-branch | old-ref | prune | stash | dirty-main | issue | pr
     kind: str
     name: str
     group: str  # remove | review | info
@@ -316,8 +332,7 @@ class Item:
     # removable on request, never unasked.
     auto: bool = False
     # A worktree whose branch's PR merged into the default branch: that PR, for the proof that
-    # a staged-only index holds nothing the PR's history lacks (index_commit). A branch has the
-    # head of its PR too: what that holds is on GitHub (only_logged).
+    # a staged-only index holds nothing the PR's history lacks (index_commit).
     pr_number: int = 0
     pr_head: str = ""
 
@@ -330,7 +345,13 @@ class Repo:
     items: list[Item] = field(default_factory=list)
     error: str = ""
     base: str = ""  # set by collect: the default branch as origin has it, for the proof
-    heads: set[str] = field(default_factory=set)  # PRs.heads; --json leaves it out
+    # For the run itself; --json leaves these out (INTERNAL).
+    heads: set[str] = field(default_factory=set)  # PRs.heads
+    at_origin: dict[str, str] = field(default_factory=dict)  # see lasting_names()
+    away: bool = False  # the error is that GitHub or origin gave no answer
+
+
+INTERNAL = ("heads", "at_origin", "away")
 
 
 RESCUE_TIMEOUT = 15  # seconds for a step that undoes a half-done removal
@@ -348,10 +369,18 @@ def over_deadline() -> bool:
     return _deadline is not None and time.time() >= _deadline
 
 
+def own_env() -> dict[str, str]:
+    """The user's environment for git, but with every commit as it is stored. A replacement
+    (`git replace`) or a graft can make a commit look merged or kept that is neither. The path of
+    the grafts file leads nowhere: git warns of one it can open, even an empty one."""
+    nowhere = os.path.join(os.devnull, "none")
+    return {**without_repo_overrides(), "GIT_NO_REPLACE_OBJECTS": "1", "GIT_GRAFT_FILE": nowhere}
+
+
 def git_base_env() -> dict[str, str]:
     """The environment every git call runs in: the --auto one when set, else the user's without
     the variables that point git at another repository."""
-    return without_repo_overrides() if _env is None else _env
+    return own_env() if _env is None else _env
 
 
 @contextlib.contextmanager
@@ -481,10 +510,11 @@ def twice_recorded(trees: list[dict[str, str]], wpath: str) -> bool:
 # rebase todo, a bisect log), which removing the worktree deletes.
 IN_PROGRESS = (
     "rebase-merge", "rebase-apply", "BISECT_START", "MERGE_HEAD", "CHERRY_PICK_HEAD",
-    "REVERT_HEAD", "sequencer", "NOTES_MERGE_WORKTREE",
+    "REVERT_HEAD", "sequencer",
 )  # fmt: skip
-# The same as refs: in a reftable repo they are no files.
-MIDWAY_REFS = ("CHERRY_PICK_HEAD", "REVERT_HEAD")
+# The same as refs: in a reftable repo they are no files. The folder of a notes merge stays when it
+# has ended, so only its ref tells.
+MIDWAY_REFS = ("CHERRY_PICK_HEAD", "REVERT_HEAD", "NOTES_MERGE_PARTIAL")
 AUTOSTASH = "MERGE_AUTOSTASH"
 IN_PROGRESS_HOLD = "a rebase, merge, cherry-pick, revert or bisect is in progress"
 
@@ -500,7 +530,8 @@ def has_object(path: str, sha: str) -> bool:
 class PRs(dict[str, dict]):
     """One same-repo PR per head branch name: an open one if any, else the newest. `based` has the
     newest PR, from anyone, that was opened against each branch, `merges` how many each had, and
-    `heads` the head of every PR: GitHub keeps those (`refs/pull/N/head`)."""
+    `heads` the head of every PR that is not open: GitHub keeps those (`refs/pull/N/head`), while
+    the author of an open one can still force-push its head away."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -520,7 +551,8 @@ def fetch_prs(slug: str) -> PRs:
     for pr in json.loads(out):
         base = pr["baseRefName"]
         latest.based[base] = max(pr["number"], latest.based.get(base, 0))
-        latest.heads.add(pr["headRefOid"])
+        if pr["state"] != "OPEN":
+            latest.heads.add(pr["headRefOid"])
         if pr.get("isCrossRepository"):
             continue
         name, cur = pr["headRefName"], latest.get(pr["headRefName"])
@@ -534,7 +566,10 @@ def fetch_prs(slug: str) -> PRs:
 def default_branch(slug: str) -> str:
     """From GitHub, not origin/HEAD, which a clone never updates on its own."""
     out = run(["gh", "repo", "view", slug, "--json", "defaultBranchRef"])
-    return json.loads(out)["defaultBranchRef"]["name"]
+    ref = json.loads(out)["defaultBranchRef"]
+    if not ref:
+        raise RuntimeError(f"{slug} has no default branch: it is empty on GitHub")
+    return ref["name"]
 
 
 def on_origin(branch: str) -> str:
@@ -573,10 +608,16 @@ def judge_branch(
     return "review", f"no PR; {ahead} commit(s) not in {default}"
 
 
+def lines_of(text: str) -> list[str]:
+    """TEXT's lines as git ends them. A name may hold what Unicode calls a line end or a space, so
+    neither splitlines() nor a bare split() is safe on one."""
+    return [line for line in text.split("\n") if line]
+
+
 def worktrees(path: str) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     cur: dict[str, str] = {}
-    for line in [*git(path, "worktree", "list", "--porcelain").splitlines(), ""]:
+    for line in [*git(path, "worktree", "list", "--porcelain").split("\n"), ""]:
         if not line:
             if cur:
                 out.append(cur)
@@ -678,6 +719,7 @@ def last_activity(wt: str, ignored: tuple[str, ...] | list[str] = ()) -> float |
     return newest
 
 
+UNREADABLE = "git cannot read it"
 BUSY_UNKNOWN = "cannot tell whether a process is using it"
 UNCOMMITTED = " uncommitted change(s)"
 ACTIVITY_UNKNOWN = "too many ignored files"
@@ -1043,12 +1085,12 @@ REFLOG_SAYS = {
 }
 
 
-def reflog_lost(wpath: str, pr_head: str, base: str) -> str:
-    """A commit WPATH's own HEAD reflog names that neither PR_HEAD, BASE nor any other local
-    branch, tag or remote branch reaches; "" when there is none; else one of REFLOG_SAYS's
-    keys (unreadable, as reftable keeps it in its tables; empty; too many). An orphan's branch
-    reflog went with its ref, so removing the worktree (which deletes this reflog) would lose
-    such a commit, one reset away for one."""
+def reflog_lost(wpath: str, pr_head: str, base: str, at_origin: Mapping[str, str]) -> str:
+    """A commit WPATH's own HEAD reflog names that neither PR_HEAD, BASE nor any of
+    lasting_names() reaches; "" when there is none;
+    else one of REFLOG_SAYS's keys (unreadable, as reftable keeps it in its tables; empty; too
+    many). An orphan's branch reflog went with its ref, so removing the worktree (which deletes
+    this reflog) would lose such a commit, one reset away for one."""
     try:
         text = Path(gitdir_of(wpath), "logs", "HEAD").read_text(errors="replace")
     except (OSError, ValueError):
@@ -1060,14 +1102,100 @@ def reflog_lost(wpath: str, pr_head: str, base: str) -> str:
             return REFLOG_MANY
     if not shas:
         return REFLOG_EMPTY
+    try:
+        names = lasting_names(wpath, at_origin)
+    except RuntimeError:
+        return REFLOG_GONE
     left = _git_ok(
-        wpath, "rev-list", "-n1", *sorted(shas), "--not", pr_head, *([base] if base else []),
-        "--branches", "--tags", "--remotes",
-    )  # fmt: skip
+        wpath, "rev-list", "-n1", *sorted(shas), "--not", pr_head, *([base] if base else []), *names
+    )
     return REFLOG_GONE if left is None else left.strip()  # rev-list fails on a missing object
 
 
 KEPT_REFS = "refs/techne/removed/"
+
+
+NO = {"false", "no", "off", "0", ""}  # what git reads as false
+
+
+def in_full(name: str) -> str:
+    """A ref as a refspec may shorten it, the way git completes it."""
+    if name.startswith("refs/"):
+        return name
+    return f"refs/{'' if name.startswith(('heads/', 'tags/', 'remotes/')) else 'heads/'}{name}"
+
+
+def written_by(refspec: str) -> str:
+    """The ref here, or the pattern of them, that REFSPEC writes to, in full; "" when none."""
+    _, colon, to = refspec.rpartition(":")  # `:mine` writes HEAD to `mine`; a `^...` has no colon
+    return in_full(to) if colon and to else ""
+
+
+def lands(refspec: str, ref: str) -> str:
+    """The ref here to which REFSPEC writes origin's REF, or ""."""
+    source, to = in_full(refspec.removeprefix("+").rpartition(":")[0]), written_by(refspec)
+    before, star, after = source.partition("*")
+    if not star:
+        return to if source == ref else ""
+    if len(ref) < len(source) - 1 or not (ref.startswith(before) and ref.endswith(after)):
+        return ""
+    return to.replace("*", ref[len(before) : len(ref) - len(after)], 1)
+
+
+def refspecs_from_origin(path: str) -> list[str]:
+    """How a fetch writes origin's branches here: by the refspecs of origin, and of any other
+    remote that is the same repository."""
+    said = _git_ok(path, "config", "-z", "--get-regexp", r"^remote\..*\.(url|fetch)$") or ""
+    at: dict[str, set[str]] = {}
+    specs: list[tuple[str, str]] = []
+    for entry in filter(None, said.split("\0")):
+        key, _, value = entry.partition("\n")
+        remote, _, what = key.removeprefix("remote.").rpartition(".")
+        if what == "fetch":
+            specs.append((remote, value))
+        else:
+            slug = github_slug(value)
+            at.setdefault(remote, set()).add("/".join(slug).lower() if slug else value)
+    same = {"origin"} | {name for name, urls in at.items() if urls & at.get("origin", set())}
+    return [spec for remote, spec in specs if remote in same]
+
+
+def overwritten(path: str) -> list[str]:
+    """The refs here, as patterns such as `refs/tags/*`, that a fetch of the user's own may move or
+    drop: whatever a refspec of any remote writes to, and the tags where a prune takes them too."""
+    asked = r"^(remote\..*\.(fetch|prunetags)|fetch\.prunetags)$"
+    found = []
+    for entry in (_git_ok(path, "config", "-z", "--get-regexp", asked) or "").split("\0"):
+        key, valued, value = entry.partition("\n")
+        if key.endswith("tags"):
+            if not valued or value.lower() not in NO:
+                found.append("refs/tags/*")
+            continue
+        if to := written_by(value):
+            found.append(to)
+    return found
+
+
+def lasting_names(path: str, at_origin: Mapping[str, str], branch: str = "") -> list[str]:
+    """For rev-list: what keeps a commit once BRANCH is gone, here and on origin. The one list of
+    it, and only of what lasts through the user's own next `git fetch --prune`: the branches and
+    the tags here that no fetch may move or drop, and the tips origin has now (AT_ORIGIN: the
+    branches this clone has at the same tip). Those go by commit, not by name: a ref of origin's
+    here may be old, an alias, or some other remote's. An alias here does not count, only what it
+    leads to."""
+    out, taken = [], overwritten(path)
+    form = "--format=%(symref) %(refname)"
+    for space, every in (("refs/heads/", "--branches"), ("refs/tags/", "--tags")):
+        rows = (line.partition(" ") for line in lines_of(git(path, "for-each-ref", form, space)))
+        leave = {ref.removeprefix(space) for target, _, ref in rows if target}
+        leave |= {branch} if branch and space == "refs/heads/" else set()
+        for to in taken:
+            if to.startswith(space):
+                leave.add(to.removeprefix(space))
+            elif "*" in to and space.startswith(to.partition("*")[0]):
+                leave.add("*")
+        out += [*(f"--exclude={name}" for name in sorted(leave)), every]
+    return out + sorted({sha for name, sha in at_origin.items() if name != branch})
 
 
 def logged(path: str, gitdir: str, ref: str) -> set[str]:
@@ -1086,50 +1214,58 @@ def logged(path: str, gitdir: str, ref: str) -> set[str]:
 
 def branch_log(path: str, ref: str) -> set[str]:
     """What the reflog of the branch REF names, nothing when there is no such branch."""
-    if not ref or sp(["git", "-C", path, "show-ref", "--verify", "--quiet", ref]).returncode:
+    if sp(["git", "-C", path, "show-ref", "--verify", "--quiet", ref]).returncode:
         return set()
     return logged(path, common_dir(path), ref)
 
 
+RECORDS = ("*HEAD", "MERGE_AUTOSTASH", "rebase-*/autostash", "refs/**/*")
+
+
 def of_worktree(path: str, gitdir: str) -> set[str]:
     """Every commit that goes with the worktree record GITDIR of PATH's repo: what its HEAD reflog
-    names, and its ORIG_HEAD, FETCH_HEAD and the like."""
+    names, its ORIG_HEAD, FETCH_HEAD and the like, its own refs and what a merge or a rebase set
+    aside. In a reftable repo its own refs are in no file, and are not found."""
     found = logged(path, gitdir, "HEAD")
     known = f"worktrees/{os.path.basename(gitdir)}/ORIG_HEAD"  # reftable has no file for it
     found.add((_git_ok(path, "rev-parse", "--verify", "--quiet", known) or "").strip())
-    for file in Path(gitdir).glob("*HEAD"):
+    for file in (f for kind in RECORDS for f in Path(gitdir).glob(kind) if f.is_file()):
         lines = file.read_text(errors="replace").splitlines()
         found |= {w for line in lines for w in line.split()[:1] if _SHA.fullmatch(w)}
     return {w for w in found if w and not NULL_SHA.fullmatch(w)}
 
 
-def unnamed(path: str, shas: set[str], branch: str = "", *also: str) -> list[str]:
-    """The newest of the commits SHAS that no tag and no branch reaches, here or as origin had it,
-    BRANCH left out on both sides, nor one of ALSO. One git has already dropped cannot be lost."""
+def unnamed(
+    path: str, shas: set[str], also: Collection[str], at_origin: Mapping[str, str], branch: str = ""
+) -> list[str]:
+    """The newest of the commits SHAS that none of lasting_names() reaches, nor one of ALSO. One git
+    has already dropped cannot be lost, and one that is not here yet is not fetched (a partial
+    clone would ask origin for each pull request head it lacks, one by one)."""
     if not shas:
         return []
-    here, there = ([f"--exclude={branch}"], [f"--exclude=origin/{branch}"]) if branch else ([], [])
-    out = git(
-        path, "rev-list", "--ignore-missing", "--parents", *sorted(shas), "--not", *also,
-        *here, "--branches", "--tags", *there, "--remotes",
-    )  # fmt: skip
+    with git_env({}, GIT_NO_LAZY_FETCH="1"):
+        out = git(
+            path, "rev-list", "--ignore-missing", "--parents", *sorted(shas), "--not",
+            *sorted(also), *lasting_names(path, at_origin, branch),
+        )  # fmt: skip
     rows = [line.split() for line in out.splitlines()]
     older = {parent for row in rows for parent in row[1:]}
     return [row[0] for row in rows if row[0] not in older]
 
 
-def only_logged(path: str, item: Item, heads: Collection[str] = ()) -> list[str]:
+def only_logged(
+    path: str, item: Item, heads: Collection[str], at_origin: Mapping[str, str]
+) -> list[str]:
     """The newest of the commits that nothing but what goes with ITEM names: the reflog of its
     branch, and what of_worktree() finds. A reset, an amend or a rebase leaves such commits. A
-    commit that the PR's head or one of HEADS holds is on GitHub too: a plain `git fetch` leaves
-    every branch origin had in FETCH_HEAD. Raises when git cannot tell."""
+    commit that one of HEADS reaches is on GitHub too: a plain `git fetch` leaves every branch
+    origin had in FETCH_HEAD. Raises when git cannot tell."""
     branch = item.name if item.kind != "worktree" else item.branch
     ref = f"refs/{'remotes/origin' if item.kind == 'remote-branch' else 'heads'}/{branch}"
     found = of_worktree(path, gitdir_of(item.path)) if item.kind == "worktree" else set()
     if branch:
         found |= branch_log(path, ref)
-    known = {item.pr_head} - {""} | (found & set(heads))
-    return unnamed(path, found, branch, *sorted(known))
+    return unnamed(path, found, heads, at_origin, branch)
 
 
 def keep_commits(repo: Repo, item: Item) -> str:
@@ -1137,7 +1273,10 @@ def keep_commits(repo: Repo, item: Item) -> str:
     words for the report say which and how to get it back, "" when there is nothing. ITEM stays
     when that fails."""
     try:
-        tips = only_logged(repo.path, item, repo.heads)
+        tips = only_logged(repo.path, item, repo.heads, repo.at_origin)
+        for to in overwritten(repo.path) if tips else ():
+            if KEPT_REFS.startswith(to.partition("*")[0]) or to.startswith(KEPT_REFS):
+                raise RuntimeError(f"a fetch here may drop {KEPT_REFS} too, by the refspec to {to}")
         return save_commits(repo, item, tips) if tips else ""
     except (RuntimeError, OSError, ValueError) as exc:
         if over_deadline():
@@ -1154,7 +1293,7 @@ def save_commits(repo: Repo, item: Item, tips: list[str]) -> str:
     path = repo.path
     name = (item.branch if item.kind == "worktree" else item.name) or "detached"
     known = git(path, "for-each-ref", "--format=%(refname)", f"--contains={tips[0]}", KEPT_REFS)
-    ref = next((r for r in known.split() if not git(path, "rev-list", *tips, "--not", r)), "")
+    ref = next((r for r in lines_of(known) if not git(path, "rev-list", *tips, "--not", r)), "")
     if not ref:
         said = f"What only the reflogs of {item.kind} {printable(item.name)} named at its removal"
         me = {
@@ -1225,14 +1364,16 @@ def populated(folder: str) -> bool:
     return bool(target) and os.path.isdir(os.path.join(folder, target))
 
 
-def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
+def index_commit(
+    wpath: str, head: str, pr_head: str, base: str, at_origin: Mapping[str, str]
+) -> str:
     """The commit in the merged PR's history whose tree is this worktree's index, or "". The
     history is PR_HEAD's commits that BASE (the default branch) lacks, plus the commits where
     they leave it; with no BASE, or a PR head BASE already holds, all of PR_HEAD's history.
     HEAD must be in PR_HEAD's history too; when the branch ref is gone (HEAD ""), the commit
     the worktree's HEAD reflog last moved to stands in for it, and every commit that reflog
-    names must stay reachable, since removing the worktree deletes it, the last record of the
-    branch's own commits. With nothing unstaged
+    names must stay reachable (AT_ORIGIN: see lasting_names), since removing the worktree deletes
+    it, the last record of the branch's own commits. With nothing unstaged
     or untracked, such a worktree holds nothing the PR lacks. Reads only: a PR head the clone
     lacks proves nothing."""
     if not pr_head or not has_object(wpath, pr_head):
@@ -1243,7 +1384,7 @@ def index_commit(wpath: str, head: str, pr_head: str, base: str = "") -> str:
     # An orphan's branch reflog went with its ref: its HEAD reflog, which removal deletes, is
     # the last record of the branch's own commits. (Every removal also saves what only the reflogs
     # name, keep_commits(); a commit an orphan's PR lacks is a reason to look first.)
-    if not head and reflog_lost(wpath, pr_head, base):
+    if not head and reflog_lost(wpath, pr_head, base, at_origin):
         return ""
     if has_submodule(wpath):
         return ""  # git refuses to remove such a worktree without --force
@@ -1379,12 +1520,15 @@ def worktree_blockers(
     base: str = "",
     look: bool = True,
     current: bool = True,
+    at_origin: Mapping[str, str] | None = None,
 ) -> Hold:
     """Why a worktree must not be removed now (empty when nothing holds it), and the proof that
     a staged-only index is a stale one when the merged PR (PR_NUMBER at PR_HEAD) holds it.
     BASE is the default branch. Without LOOK the build folders are not looked through, which is
     for a worktree nobody would remove anyway. Unless BASE is CURRENT, the default branch as
-    origin has it now, a copy of one of its files proves nothing: origin may have dropped it."""
+    origin has it now, a copy of one of its files proves nothing: origin may have dropped it.
+    AT_ORIGIN is for lasting_names(); without it no branch of origin keeps a commit."""
+    at_origin = at_origin or {}
     # Every git call below would read some other repository.
     if not own_gitdir(wpath):
         return Hold([NOT_OWN_GITDIR])
@@ -1411,7 +1555,7 @@ def worktree_blockers(
         if ln.startswith("!!"):
             if not regenerable(ln[3:].strip(), wpath):
                 kept.append(ln[3:].strip())
-    hidden = hidden_changes(wpath)
+    hidden = unlike_index(wpath, told=True)
     behind = filtered(wpath)
     own = own_refs(wpath)
     nested = [o for o in others if o.startswith(wpath + os.sep)]
@@ -1428,10 +1572,10 @@ def worktree_blockers(
         named = (_git_ok(wpath, "symbolic-ref", "--quiet", "HEAD") or "").strip()
         orphan = not head and bool(named)
         if head or orphan:
-            proof = index_commit(wpath, head, pr_head, base)
+            proof = index_commit(wpath, head, pr_head, base, at_origin)
         if not proof and orphan and has_object(wpath, pr_head):
             # Say why: the index shows as all new files, so "N uncommitted" would mislead.
-            lost = reflog_lost(wpath, pr_head, base)
+            lost = reflog_lost(wpath, pr_head, base, at_origin)
             names = _paths(_git_ok(wpath, "diff-index", "--cached", "--name-only", "-z", pr_head))
             reasons = []
             if lost in REFLOG_SAYS:
@@ -1492,6 +1636,9 @@ def worktree_blockers(
         blockers = [f"a change that git status does not show: {unlike}"] if unlike else []
     if look and not blockers and has_submodule(wpath):  # its own commits are in no pull request
         blockers = [SUBMODULE + BY_FORCE]
+    if look and not blockers:
+        inside = hidden_git(wpath, ignored)
+        blockers = [f"a `.git` inside it that git status does not show: {inside}"] if inside else []
     return Hold(blockers, proof, head)
 
 
@@ -1521,22 +1668,114 @@ def resume_gap(wpath: str, branch: str, base: str, blockers: list[str], merged: 
 MOVED = "origin moved since the last fetch"
 
 
-def origin_moved(path: str) -> set[str]:
-    """The branches of origin that this clone knows at another tip, or that are gone there. New
-    ones do not count: nothing here rests on them. Raises when origin does not answer."""
-    there = {}
+def on_origin_now(path: str) -> dict[str, str]:
+    """Each branch origin has, and its tip. Stores nothing; raises when origin does not answer."""
     asked = sp(["git", "-C", path, "ls-remote", "--heads", "origin"], limit=CALL_TIMEOUT)
     if asked.returncode != 0:
         raise RuntimeError(f"git ls-remote in {path}: {asked.stderr.strip()}")
-    for line in asked.stdout.splitlines():
-        sha, ref = line.split("\t", 1)
-        there[ref.removeprefix("refs/heads/")] = sha
-    here = git(
-        path, "for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", "refs/remotes/origin/"
-    )
-    known = dict(line.split() for line in here.splitlines())
+    rows = (line.split("\t", 1) for line in lines_of(asked.stdout))
+    return {ref.removeprefix("refs/heads/"): sha for sha, ref in rows}
+
+
+def last_fetched(path: str) -> tuple[dict[str, str], dict[str, str]]:
+    """Each branch of origin as this clone knows it, and its tip; then the same for the aliases
+    (`git symbolic-ref`) that stand among them, but for HEAD."""
+    known, aliases = {}, {}
+    form = "--format=%(refname:lstrip=3) %(objectname) %(symref)"
+    for line in lines_of(git(path, "for-each-ref", form, on_origin(""))):
+        branch, sha, alias = line.split(" ")
+        (aliases if alias else known)[branch] = sha
+    aliases.pop("HEAD", None)
     known.pop("HEAD", None)
-    return {branch for branch, sha in known.items() if there.get(branch) != sha}
+    return known, aliases
+
+
+# A fetch that drops the name of no commit, whatever the user's settings say. No prune, here or in
+# a submodule: it would delete the reflog of a branch GitHub deleted, often the last record of a
+# commit that was force-pushed away. (With `fetch.pruneTags` git would fetch every tag again, and
+# fail on one that differs.) A branch that moves gets a reflog, even where the user keeps none, and
+# FETCH_HEAD keeps what a fetch by hand put there. No maintenance: it would drop the record of a
+# folder that is gone for three months, merged or not (gc.worktreePruneExpire). And it writes to no
+# ref but those of origin's branches: a refspec of the user's may force a tag or a branch here to
+# where origin has it, and a tag has no reflog.
+FETCH = (
+    "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "core.logAllRefUpdates=always",
+    "fetch", "--quiet", "--no-prune", "--no-prune-tags", "--no-recurse-submodules",
+    "--no-write-fetch-head", "--no-tags", "--refmap=", "origin",
+)  # fmt: skip
+
+
+def fetch_origin(path: str, there: dict[str, str]) -> dict[str, list[str]]:
+    """Bring PATH up to THERE, the branches origin has. git cannot store a new `x/y` beside the
+    old ref of an `x` that is gone from origin, nor the reverse, and then fails although it stored
+    the rest: returned as {x: [x/y]}. Any other failure raises, as Away when origin was too slow or
+    does not answer any more."""
+    every = (_git_ok(path, "config", "-z", "--get-all", "remote.origin.fetch") or "").split("\0")
+    ours = [s for s in every if s.startswith("^") or written_by(s).startswith(on_origin(""))]
+    if not any(map(written_by, ours)):
+        raise RuntimeError(f"no fetch in {path} writes origin's branches to {on_origin('*')}")
+    with asking():
+        done = sp(["git", "-C", path, *FETCH, *ours])
+    if done.returncode == 0:
+        return {}
+    known, aliases = last_fetched(path)
+    new = sorted(there.keys() - known.keys())
+    blocked = {
+        old: [n for n in new if n.startswith(f"{old}/") or old.startswith(f"{n}/")]
+        for old in sorted((known.keys() | aliases.keys()) - there.keys())
+    }
+    blocked = {old: names for old, names in blocked.items() if names}
+    if not blocked:
+        with asking():
+            on_origin_now(path)
+        raise RuntimeError(f"git fetch in {path}: {done.stderr.strip() or done.returncode}")
+    return blocked
+
+
+def in_the_way(
+    path: str,
+    old: str,
+    names: list[str],
+    tip: str,
+    prs: PRs,
+    at_origin: Mapping[str, str],
+    doubt: str,
+) -> Item:
+    """The report's line for the ref of OLD, at TIP, that keeps the branches NAMES out."""
+    ref = on_origin(old)
+    also = {*prs.heads, f"--glob={KEPT_REFS}"}
+    first = keep_first(
+        lambda: unnamed(path, {tip} | branch_log(path, ref), also, at_origin), "it", doubt
+    )
+    new = ", ".join(f"`{n}`" for n in names[:3]) + (" and more" if len(names) > 3 else "")
+    drop = shlex.join(["git", "-C", path, "update-ref", "--no-deref", "-d", ref, tip])
+    reason = f"gone from origin, and its ref here keeps git from fetching {new}"
+    reason += f"{first}; `{drop}` drops it"
+    return Item("old-ref", f"origin/{old}", "review", reason, sha=tip, left="held")
+
+
+def keep_first(find: Callable[[], list[str]], what: str, doubt: str) -> str:
+    """How to keep the commits that FIND finds, which only WHAT still names; "" when there is
+    none. DOUBT is why a branch may have them all the same. A damaged one must not hide the repo."""
+    try:
+        last = find()
+    except (RuntimeError, OSError, ValueError):
+        return "; git cannot read every commit it names, so leave it until that is known"
+    if not last:
+        return ""
+    each = " for each" if len(last) > 1 else ""
+    shas = ", ".join(sha[:12] for sha in last)
+    return f"; only {what} still names {shas}: first `git branch NAME COMMIT`{each}{doubt}"
+
+
+def doubts(path: str, moved: set[str]) -> str:
+    """Why a commit that no lasting name reaches may be on a branch somewhere all the same."""
+    why = [f"{MOVED}, so a branch there may have it too"] if moved else []
+    if others := [r for r in git(path, "remote").splitlines() if r != "origin"]:
+        why.append(f"nobody asked {', '.join(map(printable, others))}")
+    if taken := [to for to in overwritten(path) if to.startswith(("refs/*", "refs/h", "refs/t"))]:
+        why.append(f"a fetch here may move or drop {', '.join(map(printable, taken))}")
+    return f" ({'; '.join(why)})" if why else ""
 
 
 def hold_moved(items: list[Item], moved: set[str]) -> None:
@@ -1588,16 +1827,19 @@ NO_DOT_GIT = (
 )
 
 
-def only_recorded(path: str, wpath: str, head: str, ref: str) -> list[str]:
+def only_recorded(
+    path: str, wpath: str, head: str, ref: str, heads: Collection[str], at_origin: Mapping[str, str]
+) -> list[str]:
     """The newest of the commits only the record of the gone worktree WPATH, at HEAD, names. What
-    the reflog of its branch REF has too is not lost with the record."""
+    the reflog of its branch REF has too is not lost with the record, nor what one of HEADS
+    reaches, see only_logged()."""
     here = os.path.realpath(wpath)
     dirs = [str(d) for d in Path(common_dir(path)).glob("worktrees/*")]
     found = {head} - {""}
     for gitdir in (d for d in dirs if gitdir_target(d) == here):
         found |= of_worktree(path, gitdir)
-    also = branch_log(path, ref) & found
-    return unnamed(path, found, "", *sorted(also), f"--glob={KEPT_REFS}")
+    also = {*branch_log(path, ref), *heads, f"--glob={KEPT_REFS}"}
+    return unnamed(path, found, also, at_origin)
 
 
 def collect(
@@ -1607,15 +1849,27 @@ def collect(
     """Survey one repo. REPO, when given, keeps the default branch that execute() uses again.
     Without FETCH nothing in the repo is written, see --no-fetch."""
     items: list[Item] = []
-    if fetch:
-        # Its maintenance would drop the record of a folder that is gone for three months, merged
-        # or not (gc.worktreePruneExpire).
-        still = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
-        git(path, *still, "fetch", "--quiet", "--prune", "origin")
-    elif promisor(path):
+    if not fetch and promisor(path):
         raise RuntimeError("a partial clone cannot be surveyed with --no-fetch: reading may fetch")
-    moved = set() if fetch else origin_moved(path)
-    default = default_branch(slug)
+    with asking():
+        there, default = on_origin_now(path), default_branch(slug)
+    (known, aliases), blocked = last_fetched(path), {}
+    if both := sorted(aliases.keys() & there.keys()):
+        ref = on_origin(both[0])
+        drop = shlex.join(["git", "-C", path, "symbolic-ref", "--delete", ref])
+        raise RuntimeError(
+            f"`{ref}` is an alias here, and origin has a branch of that name: a fetch or a delete "
+            f"of it would change what the alias leads to; `{drop}` drops the alias alone"
+        )
+    if fetch and not there.items() <= known.items():  # else there is nothing to fetch
+        blocked = fetch_origin(path, there)
+        known, aliases = last_fetched(path)
+    # Nothing here prunes, so a branch that is gone from origin keeps its ref. It is nobody's to
+    # look at. Nor does it keep a commit, and neither does one that moved (lasting_names).
+    at_origin = {b: sha for b, sha in known.items() if there.get(b) == sha}
+    moved = (known.keys() - at_origin.keys()) & there.keys()
+    if default not in there:
+        moved.add(default)
     base = on_origin(default)
     now, busy = time.time(), busy_paths()
 
@@ -1623,26 +1877,40 @@ def collect(
     trees = worktrees(path)
     main_tree = trees[0]["worktree"] if trees else path
     if repo is not None:
-        repo.base, repo.heads = base, prs.heads
+        repo.base, repo.heads, repo.at_origin = base, prs.heads, at_origin
+    doubt = doubts(path, moved)
+    items += [
+        in_the_way(path, b, new, (known | aliases)[b], prs, at_origin, doubt)
+        for b, new in blocked.items()
+    ]
+    if default in there and default not in known:  # nothing can be judged against it
+        if not any(default in names for names in blocked.values()):
+            raise RuntimeError(f"this clone has not fetched `{default}`, the default branch, yet")
+        for item in items:
+            item.reason += f"; until `{default}` is here, nothing else in this repo is judged"
+        return items
     # Every worktree holding each branch: a branch two worktrees share goes only with the last.
     in_use = branches_in_use(path, trees)
     gone = {t["worktree"] for t in trees if "prunable" in t}
 
     locals_, aliases = {}, {}
     form = "--format=%(refname:lstrip=2) %(objectname) %(symref)"
-    for line in git(path, "for-each-ref", form, "refs/heads/").splitlines():
-        branch, sha, *alias = line.split()
+    for line in lines_of(git(path, "for-each-ref", form, "refs/heads/")):
+        branch, sha, alias = line.split(" ")
         locals_[branch] = sha
         if alias:
-            aliases[branch] = alias[0].removeprefix("refs/heads/")
+            aliases[branch] = alias.removeprefix("refs/heads/")
 
     # A merged PR does not finish a branch that others start from (a `develop` whose release was
     # merged), nor one that an alias names, which would then lead nowhere.
     living = {b: LIVES_ON for b in {*prs, *locals_} if LONG_LIVED.fullmatch(b)}
+    # Those get commits after a release too. A branch that is living for another reason may be a
+    # feature branch under another one, where a commit after the merge is stranded.
+    goes_on = set(living)
     living |= {b: f"{n} pull requests of it have merged" for b, n in prs.merges.items() if n > 1}
     living |= {b: f"PR #{n} was opened against it" for b, n in prs.based.items()}
     stays: set[str] = set()  # finished but for that: nothing for a person to clear
-    for line in git(path, "for-each-ref", "--format=%(symref) %(refname)").splitlines():
+    for line in lines_of(git(path, "for-each-ref", "--format=%(symref) %(refname)")):
         of, _, alias = line.partition(" ")
         if of.startswith("refs/heads/"):
             living[of.removeprefix("refs/heads/")] = f"`{alias}` is an alias of it"
@@ -1658,6 +1926,10 @@ def collect(
         if group == "remove" and branch in living:
             group, reason = "review", f"{reason}, but {living[branch]}"
             stays.add(branch)
+        elif branch in goes_on and (prs.get(branch) or {}).get("state") == "MERGED":
+            # Its commits since the release are on origin too, where it goes on.
+            if there.get(branch) == known.get(branch) and is_ancestor(path, sha, on_origin(branch)):
+                stays.add(branch)
         judged[branch] = group, reason
 
     for wt in trees[1:]:
@@ -1665,16 +1937,10 @@ def collect(
         label = os.path.relpath(wpath, path)
         if "prunable" in wt:
             reason = NO_DOT_GIT if os.path.lexists(wpath) else GONE
-            try:
-                last = only_recorded(path, wpath, head, wt.get("branch", ""))
-            except (RuntimeError, OSError, ValueError):  # a damaged one must not hide the repo
-                last = []
-                reason += "; git cannot read every commit it names, so leave it until that is known"
-            if last:
-                reason += (
-                    f"; only this record still names {', '.join(sha[:12] for sha in last)}: first "
-                    f"`git branch NAME COMMIT`{' for each' if len(last) > 1 else ''}"
-                )
+            find = functools.partial(
+                only_recorded, path, wpath, head, wt.get("branch", ""), prs.heads, at_origin
+            )
+            reason += keep_first(find, "this record", doubt)
             items.append(Item("prune", label, "review", reason, sha=head, path=wpath, left="held"))
             continue
         branch = wt.get("branch", "").removeprefix("refs/heads/")
@@ -1701,9 +1967,15 @@ def collect(
         others = [t["worktree"] for t in trees if t["worktree"] != wpath]
         pr_number, pr_head = (landed["number"], landed["headRefOid"]) if landed else (0, "")
         look = group == "remove" or bool(pr and pr["state"] == "CLOSED")
-        hold = worktree_blockers(
-            wpath, others, busy, branch, pr_number, pr_head, base, look, default not in moved
-        )
+        try:
+            hold = worktree_blockers(
+                wpath, others, busy, branch, pr_number, pr_head, base, look,
+                default not in moved, at_origin,
+            )  # fmt: skip
+        except (RuntimeError, OSError, ValueError) as exc:  # one of them must not hide the repo
+            if over_deadline():
+                raise
+            hold = Hold([f"{UNREADABLE}: {one_line(exc)}"])
         blockers = (["locked"] if "locked" in wt else []) + hold.blockers
         if twice_recorded(trees, wpath):
             blockers.append(TWO_RECORDS)
@@ -1757,22 +2029,29 @@ def collect(
             Item(
                 "local-branch", branch, group, reason, sha=locals_[branch],
                 left=left, auto=group == "remove" and merged,
-                pr_head=(prs.get(branch) or {}).get("headRefOid", ""),
             )
         )  # fmt: skip
 
-    for line in git(
-        path, "for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", "refs/remotes/origin/"
-    ).splitlines():
-        branch, sha = line.split()
-        if branch in ("HEAD", default):
+    # Git drops these when the branch leaves origin: the first at once, the rest at the next prune.
+    refs = set(lines_of(git(path, "for-each-ref", "--format=%(refname)")))
+    specs = refspecs_from_origin(path)
+    for branch, sha in known.items():
+        if branch == default or branch not in there:
             continue
+        copies = {lands(spec, f"refs/heads/{branch}") for spec in specs} - {on_origin(branch)}
         pr = prs.get(branch)
         group, reason = judge_branch(path, sha, default, pr, me, remote=True)
         mine = bool(pr and pr.get("author", {}).get("login") == me)
         left = leftover(group, pr, []) if group == "review" and mine else ""
+        if branch in goes_on and left == "held":
+            left = ""  # it has commits after its release nearly always
         if group == "remove" and branch in living:
             group, reason = "review", f"{reason}, but {living[branch]}"
+        if group == "remove" and (copies := sorted(copies & refs)):
+            group, left = "review", "held"
+            reason += (
+                f", but a fetch setting ties `{copies[0]}` here to it, and git would drop both"
+            )
         items.append(
             Item(
                 "remote-branch",
@@ -1782,7 +2061,6 @@ def collect(
                 sha=sha,
                 left=left,
                 auto=group == "remove",
-                pr_head=(pr or {}).get("headRefOid", ""),
             )
         )
 
@@ -1791,7 +2069,13 @@ def collect(
         days = int((now - int(ts)) // 86400)
         items.append(Item("stash", ref, "info", f"{days}d old: {msg}"))
 
-    dirty = git(main_tree, "status", "--porcelain").strip()
+    try:
+        dirty = git(main_tree, "status", "--porcelain").strip()
+    except (RuntimeError, OSError, ValueError) as exc:
+        if over_deadline():
+            raise
+        dirty, why = "", f"the main checkout: {UNREADABLE}: {one_line(exc)}"
+        items.append(Item("dirty-main", "unknown", "review", why, left="held"))
     if dirty:
         on = git(main_tree, "branch", "--show-current").strip() or "detached"
         items.append(
@@ -2009,6 +2293,19 @@ def print_env() -> None:
     print(sh_function("sister_slug", slugs))
 
 
+class Away(RuntimeError):
+    """GitHub or origin gave no answer: offline, logged out. A later run asks again."""
+
+
+@contextlib.contextmanager
+def asking() -> Generator[None]:
+    """A failure inside is Away."""
+    try:
+        yield
+    except (RuntimeError, OSError) as exc:
+        raise Away(str(exc)) from exc
+
+
 @contextlib.contextmanager
 def read_only(path: str) -> Generator[None]:
     """Git here starts no file watcher, which writes in `.git` and stays running, fetches no
@@ -2032,9 +2329,11 @@ def survey(targets: list[Target], me: str, fetch: bool = True) -> list[Repo]:
             continue
         try:
             with contextlib.nullcontext() if fetch else read_only(path):
-                repo.items = collect(name, path, slug, me, fetch_prs(slug), repo, fetch)
-        except (RuntimeError, OSError) as exc:  # one broken repo never stops the rest
-            repo.error = str(exc)
+                with asking():
+                    prs = fetch_prs(slug)
+                repo.items = collect(name, path, slug, me, prs, repo, fetch)
+        except (RuntimeError, OSError, ValueError) as exc:  # one broken repo never stops the rest
+            repo.error, repo.away = str(exc) or repr(exc), isinstance(exc, Away)
         repos.append(repo)
     return repos
 
@@ -2086,6 +2385,7 @@ def execute(repo: Repo, item: Item) -> str:
         ref = f"refs/heads/{item.name}"
         saved = keep_commits(repo, item)
         # --no-verify: a pre-push hook has nothing to check on a delete.
+        # Git deletes its ref here too: only the one of origin's, as collect() held it otherwise.
         git(
             repo.path,
             "push",
@@ -2246,18 +2546,19 @@ def remove_worktree(repo: Repo, item: Item) -> str:
     if branch != item.branch or (not branch and now.get("HEAD", "") != item.sha):
         raise RuntimeError("held: it is not on the branch or commit it was on at the survey")
     others = [t["worktree"] for t in trees if t["worktree"] != item.path]
-    hold = worktree_blockers(
-        item.path, others, busy_paths(), item.branch, item.pr_number, item.pr_head,
-        repo.base,
-    )  # fmt: skip
+
+    def check(look: bool) -> Hold:
+        return worktree_blockers(
+            item.path, others, busy_paths(), item.branch, item.pr_number, item.pr_head,
+            repo.base, look=look, at_origin=repo.at_origin,
+        )  # fmt: skip
+
+    hold = check(look=True)
     if hold.blockers:
         raise RuntimeError("held: " + ", ".join(hold.blockers))
     # Looking through the build folders takes seconds, in which a session may have started here or
     # somebody saved a file. Everything but that look is asked once more.
-    again = worktree_blockers(
-        item.path, others, busy_paths(), item.branch, item.pr_number, item.pr_head,
-        repo.base, look=False,
-    )  # fmt: skip
+    again = check(look=False)
     if again.blockers or again.proof != hold.proof:
         raise RuntimeError("held: " + (", ".join(again.blockers) or "it changed just now"))
     if over_deadline():
@@ -2409,11 +2710,13 @@ def held_lines(repo: Repo) -> dict[str, list[str]]:
 
 
 def auto_report(
-    removed: list[str], held: list[str], closed: list[str], refused: list[str] | None = None
-) -> str:
+    removed: list[str], held: list[str], closed: list[str], refused: list[str] | None = None,
+    unread: list[str] | None = None,
+) -> str:  # fmt: skip
     sections = []
     for title, lines in (
         ("Not cleaned: fix its [[sisters]] entry in ~/.claude/techne.toml", refused or []),
+        ("Not cleaned: this repo cannot be read", unread or []),
         ("Removed", removed),
         ("Held after merge", held),
         ("Closed without merging", closed),
@@ -2458,7 +2761,7 @@ def run_auto(paths: list[str], names: list[str], min_interval: int) -> str:
         if sweep:
             stamp.touch()
         _deadline = time.time() + AUTO_DEADLINE
-        _env = {**without_repo_overrides(), "GIT_TERMINAL_PROMPT": "0"}
+        _env = {**own_env(), "GIT_TERMINAL_PROMPT": "0"}
         try:
             return clean_targets(paths, names, sweep, log)
         finally:
@@ -2468,21 +2771,24 @@ def run_auto(paths: list[str], names: list[str], min_interval: int) -> str:
 def clean_targets(paths: list[str], names: list[str], sweep: bool, log: Path) -> str:
     global _env
     targets, me = auto_targets(paths, names, sweep)
-    base = _env if _env is not None else without_repo_overrides()
+    base = _env if _env is not None else own_env()
     removed: list[str] = []
     held: list[str] = []
     closed: list[str] = []
+    unread: list[str] = []
     # A checkout that is not there is a sister not cloned on this machine, not a wrong entry: it is
     # skipped without a word, as before; a link to nowhere is still named.
     refused = [f"- {t[0]}: {t[3]}" for t in targets if len(t) > 3 and os.path.lexists(t[2])]
-    for target in targets:
+    for target in (t for t in targets if len(t) == 3):
         if over_deadline():
             break
         try:  # one repo's surprise must not stop the next, or lose the report of earlier removals
             _env = batch_ssh(base, target[2])  # every git call in the repo, lazy fetches included
             (repo,) = survey([target], me)
-            if repo.error:
-                continue  # offline, logged out or broken: a later run tries again
+            if repo.error:  # offline or logged out, a later run tries again
+                if not repo.away and not over_deadline():
+                    unread.append(f"- {repo.name}: {one_line(RuntimeError(repo.error))}")
+                continue
             for item in repo.items:
                 if item.group != "remove" or not item.auto or over_deadline():
                     continue
@@ -2503,9 +2809,9 @@ def clean_targets(paths: list[str], names: list[str], sweep: bool, log: Path) ->
             lines = held_lines(repo)
             held += lines["held"]
             closed += lines["closed"]
-        except Exception:
-            continue
-    text = auto_report(removed, held, closed, refused)
+        except Exception as exc:
+            unread.append(f"- {target[0]}: {one_line(exc) or type(exc).__name__}")
+    text = auto_report(removed, held, closed, refused, unread)
     return f"{text}\n\nRemovals are logged in {log}." if removed else text
 
 
@@ -2589,7 +2895,7 @@ def main() -> int:
     targets, me = load_sisters(args.repo)
     repos = survey(targets, me, fetch=not args.no_fetch)
     if args.json:
-        shown = [{k: v for k, v in asdict(r).items() if k != "heads"} for r in repos]
+        shown = [{k: v for k, v in asdict(r).items() if k not in INTERNAL} for r in repos]
         print(json.dumps(shown, indent=2))
     else:
         print(report(repos))
