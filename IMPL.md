@@ -1,30 +1,30 @@
-# The survey never prunes: `hygiene.py` and #687
+# No path loses a commit: `hygiene.py`, #687 and #693
 
-Branch `fix/hygiene-never-prune-687`, one PR to techne, part of klepsydra#621. `--auto`, `--apply` and clean mode stay banned for everyone until the orchestrator says the ban is over, and until then the survey runs on real repos with `--no-fetch` only, from the installed 267faef7 copy.
+Branch `fix/hygiene-last-paths-693`, after #692, one PR to techne, part of klepsydra#621. `--auto`, `--apply` and clean mode stay banned for everyone until the orchestrator says the ban is over, and until then the survey runs on real repos with `--no-fetch` only, from the installed 267faef7 copy.
 
 ## Conditions for turning cleanup on
 
-1. ✅ The head of an open pull request is saved like any other commit (in this PR).
-2. ✅ The survey never prunes (in this PR).
-3. 📋 #687 is closed, the orchestrator has installed that version, compared its survey of the real repos with `survey-267faef7-1225.json`, and says so.
+1. ✅ The head of an open pull request is saved like any other commit (#692).
+2. ✅ The survey never prunes (#692).
+3. 📋 #693 is closed, the orchestrator has installed that version, compared its survey of the real repos with `survey-267faef7-1225.json`, and says so.
 
-## Done in this PR
+## Done in #692
 
 - The survey asks `git ls-remote` first and fetches only when a branch is new or moved, with `--no-prune`. A branch gone from origin keeps its ref here, is not listed, and counts as no name for a commit. One in the way of a new branch is listed as `old-ref`.
 - Every row of #687 and of its comment, each with a planted case. Found on the way: files in the folder of a submodule nobody checked out are invisible to `git status`, and `git worktree remove` deletes them; held now.
 
 ## State, 2026-12-25
 
-- ✅ Code, planted cases and docs are in PR #692. Suite, `make lint` and every mutant clean in the box (`nfmut*.py`; put `uv` on `PATH` there, or its tests are skipped and a mutant survives).
+- ✅ #692 is merged (705b5ad7), #687 is closed. Suite, `make lint` and every mutant clean in the box (`nfmut*.py`; put `uv` on `PATH` there, or its tests are skipped and a mutant survives).
 - ✅ Review rounds 1 to 4: every finding fixed with a test and a mutant; the commits and the findings ledger have the details. Nearly all were one class, a name counted as keeping a commit that git may drop. Its roots now: `lasting_names()` with `overwritten()` for what keeps a commit, `lands()` with `refspecs_from_origin()` for what git drops along with a branch.
 - ✅ `fuzz_never_lost.py` compares random repos with the user's own prune: d8095b8b loses commits in 8 of 50, this code in none, in all six modes. A commit that a branch of origin holds at that moment is no loss, by design.
-- ✅ Round 5 (fresh Opus reader at 879df3a9) was clean. Its small findings are techne#693, two of them rare ways to lose a commit: branch `fix/hygiene-last-paths-693`, worktree `last-paths-693`, stacked on #692. All five are fixed, `nfmut9.py` has 19 mutants, all caught. With `AGAIN=1` (a second remote for the same repo) 197a2c45 loses commits in 18 of 50 random repos, this code in none.
+- ✅ Round 5 (fresh Opus reader at 879df3a9) was clean. Its small findings are techne#693, two of them rare ways to lose a commit: branch `fix/hygiene-last-paths-693`, worktree `last-paths-693` on main. All five are fixed, `nfmut9.py` has 19 mutants, all caught. With `AGAIN=1` (a second remote for the same repo) 197a2c45 loses commits in 18 of 50 random repos, this code in none.
 - 📋 A fresh Opus reader for the #693 branch.
 - `.claude/worktrees/rev-692-r1` (detached) is the readers' checkout: remove it after the merge.
 
 ## Next, in this order
 
-1. Merge #692 on green. Move the #693 branch onto main (`git rebase --onto origin/main 197a2c45`), one PR, rounds until one is clean, merge.
+1. PR of this branch for #693: rounds until one is clean, every check green, no open comment, merge.
 2. Tell the orchestrator at each merge, before slice 3: he installs it and compares the survey with `survey-267faef7-1225.json`.
 3. klepsydra: move the pin in `scripts/ci-gate-finished.sh` (now 538db60b), then slices 3 and 4 of klepsydra#621 and #1064. Their state is in klepsydra's IMPL.md and in the issue. The mutant there for "origin does not answer" names `origin_moved`, which is now `on_origin_now`.
 
