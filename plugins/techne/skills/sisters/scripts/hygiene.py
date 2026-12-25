@@ -41,8 +41,9 @@ worktree still has checked out, rebasing or bisecting is kept.
 the refs of branches deleted on GitHub. It asks origin for its branches (`git ls-remote`,
 which stores nothing) and holds whatever rests on one that moved since the last fetch. An
 origin that does not answer is an error, and so is a partial clone, since reading one can
-fetch. All that can change is the date of an object already there, which git renews when it
-works out the same merge again. It goes with the report only, never with --apply or --auto.
+fetch. All that can change is the date of an object or a shared index already there, which git
+renews when it makes or reads the same again, and what a clean filter of yours stores (Git
+LFS keeps a copy of a changed file). It goes with the report only, never with --apply or --auto.
 
 --auto skips the plan: it surveys the roster plus each --path repo, removes the
 remove group straight away (execute() checks again at the last moment), and prints
@@ -269,6 +270,21 @@ def git_base_env() -> dict[str, str]:
     return without_repo_overrides() if _env is None else _env
 
 
+@contextlib.contextmanager
+def git_env(config: dict[str, str], **more: str) -> Generator[None]:
+    """Every git call inside also gets the settings CONFIG and the variables MORE."""
+    global _env
+    was, env = _env, dict(git_base_env())
+    n = int(env.get("GIT_CONFIG_COUNT") or 0)  # the user's own stay
+    for i, (key, value) in enumerate(config.items(), n):
+        env |= {f"GIT_CONFIG_KEY_{i}": key, f"GIT_CONFIG_VALUE_{i}": value}
+    _env = env | {"GIT_CONFIG_COUNT": str(n + len(config))} | more
+    try:
+        yield
+    finally:
+        _env = was
+
+
 def sp(
     cmd: list[str],
     cwd: str | None = None,
@@ -276,13 +292,15 @@ def sp(
     env: dict[str, str] | None = None,
     rescue: bool = False,
     finish: bool = False,
+    limit: float | None = None,
 ) -> subprocess.CompletedProcess:
     """subprocess.run with captured text (bytes when RAW) and ENV added to git's environment;
-    under --auto it times out and obeys the deadline. A RESCUE step (one that puts a worktree
-    back) ignores the deadline and has its own short timeout. A FINISH step (a delete that must
-    not stop part-way, started only before the deadline) ignores the deadline too, with a cap
-    of DELETE_TIMEOUT under --auto so a hung git cannot hold the run's lock for good."""
-    timeout = RESCUE_TIMEOUT if rescue else None
+    it times out after LIMIT seconds, and under --auto obeys the deadline. A RESCUE step (one that
+    puts a worktree back) ignores the deadline and has its own short timeout. A FINISH step (a
+    delete that must not stop part-way, started only before the deadline) ignores the deadline
+    too, with a cap of DELETE_TIMEOUT under --auto so a hung git cannot hold the run's lock for
+    good."""
+    timeout = RESCUE_TIMEOUT if rescue else limit
     if finish and _deadline is not None:
         timeout = DELETE_TIMEOUT
     if _deadline is not None and not rescue and not finish:
@@ -741,7 +759,7 @@ def stale_index(wpath: str, branch: str | None, changes: list[str]) -> tuple[str
     prev = _head_reflog_tip(wpath)
     if not head or not prev or prev == head:
         return none
-    # Read-only throughout: write-tree would take index.lock and touch the index's mtime.
+    # Read-only: `diff` renews the index it reads, so the caller lends a copy (index_copy).
     status = _git_ok(wpath, "diff", "--name-status", "--no-renames", "-z", prev, head) or ""
     tokens = status.split("\0")
     moved = {p for p in tokens[1::2] if p}
@@ -833,26 +851,38 @@ def scratch_objects(path: str, tmp: str) -> dict[str, str] | None:
     return {"GIT_OBJECT_DIRECTORY": own, "GIT_ALTERNATE_OBJECT_DIRECTORIES": alternate(objects)}
 
 
+@contextlib.contextmanager
+def index_copy(wpath: str) -> Generator[str]:
+    """Git inside reads and writes a copy of WPATH's index, in the temp folder this yields.
+    `write-tree` and `diff` renew the index they read, which would take index.lock and reset the
+    idle clock last_activity reads. A split index would put its shared part in the real git
+    folder, and could drop the one in use there; a hook could write anywhere."""
+    with tempfile.TemporaryDirectory(prefix="techne-index-") as tmp:
+        copy = os.path.join(tmp, "index")
+        with contextlib.suppress(FileNotFoundError):
+            shutil.copyfile(os.path.join(gitdir_of(wpath), "index"), copy)
+        settings = {"core.splitIndex": "false", "core.hooksPath": os.devnull}
+        with git_env(settings, GIT_INDEX_FILE=copy):
+            yield tmp
+
+
 def index_tree(wpath: str) -> str:
     """The tree of WPATH's index, or "". Nothing in the repo is written: `write-tree` runs on a
-    copy of the index (on the index itself it would take index.lock and reset the idle clock
-    last_activity reads) and stores any tree object it makes in a throwaway object directory
-    that borrows the repo's objects as an alternate."""
+    copy of the index and stores any tree object it makes in a throwaway object directory that
+    borrows the repo's objects as an alternate."""
     gitdir = gitdir_of(wpath)
     if promisor(wpath):
         return ""  # write-tree could fetch a missing blob: a partial clone proves nothing
     if not gitdir:
         return ""
-    with tempfile.TemporaryDirectory(prefix="techne-index-") as tmp:
-        copy = os.path.join(tmp, "index")
-        try:
-            shutil.copyfile(os.path.join(gitdir, "index"), copy)
-        except OSError:
-            return ""
-        scratch = scratch_objects(wpath, tmp)
-        if scratch is None:
-            return ""
-        proc = sp(["git", "-C", wpath, "write-tree"], env=scratch | {"GIT_INDEX_FILE": copy})
+    try:
+        with index_copy(wpath) as tmp:
+            scratch = scratch_objects(wpath, tmp)
+            if scratch is None or not os.path.exists(os.path.join(tmp, "index")):
+                return ""
+            proc = sp(["git", "-C", wpath, "write-tree"], env=scratch)
+    except OSError:
+        return ""
     tree = proc.stdout.strip()
     return tree if proc.returncode == 0 and _SHA.fullmatch(tree) else ""
 
@@ -1074,11 +1104,13 @@ def worktree_blockers(
     pr_head: str = "",
     base: str = "",
     look: bool = True,
+    current: bool = True,
 ) -> Hold:
     """Why a worktree must not be removed now (empty when nothing holds it), and the proof that
     a staged-only index is a stale one when the merged PR (PR_NUMBER at PR_HEAD) holds it.
     BASE is the default branch. Without LOOK the build folders are not looked through, which is
-    for a worktree nobody would remove anyway."""
+    for a worktree nobody would remove anyway. Unless BASE is CURRENT, the default branch as
+    origin has it now, a copy of one of its files proves nothing: origin may have dropped it."""
     if not own_gitdir(wpath):  # every git call below would read some other repository
         return Hold([NOT_OWN_GITDIR])
     # Explicit flags: a user's status.showUntrackedFiles=no must not hide work.
@@ -1138,7 +1170,10 @@ def worktree_blockers(
                     )
                 )
             differs = "; ".join(reasons)
-    stale, counted = ("", set()) if proof else stale_index(wpath, branch, changes)
+    stale, counted = "", set[str]()
+    if not proof:
+        with index_copy(wpath):
+            stale, counted = stale_index(wpath, branch, changes)
     if stale:  # the stale paths are counted once, in the warning; the rest is this session's
         changes = [ln for ln in changes if not {unquote(x) for x in ln[3:].split(" -> ")} & counted]
     if proof or differs:
@@ -1161,7 +1196,7 @@ def worktree_blockers(
     ]
     blockers = [b for b in blockers if b]
     if look and not blockers:  # the slow question, so only when nothing else holds it
-        found, unknown = hand_made(wpath, ignored, base)
+        found, unknown = hand_made(wpath, ignored, base if current else "")
         if found or unknown:
             blockers = [f"ignored files that are not build output: {found}" if found else unknown]
     return Hold(blockers, proof, head)
@@ -1196,7 +1231,10 @@ def origin_moved(path: str) -> set[str]:
     """The branches of origin that this clone knows at another tip, or that are gone there. New
     ones do not count: nothing here rests on them. Raises when origin does not answer."""
     there = {}
-    for line in git(path, "ls-remote", "--heads", "origin").splitlines():
+    asked = sp(["git", "-C", path, "ls-remote", "--heads", "origin"], limit=CALL_TIMEOUT)
+    if asked.returncode != 0:
+        raise RuntimeError(f"git ls-remote in {path}: {asked.stderr.strip()}")
+    for line in asked.stdout.splitlines():
         sha, ref = line.split("\t", 1)
         there[ref.removeprefix("refs/heads/")] = sha
     here = git(
@@ -1210,7 +1248,8 @@ def origin_moved(path: str) -> set[str]:
 def hold_moved(items: list[Item], moved: set[str]) -> None:
     """Take back each `remove` that a branch in MOVED could change. A merged PR whose head is
     the tip stands by itself (GitHub was just asked); being inside the default branch does not,
-    nor does an orphan's or a stale index's proof, which counts what any remote branch holds."""
+    nor does an orphan's or a stale index's proof, which counts what any remote branch holds.
+    A build folder's proof was already made without the default branch if that moved."""
     for item in items:
         if item.group != "remove" or item.kind == "prune":
             continue
@@ -1309,7 +1348,9 @@ def collect(
         others = [t["worktree"] for t in trees if t["worktree"] != wpath]
         pr_number, pr_head = (landed["number"], landed["headRefOid"]) if landed else (0, "")
         look = group == "remove" or bool(pr and pr["state"] == "CLOSED")
-        hold = worktree_blockers(wpath, others, busy, branch, pr_number, pr_head, base, look)
+        hold = worktree_blockers(
+            wpath, others, busy, branch, pr_number, pr_head, base, look, default not in moved
+        )
         blockers = (["locked"] if "locked" in wt else []) + hold.blockers
         if branch and in_use is None:
             blockers.append(IN_USE_UNKNOWN)
@@ -1594,19 +1635,10 @@ def print_env() -> None:
     print(sh_function("sister_slug", slugs))
 
 
-@contextlib.contextmanager
-def no_fsmonitor() -> Generator[None]:
-    """Git here starts no file watcher, which writes in `.git` and stays running."""
-    global _env
-    was, env = _env, dict(git_base_env())
-    n = int(env.get("GIT_CONFIG_COUNT") or 0)
-    env |= {"GIT_CONFIG_COUNT": str(n + 1), f"GIT_CONFIG_KEY_{n}": "core.fsmonitor",
-            f"GIT_CONFIG_VALUE_{n}": "false"}  # fmt: skip
-    _env = env
-    try:
-        yield
-    finally:
-        _env = was
+def read_only() -> contextlib.AbstractContextManager[None]:
+    """Git here starts no file watcher, which writes in `.git` and stays running, and fetches no
+    object that a partly cloned submodule lacks."""
+    return git_env({"core.fsmonitor": "false"}, GIT_NO_LAZY_FETCH="1")
 
 
 def survey(targets: list[Target], me: str, fetch: bool = True) -> list[Repo]:
@@ -1618,7 +1650,7 @@ def survey(targets: list[Target], me: str, fetch: bool = True) -> list[Repo]:
             repos.append(repo)
             continue
         try:
-            with contextlib.nullcontext() if fetch else no_fsmonitor():
+            with contextlib.nullcontext() if fetch else read_only():
                 repo.items = collect(name, path, slug, me, fetch_prs(slug), repo, fetch)
         except (RuntimeError, OSError) as exc:  # one broken repo never stops the rest
             repo.error = str(exc)

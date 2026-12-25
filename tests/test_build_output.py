@@ -503,6 +503,22 @@ def test_an_edited_script_of_uv_is_found_whatever_its_time(bo, tmp_path, name):
 
 
 @needs_uv
+@pytest.mark.parametrize("name", ["activate", "activate.csh", "activate.fish"])
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_text_after_the_path_that_uv_filled_in_is_found(bo, tmp_path, name, quote):
+    env = uv_venv(tmp_path)
+    script = env / "bin" / name
+    here = re.escape(str(env).encode())
+    added = f"; export K={quote}1{quote}".encode()
+    text, n = re.subn(
+        rb"(?m)^(.*VIRTUAL_ENV.*" + here + rb".*)$", rb"\1" + added, script.read_bytes()
+    )
+    assert n
+    script.write_bytes(text)
+    assert ask(bo, tmp_path, f".venv/bin/{name}") == f".venv/bin/{name}"
+
+
+@needs_uv
 def test_without_uv_to_ask_its_scripts_are_not_proven(bo, tmp_path, monkeypatch):
     uv_venv(tmp_path)
     monkeypatch.setenv("PATH", str(tmp_path))

@@ -536,7 +536,7 @@ def test_stashes_and_a_dirty_main_checkout_are_reported_not_touched(fleet):
     assert items[("dirty-main", "main")].group == "info"
 
 
-# ----------------------------------------------------------------- apply --
+# ------------------------------------------------------------- --no-fetch --
 
 
 def every_file(*roots: Path) -> dict[str, tuple]:
@@ -571,6 +571,81 @@ def test_no_fetch_writes_nothing_and_still_judges(fleet, hy, tmp_path):
     assert groups[("worktree", ".claude/worktrees/a")] == "review"
     assert groups[("remote-branch", "gone")] == "review"  # closed, and still known here
     assert ("remote-branch", "gone") not in fleet.survey()  # the default survey pruned it
+
+
+@pytest.mark.parametrize("split", [False, True], ids=["plain", "split index"])
+def test_no_fetch_writes_nothing_beside_a_stale_index(fleet, hy, split):
+    """git's diff and write-tree both renew the index they read, and a split one's shared part."""
+    if split:
+        for key, value in {
+            "core.splitIndex": "true",
+            "splitIndex.sharedIndexExpire": "now",
+            "splitIndex.maxPercentChange": "0",
+        }.items():
+            sh(fleet.path, "config", key, value)
+    fleet.branch("feat/moved", "m1", "m2")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    advance_branch_elsewhere(fleet, "feat/moved", {"m1": "updated", "m2": "updated"})
+    (wt / "m1").write_text("local unsaved edit")
+    os.utime(wt / "base", (1, 1))  # touched and the same, which is what diff renews
+    fleet.prs["feat/staged"] = pr(1, "MERGED", fleet.branch("feat/staged", "s1"))
+    staged = add_worktree(fleet, "staged", "feat/staged")
+    advance_branch_elsewhere(fleet, "feat/staged", {"s1": "updated"})
+    (staged / "new").write_text("x")
+    sh(staged, "add", "new")  # its cached tree is out of date, so write-tree makes one
+    hook = fleet.path / ".git/hooks/post-index-change"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text('#!/bin/sh\ntouch "$(git rev-parse --git-common-dir)/hook-ran"\n')
+    hook.chmod(0o755)
+
+    def but_dates():  # reading a split index renews the date of its shared part
+        return {
+            p: (0 if "sharedindex" in p else t, text)
+            for p, (t, text) in every_file(fleet.path).items()
+        }
+
+    before = but_dates()
+    items = survey_unfetched(hy)
+    assert but_dates() == before
+    assert hy.STALE_INDEX in items[("worktree", ".claude/worktrees/moved")].reason
+    assert "2 file(s) still hold" in items[("worktree", ".claude/worktrees/moved")].reason
+    sh(wt, "status")
+    sh(staged, "status")
+
+
+def test_no_fetch_takes_no_copy_of_a_main_that_moved_as_proof(fleet, hy, tmp_path):
+    """The file in the build folder is main's, as this clone knows it; origin dropped it since."""
+    (fleet.path / ".gitignore").write_text("build/\n")
+    sh(fleet.path, "add", ".gitignore")
+    kept = commit(fleet.path, "n.txt")
+    sh(fleet.path, "push", "-q", "origin", "main")
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    (wt / "build").mkdir()
+    (wt / "build/n.txt").write_text("n.txt")
+    name = ("worktree", ".claude/worktrees/a")
+    assert survey_unfetched(hy)[name].group == "remove"
+    sh(tmp_path / "origin.git", "update-ref", "refs/heads/main", f"{kept}~1")
+    item = survey_unfetched(hy)[name]
+    assert (item.group, item.auto) == ("review", False)
+    assert "build/n.txt" in item.reason
+
+
+def test_no_fetch_does_not_wait_for_an_origin_that_hangs(fleet, hy, monkeypatch):
+    monkeypatch.setattr(hy, "CALL_TIMEOUT", 0.5)
+    sh(fleet.path, "config", "remote.origin.uploadpack", "sleep 5; git-upload-pack")
+    began = time.monotonic()
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=False)
+    assert "timed out" in repo.error
+    assert time.monotonic() - began < 4
+
+
+def test_git_settings_of_the_users_own_stay(fleet, hy, monkeypatch):
+    for key, value in {"COUNT": "1", "KEY_0": "x.mine", "VALUE_0": "kept"}.items():
+        monkeypatch.setenv(f"GIT_CONFIG_{key}", value)
+    with hy.read_only():
+        assert hy.git(str(fleet.path), "config", "x.mine").strip() == "kept"
+        assert hy.git(str(fleet.path), "config", "core.fsmonitor").strip() == "false"
 
 
 def test_no_fetch_only_renews_the_date_of_an_object_it_makes_again(fleet, hy):
@@ -715,6 +790,9 @@ def test_no_fetch_never_goes_with_a_removal(hy, monkeypatch, capsys, mode):
         hy.main()
     assert exc.value.code == 2
     assert "--no-fetch is for the report" in capsys.readouterr().err
+
+
+# ----------------------------------------------------------------- apply --
 
 
 def test_apply_removes_exactly_what_was_approved(fleet, hy, tmp_path, capsys):

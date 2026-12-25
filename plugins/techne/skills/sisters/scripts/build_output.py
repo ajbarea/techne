@@ -233,7 +233,8 @@ VENV_PYTHON = re.compile(r"bin/(?:py|𝜋)thon[\d.]*")
 @functools.cache
 def fresh_uv(python: str) -> dict[str, re.Pattern[bytes]]:
     """Every file uv writes in a new environment for PYTHON, by path, as a pattern in which only
-    the folder and the prompt may differ. Empty when uv cannot make one."""
+    the folder and the prompt may differ, neither with a quote in it,
+    which would end the value. Empty when uv cannot make one."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("UV_") and k != "VIRTUAL_ENV"}
     found = {}
     with tempfile.TemporaryDirectory(prefix="techne-uv-") as tmp:
@@ -249,7 +250,7 @@ def fresh_uv(python: str) -> dict[str, re.Pattern[bytes]]:
         for path in new.rglob("*"):
             if path.is_file() and not path.is_symlink():
                 parts = [re.escape(part) for part in re.split(varies, path.read_bytes())]
-                found[str(path.relative_to(new))] = re.compile(rb"[^\n]*".join(parts))
+                found[str(path.relative_to(new))] = re.compile(rb"""[^'"\n]*""".join(parts))
     return found
 
 
