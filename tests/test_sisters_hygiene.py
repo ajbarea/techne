@@ -809,7 +809,7 @@ def test_the_record_of_a_gone_worktree_is_never_removed(fleet, hy, auto, tmp_pat
     for items in surveys(fleet, hy):
         assert (items[GONE].group, items[GONE].auto, items[GONE].left) == ("review", False, "held")
         assert "git worktree repair" in items[GONE].reason
-        last = f"; only this record still names commit {gone_at[:12]}, so first `git branch NAME"
+        last = f"; only this record still names {gone_at[:12]}: first `git branch NAME COMMIT`"
         assert (last in items[GONE].reason) is (state == "detached")
         if state != "detached":
             assert items[("local-branch", "feat/a")].group == "review", "its record uses it"
@@ -825,6 +825,32 @@ def test_the_record_of_a_gone_worktree_is_never_removed(fleet, hy, auto, tmp_pat
     assert sh(tmp_path / "moved", "rev-parse", "HEAD")
 
 
+def test_the_line_of_a_gone_worktree_leaves_out_what_the_branchs_reflog_has(fleet, hy):
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    commit(wt, "two")
+    sh(wt, "commit", "-q", "--amend", "-m", "again")
+    shutil.rmtree(wt)
+    for items in surveys(fleet, hy):
+        assert "only this record" not in items[GONE].reason
+    sh(fleet.path, "update-ref", "-d", "refs/heads/feat/a")  # and its reflog
+    for items in surveys(fleet, hy):
+        assert "only this record" in items[GONE].reason
+
+
+def test_a_damaged_record_of_a_gone_worktree_does_not_hide_the_repo(fleet, hy):
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    older = commit(wt, "two")
+    commit(wt, "three")
+    sh(wt, "reset", "-q", "--hard", "feat/a~2")
+    sh(fleet.path, "update-ref", "-d", "refs/heads/feat/a")
+    shutil.rmtree(wt)
+    (fleet.path / ".git/objects" / older[:2] / older[2:]).unlink()
+    for items in surveys(fleet, hy):
+        assert "git cannot read every commit it names" in items[GONE].reason
+
+
 @pytest.mark.parametrize("ref_format", ["files", "reftable"])
 def test_the_line_of_a_gone_worktree_counts_its_reflog(fleet, hy, ref_format):
     if ref_format == "reftable":
@@ -838,7 +864,11 @@ def test_the_line_of_a_gone_worktree_counts_its_reflog(fleet, hy, ref_format):
     sh(wt, "checkout", "-q", "feat/a")
     shutil.rmtree(wt)
     for items in surveys(fleet, hy):
-        assert "only this record still names 2 commits, such as " in items[GONE].reason
+        reason = items[GONE].reason
+        both = re.search(
+            r"only this record still names (\w+), (\w+): first `git branch NAME", reason
+        )
+        assert both and set(both.groups()) == {sha[:12] for sha in lost}
     # Another worktree's commit has nothing to do with it.
     other = fleet.path / ".claude/worktrees/other"
     sh(fleet.path, "worktree", "add", "-q", "--detach", str(other))
@@ -1036,17 +1066,19 @@ def test_a_commit_only_the_reflogs_name_is_saved_before_a_worktree_goes(
     assert not wt.exists()
     assert "feat/a" not in local_branches(fleet.path)
     n = 1 if how in ("reset", "amend", "rebase") else 2  # the others keep the reset's too
-    assert f"saved {n} commit(s) that only its reflogs named, such as " in said
+    assert f"saved {n} commit(s) that no branch or tag named, such as " in said
     # The worktree and then its branch: one ref for both.
-    commands = re.findall(r"`(git -C [^`]* branch back/feat/a refs/techne/removed/[^`]*)`", said)
+    commands = re.findall(r"`(git -C [^`]* branch back-[^`]*)`", said)
     (command,) = set(commands)
     today = f"{datetime.now():%Y-%m-%d}"
     assert re.search(rf"refs/techne/removed/repo/feat/a/{today}-[0-9a-f]{{12}}$", command)
     subprocess.run(shlex.split(command), check=True)
-    assert lost in sh(fleet.path, "rev-list", "back/feat/a").split()
+    back = shlex.split(command)[-2]
+    assert re.fullmatch(r"back-[0-9a-f]{12}/feat/a", back)
+    assert lost in sh(fleet.path, "rev-list", back).split()
     newest = re.search(r"such as ([0-9a-f]{12})", said)
-    assert newest and not sh(fleet.path, "diff", newest[1], "back/feat/a")
-    sh(fleet.path, "branch", "-q", "-D", "back/feat/a")
+    assert newest and not sh(fleet.path, "diff", newest[1], back)
+    sh(fleet.path, "branch", "-q", "-D", back)
     assert lost in saved_commits(fleet.path)
     sh(fleet.path, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
     sh(fleet.path, "gc", "-q", "--prune=now")
@@ -1131,6 +1163,84 @@ def test_nothing_is_saved_when_every_commit_is_still_named(fleet, auto):
     assert not sh(fleet.path, "for-each-ref", "refs/techne/")
 
 
+def test_each_item_of_one_run_has_a_restore_command_that_works(fleet, hy, tmp_path, capsys):
+    """Two detached worktrees have no branch name to tell them apart, and `back` can be a branch."""
+    sh(fleet.path, "branch", "back")
+    lost = []
+    for name in ("a", "b"):
+        wt = fleet.path / ".claude/worktrees" / name
+        sh(fleet.path, "worktree", "add", "-q", "--detach", str(wt))
+        lost.append(commit(wt, name))
+        sh(wt, "reset", "-q", "--hard", "HEAD^")
+    hy.apply(fleet.plan(tmp_path))
+    commands = re.findall(r"`(git -C [^`]* branch back-[^`]*)`", capsys.readouterr().out)
+    assert len(commands) == 2
+    for command in commands:
+        subprocess.run(shlex.split(command), check=True)
+    kept = sh(fleet.path, "for-each-ref", "--format=%(refname)", "refs/heads/back-*/**").split()
+    assert set(lost) <= set(sh(fleet.path, "rev-list", *kept).split())
+
+
+def test_the_heads_of_pull_requests_are_on_github(fleet, auto):
+    """A plain fetch leaves every branch origin had in FETCH_HEAD, long after each was merged."""
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    heads = [fleet.branch(name, name) for name in ("one", "two")]
+    lines = "".join(f"{sha}\tnot-for-merge\tbranch 'x' of github.com:o/r\n" for sha in heads)
+    Path(sh(wt, "rev-parse", "--absolute-git-dir"), "FETCH_HEAD").write_text(lines)
+    sh(fleet.path, "branch", "-q", "-D", "one", "two")
+    fleet.prs["feat/a"] = pr(1, "MERGED", sh(wt, "rev-parse", "HEAD"))
+    fleet.prs.heads = {heads[0]}
+    said = auto()
+    assert f"saved 1 commit(s) that no branch or tag named, such as {heads[1][:12]} (" in said
+
+
+@pytest.mark.parametrize("odd", ["encoding", "signed", "no identity", "repo name"])
+def test_nothing_about_the_commit_or_the_repo_stops_a_save(
+    fleet, hy, monkeypatch, tmp_path, capsys, odd
+):
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    (wt / "x").write_text("x")
+    sh(wt, "add", "x")
+    if odd == "signed":  # `git log` then prints what gpg says before the subject
+        gpg = tmp_path / "gpg"
+        gpg.write_text(
+            '#!/bin/sh\ncase "$*" in *--verify*) echo "gpg: Signature made" >&2; exit;; esac\n'
+            "cat >/dev/null; printf '\\n[GNUPG:] SIG_CREATED \\n' >&2\n"
+            "printf -- '-----BEGIN PGP SIGNATURE-----\\nx\\n-----END PGP SIGNATURE-----\\n'\n"
+        )
+        gpg.chmod(0o755)
+        for key, value in (("gpg.program", gpg), ("commit.gpgSign", 1), ("log.showSignature", 1)):
+            sh(fleet.path, "config", key, str(value))
+    subprocess.run(["git", "-C", str(wt), "commit", "-qm", b"caf\xc3\xa9"], check=True)
+    lost = sh(wt, "rev-parse", "HEAD")
+    sh(wt, "reset", "-q", "--hard", "HEAD^")
+    fleet.prs["feat/a"] = pr(1, "MERGED", sh(wt, "rev-parse", "HEAD"))
+    name = "repo"
+    if odd == "encoding":
+        sh(fleet.path, "config", "i18n.logOutputEncoding", "ISO-8859-1")
+    elif odd == "no identity":
+        for who in ("AUTHOR", "COMMITTER"):
+            for what in ("NAME", "EMAIL"):
+                monkeypatch.delenv(f"GIT_{who}_{what}")
+        sh(fleet.path, "config", "user.useConfigOnly", "true")
+    elif odd == "repo name":
+        name = "../my repo..lock~"
+        target = (name, f"{ME}/repo", str(fleet.path))
+        monkeypatch.setattr(hy, "load_sisters", lambda names: ([target], ME))
+    entry = {"repo": name, "kind": "worktree", "name": ".claude/worktrees/a"}
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"remove": [entry | {"sha": sh(wt, "rev-parse", "HEAD")}]}))
+    assert hy.apply(plan) == 0
+    said = capsys.readouterr().out
+    assert not wt.exists()
+    assert f"such as {lost[:12]} (caf" in said
+    (ref,) = set(re.findall(r"branch back-\w+/feat/a (\S+)`", said))
+    assert ref.split("/")[3] == ("my-repo-lock" if odd == "repo name" else "repo")
+    assert lost in sh(fleet.path, "rev-list", ref).split()
+
+
 def test_a_saved_ref_with_only_some_of_the_commits_is_not_enough(fleet, auto):
     fleet.branch("feat/a", "a1")
     wt = add_worktree(fleet, "a", "feat/a")
@@ -1143,7 +1253,7 @@ def test_a_saved_ref_with_only_some_of_the_commits_is_not_enough(fleet, auto):
     fleet.prs["feat/a"] = pr(1, "MERGED", sh(wt, "rev-parse", "HEAD"))
     said = auto()
     assert not wt.exists()
-    (ref,) = set(re.findall(r"branch back/feat/a (\S+)`", said))
+    (ref,) = set(re.findall(r"branch back-\w+/feat/a (\S+)`", said))
     assert set(lost) <= set(sh(fleet.path, "rev-list", ref).split())
 
 
@@ -1199,6 +1309,33 @@ def test_a_ref_of_its_own_holds_the_worktree(fleet, hy, auto, where):
     assert wt.exists()
 
 
+@pytest.mark.parametrize("ref_format", ["files", "reftable"])
+@pytest.mark.parametrize("left", ["MERGE_AUTOSTASH", "CHERRY_PICK_HEAD", "REVERT_HEAD"])
+def test_what_git_left_beside_head_holds_the_worktree(fleet, hy, auto, left, ref_format):
+    if ref_format == "reftable":
+        sh(fleet.path, "refs", "migrate", "--ref-format=reftable")
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    fleet.prs["feat/a"] = pr(1, "MERGED", sh(wt, "rev-parse", "HEAD"))
+    says = "a rebase, merge, cherry-pick, revert or bisect is in progress"
+    if left == "MERGE_AUTOSTASH":
+        fleet.branch("other", "b1")
+        (wt / "a1").write_text("hours of work")
+        sh(wt, "merge", "-q", "--squash", "--autostash", "other")
+        sh(wt, "restore", "--staged", "--worktree", ".")
+        says = "`git stash apply MERGE_AUTOSTASH` brings them back"
+    else:
+        sh(wt, "update-ref", left, "HEAD")
+    assert not sh(wt, "status", "--porcelain")
+    for items in surveys(fleet, hy):
+        assert says in items[("worktree", ".claude/worktrees/a")].reason
+    auto()
+    assert wt.exists()
+    if left == "MERGE_AUTOSTASH":
+        sh(wt, "stash", "apply", "-q", left)
+        assert (wt / "a1").read_text() == "hours of work"
+
+
 def test_refs_of_its_own_that_git_cannot_list_hold_the_worktree(fleet, hy, monkeypatch):
     fleet.branch("feat/a", "a1")
     wt = add_worktree(fleet, "a", "feat/a")
@@ -1211,7 +1348,9 @@ def test_refs_of_its_own_that_git_cannot_list_hold_the_worktree(fleet, hy, monke
         assert "git cannot list them" in items[("worktree", ".claude/worktrees/a")].reason
 
 
-@pytest.mark.parametrize("trouble", ["commit-tree", "update-ref", "not there", "reflog"])
+@pytest.mark.parametrize(
+    "trouble", ["commit-tree", "update-ref", "not there", "not them", "reflog"]
+)
 def test_what_cannot_be_saved_holds_the_worktree(fleet, hy, auto, monkeypatch, trouble):
     fleet.branch("feat/a", "a1")
     wt = add_worktree(fleet, "a", "feat/a")
@@ -1223,13 +1362,20 @@ def test_what_cannot_be_saved_holds_the_worktree(fleet, hy, auto, monkeypatch, t
         log = Path(sh(wt, "rev-parse", "--absolute-git-dir"), "logs/HEAD")
         log.unlink()
         log.mkdir()
+    elif trouble == "not them":  # a ref, but on some other commit
+        tip = sh(wt, "rev-parse", "HEAD")
+        monkeypatch.setattr(
+            hy,
+            "sp",
+            lambda cmd, *a, **k: real([*cmd[:-1], tip] if "update-ref" in cmd else cmd, *a, **k),
+        )
     else:
         named = "update-ref" if trouble == "not there" else trouble
         does = "true" if trouble == "not there" else "false"  # git says yes and wrote nothing
         monkeypatch.setattr(
             hy, "sp", lambda cmd, *a, **k: real([does] if named in cmd else cmd, *a, **k)
         )
-    assert "it stays: the commits that only its reflogs name cannot be saved" in auto()
+    assert "it stays: the commits that no branch or tag names cannot be saved" in auto()
     assert wt.exists()
     assert "feat/a" in local_branches(fleet.path)
 
@@ -1469,6 +1615,14 @@ def test_the_names_of_branches_that_live_on(fleet, name, lives):
     fleet.prs[name] = pr(1, "MERGED", fleet.branch(name, "a1"))
     fleet.prs.merges = {name: 1}
     assert fleet.survey()[("local-branch", name)].group == ("review" if lives else "remove")
+
+
+@pytest.mark.parametrize("name", ["develop", "release/1.2", "gh-pages"])
+def test_a_branch_that_lives_on_needs_no_pull_request(fleet, name):
+    sh(fleet.path, "branch", name)
+    add_worktree(fleet, "a", name)
+    items = fleet.survey()
+    assert {i.group for i in items.values() if name in (i.name, i.branch)} == {"review"}
 
 
 def test_work_in_a_worktree_of_a_branch_that_lives_on_is_still_reported(fleet, auto):
@@ -2170,13 +2324,14 @@ def test_an_open_pr_outranks_a_newer_closed_one_on_the_same_branch(hy, monkeypat
         {"number": 8, "state": "OPEN", "headRefName": "d", "isCrossRepository": True},
     ]
     for pull, base in zip(listed, ("main", "develop", "develop", "main", "next"), strict=True):
-        pull["baseRefName"] = base
+        pull["baseRefName"], pull["headRefOid"] = base, str(pull["number"]) * 40
     monkeypatch.setattr(hy, "run", lambda cmd: json.dumps(listed))
     prs = hy.fetch_prs("o/r")
     assert (prs["b"]["number"], prs["c"]["number"]) == (4, 7)
     assert "d" not in prs
     assert prs.based == {"main": 9, "develop": 4, "next": 8}  # a fork's too
     assert prs.merges == {"b": 0, "c": 2}
+    assert prs.heads == {n * 40 for n in "94378"}
 
 
 @pytest.mark.parametrize(
@@ -4665,7 +4820,7 @@ def test_a_removal_that_finished_before_it_was_stopped_counts(fleet, hy, monkeyp
 
     monkeypatch.setattr(hy, "git", late)
     out = hy.execute(repo, item)
-    assert out.startswith("removed worktree `stale`; saved 1 commit(s) that only its reflogs named")
+    assert out.startswith("removed worktree `stale`; saved 1 commit(s) that no branch or tag")
     assert out.endswith("; kept branch `feat/s`, which .claude/worktrees/mover still uses")
     assert not stale.exists()
 
