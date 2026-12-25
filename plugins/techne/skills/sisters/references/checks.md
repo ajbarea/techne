@@ -107,7 +107,7 @@ python3 <hygiene script>   # the hygiene.py path SKILL.md names
 One run covers every active sister: local branches, remote branches, worktrees, stashes and uncommitted changes in the main checkout. Each item lands in one of three groups:
 
 - **Safe to remove**: its PR merged into the default branch at this tip, or (a local branch with no PR) it is already in the default branch; a worktree on it is clean (or holds only a stale index whose tree is a commit inside the merged PR), unlocked, idle, not in use, and holds nothing ignored but build output. A branch other worktrees still use is kept when one of them is removed.
-- **Needs a look**: unmerged commits, commits added after the merge, a PR merged into another branch, a closed-unmerged PR, a worktree that is dirty, busy, recently active, holding ignored work, or holding a stale index (its branch ref moved elsewhere while the index or files kept the older versions, so a commit would undo the move) that no merged PR's history contains, an orphaned worktree (its branch ref does not exist), a worktree where a tracked file differs from git's copy although `git status` is silent, a local branch another worktree is rebasing or bisecting, a finished branch that lives on (a PR was opened against it, it had two merged PRs, an alias names it, or its name is one such as `develop` or `release/1.2`), a remote branch with no PR or someone else's.
+- **Needs a look**: unmerged commits, commits added after the merge, a PR merged into another branch, a closed-unmerged PR, a worktree that is dirty, busy, recently active, holding ignored work, or holding a stale index (its branch ref moved elsewhere while the index or files kept the older versions, so a commit would undo the move) that no merged PR's history contains, an orphaned worktree (its branch ref does not exist), a worktree where a tracked file differs from git's copy although `git status` is silent, a local branch another worktree is rebasing or bisecting, a finished branch that lives on (a PR was opened against it, it had two merged PRs, an alias names it, or its name is one such as `develop` or `release/1.2`), a remote branch with no PR or someone else's, an `old-ref` (the ref of a branch gone from origin that keeps git from fetching a new one, such as `x` beside `x/y`; the line gives the commands, and `git remote prune` would lose the commits it names).
 - **Info**: branches of open PRs, stashes, uncommitted changes in the main checkout.
 
 "Ahead of `origin/main`" is not used: a squash merge leaves every merged branch ahead forever. Report the groups per repo, and if anything is safe to remove, offer clean mode (SKILL.md).
@@ -118,12 +118,14 @@ Fast check: is any repo's local `main` out of sync with `origin/main`?
 
 ```
 for repo in $SISTERS; do
-  git -C "$(sister_path "$repo")" fetch --quiet origin
+  git -C "$(sister_path "$repo")" fetch --quiet --no-prune --no-prune-tags origin
   behind=$(git -C "$(sister_path "$repo")" rev-list --count main..origin/main 2>/dev/null)
   ahead=$(git -C "$(sister_path "$repo")" rev-list --count origin/main..main 2>/dev/null)
   echo "$repo: ahead=$ahead behind=$behind"
 done
 ```
+
+`--no-prune` stays, whatever the user's `fetch.prune` says: a prune deletes the reflog of a branch GitHub deleted, which can be the last record of a commit.
 
 Report any non-zero ahead/behind. Behind = pull to catch up. Ahead = unpushed commits, investigate before continuing work.
 
