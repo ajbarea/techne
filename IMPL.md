@@ -5,20 +5,20 @@ undo a removal.
 
 ## Done
 
-- **Commits only a reflog names** (after a reset, an amend, a rebase) are saved before anything goes: `keep_commits()` puts one ref in `refs/techne/removed/BRANCH/ID` on an empty commit whose parents
-  they are. It reads the HEAD reflog, the branch's or remote branch's reflog, `ORIG_HEAD` and the worktree's own refs. Holding instead was measured first: 3 of 5 finished branches in four repos
-  had such commits, so a hold would have stopped nearly every cleanup. A ref keeps a commit for good, a reflog 30 days ([git gc](https://git-scm.com/docs/git-gc)).
-- **Edits `git status` does not show** hold the worktree: `unlike_index()` compares every tracked file with the index (an uninstalled clean filter, one the PR dropped, an edit under the same times).
-  `status` runs with `core.ignoreCase`, `core.fsmonitor` and `core.untrackedCache` off, so an untracked `BASE` beside `base` shows.
-- **#685**: a branch that any PR was opened against, or that an alias names, is never offered. Four PRs in four repos ever had such a base.
-- **#686**: the line for a gone worktree gives the commit only its record names; three words and three untested guards.
-- Every guard broken on purpose is caught, in the box only: 36 new ones, and the 71 of #684.
+- **Commits only a reflog names** (after a reset, an amend, a rebase) are saved before anything goes. `keep_commits()` puts one ref, `refs/techne/removed/REPO/BRANCH/DATE-ID`, on a commit whose parents they are, reads it back, and only then lets the removal start; any failure holds the item and says so. The report gives the `git branch back/BRANCH REF` that restores them. It reads the HEAD reflog, the branch's or remote branch's reflog, `ORIG_HEAD` and `FETCH_HEAD`. Nothing deletes such a ref, and a ref keeps a commit for good, a reflog 30 days ([git gc](https://git-scm.com/docs/git-gc)).
+- **A ref saves commits alone**, so everything else holds: hidden edits, refs of the worktree's own (`own_refs()`), a rebase or bisect under way, a filter, a name that differs only in case.
+- **Edits `git status` does not show** hold the worktree: `unlike_index()` compares every tracked file with the index. `status` and `git worktree remove` run with `core.ignoreCase`, `core.fsmonitor` and `core.untrackedCache` off.
+- **#685**: a branch that lives on is never offered: one a PR was opened against, one with two merged PRs, one an alias names, or one whose name says so (`LONG_LIVED`). A long-lived branch of another name is not known before its second release.
+- **#686**: the line for a gone worktree names the commits only its record (reflog included) still names; three words and three untested guards.
+- Review 1 (4011ea4f): nothing Blocking, 4 Should-fix, 6 nits, all fixed. The four older faults are #687, which must be closed before cleanup is switched on too.
+- In the box only: 68 new mutants and the 71 of #684, all caught. Beside every survey of the suite the released 538db60b was asked the same: the new version never offers an item the old one does not.
 
 ## Next
 
 - An independent review (in the box) until one comes back clean, CI, merge. Then the orchestrator updates the plugin on both accounts, and klepsydra's pin in `scripts/ci-gate-finished.sh` moves.
 - Later: the looks of one run could outlast its deadline on a much larger roster (all of techne's checkouts take 115 s of 240 s).
 - Later: one unreadable worktree makes its whole repo an error, and `--auto` then skips the repo without a word. A worktree folder whose name is not UTF-8 stops the whole report.
+- For the week of reports (first real run 2026-12-25: 0 finished, 68 kept and named). Two questions, and the holds stay as they are until then: 39 worktrees detached at commits not in main, mostly old review copies; and merged worktrees held only by things like `_site/`, `src-tauri/gen/` or `.git-agy-brief.md`.
 - Later: every built docs site is held. A list written by the docs build would prove it.
 
 ## Verify
