@@ -116,13 +116,14 @@ def test_strip_meta_drops_what_could_name_a_mode():
 @pytest.mark.parametrize(
     "command",
     [
-        f"cat {run.DONE}/x/ws/a.py",
+        "cat {done}/x/ws/a.py",
         "ls /home/someone/.codex/.tmp/marketplaces/techne",
         "cat ../../score/run/tests/test_x.py",
         "grep -r fix /root",
     ],
 )
 def test_reads_past_the_workspace_by_shell_are_leaks(tmp_path, command):
+    command = command.format(done=run.DONE)  # here, not above: a parameter names the real folder
     assert run.leaks(transcript(tmp_path, ("Bash", {"command": command})), tmp_path / "ws")
 
 
