@@ -229,6 +229,8 @@ techne (marketplace: ajbarea/techne)
 
 Each skill is self-contained. Invoke one without pulling in the others. Most write a plan or a report for you to review before they change the repo. `ci-audit`, and `docsync` and `logging` in [a repo that is yours alone](docs/conventions.md#solo-and-team-repos), edit the working tree directly and leave the commit to you. There `docsync` also updates the repo's GitHub description, homepage and topics.
 
+techne is one of three repos that work as one agent workflow, with [klepsydra](https://github.com/ajbarea/klepsydra) running the sessions. [The Forge](https://ajbarea.github.io/techne/forge/) shows which tool acts at each step.
+
 ## Why "techne"
 
 Greek τέχνη: craft, the practical knowledge of how to make a thing well. The plugins keep the Greek: γραφή (graphe) is writing, φύλαξ (phylax) a guard, κῆρυξ (keryx) a herald, ἐπιστολή (epistole) a letter, σχολή (schole) school, δοκιμασία (dokimasia) the scrutiny of a candidate's credentials before office, εὕρεσις (heuresis) discovery.

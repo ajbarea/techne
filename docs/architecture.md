@@ -74,6 +74,7 @@ Claude Code, its plugin system and the Agent Skills spec change weekly, and a sk
 
 ## See also
 
+- [The Forge](forge.md): how techne works with klepsydra, step by step
 - [Conventions](conventions.md): the standard file locations and adoption path
 - [Examples](examples.md): concrete workflows using the skills together
 - [Skills reference](skills/index.md): per-skill detail pages
