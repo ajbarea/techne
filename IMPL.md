@@ -1,30 +1,21 @@
-# phylax's denial log redacts two more places a token can stand (#654)
+# The automatic cleanup keeps hand-written files in build folders (#682)
 
-Branch `fix/phylax-redact-654`, one PR to techne. Part of #654.
+Branch `fix/build-output-682`, one PR to techne. Closes #682. Asked for by ajbarea/klepsydra#621, whose planted cases found it.
 
 ## Done
 
-- A refused call with no `command` (an Agent call, a draft) is logged as the text of its whole input. That text writes a
-  line end as the two characters `\n`, so the n hid where a token starts. `shown()` redacts the text as main does (no quote undone first: that
-  let a rule take the quote of the next secret), then again with its escapes undone. The row shows real line ends. (Redacting each string alone, the first version, lost a key that
-  spans two strings.)
-- Slack's `xapp-`, `xwfp-` and `xoxd-` tokens are redacted, and `xoxc-` and `xoxe-`, which main's `xox` rule leaves out.
-- A token right after a written-out `\n`, `\t`, `\r` or `\u000a` is redacted, in a command too.
-- **The rule that ends the loop**: main's rules run first, word for word, and everything new runs after all of them
-  (`ESCAPED_VALUE`, `LATE_PATTERNS`) and only takes text away. Seven rounds found cases where a new rule among main's took a
-  name or a quote that main's next rule needed. The one change inside main's list is KEY='s mark, `=[redacted]`, where it
-  took only the backslash of an escaped quote; `ESCAPED_VALUE` hides the rest of that value.
-- The real hook on a refused Agent call with both tokens: main writes both, this branch neither.
+- `hygiene.py --auto` deleted a merged worktree with a hand-written `build/handmade.rs`: a folder's name alone made its files build output.
+- `build_output.py` turns the question round: every file must be proven to be a tool's (layout, marker, installer's list, or a copy of a file in the default branch). No proof, an unreadable folder or
+  no answer from git keeps the worktree, and the report names the file. Asked in the survey and again just before a removal.
+- `out`, `build`, `htmlcov` and `mutants` have no proof but copies. On this PC `out/` holds experiment results.
+- Measured read-only on 185 real checkouts: 143 have build folders, 29 are now held, 12 of those over results or documents in `out/`.
+- Each of 38 guards broken on purpose turns a test red.
 
 ## Next
 
-- CI, merge. The eighth reader found nothing that main hides, no crash and no slow input. What it named is fixed or a limit; the rest is #675.
-
-## Known gaps
-
-- Quotes that patterns cannot read, as on main: the PR lists them, and #675 is the parser that would.
-- `api_key: value` without quotes stays, as before. A secret in no known form stays, as the module says. A Slack name with a digit (`xapp-config-2026`) is redacted too.
+- Independent reviews until one is clean, CI, merge. The `clean_finished_work` option stays off until then, until the plugin is updated on both accounts, and until the planted case is kept live.
+- Later: a techne docs site is held over its `.md` and `llms*.txt` files, because the build leaves no list of what it wrote.
 
 ## Verify
 
-`uv run pytest tests/test_denial_log.py`, then `make lint`.
+`uv run pytest tests/test_build_output.py tests/test_sisters_hygiene.py -n 2`, then `make lint`.

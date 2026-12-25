@@ -73,6 +73,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True  # the plugin cache stays as installed
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "_shared"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_output  # noqa: E402
 import doctor_lib  # noqa: E402  # ty: ignore[import-not-found]
 import techne_config as tc  # noqa: E402  # ty: ignore[import-not-found]
 from git_env import batch_ssh, github_slug, without_repo_overrides  # noqa: E402  # ty: ignore[import-not-found]
@@ -91,7 +93,7 @@ TECHNE_TOML = tc.techne_toml()
 # in it, even when nothing is uncommitted.
 IDLE_SECONDS = 2 * 60 * 60
 
-# Ignored paths a worktree can lose without losing work: environments, caches
+# Ignored paths that may be output, by name: environments, caches
 # and build output, all rebuilt by a command. Any other ignored path (COMMITS.md,
 # .env, a nested .claude/worktrees/) holds the worktree for review.
 REGENERABLE = {
@@ -133,21 +135,18 @@ def is_chrome_profile(folder: Path) -> bool:
     return (folder / "Local State").is_file()
 
 
-def is_latex_main(tex: Path) -> bool:
-    """A .tex with its own \\documentclass: a fragment beside an exported figure does not count."""
-    try:
-        return "\\documentclass" in tex.read_text(errors="ignore")
-    except OSError:
-        return False
-
-
 def regenerable(ignored: str, root: str | None = None) -> bool:
+    """The name says build output. A name proves nothing: hand_made() looks inside."""
     if root and LIGHTHOUSE_PROFILE.match(ignored):
         return is_chrome_profile(Path(root, unquote(ignored)))
     path = ignored.rstrip("/")
     parts = path.split("/")
     # LaTeX output: x.pdf beside a document x.tex in the same worktree is rebuilt by latexmk.
-    if root and path.endswith(".pdf") and is_latex_main(Path(root, path[:-4] + ".tex")):
+    if (
+        root
+        and path.endswith(".pdf")
+        and build_output.is_latex_main(Path(root, path[:-4] + ".tex"))
+    ):
         return True
     return bool(
         REGENERABLE & set(parts)
@@ -155,6 +154,20 @@ def regenerable(ignored: str, root: str | None = None) -> bool:
         or parts[-1].endswith(REGENERABLE_SUFFIXES)
         or any("cache" in part.lower() for part in parts)
     )
+
+
+OUTPUT_UNKNOWN = "cannot tell whether its build folders hold only build output"
+
+
+def hand_made(wpath: str, ignored: list[str], base: str) -> tuple[str, str]:
+    """(the first file among the IGNORED build output that nothing proves a tool wrote, "") or
+    ("", why nobody can tell). See build_output.py; BASE's own files count as copies."""
+    entries = [unquote(e) for e in ignored if not LIGHTHOUSE_PROFILE.match(e)]
+    try:
+        copies = build_output.Copies(wpath, base, git_base_env())
+        return build_output.unproven(wpath, entries, copies), ""
+    except (build_output.CannotTell, OSError) as exc:
+        return "", f"{OUTPUT_UNKNOWN}: {exc}"
 
 
 # Enough to cover every branch a working repo still carries. A branch whose PR
@@ -1013,10 +1026,12 @@ def worktree_blockers(
     pr_number: int = 0,
     pr_head: str = "",
     base: str = "",
+    look: bool = True,
 ) -> Hold:
     """Why a worktree must not be removed now (empty when nothing holds it), and the proof that
     a staged-only index is a stale one when the merged PR (PR_NUMBER at PR_HEAD) holds it.
-    BASE is the default branch."""
+    BASE is the default branch. Without LOOK the build folders are not looked through, which is
+    for a worktree nobody would remove anyway."""
     if not own_gitdir(wpath):  # every git call below would read some other repository
         return Hold([NOT_OWN_GITDIR])
     # Explicit flags: a user's status.showUntrackedFiles=no must not hide work.
@@ -1029,6 +1044,12 @@ def worktree_blockers(
         if ln.startswith("!!"):
             if not regenerable(ln[3:].strip(), wpath):
                 kept.append(ln[3:].strip())
+    unknown = ""
+    if look and not kept:
+        found, unknown = hand_made(
+            wpath, [ln[3:].strip() for ln in lines if ln.startswith("!!")], base
+        )
+        kept = [found] if found else []
     nested = [o for o in others if o.startswith(wpath + os.sep)]
     gitdir = gitdir_of(wpath)
     midway = bool(gitdir) and any(os.path.exists(os.path.join(gitdir, f)) for f in IN_PROGRESS)
@@ -1080,6 +1101,7 @@ def worktree_blockers(
         stale,
         f"{len(changes)}{UNCOMMITTED}" if changes else "",
         f"ignored files that are not build output: {', '.join(kept[:3])}" if kept else "",
+        unknown,
         f"{len(nested)} worktree(s) inside it" if nested else "",
         IN_PROGRESS_HOLD if midway else "",
         BUSY_UNKNOWN if busy is None else "",
@@ -1187,7 +1209,8 @@ def collect(
             group, reason = "review", "detached with commits not in " + default
         others = [t["worktree"] for t in trees if t["worktree"] != wpath]
         pr_number, pr_head = (landed["number"], landed["headRefOid"]) if landed else (0, "")
-        hold = worktree_blockers(wpath, others, busy, branch, pr_number, pr_head, base)
+        look = group == "remove" or bool(pr and pr["state"] == "CLOSED")
+        hold = worktree_blockers(wpath, others, busy, branch, pr_number, pr_head, base, look)
         blockers = (["locked"] if "locked" in wt else []) + hold.blockers
         if branch and in_use is None:
             blockers.append(IN_USE_UNKNOWN)

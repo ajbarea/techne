@@ -622,14 +622,80 @@ def test_ignored_work_holds_a_worktree_but_build_output_does_not(fleet):
     fleet.prs["feat/b"] = pr(2, "MERGED", fleet.branch("feat/b", "b1"))
     a, b = add_worktree(fleet, "a", "feat/a"), add_worktree(fleet, "b", "feat/b")
     (a / "COMMITS.md").write_text("plan")
-    for d in (b / ".venv" / "lib", b / "site"):
-        d.mkdir(parents=True)
-        (d / "x").write_text("x")
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(b / ".venv")], check=True)
+    (b / "site").mkdir()
+    (b / "site" / "index.html").write_text('<meta name="generator" content="zensical-0.1">')
     items = fleet.survey()
     held = items[("worktree", ".claude/worktrees/a")]
     assert held.group == "review"
     assert "ignored files that are not build output: COMMITS.md" in held.reason
     assert items[("worktree", ".claude/worktrees/b")].group == "remove"
+
+
+@pytest.mark.parametrize("folder", ["build", "logs", "mutants", "target", ".astro"])
+@pytest.mark.parametrize("name", ["handmade.rs", "notes.md", "data.csv", "plan.json"])
+def test_a_hand_written_file_in_a_build_folder_holds_its_worktree(
+    fleet, hy, tmp_path, folder, name
+):
+    """#682: the name of the folder alone let --auto delete it for good."""
+    ignore(fleet, f"{folder}/")
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    a = add_worktree(fleet, "a", "feat/a")
+    plan = fleet.plan(tmp_path)  # approved while the worktree was still clean
+    (a / folder).mkdir()
+    (a / folder / name).write_text("mine")
+    held = fleet.survey()[("worktree", ".claude/worktrees/a")]
+    assert (held.group, held.auto) == ("review", False)
+    assert held.reason.endswith(f"ignored files that are not build output: {folder}/{name}")
+    hy.apply(plan)
+    assert (a / folder / name).read_text() == "mine"
+
+
+def test_a_copy_of_a_file_in_the_default_branch_does_not_hold(fleet):
+    ignore(fleet, "build/")
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    a = add_worktree(fleet, "a", "feat/a")
+    (a / "build").mkdir()
+    shutil.copy(a / "base", a / "build/base")
+    assert fleet.survey()[("worktree", ".claude/worktrees/a")].group == "remove"
+
+
+def test_a_closed_prs_worktree_names_its_hand_written_file_too(fleet):
+    """A person decides on this one, so they are told what is in it."""
+    ignore(fleet, "build/")
+    fleet.prs["feat/a"] = pr(1, "CLOSED", fleet.branch("feat/a", "a1"))
+    a = add_worktree(fleet, "a", "feat/a")
+    (a / "build").mkdir()
+    (a / "build/notes.md").write_text("mine")
+    assert "build/notes.md" in fleet.survey()[("worktree", ".claude/worktrees/a")].reason
+
+
+def test_a_file_made_between_survey_and_removal_in_a_build_folder_is_kept(fleet, hy):
+    ignore(fleet, "build/")
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    a = add_worktree(fleet, "a", "feat/a")
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME)
+    (item,) = [i for i in repo.items if i.kind == "worktree"]
+    (a / "build").mkdir()
+    (a / "build/notes.md").write_text("mine")
+    with pytest.raises(RuntimeError, match=r"held: .*build/notes\.md"):
+        hy.execute(repo, item)
+    assert (a / "build/notes.md").exists()
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root reads anything")
+def test_a_build_folder_nobody_can_read_holds_its_worktree(fleet, hy):
+    ignore(fleet, "logs/")
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    shut = add_worktree(fleet, "a", "feat/a") / "logs/shut"
+    shut.mkdir(parents=True)
+    shut.chmod(0)
+    try:
+        held = fleet.survey()[("worktree", ".claude/worktrees/a")]
+    finally:
+        shut.chmod(0o755)
+    assert held.group == "review"
+    assert hy.OUTPUT_UNKNOWN in held.reason
 
 
 def test_a_worktree_holding_another_worktree_is_held(fleet):
@@ -1473,11 +1539,14 @@ def test_a_large_environment_does_not_hide_a_fresh_log(fleet, hy, monkeypatch):
     monkeypatch.setattr(hy, "ACTIVITY_FILE_CAP", 50)
     fleet.branch("feat/a")
     path = add_worktree(fleet, "a", "feat/a")
-    venv = path / ".venv" / "lib"
-    venv.mkdir(parents=True)
+    venv = path / ".venv/lib/python3.14/site-packages"
+    record = venv / "m-1.dist-info/RECORD"
+    record.parent.mkdir(parents=True)
+    (path / ".venv/pyvenv.cfg").write_text("x")
     for n in range(200):
         (venv / f"m{n}.py").write_text("x")
-    for p in [*venv.iterdir(), venv, venv.parent]:
+    record.write_text("".join(f"m{n}.py,,1\n" for n in range(200)) + "m-1.dist-info/RECORD,,\n")
+    for p in [*path.joinpath(".venv").rglob("*"), path / ".venv"]:
         age(p)
     (path / "logs").mkdir()
     log = path / "logs" / "run.log"
@@ -2590,7 +2659,9 @@ def test_klepsydras_fleet_suite_shards_are_build_output(fleet, hy):
     fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
     wt = add_worktree(fleet, "a", "feat/a")
     (wt / "fleet" / "tests" / "shards").mkdir(parents=True)
-    (wt / "fleet" / "tests" / "shards" / "1.sh").write_text("generated")
+    (wt / "fleet" / "tests" / "shards" / "misc.sh").write_text(
+        "#!/bin/bash\n# Generated by scripts/split-fleet-suite.sh from fleet/test_fleet.sh\n"
+    )
     assert fleet.survey()[("worktree", ".claude/worktrees/a")].group == "remove"
     assert hy.regenerable("fleet/tests/shards/") and not hy.regenerable("src/fleet/tests/shards/")
 
