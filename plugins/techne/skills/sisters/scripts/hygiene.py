@@ -169,7 +169,7 @@ def regenerable(ignored: str, root: str | None = None) -> bool:
 def hidden_changes(wpath: str) -> str:
     """The first tracked file that differs from the index although git was told not to look
     (`update-index --skip-worktree` or `--assume-unchanged`), so that `status` is silent."""
-    rows = _git_ok(wpath, "ls-files", "-v", "-s", "-z")
+    rows = listed(wpath, "-v", "-s")
     if rows is None:
         return "git cannot list them"
     flagged = {}
@@ -408,11 +408,17 @@ def default_branch(slug: str) -> str:
     return json.loads(out)["defaultBranchRef"]["name"]
 
 
+def on_origin(branch: str) -> str:
+    """The full name of BRANCH as origin had it. The short `origin/main` is first a tag or a local
+    branch of that name, for git, and origin was never asked about those."""
+    return f"refs/remotes/origin/{branch}"
+
+
 def judge_branch(
     path: str, tip: str, default: str, pr: dict | None, me: str, remote: bool
 ) -> tuple[str, str]:
     """(group, reason) for one branch tip."""
-    base = f"origin/{default}"
+    base = on_origin(default)
     if pr:
         num, state = pr["number"], pr["state"]
         if state == "OPEN":
@@ -856,14 +862,26 @@ def index_copy(wpath: str) -> Generator[str]:
     """Git inside reads and writes a copy of WPATH's index, in the temp folder this yields.
     `write-tree` and `diff` renew the index they read, which would take index.lock and reset the
     idle clock last_activity reads. A split index would put its shared part in the real git
-    folder, and could drop the one in use there; a hook could write anywhere."""
+    folder, and could drop the one in use there; a hook could write anywhere. The copy keeps the
+    index's own time: git reads a file again that was edited in the second the index was written."""
     with tempfile.TemporaryDirectory(prefix="techne-index-") as tmp:
         copy = os.path.join(tmp, "index")
         with contextlib.suppress(FileNotFoundError):
-            shutil.copyfile(os.path.join(gitdir_of(wpath), "index"), copy)
+            shutil.copy2(os.path.join(gitdir_of(wpath), "index"), copy)
         settings = {"core.splitIndex": "false", "core.hooksPath": os.devnull}
         with git_env(settings, GIT_INDEX_FILE=copy):
             yield tmp
+
+
+def listed(wpath: str, *args: str) -> str | None:
+    """`git ls-files -z` with ARGS, or None. It writes out the folders of a sparse index as trees,
+    which go to a throwaway folder."""
+    with tempfile.TemporaryDirectory(prefix="techne-index-") as tmp:
+        scratch = scratch_objects(wpath, tmp)
+        if scratch is None:
+            return None
+        with git_env({}, **scratch):
+            return _git_ok(wpath, "ls-files", *args, "-z")
 
 
 def index_tree(wpath: str) -> str:
@@ -932,7 +950,7 @@ def has_submodule(wpath: str) -> bool:
     when the index cannot be read (a wrong False would detach HEAD on every run)."""
     if os.path.isdir(os.path.join(gitdir_of(wpath), "modules")):
         return True
-    staged = _git_ok(wpath, "ls-files", "--stage", "-z")
+    staged = listed(wpath, "--stage")
     if staged is None:
         return True
     for entry in staged.split("\0"):
@@ -1221,7 +1239,8 @@ def resume_gap(wpath: str, branch: str, base: str, blockers: list[str], merged: 
     unsure = any(b.startswith(ACTIVITY_UNKNOWN) for b in blockers)
     if not branch or merged or not dirty or unsure or transient(blockers):
         return ""
-    return UNRESUMABLE + base if impl_matches(wpath, base) is True else ""
+    shown = base.removeprefix("refs/remotes/")
+    return UNRESUMABLE + shown if impl_matches(wpath, base) is True else ""
 
 
 MOVED = "origin moved since the last fetch"
@@ -1293,7 +1312,7 @@ def collect(
         raise RuntimeError("a partial clone cannot be surveyed with --no-fetch: reading may fetch")
     moved = set() if fetch else origin_moved(path)
     default = default_branch(slug)
-    base = f"origin/{default}"
+    base = on_origin(default)
     now, busy = time.time(), busy_paths()
 
     gitdir_of.cache_clear()
@@ -1481,7 +1500,7 @@ def landed_prs(path: str, default: str, prs: dict[str, dict], me: str) -> list[I
     """
     if git_version() < MERGE_TREE_GIT:
         return []
-    base = f"origin/{default}"
+    base = on_origin(default)
     try:
         base_tree = git(path, "rev-parse", f"{base}^{{tree}}").strip()
     except RuntimeError:
@@ -1492,14 +1511,14 @@ def landed_prs(path: str, default: str, prs: dict[str, dict], me: str) -> list[I
             continue
         if (pr.get("author") or {}).get("login") != me:
             continue  # someone else's PR is theirs to close
-        tip = _git_ok(path, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}")
+        tip = _git_ok(path, "rev-parse", "--verify", "--quiet", on_origin(branch))
         if (tip or "").strip() != pr["headRefOid"]:
             continue  # it has commits this clone lacks
         with tempfile.TemporaryDirectory(prefix="techne-merge-") as tmp:  # it stores the tree
             scratch = scratch_objects(path, tmp)
             if scratch is None:
                 return items
-            merge = ["merge-tree", "--write-tree", base, f"origin/{branch}"]
+            merge = ["merge-tree", "--write-tree", base, on_origin(branch)]
             proc = sp(["git", "-C", path, *merge], env=scratch)
         lines = proc.stdout.splitlines()
         if proc.returncode == 0 and lines and lines[0].strip() == base_tree:

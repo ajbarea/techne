@@ -631,6 +631,65 @@ def test_no_fetch_takes_no_copy_of_a_main_that_moved_as_proof(fleet, hy, tmp_pat
     assert "build/n.txt" in item.reason
 
 
+def test_an_edit_in_the_second_of_a_checkout_is_still_seen_as_stale(fleet, hy):
+    """git reads a file again when it is no older than the index: a copy has to keep its time."""
+    fleet.branch("feat/moved", "m1", "m2")
+    wt = add_worktree(fleet, "moved", "feat/moved")
+    advance_branch_elsewhere(fleet, "feat/moved", {"m1": "M1", "m2": "M2"})  # the same size
+    sh(wt, "reset", "-q", "--hard")
+    index = Path(sh(wt, "rev-parse", "--path-format=absolute", "--git-path", "index"))
+    past = 1_700_000_000
+    for name in ("m1", "m2"):
+        (wt / name).write_text(name.upper())
+        os.utime(wt / name, (past, past))
+    sh(wt, "update-index", "--refresh")
+    for name in ("m1", "m2"):
+        (wt / name).write_text(name)  # the old version, in the very second of the checkout
+        os.utime(wt / name, (past, past))
+    os.utime(index, (past, past))
+    reason = fleet.survey()[("worktree", ".claude/worktrees/moved")].reason
+    assert "2 file(s) still hold" in reason
+
+
+def test_no_fetch_stores_nothing_for_a_sparse_index(fleet, hy):
+    (fleet.path / "d").mkdir()
+    (fleet.path / "e").mkdir()
+    for name in ("d/one", "e/two"):
+        commit(fleet.path, name)
+    sh(fleet.path, "push", "-q", "origin", "main")
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    sh(wt, "sparse-checkout", "set", "--cone", "--sparse-index", "d")
+    (wt / "d/new").write_text("staged")
+    sh(wt, "add", "d/new")
+    before = set(every_file(fleet.path))
+    assert survey_unfetched(hy)[("worktree", ".claude/worktrees/a")].group == "review"
+    assert set(every_file(fleet.path)) == before
+
+
+@pytest.mark.parametrize("kind", ["branch", "tag"])
+def test_a_name_that_reads_like_origins_main_proves_nothing(fleet, hy, kind):
+    """git takes a tag or a local branch called `origin/main` before the ref it knows origin by."""
+    fleet.branch("feat/a", "a1")
+    sh(fleet.path, kind, "origin/main", "feat/a")
+    for items in (survey_unfetched(hy), fleet.survey()):
+        item = items[("local-branch", "feat/a")]
+        assert (item.group, item.reason) == ("review", "no PR; 1 commit(s) not in main")
+
+
+def test_no_fetch_fetches_no_object_a_submodule_lacks(hy):
+    with hy.read_only():
+        assert hy.git_base_env()["GIT_NO_LAZY_FETCH"] == "1"
+
+
+def test_a_worktree_without_an_index_has_no_tree(fleet, hy):
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    assert hy.index_tree(str(wt)) == sh(wt, "rev-parse", "HEAD^{tree}")
+    Path(sh(wt, "rev-parse", "--path-format=absolute", "--git-path", "index")).unlink()
+    assert hy.index_tree(str(wt)) == ""  # not the empty tree, which a commit can hold
+
+
 def test_no_fetch_does_not_wait_for_an_origin_that_hangs(fleet, hy, monkeypatch):
     monkeypatch.setattr(hy, "CALL_TIMEOUT", 0.5)
     sh(fleet.path, "config", "remote.origin.uploadpack", "sleep 5; git-upload-pack")
