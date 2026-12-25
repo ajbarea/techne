@@ -1816,7 +1816,9 @@ def test_a_worktree_without_an_index_does_not_stop_the_repo(fleet, hy):
     fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
     wt = add_worktree(fleet, "a", "feat/a")
     Path(sh(wt, "rev-parse", "--path-format=absolute", "--git-path", "index")).unlink()
-    assert survey_unfetched(hy)[("worktree", ".claude/worktrees/a")].group == "review"
+    left = survey_unfetched(hy)[("worktree", ".claude/worktrees/a")]
+    assert left.group == "review"
+    assert hy.UNREADABLE not in left.reason  # judged like any other, not given up on
 
 
 def test_no_fetch_fetches_no_object_a_submodule_lacks(fleet, hy):
