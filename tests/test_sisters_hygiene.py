@@ -25,7 +25,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
-from conftest import HYGIENE_SCRIPT, ROOT
+from conftest import HYGIENE_SCRIPT, REAL_ROSTER, ROOT
 
 if TYPE_CHECKING:
     from hygiene import Item
@@ -57,6 +57,41 @@ def pr(number: int, state: str, head: str, author: str = ME, base: str = "main")
         "baseRefName": base,
         "author": {"login": author},
     }
+
+
+@pytest.fixture(autouse=True)
+def _private_cache(monkeypatch, tmp_path):
+    """The log, lock and stamp of `--auto` are never this machine's."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+
+
+def test_no_test_can_reach_this_machines_repos(hy, tmp_path):
+    """Breaking the guard against `--no-fetch --auto` once ran the real cleanup from its test."""
+    assert not hy.TECHNE_TOML.exists()
+    assert hy.cache_dir().is_relative_to(tmp_path)
+    assert not list(Path.home().iterdir())
+    with pytest.raises(SystemExit):
+        hy.run_auto([], [], 0)
+
+
+@pytest.mark.parametrize("entry", ["run_auto", "auto_main", "apply", "remove_folder"])
+def test_a_removal_on_the_real_roster_fails_its_test(hy, monkeypatch, entry):
+    """Shown on a stand-in for the real one, and with the removal itself taken out."""
+    monkeypatch.setattr(hy, "TECHNE_TOML", REAL_ROSTER)
+
+    def went_on(*args, **kwargs):
+        raise AssertionError("it went on")
+
+    monkeypatch.setattr(hy, "load_sisters", went_on)
+    monkeypatch.setattr(hy, "sp", went_on)
+    args = {
+        "run_auto": ([], [], 0),
+        "auto_main": (hook_args(),),
+        "apply": (Path("plan.json"),),
+        "remove_folder": ("/repo", "/repo/wt", "/repo/.git/worktrees/wt"),
+    }[entry]
+    with pytest.raises(pytest.fail.Exception, match="this machine's own roster"):
+        getattr(hy, entry)(*args)
 
 
 @pytest.fixture
@@ -662,6 +697,8 @@ def test_no_fetch_stores_nothing_for_a_sparse_index(fleet, hy):
     sh(wt, "sparse-checkout", "set", "--cone", "--sparse-index", "d")
     (wt / "d/new").write_text("staged")
     sh(wt, "add", "d/new")
+    (wt / "e").mkdir()
+    (wt / "e/two").write_text("on disk where the sparse index has only a folder")
     before = set(every_file(fleet.path))
     assert survey_unfetched(hy)[("worktree", ".claude/worktrees/a")].group == "review"
     assert set(every_file(fleet.path)) == before
@@ -670,15 +707,81 @@ def test_no_fetch_stores_nothing_for_a_sparse_index(fleet, hy):
 @pytest.mark.parametrize("kind", ["branch", "tag"])
 def test_a_name_that_reads_like_origins_main_proves_nothing(fleet, hy, kind):
     """git takes a tag or a local branch called `origin/main` before the ref it knows origin by."""
-    fleet.branch("feat/a", "a1")
+    (fleet.path / ".gitignore").write_text("build/\n")
+    sh(fleet.path, "add", ".gitignore")
+    sh(fleet.path, "commit", "-q", "-m", "ignore")
+    sh(fleet.path, "push", "-q", "origin", "main")
+    tip = fleet.branch("feat/a", "a1")
+    sh(fleet.path, "push", "-q", "origin", "feat/a")
+    fleet.prs["feat/b"] = pr(2, "MERGED", fleet.branch("feat/b", "b1"))
+    wt = add_worktree(fleet, "b", "feat/b")
+    (wt / "build").mkdir()
+    (wt / "build/a1").write_text("a1")  # a file of feat/a alone
     sh(fleet.path, kind, "origin/main", "feat/a")
-    for items in (survey_unfetched(hy), fleet.survey()):
+    sh(fleet.path, kind, "origin/feat/a", "main")
+    for survey in (lambda: survey_unfetched(hy), fleet.survey):
+        items = survey()
         item = items[("local-branch", "feat/a")]
         assert (item.group, item.reason) == ("review", "no PR; 1 commit(s) not in main")
+        item = items[("worktree", ".claude/worktrees/b")]
+        assert (item.group, item.auto) == ("review", False), item.reason
+        fleet.prs["feat/a"] = pr(1, "OPEN", tip)
+        assert ("pr", "#1") not in survey(), "not landed: only the look-alike holds it"
+        del fleet.prs["feat/a"]
 
 
-def test_no_fetch_fetches_no_object_a_submodule_lacks(hy):
-    with hy.read_only():
+def test_a_landed_pr_is_known_whatever_a_local_branch_is_called(fleet, hy):
+    tip = fleet.branch("feat/a", "a1")
+    sh(fleet.path, "push", "-q", "origin", "feat/a", "feat/a:main")
+    fleet.prs["feat/a"] = pr(1, "OPEN", tip)
+    sh(fleet.path, "checkout", "-q", "-b", "origin/feat/a", "main")
+    commit(fleet.path, "other")
+    sh(fleet.path, "checkout", "-q", "main")
+    assert ("pr", "#1") in survey_unfetched(hy)
+
+
+def test_the_landed_check_stores_no_merge_in_the_default_mode_either(fleet, hy):
+    tip = fleet.branch("feat/a", "a1")
+    sh(fleet.path, "push", "-q", "origin", "feat/a")
+    fleet.prs["feat/a"] = pr(1, "OPEN", tip)
+    commit(fleet.path, "moved-on")
+    sh(fleet.path, "push", "-q", "origin", "main")  # so that the merge is a tree of its own
+    objects = fleet.path / ".git/objects"
+    before = {p for p in objects.rglob("*") if p.is_file()}
+    fleet.survey()
+    assert {p for p in objects.rglob("*") if p.is_file()} == before
+
+
+def test_a_submodules_own_work_holds_a_merged_worktree(fleet, hy, tmp_path):
+    """A commit on a branch of the submodule, with the recorded one checked out again: git status
+    shows nothing, and the pull request never had it."""
+    lib = tmp_path / "lib"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(lib)], check=True)
+    commit(lib, "l1")
+    fleet.branch("feat/a")
+    wt = add_worktree(fleet, "a", "feat/a")
+    sh(wt, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", str(lib), "sub")
+    sh(wt, "commit", "-q", "-m", "sub")
+    fleet.prs["feat/a"] = pr(1, "MERGED", sh(wt, "rev-parse", "HEAD"))
+    sh(wt / "sub", "checkout", "-q", "-b", "mine")
+    commit(wt / "sub", "only-here")
+    sh(wt / "sub", "checkout", "-q", "main")
+    assert not sh(wt, "status", "--porcelain")
+    for items in (survey_unfetched(hy), fleet.survey()):
+        item = items[("worktree", ".claude/worktrees/a")]
+        assert (item.group, item.auto) == ("review", False)
+        assert hy.SUBMODULE in item.reason
+
+
+def test_a_worktree_without_an_index_does_not_stop_the_repo(fleet, hy):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    Path(sh(wt, "rev-parse", "--path-format=absolute", "--git-path", "index")).unlink()
+    assert survey_unfetched(hy)[("worktree", ".claude/worktrees/a")].group == "review"
+
+
+def test_no_fetch_fetches_no_object_a_submodule_lacks(fleet, hy):
+    with hy.read_only(str(fleet.path)):
         assert hy.git_base_env()["GIT_NO_LAZY_FETCH"] == "1"
 
 
@@ -702,7 +805,7 @@ def test_no_fetch_does_not_wait_for_an_origin_that_hangs(fleet, hy, monkeypatch)
 def test_git_settings_of_the_users_own_stay(fleet, hy, monkeypatch):
     for key, value in {"COUNT": "1", "KEY_0": "x.mine", "VALUE_0": "kept"}.items():
         monkeypatch.setenv(f"GIT_CONFIG_{key}", value)
-    with hy.read_only():
+    with hy.read_only(str(fleet.path)):
         assert hy.git(str(fleet.path), "config", "x.mine").strip() == "kept"
         assert hy.git(str(fleet.path), "config", "core.fsmonitor").strip() == "false"
 

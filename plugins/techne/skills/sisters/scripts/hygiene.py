@@ -553,6 +553,7 @@ BUSY_UNKNOWN = "cannot tell whether a process is using it"
 UNCOMMITTED = " uncommitted change(s)"
 ACTIVITY_UNKNOWN = "too many ignored files"
 BUSY_LIVE = "a live process is using it"
+SUBMODULE = "it holds a submodule, whose own commits may be nowhere else"
 ACTIVE_PREFIX = "active "
 STALE_INDEX = "stale index on branch "
 ORPHANED = "orphaned: HEAD names a branch that does not exist, "
@@ -847,7 +848,10 @@ def promisor(wpath: str) -> bool:
 
 def scratch_objects(path: str, tmp: str) -> dict[str, str] | None:
     """The environment in which git reads PATH's objects and stores any it makes in TMP, a
-    throwaway folder; None when git cannot say where PATH's objects are."""
+    throwaway folder; None when git cannot say where PATH's objects are, and nothing to add when
+    it does so already (read_only)."""
+    if "GIT_OBJECT_DIRECTORY" in git_base_env():
+        return {}
     objects = (_git_ok(path, "rev-parse", "--path-format=absolute", "--git-path", "objects")
                or "").strip()  # fmt: skip
     if not objects:
@@ -1217,6 +1221,8 @@ def worktree_blockers(
         found, unknown = hand_made(wpath, ignored, base if current else "")
         if found or unknown:
             blockers = [f"ignored files that are not build output: {found}" if found else unknown]
+    if look and not blockers and has_submodule(wpath):  # its own commits are in no pull request
+        blockers = [SUBMODULE]
     return Hold(blockers, proof, head)
 
 
@@ -1654,10 +1660,17 @@ def print_env() -> None:
     print(sh_function("sister_slug", slugs))
 
 
-def read_only() -> contextlib.AbstractContextManager[None]:
-    """Git here starts no file watcher, which writes in `.git` and stays running, and fetches no
-    object that a partly cloned submodule lacks."""
-    return git_env({"core.fsmonitor": "false"}, GIT_NO_LAZY_FETCH="1")
+@contextlib.contextmanager
+def read_only(path: str) -> Generator[None]:
+    """Git here starts no file watcher, which writes in `.git` and stays running, fetches no
+    object that a partly cloned submodule lacks, and stores what it makes of PATH's (a merge, an
+    index, the folders of a sparse one) in a throwaway folder."""
+    with tempfile.TemporaryDirectory(prefix="techne-survey-") as tmp:
+        scratch = scratch_objects(path, tmp)
+        if scratch is None:
+            raise RuntimeError(f"git cannot say where the objects of {path} are")
+        with git_env({"core.fsmonitor": "false"}, GIT_NO_LAZY_FETCH="1", **scratch):
+            yield
 
 
 def survey(targets: list[Target], me: str, fetch: bool = True) -> list[Repo]:
@@ -1669,7 +1682,7 @@ def survey(targets: list[Target], me: str, fetch: bool = True) -> list[Repo]:
             repos.append(repo)
             continue
         try:
-            with contextlib.nullcontext() if fetch else read_only():
+            with contextlib.nullcontext() if fetch else read_only(path):
                 repo.items = collect(name, path, slug, me, fetch_prs(slug), repo, fetch)
         except (RuntimeError, OSError) as exc:  # one broken repo never stops the rest
             repo.error = str(exc)

@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from conftest import CLEANUP_SCRIPT, HYGIENE_SCRIPT, ROOT, _load
+from conftest import CLEANUP_SCRIPT, HYGIENE_SCRIPT, ROOT, _load, load_hygiene
 
 TC = ROOT / "plugins" / "techne" / "_shared" / "techne_config.py"
 SCRIPTS = ROOT / "plugins" / "techne" / "skills" / "sisters" / "scripts"
@@ -341,7 +341,7 @@ def test_the_read_only_scripts_resolve_through_named_checkout():
 
 @pytest.fixture
 def hy():
-    return _load("techne_hygiene_468", HYGIENE_SCRIPT)
+    return load_hygiene("techne_hygiene_468")
 
 
 def env_of(home: Path) -> subprocess.CompletedProcess:

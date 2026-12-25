@@ -17,10 +17,16 @@ Branch `feat/hygiene-no-fetch`, one PR to techne. For klepsydra#621: its cleanup
 - Run on five real repos (3 to 21 s each): no file in `.git` was made, removed or rewritten. In techne git renewed the date of 62 objects it already had.
 - Each of 17 guards broken on purpose turns a test red.
 
+- Reviews two to four: no copy of a default branch that moved is proof; every index is read through a copy that keeps its time; origin's main is read by its full name, as a tag or a
+  local branch can be called `origin/main`; a merged worktree with a submodule is held; the whole survey stores its objects in a throwaway folder.
+- **12-24 and 12-25: breaking the guard against `--no-fetch --auto` ran the real cleanup from its own test, and three merged worktrees went.** Their commits are on GitHub. Now every
+  test has an empty home, `hygiene.py` is loaded without a roster, and a removal on the real roster fails its test (`tests/conftest.py`). New bug class: `live-ammunition-test`.
+- Mutants of `hygiene.py` run only in a `bwrap` box where `/home`, `/mnt` and the network do not exist. 40 of 40 guards caught there.
+
 ## Next
 
-- A second independent review, CI, merge. Then klepsydra's `fleet tidy` calls `hygiene.py --json --no-fetch`.
-- #682 is merged (64dca236). `clean_finished_work` stays off until both accounts have it and the planted case is kept by the installed copy.
+- A fifth independent review (its broken copies in the box too), CI, merge. Then klepsydra's `fleet tidy` calls `hygiene.py --json --no-fetch`.
+- `clean_finished_work` stays off until removals go to klepsydra's holding folder and can be undone.
 - Later: the looks of one run could outlast its deadline on a much larger roster (all of techne's checkouts take 115 s of 240 s).
 - Later: every built docs site is held. A list written by the docs build would prove it.
 

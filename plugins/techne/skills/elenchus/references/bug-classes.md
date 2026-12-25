@@ -1,4 +1,4 @@
-<!-- budget: 4400 words -->
+<!-- budget: 4550 words -->
 # Bug-class catalog
 
 Every class of bug this fleet has already paid for once. Authors walk it before asking for review; readers walk it while reviewing and tag each Blocking or Should-fix finding with its class slug. A finding that fits no class is tagged `new: <short name>`, and the daily fold-back adds it here from the findings ledger (see **After merge** in SKILL.md).
@@ -170,6 +170,13 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Guard:** read the verdicts side by side along one dimension; trip the control by silencing one cell and requiring the verdict to flip.
 - **Incidents:** pharos#31 (2026-08-16): one of eight verdicts used `bool(filtered_list)`, and a reproduce pass and `/code-review high` both missed it.
 - **Reviewed:** 2026-11-20
+
+### live-ammunition-test: A destructive command's test trusts the code under test
+
+- **Symptom:** a test calls a command that deletes, and only the guard it checks stops a real run; break that guard and the test acts on the real machine.
+- **Question:** if every guard in the code under test were gone, what could this test still reach?
+- **Guard:** the test setup, not the code, plants the home, config and targets, and fails a removal aimed at the real ones. Mutants run where the real files do not exist (`bwrap` with `/usr`, `/etc` and a box of copies, or a CI runner), proven first by a failing `ls /home`.
+- **Incidents:** techne#684 (2026-12-25): with the guard against `--no-fetch --auto` broken on purpose, its own test ran the real cleanup and removed three merged worktrees.
 
 ### vacuous-guard: A guard or check that cannot fail
 

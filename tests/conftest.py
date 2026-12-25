@@ -15,10 +15,12 @@ from rules and logging every call.
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import os
 import pathlib
+import pwd
 import re
 import shlex
 import shutil
@@ -27,7 +29,7 @@ import sys
 import time
 import tomllib
 import types
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 
 import pytest
 
@@ -304,6 +306,16 @@ def _private_state_home(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
 
 
+# Before any test plants a home of its own: what no test may ever clean.
+REAL_ROSTER = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir) / ".claude" / "techne.toml"
+
+
+@pytest.fixture(autouse=True)
+def _empty_home(monkeypatch, tmp_path_factory):
+    """Every test, and every script it runs, has an empty home: no roster of repos, no login."""
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("empty-home")))
+
+
 def locked_versions(lock: pathlib.Path) -> dict[str, set[str]]:
     """Package name -> the versions a uv.lock pins for it."""
     out: dict[str, set[str]] = {}
@@ -378,9 +390,32 @@ def sl() -> types.ModuleType:
     return _load("techne_slides", SLIDES_SCRIPT)
 
 
+def load_hygiene(name: str) -> types.ModuleType:
+    """hygiene.py, which removes worktrees, without this machine's list of repos. A test that
+    reaches a removal by mistake, or because the guard it is about is broken, then finds none."""
+    module = _load(name, HYGIENE_SCRIPT)
+    vars(module)["TECHNE_TOML"] = pathlib.Path(os.devnull) / "techne.toml"  # never exists
+    for entry in ("run_auto", "apply", "remove_folder"):
+        vars(module)[entry] = never_on_the_real_roster(module, getattr(module, entry))
+    return module
+
+
+def never_on_the_real_roster(module: types.ModuleType, entry: types.FunctionType) -> Callable:
+    """ENTRY, a way to a removal, failing the test when it would act on this machine's repos. It
+    stands here, not in hygiene.py: a check inside the code under test breaks along with it."""
+
+    @functools.wraps(entry)
+    def checked(*args, **kwargs):
+        if os.path.realpath(module.TECHNE_TOML) == os.path.realpath(REAL_ROSTER):
+            pytest.fail(f"{entry.__name__} was called with this machine's own roster")
+        return entry(*args, **kwargs)
+
+    return checked
+
+
 @pytest.fixture(scope="session")
 def hy() -> types.ModuleType:
-    return _load("techne_hygiene", HYGIENE_SCRIPT)
+    return load_hygiene("techne_hygiene")
 
 
 @pytest.fixture(scope="session")
