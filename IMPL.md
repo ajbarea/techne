@@ -1,42 +1,26 @@
-# A read-only survey: `hygiene.py --no-fetch`
+# Nothing only this clone has is lost: `hygiene.py` and #545, #685, #686
 
-Branch `feat/hygiene-no-fetch`, one PR to techne. For klepsydra#621: its cleanup report asks `hygiene.py` what is finished, and a report must change nothing.
+Branch `fix/hygiene-local-only-545`, one PR to techne, part of klepsydra#621. Automatic cleanup (`clean_finished_work`) stays off until #545 and #685 are closed and klepsydra's holding folder can
+undo a removal.
 
 ## Done
 
-- Measured on planted repos: a survey changed 11 paths in `.git`. `git fetch --prune` drops the refs and reflogs of branches deleted on GitHub, and the check for an open PR that
-  already landed stores a merge tree among the repo's objects.
-- `--no-fetch` skips the fetch and reports a partial clone as an error (reading one can fetch). It is refused with `--apply`, `--auto` and `--hook`.
-- The merge tree goes to a throwaway object folder in every mode, through `scratch_objects()`, which `index_tree()` now uses too.
-- Tests: every file of the clone and its origin is the same after a survey; work that landed since the last fetch is held; a partial clone; the refused pairs.
-- First review: a verdict that rests on a ref origin has since moved is held (`git ls-remote`, which stores nothing); no file watcher is started; an open PR with commits this clone
-  lacks is not called landed.
-
-- Also here, two leftovers of #682's last review: text after the filled-in path in a `python -m venv` `activate` is found, and the docs name files whose times were all renewed together.
-
-- Run on five real repos (3 to 21 s each): no file in `.git` was made, removed or rewritten. In techne git renewed the date of 62 objects it already had.
-- Each of 17 guards broken on purpose turns a test red.
-
-- Reviews two to four: no copy of a default branch that moved is proof; every index is read through a copy that keeps its time; origin's main is read by its full name, as a tag or a
-  local branch can be called `origin/main`; a merged worktree with a submodule is held; the whole survey stores its objects in a throwaway folder.
-- **12-24 and 12-25: breaking the guard against `--no-fetch --auto` ran the real cleanup from its own test, and three merged worktrees went.** Their commits are on GitHub. Now every
-  test has an empty home and starts in an empty folder, `hygiene.py` is loaded without a roster, and a removal on the real roster fails its test (`tests/conftest.py`). Only Playwright's
-  browsers and rustup are passed on. New bug class: `live-ammunition-test`.
-- Mutants of `hygiene.py` run only in a `bwrap` box where `/home`, `/mnt` and the network do not exist. All 71 guards caught there.
-- Fifth review: a worktree of another clone at a finished one's old place is held.
-- Reviews six to eight kept finding ways to lose a worktree that was moved, so (the orchestrator's decision) no mode removes the record of a gone folder or its branch any more: they
-  are listed as held, one line per repo. Held too: a folder two records name, one that lost its `.git`, one reached through a link. Ninth: a branch that is an alias is never removed
-  (deleting it deleted the branch it names), and files under the user's own clean filter hold a worktree. The installed plugin has these faults: once merged, tell the orchestrator, who updates both accounts.
+- **Commits only a reflog names** (after a reset, an amend, a rebase) are saved before anything goes: `keep_commits()` puts one ref in `refs/techne/removed/BRANCH/ID` on an empty commit whose parents
+  they are. It reads the HEAD reflog, the branch's or remote branch's reflog, `ORIG_HEAD` and the worktree's own refs. Holding instead was measured first: 3 of 5 finished branches in four repos
+  had such commits, so a hold would have stopped nearly every cleanup. A ref keeps a commit for good, a reflog 30 days ([git gc](https://git-scm.com/docs/git-gc)).
+- **Edits `git status` does not show** hold the worktree: `unlike_index()` compares every tracked file with the index (an uninstalled clean filter, one the PR dropped, an edit under the same times).
+  `status` runs with `core.ignoreCase`, `core.fsmonitor` and `core.untrackedCache` off, so an untracked `BASE` beside `base` shows.
+- **#685**: a branch that any PR was opened against, or that an alias names, is never offered. Four PRs in four repos ever had such a base.
+- **#686**: the line for a gone worktree gives the commit only its record names; three words and three untested guards.
+- Every guard broken on purpose is caught, in the box only: 36 new ones, and the 71 of #684.
 
 ## Next
 
-- An eleventh independent review (in the box), CI, merge. Then klepsydra's `fleet tidy` calls `hygiene.py --json --no-fetch`.
-- `clean_finished_work` stays off until removals go to klepsydra's holding folder and can be undone, and until #545 and #685 are closed: older faults the reviews found, which do
-  not hold this merge.
+- An independent review (in the box) until one comes back clean, CI, merge. Then the orchestrator updates the plugin on both accounts, and klepsydra's pin in `scripts/ci-gate-finished.sh` moves.
 - Later: the looks of one run could outlast its deadline on a much larger roster (all of techne's checkouts take 115 s of 240 s).
 - Later: one unreadable worktree makes its whole repo an error, and `--auto` then skips the repo without a word. A worktree folder whose name is not UTF-8 stops the whole report.
 - Later: every built docs site is held. A list written by the docs build would prove it.
 
 ## Verify
 
-`uv run pytest tests/test_sisters_hygiene.py -k no_fetch`, then `make lint`.
+Tests and mutants of `hygiene.py` run only in a `bwrap` box where `/home`, `/mnt` and the network do not exist: a broken copy once ran the real cleanup from its own test. Then `make lint`.

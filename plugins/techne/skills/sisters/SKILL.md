@@ -168,7 +168,7 @@ What the script counts as safe, and what it never touches:
 - A remote branch is deleted only from the user's own PR, merged into the default branch. A remote branch with no PR is never deleted: it may be a long-lived branch or a teammate's.
 - Stashes and uncommitted changes are reported, never removed.
 - The default branch comes from GitHub, not the clone's `origin/HEAD`, which goes stale.
-- `--apply` surveys again and removes only items still safe at the same tip, deleting with compare-and-delete (`update-ref -d <sha>`, `--force-with-lease`), and removes worktrees without `--force`. Anything that moved is kept and named.
+- `--apply` surveys again and removes only items still safe at the same tip, deleting with compare-and-delete (`update-ref -d <sha>`, `--force-with-lease`), and removes worktrees without `--force`. Anything that moved is kept and named. Commits that only the reflogs of a removed item still name are saved first under `refs/techne/removed/`; the output names the ref, so pass it on.
 
 ### Done-log harvest
 
