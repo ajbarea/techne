@@ -1,4 +1,12 @@
-# A read-only survey: `hygiene.py --no-fetch`
+# IMPL
+
+## Branch test/no-live-targets: no test can reach real files
+
+- **Slice** (test setup only): `tests/test_quality_run.py` moves every folder `quality/run.py` names under its work folder, where the finished paid runs are kept, to one of each test's own.
+- **Verify**: `uv run pytest tests/test_quality_run.py`
+- **Next**: PR, a fresh Opus review until one is clean, merge.
+
+## A read-only survey: `hygiene.py --no-fetch`
 
 Branch `feat/hygiene-no-fetch`, one PR to techne. For klepsydra#621: its cleanup report asks `hygiene.py` what is finished, and a report must change nothing.
 
