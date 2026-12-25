@@ -107,6 +107,7 @@ def fleet(tmp_path, monkeypatch, hy):
         "GIT_COMMITTER_NAME": "t",
         "GIT_COMMITTER_EMAIL": "t@t",
         "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig"),
+        "GIT_CONFIG_NOSYSTEM": "1",  # GitHub's runners set up Git LFS there
     }.items():
         monkeypatch.setenv(key, value)
     origin, clone = tmp_path / "origin.git", tmp_path / "repo"
@@ -1663,6 +1664,28 @@ def test_a_closed_pull_request_of_a_branch_that_lives_on_is_still_listed(fleet, 
     assert "- repo: remote-branch `develop`: PR #1 closed without merging" in text
 
 
+@pytest.mark.parametrize("why", ["based", "merges", "an alias"])
+@pytest.mark.parametrize("at", ["remote-branch", "local-branch", "worktree"])
+def test_commits_stranded_on_a_merged_feature_branch_are_listed(fleet, auto, at, why):
+    """A PR stacked on it once does not make it a `develop`: nobody merges these again."""
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    if why == "an alias":
+        sh(fleet.path, "symbolic-ref", "refs/heads/short", "refs/heads/feat/a")
+    else:
+        setattr(fleet.prs, why, {"feat/a": 2})
+    sh(fleet.path, "checkout", "-q", "feat/a")
+    commit(fleet.path, "stranded")
+    sh(fleet.path, "push", "-q", "origin", "feat/a")
+    sh(fleet.path, "checkout", "-q", "main")
+    if at == "remote-branch":
+        sh(fleet.path, "update-ref", "-d", "refs/heads/feat/a")
+    elif at == "worktree":
+        add_worktree(fleet, "a", "feat/a")
+    text = auto()
+    assert f"{at} `" in text
+    assert "1 commit(s) added after PR #1 merged" in text
+
+
 @pytest.mark.parametrize("name", ["feat/a", "develop"])
 @pytest.mark.parametrize("at", ["worktree", "local-branch"])
 def test_later_commits_on_a_branch_that_lives_on_are_still_reported(fleet, auto, at, name):
@@ -2124,16 +2147,20 @@ def test_nothing_is_fetched_when_origin_has_nothing_new(fleet, hy, monkeypatch, 
 
 @pytest.mark.parametrize("kind", ["worktree", "orphan", "gone record"])
 @pytest.mark.parametrize("still", [True, False])
+@pytest.mark.parametrize("head", ["", "origin/HEAD leads to it"])
 def test_a_branch_gone_from_origin_is_no_name_that_keeps_a_commit(
-    fleet, hy, auto, tmp_path, kind, still
+    fleet, hy, auto, tmp_path, kind, still, head
 ):
-    """Its ref stays here, but the user's own next `git fetch --prune` drops it."""
+    """Its ref stays here, but the user's own next `git fetch --prune` drops it. origin/HEAD goes on
+    leading to a default branch that was renamed on GitHub."""
     tip = fleet.branch("feat/a", "a1")
     wt = add_worktree(fleet, "a", "feat/a")
     fleet.prs["feat/a"] = pr(1, "MERGED", tip)
     lost = commit(wt, "lost")
     sh(wt, "push", "-q", "origin", "HEAD:refs/heads/theirs")
     sh(wt, "reset", "-q", "--hard", tip)
+    if head:
+        sh(fleet.path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/theirs")
     if kind != "worktree":
         sh(fleet.path, "update-ref", "-d", "refs/heads/feat/a")
     if kind == "gone record":
@@ -2252,12 +2279,62 @@ def test_a_fetch_that_fails_for_another_reason_is_an_error(fleet, hy, auto, tmp_
     assert "Not cleaned: this repo cannot be read (1):\n- repo: git fetch in " in text
 
 
+@pytest.mark.parametrize("how", ["origin went away", "too slow"])
+def test_an_origin_lost_in_the_middle_ends_quietly(fleet, hy, auto, tmp_path, monkeypatch, how):
+    """It named its branches, and then the network went: no fault of the repo."""
+    news(tmp_path)
+    if how == "too slow":
+        real = hy.sp
+
+        def slow(cmd, *args, **kwargs):
+            if "fetch" in cmd:
+                raise RuntimeError("git fetch: timed out")
+            return real(cmd, *args, **kwargs)
+
+        monkeypatch.setattr(hy, "sp", slow)
+    else:
+        once = tmp_path / "once"
+        serve = f"mkdir {once} 2>/dev/null && git-upload-pack"
+        sh(fleet.path, "config", "remote.origin.uploadpack", serve)
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME)
+    assert repo.error and repo.away
+    if how != "too slow":
+        once.rmdir()
+    assert auto() == ""
+
+
+def test_the_audits_own_fetch_drops_nothing_either(hy):
+    """checks.md has a fetch of its own, and it needs every option of the survey's."""
+    text = (Path(hy.__file__).parents[1] / "references/checks.md").read_text()
+    (command,) = re.findall(r"git -C [^\n]*(?:\\\n[^\n]*)?\bfetch\b[^\n]*", text)
+    assert [w for w in command.split() if w in hy.FETCH] == list(hy.FETCH)
+
+
+def test_a_partial_clone_fetches_no_pull_request_head(fleet, hy, tmp_path):
+    """One fetch for each that it lacks, with hundreds of them merged by a squash."""
+    origin = tmp_path / "origin.git"
+    for key in ("allowFilter", "allowAnySHA1InWant"):
+        sh(origin, "config", f"uploadpack.{key}", "true")
+    partial = tmp_path / "partial"
+    subprocess.run(
+        ["git", "clone", "-q", "--filter=blob:none", f"file://{origin}", str(partial)], check=True
+    )
+    head = fleet.branch("feat/a", "a1")
+    sh(fleet.path, "push", "-q", "origin", f"{head}:refs/pull/1/head")
+    lost = commit(partial, "lost")
+    sh(partial, "reset", "-q", "--hard", "HEAD~1")
+    assert hy.unnamed(str(partial), {lost}, {head}, ()) == [lost]
+    batch = ["git", "-C", str(partial), "cat-file", "--batch-all-objects", "--batch-check"]
+    assert head not in subprocess.run(batch, capture_output=True, text=True, check=True).stdout
+
+
 # ----------------------------------------- one repo or worktree that cannot be read --
 
 
 def without_git_lfs(path: Path) -> None:
     """Git LFS is set up, and its program is not on PATH: git then cannot compare its files."""
     for key, value in {
+        "filter.lfs.process": "no-such-git-lfs filter-process",  # git asks this one first
         "filter.lfs.clean": "no-such-git-lfs clean -- %f",
         "filter.lfs.smudge": "cat",
         "filter.lfs.required": "true",

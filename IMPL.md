@@ -16,7 +16,9 @@ Branch `fix/hygiene-never-prune-687`, one PR to techne, part of klepsydra#621. `
 ## State, 2026-12-25 13:30
 
 - ✅ Code, planted cases and docs are in PR #692 (code head b3dd5d93). Suite green in the box, `make lint` clean. `nfmut3.py`: 79 mutants, all caught (11 survived the first run, and their tests were added). `nfmut2.py`: 66 caught, none survived, 16 name lines that changed. `nfmut.py`: 65 caught, 6 name changed lines; one survived at first, because the new hold for an unreadable worktree hid it from its test (fixed). Put `uv` on `PATH` in the box, or its tests are skipped and a mutant survives.
-- 📋 **No review has counted yet.** Round 1 runs since 2026-12-25 afternoon: `/code-review medium`, then a fresh Opus reader.
+- ✅ CI was red at d4fe3ed6, 3 tests: `--auto` named sisters never cloned here (the code was wrong), and two tests read the runner's own Git LFS setup (the tests were wrong).
+- ✅ Round 1, first half (`/code-review medium`): 6 findings, all fixed with a test each. `nfmut4.py`: 15 mutants of these fixes, all caught.
+- 📋 Round 1, second half: a fresh Opus reader on the pushed head.
 - `.claude/worktrees/rev-692-r1` (detached at b3dd5d93) was made for that reader and holds nothing: use it again or remove it.
 
 ## Next, in this order

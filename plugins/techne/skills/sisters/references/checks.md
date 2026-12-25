@@ -118,14 +118,15 @@ Fast check: is any repo's local `main` out of sync with `origin/main`?
 
 ```
 for repo in $SISTERS; do
-  git -C "$(sister_path "$repo")" fetch --quiet --no-prune --no-prune-tags origin
+  git -C "$(sister_path "$repo")" -c maintenance.auto=false -c gc.auto=0 -c core.logAllRefUpdates=always \
+    fetch --quiet --no-prune --no-prune-tags --no-recurse-submodules --no-write-fetch-head origin
   behind=$(git -C "$(sister_path "$repo")" rev-list --count main..origin/main 2>/dev/null)
   ahead=$(git -C "$(sister_path "$repo")" rev-list --count origin/main..main 2>/dev/null)
   echo "$repo: ahead=$ahead behind=$behind"
 done
 ```
 
-`--no-prune` stays, whatever the user's `fetch.prune` says: a prune deletes the reflog of a branch GitHub deleted, which can be the last record of a commit.
+These are the options of the survey's own fetch (`FETCH` in `hygiene.py`), and they stay whatever the user's settings say: a prune deletes the reflog of a branch GitHub deleted, and git's automatic maintenance the record of a worktree whose folder is gone. Each can be the last record of a commit.
 
 Report any non-zero ahead/behind. Behind = pull to catch up. Ahead = unpushed commits, investigate before continuing work.
 

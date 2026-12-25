@@ -1084,8 +1084,9 @@ KEPT_REFS = "refs/techne/removed/"
 
 def at_origin_still(gone: Collection[str]) -> list[str]:
     """For rev-list: every remote branch, but those GONE from origin. The survey leaves their refs,
-    but the user's next `git fetch --prune` drops them, so they keep no commit."""
-    return [*(f"--exclude=origin/{branch}" for branch in sorted(gone)), "--remotes"]
+    but the user's next `git fetch --prune` drops them, so they keep no commit. origin/HEAD is an
+    alias, and may still lead to one of them."""
+    return [*(f"--exclude=origin/{branch}" for branch in ("HEAD", *sorted(gone))), "--remotes"]
 
 
 def logged(path: str, gitdir: str, ref: str) -> set[str]:
@@ -1130,14 +1131,16 @@ def unnamed(
 ) -> list[str]:
     """The newest of the commits SHAS that no tag and no branch reaches, here or on origin (GONE:
     see at_origin_still), BRANCH left out on both sides, nor one of ALSO. One git has already
-    dropped cannot be lost."""
+    dropped cannot be lost, and one that is not here yet is not fetched (a partial clone would ask
+    origin for each pull request head it lacks, one by one)."""
     if not shas:
         return []
     here, there = ([f"--exclude={branch}"], {branch, *gone}) if branch else ([], gone)
-    out = git(
-        path, "rev-list", "--ignore-missing", "--parents", *sorted(shas), "--not", *sorted(also),
-        *here, "--branches", "--tags", *at_origin_still(there),
-    )  # fmt: skip
+    with git_env({}, GIT_NO_LAZY_FETCH="1"):
+        out = git(
+            path, "rev-list", "--ignore-missing", "--parents", *sorted(shas), "--not",
+            *sorted(also), *here, "--branches", "--tags", *at_origin_still(there),
+        )  # fmt: skip
     rows = [line.split() for line in out.splitlines()]
     older = {parent for row in rows for parent in row[1:]}
     return [row[0] for row in rows if row[0] not in older]
@@ -1584,8 +1587,10 @@ FETCH = (
 def fetch_origin(path: str, there: dict[str, str]) -> dict[str, list[str]]:
     """Bring PATH up to THERE, the branches origin has. git cannot store a new `x/y` beside the
     old ref of an `x` that is gone from origin, nor the reverse, and then fails although it stored
-    the rest: returned as {x: [x/y]}. Any other failure raises."""
-    done = sp(["git", "-C", path, *FETCH])
+    the rest: returned as {x: [x/y]}. Any other failure raises, as Away when origin was too slow or
+    does not answer any more."""
+    with asking():
+        done = sp(["git", "-C", path, *FETCH])
     if done.returncode == 0:
         return {}
     known = last_fetched(path)
@@ -1596,6 +1601,8 @@ def fetch_origin(path: str, there: dict[str, str]) -> dict[str, list[str]]:
     }
     blocked = {old: names for old, names in blocked.items() if names}
     if not blocked:
+        with asking():
+            on_origin_now(path)
         raise RuntimeError(f"git fetch in {path}: {done.stderr.strip() or done.returncode}")
     return blocked
 
@@ -1730,6 +1737,9 @@ def collect(
     # A merged PR does not finish a branch that others start from (a `develop` whose release was
     # merged), nor one that an alias names, which would then lead nowhere.
     living = {b: LIVES_ON for b in {*prs, *locals_} if LONG_LIVED.fullmatch(b)}
+    # Those get commits after a release too. A branch that is living for another reason may be a
+    # feature branch under another one, where a commit after the merge is stranded.
+    goes_on = set(living)
     living |= {b: f"{n} pull requests of it have merged" for b, n in prs.merges.items() if n > 1}
     living |= {b: f"PR #{n} was opened against it" for b, n in prs.based.items()}
     stays: set[str] = set()  # finished but for that: nothing for a person to clear
@@ -1749,7 +1759,7 @@ def collect(
         if group == "remove" and branch in living:
             group, reason = "review", f"{reason}, but {living[branch]}"
             stays.add(branch)
-        elif branch in living and (prs.get(branch) or {}).get("state") == "MERGED":
+        elif branch in goes_on and (prs.get(branch) or {}).get("state") == "MERGED":
             # Its commits since the release are on origin too, where it goes on.
             if there.get(branch) == known.get(branch) and is_ancestor(path, sha, on_origin(branch)):
                 stays.add(branch)
@@ -1864,10 +1874,10 @@ def collect(
         group, reason = judge_branch(path, sha, default, pr, me, remote=True)
         mine = bool(pr and pr.get("author", {}).get("login") == me)
         left = leftover(group, pr, []) if group == "review" and mine else ""
-        if branch in living:
-            left = "" if left == "held" else left  # it goes on, with commits after its release too
-            if group == "remove":
-                group, reason = "review", f"{reason}, but {living[branch]}"
+        if branch in goes_on and left == "held":
+            left = ""  # it has commits after its release nearly always
+        if group == "remove" and branch in living:
+            group, reason = "review", f"{reason}, but {living[branch]}"
         items.append(
             Item(
                 "remote-branch",
@@ -2594,7 +2604,7 @@ def clean_targets(paths: list[str], names: list[str], sweep: bool, log: Path) ->
     # A checkout that is not there is a sister not cloned on this machine, not a wrong entry: it is
     # skipped without a word, as before; a link to nowhere is still named.
     refused = [f"- {t[0]}: {t[3]}" for t in targets if len(t) > 3 and os.path.lexists(t[2])]
-    for target in targets:
+    for target in (t for t in targets if len(t) == 3):
         if over_deadline():
             break
         try:  # one repo's surprise must not stop the next, or lose the report of earlier removals

@@ -461,6 +461,7 @@ def test_auto_reports_a_refused_sister_and_cleans_nothing_in_it(hy, tmp_path, mo
     monkeypatch.setattr(hy, "execute", lambda *a, **k: pytest.fail("a refused repo was changed"))
     text = hy.clean_targets([str(tmp_path / "ws" / "a")], [], True, home / "log")
     assert "Not cleaned: fix its [[sisters]] entry" in text
+    assert "cannot be read" not in text  # named once, by its cause
     assert "- a: " in text and "has origin someone/else, not me/a" in text
 
 
