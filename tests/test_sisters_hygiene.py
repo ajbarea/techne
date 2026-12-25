@@ -3240,6 +3240,105 @@ def test_the_line_of_a_gone_worktree_counts_what_a_rebase_set_aside(fleet, hy):
         assert lost[:12] in items[GONE].reason
 
 
+@pytest.mark.parametrize("form", ["files", "reftable"])
+@pytest.mark.parametrize("since", ["", "moved", "deleted", "no log"])
+@pytest.mark.parametrize("name", ["notes.md", "a1"])
+def test_the_line_of_a_gone_worktree_names_staged_files(fleet, auto, tmp_path, name, since, form):
+    """git drops the record without a word, and its index is the last to name what they hold."""
+    if form == "reftable":
+        sh(fleet.path, "refs", "migrate", "--ref-format=reftable")
+    if since == "no log":  # none of the branch either, which git shows in its place
+        sh(fleet.path, "config", "core.logAllRefUpdates", "false")
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    (wt / name).write_text("hours of work")
+    sh(wt, "add", name)
+    shutil.rmtree(wt)
+    if since in ("moved", "deleted"):
+        ref = ["refs/heads/feat/a", "main"] if since == "moved" else ["-d", "refs/heads/feat/a"]
+        sh(fleet.path, "update-ref", *ref)
+    reason = fleet.survey()[GONE].reason
+    if (since, form) == ("deleted", "reftable"):  # git shows no log of a HEAD that leads nowhere
+        assert "git cannot tell whether files are staged in it" in reason
+        return
+    assert f"it holds 1 staged file(s), such as {name}, and they go with it" in reason
+    assert "such as " + name in auto()
+    command = shlex.split(reason.partition("first `git --git-dir")[2].partition("`")[0])
+    (tmp_path / "out").mkdir()
+    rest = [c.replace("EMPTY_FOLDER", str(tmp_path / "out")) for c in command[1:]]
+    subprocess.run(["git", f"--git-dir{command[0]}", *rest], cwd=tmp_path, check=True)
+    assert (tmp_path / "out" / name).read_text() == "hours of work"
+
+
+@pytest.mark.parametrize("form", ["files", "reftable"])
+@pytest.mark.parametrize(
+    "since", ["", "moved", "deleted", "no log", "a file removed", "never checked out"]
+)
+def test_a_gone_worktree_with_nothing_staged_adds_no_words(fleet, since, form):
+    if form == "reftable":
+        sh(fleet.path, "refs", "migrate", "--ref-format=reftable")
+    if since == "no log":  # none of the branch either, which git shows in its place
+        sh(fleet.path, "config", "core.logAllRefUpdates", "false")
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    (wt / "a1").write_text("not staged")
+    if since == "a file removed":
+        sh(wt, "rm", "-q", "--cached", "base")
+    elif since == "never checked out":
+        Path(sh(wt, "rev-parse", "--absolute-git-dir"), "index").unlink()
+    shutil.rmtree(wt)
+    if since == "moved":
+        sh(fleet.path, "update-ref", "refs/heads/feat/a", "main")
+    elif since == "deleted":
+        sh(fleet.path, "update-ref", "-d", "refs/heads/feat/a")
+    reason = fleet.survey()[GONE].reason
+    if (since, form) == ("deleted", "reftable"):
+        assert "git cannot tell whether files are staged in it" in reason
+        return
+    assert "staged" not in reason
+    assert "goes with it" not in reason
+
+
+def test_the_line_of_a_gone_worktree_says_when_its_index_cannot_be_read(fleet):
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    Path(sh(wt, "rev-parse", "--absolute-git-dir"), "index").write_text("damaged")
+    shutil.rmtree(wt)
+    assert "git cannot tell whether files are staged in it" in fleet.survey()[GONE].reason
+
+
+def test_the_line_of_a_gone_worktree_names_a_submodules_repository(fleet, tmp_path):
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    sh(lib, "init", "-q", "-b", "main")
+    commit(lib, "l1")
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    sh(wt, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", str(lib), "sub")
+    sh(wt, "commit", "-q", "-m", "sub")
+    record = sh(wt, "rev-parse", "--absolute-git-dir")
+    shutil.rmtree(wt)
+    reason = fleet.survey()[GONE].reason
+    assert f"a submodule's repository goes with it: look in `{record}/modules` first" in reason
+
+
+@pytest.mark.parametrize("form", ["files", "reftable"])
+@pytest.mark.parametrize("kind", ["cherry-pick", "rebase"])
+def test_the_line_of_a_gone_worktree_says_what_it_was_stopped_in(fleet, kind, form):
+    """A sequencer's list has short ids, which are not read as commits."""
+    if form == "reftable":
+        sh(fleet.path, "refs", "migrate", "--ref-format=reftable")
+    fleet.branch("feat/a", "a1")
+    fleet.branch("feat/b", "a1", "b2")
+    wt = add_worktree(fleet, "a", "feat/a")
+    (wt / "a1").write_text("other")
+    sh(wt, "commit", "-q", "-a", "-m", "other")
+    args = ["main..feat/b"] if kind == "cherry-pick" else ["--exec", "false", "feat/b"]
+    subprocess.run(["git", "-C", str(wt), kind, *args], capture_output=True)
+    shutil.rmtree(wt)
+    assert "is in progress, and its state goes with it" in fleet.survey()[GONE].reason
+
+
 # ------------------------------------------------------- whatever a damaged file raises --
 
 

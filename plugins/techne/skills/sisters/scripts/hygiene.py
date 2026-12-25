@@ -1368,6 +1368,12 @@ def root_ref(wpath: str, name: str) -> str:
     return (_git_ok(wpath, "rev-parse", "--verify", "--quiet", name) or "").strip()
 
 
+def in_progress(gitdir: str) -> bool:
+    """The worktree of the record GITDIR is stopped in one of IN_PROGRESS."""
+    files = any(os.path.exists(os.path.join(gitdir, f)) for f in IN_PROGRESS)
+    return files or any(root_ref(gitdir, name) for name in MIDWAY_REFS)
+
+
 def own_refs(wpath: str) -> str:
     """The first ref that belongs to this worktree alone, or why it is not known."""
     names = _git_ok(wpath, "for-each-ref", "--format=%(refname)", *OF_ONE_WORKTREE)
@@ -1600,8 +1606,7 @@ def worktree_blockers(
     own = own_refs(wpath)
     nested = [o for o in others if o.startswith(wpath + os.sep)]
     gitdir = gitdir_of(wpath)
-    midway = bool(gitdir) and any(os.path.exists(os.path.join(gitdir, f)) for f in IN_PROGRESS)
-    midway = midway or any(root_ref(wpath, name) for name in MIDWAY_REFS)
+    midway = bool(gitdir) and in_progress(gitdir)
     ignored = [ln[3:].strip() for ln in lines if ln.startswith("!!")]
     last = last_activity(wpath, ignored)
     idle = IDLE_SECONDS if last is None else time.time() - last
@@ -1869,16 +1874,53 @@ NO_DOT_GIT = (
 )
 
 
+def records_of(path: str, wpath: str) -> list[str]:
+    """The git directories of PATH's repo whose record names the folder WPATH."""
+    here = os.path.realpath(wpath)
+    dirs = [str(d) for d in sorted(Path(common_dir(path)).glob("worktrees/*"))]
+    return [d for d in dirs if gitdir_target(d) == here]
+
+
+def staged_in(gitdir: str) -> str:
+    """What to say of files staged in the record GITDIR of a gone worktree, whose index is the
+    last to name what is in them; "" when there are none. They are looked for against the commit
+    its HEAD last moved to, and against HEAD, which another checkout may have moved or deleted."""
+    index = ("diff-index", "--cached", "--name-only", "--no-renames", "--diff-filter=d", "-z")
+    tips = [tip for tip in (_head_reflog_tip(gitdir), "HEAD") if tip]
+    told = [out for tip in tips if (out := _git_ok(gitdir, *index, tip, "--")) is not None]
+    if not told:
+        return "git cannot tell whether files are staged in it, so leave it until that is known"
+    if "" in told:
+        return ""
+    names = sorted(_paths(told[0]))
+    out = ["git", f"--git-dir={gitdir}", "--work-tree=EMPTY_FOLDER", "checkout-index", "--all"]
+    return (
+        f"it holds {len(names)} staged file(s), such as {printable(names[0])}, and they go with "
+        f"it: first `{shlex.join(out)}` writes its files to a folder you made"
+    )
+
+
+def goes_along(path: str, wpath: str) -> str:
+    """What else than commits goes with the record of the gone worktree WPATH, as blockers() asks
+    of one that stands: git drops the record without a word of any of it."""
+    said = []
+    for gitdir in records_of(path, wpath):
+        said.append(staged_in(gitdir))
+        if os.path.isdir(modules := os.path.join(gitdir, "modules")):
+            said.append(f"a submodule's repository goes with it: look in `{modules}` first")
+        if in_progress(gitdir):
+            said.append(f"{IN_PROGRESS_HOLD}, and its state goes with it")
+    return "".join(f"; {s}" for s in said if s)
+
+
 def only_recorded(
     path: str, wpath: str, head: str, ref: str, heads: Collection[str], at_origin: Mapping[str, str]
 ) -> list[str]:
     """The newest of the commits only the record of the gone worktree WPATH, at HEAD, names. What
     the reflog of its branch REF has too is not lost with the record, nor what one of HEADS
     reaches, see only_logged()."""
-    here = os.path.realpath(wpath)
-    dirs = [str(d) for d in Path(common_dir(path)).glob("worktrees/*")]
     found = {head} - {""}
-    for gitdir in (d for d in dirs if gitdir_target(d) == here):
+    for gitdir in records_of(path, wpath):
         found |= of_worktree(path, gitdir) | left_behind(path)
     also = {*branch_log(path, ref), *heads, f"--glob={KEPT_REFS}"}
     return unnamed(path, found, also, at_origin)
@@ -1985,7 +2027,7 @@ def collect(
             find = functools.partial(
                 only_recorded, path, wpath, head, wt.get("branch", ""), prs.heads, at_origin
             )
-            reason += keep_first(find, "this record", doubt)
+            reason += keep_first(find, "this record", doubt) + goes_along(path, wpath)
             items.append(Item("prune", label, "review", reason, sha=head, path=wpath, left="held"))
             continue
         branch = wt.get("branch", "").removeprefix("refs/heads/")
