@@ -381,6 +381,15 @@ def of_another_clone(wpath: str, main: str) -> bool:
     return not ours or common_dir(wpath) != ours
 
 
+TWO_RECORDS = "two of git's records name its folder, so whose work is in it cannot be told"
+
+
+def twice_recorded(trees: list[dict[str, str]], wpath: str) -> bool:
+    """`git worktree repair` run on a folder moved to a finished worktree's old place leaves both
+    records naming it: one's merged pull request, the other's work."""
+    return sum(t["worktree"] == wpath for t in trees) > 1
+
+
 # A worktree stopped in one of these keeps state only its git directory holds (an edited
 # rebase todo, a bisect log), which removing the worktree deletes.
 IN_PROGRESS = (
@@ -568,10 +577,8 @@ BUSY_UNKNOWN = "cannot tell whether a process is using it"
 UNCOMMITTED = " uncommitted change(s)"
 ACTIVITY_UNKNOWN = "too many ignored files"
 BUSY_LIVE = "a live process is using it"
-SUBMODULE = (
-    "it holds a submodule, whose own commits may be nowhere else"
-    " (once you have looked, git removes it only with --force)"
-)
+SUBMODULE = "it holds a submodule, whose own commits may be nowhere else"
+BY_FORCE = " (once you have looked, git removes it only with --force)"
 ACTIVE_PREFIX = "active "
 STALE_INDEX = "stale index on branch "
 ORPHANED = "orphaned: HEAD names a branch that does not exist, "
@@ -1232,7 +1239,7 @@ def worktree_blockers(
         if found or unknown:
             blockers = [f"ignored files that are not build output: {found}" if found else unknown]
     if look and not blockers and has_submodule(wpath):  # its own commits are in no pull request
-        blockers = [SUBMODULE]
+        blockers = [SUBMODULE + BY_FORCE]
     return Hold(blockers, proof, head)
 
 
@@ -1316,6 +1323,7 @@ def leftover(after: str, pr: dict | None, hold: list[str]) -> str:
 
 
 GONE = "directory is gone"
+NO_DOT_GIT = "its folder stands without its `.git`; `git worktree repair FOLDER` writes that again"
 MOVED_AWAY = "if the folder was moved, `git worktree repair FOLDER` links it again"
 
 
@@ -1341,6 +1349,8 @@ def judge_gone(
     """(group, reason) for the record of a worktree with nothing at its path. git calls it
     prunable, and that says no more: the folder may have been moved, with its work in it, or the
     whole repo renamed. So it goes only when what it had checked out is finished."""
+    if os.path.lexists(wt["worktree"]):
+        return "review", NO_DOT_GIT
     head, branch = wt.get("HEAD", ""), wt.get("branch", "").removeprefix("refs/heads/")
     if branch in judged:
         done = judged[branch][0] == "remove"
@@ -1358,7 +1368,9 @@ def collect(
     Without FETCH nothing in the repo is written, see --no-fetch."""
     items: list[Item] = []
     if fetch:
-        git(path, "fetch", "--quiet", "--prune", "origin")
+        # Its maintenance would drop the record of a folder that is gone for three months, merged
+        # or not (gc.worktreePruneExpire).
+        git(path, "fetch", "--quiet", "--prune", "--no-auto-maintenance", "origin")
     elif promisor(path):
         raise RuntimeError("a partial clone cannot be surveyed with --no-fetch: reading may fetch")
     moved = set() if fetch else origin_moved(path)
@@ -1396,7 +1408,9 @@ def collect(
         if "prunable" in wt:
             group, reason = records[wpath]
             pr = prs.get(wt.get("branch", "").removeprefix("refs/heads/"))
-            merged = bool(pr and pr["state"] == "MERGED")
+            merged = bool(pr and pr["state"] == "MERGED" and pr.get("baseRefName") == default)
+            if group == "remove" and not merged:
+                reason += f"; {MOVED_AWAY}"
             items.append(
                 Item(
                     "prune", label, group, reason, sha=head, path=wpath,
@@ -1433,6 +1447,8 @@ def collect(
             wpath, others, busy, branch, pr_number, pr_head, base, look, default not in moved
         )
         blockers = (["locked"] if "locked" in wt else []) + hold.blockers
+        if twice_recorded(trees, wpath):
+            blockers.append(TWO_RECORDS)
         if branch and in_use is None:
             blockers.append(IN_USE_UNKNOWN)
         if hold.proof:
@@ -1778,13 +1794,15 @@ def prune_record(path: str, item: Item) -> None:
     """Drop ITEM's record alone: `git worktree prune` would take every folder's that is not there,
     also one nobody approved. Looked at again first, as the folder may be back."""
     now = [t for t in worktrees(path) if t["worktree"] == item.path and "prunable" in t]
-    if not now or os.path.lexists(item.path):
-        raise RuntimeError("its folder is back, or its record went")
+    if not now:
+        raise RuntimeError("its record went, or its folder is back")
     if now[0].get("HEAD", "") != item.sha:
         raise RuntimeError("its commit changed since the survey")
     held = record_holds(path, item.path, item.sha)
     if held:
         raise RuntimeError(held)
+    if os.path.lexists(item.path):  # last, as git would delete a clean folder that is back
+        raise RuntimeError("its folder is back")
     git(path, "worktree", "remove", item.path)
 
 
@@ -1954,7 +1972,10 @@ def remove_worktree(repo: Repo, item: Item) -> str:
     gitdir_of.cache_clear()
     # Checked again at the last moment: a session may have started in it since
     # the survey. No --force, so git refuses on its own if a file lands after this.
-    others = [t["worktree"] for t in worktrees(repo.path) if t["worktree"] != item.path]
+    trees = worktrees(repo.path)
+    if twice_recorded(trees, item.path):
+        raise RuntimeError(f"held: {TWO_RECORDS}")
+    others = [t["worktree"] for t in trees if t["worktree"] != item.path]
     hold = worktree_blockers(
         item.path, others, busy_paths(), item.branch, item.pr_number, item.pr_head,
         repo.base,

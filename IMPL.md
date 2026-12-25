@@ -22,14 +22,14 @@ Branch `feat/hygiene-no-fetch`, one PR to techne. For klepsydra#621: its cleanup
 - **12-24 and 12-25: breaking the guard against `--no-fetch --auto` ran the real cleanup from its own test, and three merged worktrees went.** Their commits are on GitHub. Now every
   test has an empty home and starts in an empty folder, `hygiene.py` is loaded without a roster, and a removal on the real roster fails its test (`tests/conftest.py`). Only Playwright's
   browsers and rustup are passed on. New bug class: `live-ammunition-test`.
-- Mutants of `hygiene.py` run only in a `bwrap` box where `/home`, `/mnt` and the network do not exist. 54 of 54 guards caught there.
+- Mutants of `hygiene.py` run only in a `bwrap` box where `/home`, `/mnt` and the network do not exist. All 64 guards caught there.
 - Fifth review: a worktree of another clone at a finished one's old place is held.
 - Sixth review: a worktree folder that was moved, or a repo that was renamed, counted as gone, and its record was pruned. The record now goes only when its work is merged and it holds
-  nothing itself, alone, and the log names its commit. The installed plugin has this fault: once merged, tell the orchestrator, who updates both accounts.
+  nothing itself, alone, and the log names its commit. Seventh review: a folder two records name, and one that only lost its `.git`, are held. The installed plugin has these faults: once merged, tell the orchestrator, who updates both accounts.
 
 ## Next
 
-- A seventh independent review (in the box), CI, merge. Then klepsydra's `fleet tidy` calls `hygiene.py --json --no-fetch`.
+- An eighth independent review (in the box), CI, merge. Then klepsydra's `fleet tidy` calls `hygiene.py --json --no-fetch`.
 - `clean_finished_work` stays off until removals go to klepsydra's holding folder and can be undone.
 - Later: the looks of one run could outlast its deadline on a much larger roster (all of techne's checkouts take 115 s of 240 s).
 - Later: every built docs site is held. A list written by the docs build would prove it.
