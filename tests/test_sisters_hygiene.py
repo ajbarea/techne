@@ -769,6 +769,17 @@ def test_many_hidden_files_are_all_compared(fleet, hy):
     assert hy.hidden_changes(str(fleet.path)) == "h204"
 
 
+def test_an_ignored_file_whose_name_is_not_utf8_is_shown_and_held(fleet):
+    ignore(fleet, "*.txt")
+    sh(fleet.path, "config", "core.quotePath", "false")
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    a = add_worktree(fleet, "a", "feat/a")
+    (a / os.fsdecode(b"caf\xe9.txt")).write_text("mine")
+    held = fleet.survey()[("worktree", ".claude/worktrees/a")]
+    assert held.group == "review"
+    held.reason.encode("utf-8")
+
+
 def test_a_newline_in_a_name_cannot_forge_a_line_of_the_report(fleet):
     ignore(fleet, "build/")
     fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
