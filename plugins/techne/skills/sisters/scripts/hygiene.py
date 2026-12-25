@@ -41,7 +41,8 @@ worktree still has checked out, rebasing or bisecting is kept.
 the refs of branches deleted on GitHub. It asks origin for its branches (`git ls-remote`,
 which stores nothing) and holds whatever rests on one that moved since the last fetch. An
 origin that does not answer is an error, and so is a partial clone, since reading one can
-fetch. It goes with the report only, never with --apply or --auto.
+fetch. All that can change is the date of an object already there, which git renews when it
+works out the same merge again. It goes with the report only, never with --apply or --auto.
 
 --auto skips the plan: it surveys the roster plus each --path repo, removes the
 remove group straight away (execute() checks again at the last moment), and prints

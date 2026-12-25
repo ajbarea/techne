@@ -569,6 +569,16 @@ def test_no_fetch_writes_nothing_and_still_judges(fleet, hy, tmp_path):
     assert ("remote-branch", "gone") not in fleet.survey()  # the default survey pruned it
 
 
+def test_no_fetch_only_renews_the_date_of_an_object_it_makes_again(fleet, hy):
+    """The merge of a landed PR is a tree the repo has, and git touches it instead of storing it."""
+    tip = fleet.branch("feat/a", "a1")
+    sh(fleet.path, "push", "-q", "origin", "feat/a", "feat/a:main")
+    fleet.prs["feat/a"] = pr(1, "OPEN", tip)
+    before = {path: text for path, (_, text) in every_file(fleet.path).items()}
+    assert ("pr", "#1") in survey_unfetched(hy)
+    assert {path: text for path, (_, text) in every_file(fleet.path).items()} == before
+
+
 def test_no_fetch_holds_what_landed_since_the_last_fetch(fleet, hy):
     fleet.branch("spent", "s1")
     sh(fleet.path, "push", "-q", "origin", "spent:main")  # landed, and this clone knows it

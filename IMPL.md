@@ -14,6 +14,9 @@ Branch `feat/hygiene-no-fetch`, one PR to techne. For klepsydra#621: its cleanup
 
 - Also here, two leftovers of #682's last review: text after the filled-in path in a `python -m venv` `activate` is found, and the docs name files whose times were all renewed together.
 
+- Run on five real repos (3 to 21 s each): no file in `.git` was made, removed or rewritten. In techne git renewed the date of 62 objects it already had.
+- Each of 17 guards broken on purpose turns a test red.
+
 ## Next
 
 - A second independent review, CI, merge. Then klepsydra's `fleet tidy` calls `hygiene.py --json --no-fetch`.
