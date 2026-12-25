@@ -832,8 +832,9 @@ def test_many_gone_records_are_one_line(fleet, auto):
 
 
 @pytest.mark.parametrize("driver", ["strip", "lfs", "unused"])
-def test_what_a_clean_filter_takes_out_of_a_file_holds_it(fleet, hy, auto, driver):
+def test_what_a_clean_filter_takes_out_of_a_file_holds_it(fleet, hy, auto, driver, monkeypatch):
     """As nbstripout does with a notebook's outputs: git status shows nothing."""
+    monkeypatch.setenv("GIT_LITERAL_PATHSPECS", "1")  # a user's own setting
     if driver != "unused":
         (fleet.path / ".git/info/attributes").write_text(f"*.nb filter={driver}\n")
     sh(fleet.path, "config", f"filter.{driver}.clean", "sed /^out/d")
@@ -891,22 +892,48 @@ def test_a_worktree_that_is_no_longer_the_surveyed_one_stays(fleet, hy, change):
     assert wt.exists()
 
 
-def test_a_filter_git_cannot_look_up_holds_the_worktree(fleet):
-    sh(fleet.path, "config", "filter.a,b.clean", "cat")  # a comma ends a pathspec's magic word
+@pytest.mark.parametrize("name", ["a,b", "a\\b", "a)b"])
+def test_a_filter_git_cannot_look_up_holds_the_worktree(fleet, name):
+    sh(fleet.path, "config", f"filter.{name}.clean", "cat")
     fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
     add_worktree(fleet, "a", "feat/a")
     found = fleet.survey()[("worktree", ".claude/worktrees/a")]
     assert found.group == "review"
-    assert "git cannot list those of `a,b`" in found.reason
+    assert f"git cannot list those of `{name}`" in found.reason
 
 
-def test_a_gone_worktree_does_not_silence_a_branch_in_use_elsewhere(fleet, hy):
+@pytest.mark.parametrize("shared", [False, True])
+def test_a_gone_worktree_does_not_silence_a_branch_in_use_elsewhere(fleet, hy, shared):
     fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
     wt = add_worktree(fleet, "a", "feat/a")
     sh(wt, "-c", "sequence.editor=sed -i 1ibreak", "rebase", "-q", "-i", "main")
-    shutil.rmtree(add_worktree(fleet, "z", "--detach"))
+    shutil.rmtree(
+        share_worktree(fleet, "z", "feat/a") if shared else add_worktree(fleet, "z", "--detach")
+    )
     for items in surveys(fleet, hy):
         assert items[("local-branch", "feat/a")].left == "held"
+
+
+def test_a_gone_worktree_does_not_silence_unmerged_commits(fleet, auto):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    fleet.prs["feat/b"] = pr(2, "CLOSED", fleet.branch("feat/b", "b1"))
+    for name in "ab":
+        wt = add_worktree(fleet, name, f"feat/{name}")
+        if name == "a":
+            commit(wt, "later")
+        shutil.rmtree(wt)
+    text = auto()
+    assert "`feat/a`: 1 commit(s) added after PR #1 merged" in text
+    assert "`feat/b`: PR #2 closed without merging" in text
+    assert "2 worktree record(s)" in text
+
+
+def test_a_filter_that_is_a_process_counts(fleet, hy):
+    (fleet.path / ".git/info/attributes").write_text("a1 filter=long\n")
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    sh(fleet.path, "config", "filter.long.process", "long-running")
+    assert hy.filtered(str(wt)) == "a1 (`long`)"
 
 
 def test_an_alias_of_a_branch_is_never_removed(fleet, hy, auto, tmp_path):
@@ -915,11 +942,13 @@ def test_an_alias_of_a_branch_is_never_removed(fleet, hy, auto, tmp_path):
     tip = fleet.branch("feat/new", "n1")
     sh(fleet.path, "symbolic-ref", "refs/heads/feat/old", "refs/heads/feat/new")
     sh(fleet.path, "symbolic-ref", "refs/heads/master", "refs/heads/main")
+    sh(fleet.path, "update-ref", "refs/odd", "main")
+    sh(fleet.path, "symbolic-ref", "refs/heads/to-odd", "refs/odd")
     sh(fleet.path, "symbolic-ref", "HEAD", "refs/heads/master")
     add_worktree(fleet, "old", "feat/old")
     fleet.prs["feat/old"] = pr(1, "MERGED", tip)
     for items in surveys(fleet, hy):
-        for name, of in (("feat/old", "feat/new"), ("master", "main")):
+        for name, of in (("feat/old", "feat/new"), ("master", "main"), ("to-odd", "refs/odd")):
             found = items[("local-branch", name)]
             assert (found.group, found.auto) == ("review", False)
             assert f"of `{of}`" in found.reason

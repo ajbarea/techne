@@ -198,7 +198,9 @@ def filtered(wpath: str) -> str:
     said = _git_ok(wpath, "config", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$")
     drivers = {key.removeprefix("filter.").rpartition(".")[0] for key in (said or "").splitlines()}
     for driver in sorted(drivers - {"lfs"}):
-        names = _git_ok(wpath, "ls-files", "-z", "--", f":(top,attr:filter={driver})")
+        # A pathspec can only name a driver of plain letters; a backslash would match nothing.
+        look = ("--no-literal-pathspecs", "ls-files", "-z", "--", f":(top,attr:filter={driver})")
+        names = _git_ok(wpath, *look) if re.fullmatch(r"[\w-]+", driver, re.ASCII) else None
         if names is None:
             return f"git cannot list those of `{printable(driver)}`"
         if names:
@@ -1384,12 +1386,12 @@ def collect(
     gone = {t["worktree"] for t in trees if "prunable" in t}
 
     locals_, aliases = {}, {}
-    form = "--format=%(refname:lstrip=2) %(objectname) %(symref:lstrip=2)"
+    form = "--format=%(refname:lstrip=2) %(objectname) %(symref)"
     for line in git(path, "for-each-ref", form, "refs/heads/").splitlines():
         branch, sha, *alias = line.split()
         locals_[branch] = sha
         if alias:
-            aliases[branch] = alias[0]
+            aliases[branch] = alias[0].removeprefix("refs/heads/")
 
     judged: dict[str, tuple[str, str]] = {}
     for branch, sha in locals_.items():
@@ -1469,14 +1471,15 @@ def collect(
     for branch, (group, reason) in judged.items():
         ref = f"refs/heads/{branch}"
         users = users_of(in_use, ref, path)
+        finished = group == "remove"
         if in_use is not None and main_tree in in_use.get(ref, []):
             doing = "checked out" if trees[0].get("branch") == ref else "rebased or bisected"
             group, reason = "review", reason + f"; {doing} in the main checkout"
         elif users:  # a gone worktree's record, a rebase or a bisect: execute() would refuse
             group, reason = "review", reason + f"; in use by {', '.join(users)}"
         left = leftover(group, prs.get(branch), []) if group == "review" else ""
-        if in_use and users and gone.issuperset(in_use[ref]):
-            left = ""  # the line on the gone worktrees speaks for it
+        if finished and in_use and users and gone.issuperset(in_use[ref]):
+            left = ""  # only the gone worktrees hold it, and their line says so
         merged = bool(prs.get(branch) and prs[branch]["state"] == "MERGED")
         items.append(
             Item(

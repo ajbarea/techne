@@ -22,7 +22,7 @@ Branch `feat/hygiene-no-fetch`, one PR to techne. For klepsydra#621: its cleanup
 - **12-24 and 12-25: breaking the guard against `--no-fetch --auto` ran the real cleanup from its own test, and three merged worktrees went.** Their commits are on GitHub. Now every
   test has an empty home and starts in an empty folder, `hygiene.py` is loaded without a roster, and a removal on the real roster fails its test (`tests/conftest.py`). Only Playwright's
   browsers and rustup are passed on. New bug class: `live-ammunition-test`.
-- Mutants of `hygiene.py` run only in a `bwrap` box where `/home`, `/mnt` and the network do not exist. All 65 guards caught there.
+- Mutants of `hygiene.py` run only in a `bwrap` box where `/home`, `/mnt` and the network do not exist. All 71 guards caught there.
 - Fifth review: a worktree of another clone at a finished one's old place is held.
 - Reviews six to eight kept finding ways to lose a worktree that was moved, so (the orchestrator's decision) no mode removes the record of a gone folder or its branch any more: they
   are listed as held, one line per repo. Held too: a folder two records name, one that lost its `.git`, one reached through a link. Ninth: a branch that is an alias is never removed
@@ -30,8 +30,9 @@ Branch `feat/hygiene-no-fetch`, one PR to techne. For klepsydra#621: its cleanup
 
 ## Next
 
-- A tenth independent review (in the box), CI, merge. Then klepsydra's `fleet tidy` calls `hygiene.py --json --no-fetch`.
-- `clean_finished_work` stays off until removals go to klepsydra's holding folder and can be undone.
+- An eleventh independent review (in the box), CI, merge. Then klepsydra's `fleet tidy` calls `hygiene.py --json --no-fetch`.
+- `clean_finished_work` stays off until removals go to klepsydra's holding folder and can be undone, and until #545 and #685 are closed: older faults the reviews found, which do
+  not hold this merge.
 - Later: the looks of one run could outlast its deadline on a much larger roster (all of techne's checkouts take 115 s of 240 s).
 - Later: one unreadable worktree makes its whole repo an error, and `--auto` then skips the repo without a word. A worktree folder whose name is not UTF-8 stops the whole report.
 - Later: every built docs site is held. A list written by the docs build would prove it.
