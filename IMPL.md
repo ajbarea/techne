@@ -13,10 +13,17 @@ Branch `fix/hygiene-never-prune-687`, one PR to techne, part of klepsydra#621. `
 - The survey asks `git ls-remote` first and fetches only when a branch is new or moved, with `--no-prune`. A branch gone from origin keeps its ref here, is not listed, and counts as no name for a commit. One in the way of a new branch is listed as `old-ref`.
 - Every row of #687 and of its comment, each with a planted case. Found on the way: files in the folder of a submodule nobody checked out are invisible to `git status`, and `git worktree remove` deletes them; held now.
 
+## State, 2026-12-25 13:30
+
+- ✅ Code, planted cases and docs are in PR #692 (code head b3dd5d93). Suite green in the box, `make lint` clean. `nfmut3.py`: 79 mutants, all caught (11 survived the first run, and their tests were added). `nfmut2.py`: 66 caught, none survived, 16 name lines that changed. `nfmut.py` was stopped early: 3 caught, 3 name changed lines, 65 not run.
+- 📋 **No review has counted yet.** Round 1 was started and stopped by the move to another account, with no report. The rest of `nfmut.py` is still to run.
+- `.claude/worktrees/rev-692-r1` (detached at b3dd5d93) was made for that reader and holds nothing: use it again or remove it.
+
 ## Next, in this order
 
-1. Fresh reviews until one is clean, every check green, merge. Then tell the orchestrator: he installs it and compares the survey.
-2. klepsydra: move the pin in `scripts/ci-gate-finished.sh` (now 538db60b), then slices 3 and 4 of klepsydra#621 and #1064. Their state is in klepsydra's IMPL.md and in the issue. The mutant there for "origin does not answer" names `origin_moved`, which is now `on_origin_now`.
+1. Round 1 with a fresh Opus reader (high tier by the elenchus skill; the box rules go in its brief), then rounds until one is clean, each fix with a test that fails without it. Every check green, no open comment, merge #692.
+2. Tell the orchestrator before slice 3: he installs it and compares the survey with `survey-267faef7-1225.json`.
+3. klepsydra: move the pin in `scripts/ci-gate-finished.sh` (now 538db60b), then slices 3 and 4 of klepsydra#621 and #1064. Their state is in klepsydra's IMPL.md and in the issue. The mutant there for "origin does not answer" names `origin_moved`, which is now `on_origin_now`.
 
 ## For the week of reports
 
@@ -25,7 +32,7 @@ First real run of `fleet tidy report`, 2026-12-25: 0 finished, 68 kept and named
 ## Verify
 
 - Tests and mutants of `hygiene.py` run only in a `bwrap` box where `/home`, `/mnt` and the network do not exist: a broken copy once ran the real cleanup from its own test and removed three worktrees. Recipe: `~/.local/state/fleet-orchestrator/sandbox-destructive-tests.md`.
-- `~/.local/state/fleet-orchestrator/hygiene-box/` has the mutants (`nfmut.py`, `nfmut2.py`, and `nfmut3.py` for this PR), `box.sh`, `both_versions.py` (a pytest plugin that asks the released version the same on every planted repo) and `compare.py` (two `--json` surveys). pytest prints no closing line in this repo: read the exit code.
+- `~/.local/state/fleet-orchestrator/hygiene-box/` has the mutants (`nfmut.py`, `nfmut2.py`, and `nfmut3.py` for this PR), `box.sh SRC BOX COMMAND` (copies a checkout into the sandbox, proves it, runs the command), `both_versions.py` (a pytest plugin that asks the released version the same on every planted repo) and `compare.py` (two `--json` surveys). pytest prints no closing line in this repo: read the exit code.
 - Then `make lint`, and the `validate` check on the PR.
 
 ## Later
