@@ -20,12 +20,13 @@ Branch `fix/hygiene-never-prune-687`, one PR to techne, part of klepsydra#621. `
 - ✅ Round 1, first half (`/code-review medium`): 6 findings, all fixed with a test each. `nfmut4.py`: 15 mutants of these fixes, all caught.
 - ✅ Round 1, second half (fresh Opus reader at 18a18d59): nothing Blocking, 2 Should-fix of one class. A branch that moved on origin, and was not fetched, still counted as a name for its old commits. Fixed at the root: one set, `outdated`, for deleted and moved branches alike. `nfmut5.py`: 13 mutants, all caught.
 - ✅ `fuzz_never_lost.py` (from that reader, in `hygiene-box/`): random repos, then the user's own prune. With `FOCUS=1 LOCKS=1` 18a18d59 loses commits in 4 of 50, this code in none. A commit held by a branch origin has at that moment is no loss, by design.
-- 📋 Round 2: a fresh Opus reader on the pushed head.
-- `.claude/worktrees/rev-692-r1` (detached at b3dd5d93) was made for that reader and holds nothing: use it again or remove it.
+- ✅ Round 2 (fresh Opus reader at b99f22da): nothing Blocking, 1 Should-fix of the same class. A branch of another remote, which nobody asks, still counted. Fixed at the root: `lasting_names()` is the one list of names that keep a commit, and holds only what lasts through the user's own `git fetch --prune`. Aliases and pruned tags are out too. `nfmut6.py`: 14 mutants, all caught. The comparison with a second remote: b99f22da loses commits in 13 of 50 random repos, this code in none.
+- 📋 Round 3: a fresh Opus reader on the pushed head.
+- `.claude/worktrees/rev-692-r1` (detached) is the readers' checkout: remove it after the merge.
 
 ## Next, in this order
 
-1. Round 1 with a fresh Opus reader (high tier by the elenchus skill; the box rules go in its brief), then rounds until one is clean, each fix with a test that fails without it. Every check green, no open comment, merge #692.
+1. Rounds until one is clean, each fix with a test that fails without it. Every check green, no open comment, merge #692.
 2. Tell the orchestrator before slice 3: he installs it and compares the survey with `survey-267faef7-1225.json`.
 3. klepsydra: move the pin in `scripts/ci-gate-finished.sh` (now 538db60b), then slices 3 and 4 of klepsydra#621 and #1064. Their state is in klepsydra's IMPL.md and in the issue. The mutant there for "origin does not answer" names `origin_moved`, which is now `on_origin_now`.
 
@@ -36,7 +37,7 @@ First real run of `fleet tidy report`, 2026-12-25: 0 finished, 68 kept and named
 ## Verify
 
 - Tests and mutants of `hygiene.py` run only in a `bwrap` box where `/home`, `/mnt` and the network do not exist: a broken copy once ran the real cleanup from its own test and removed three worktrees. Recipe: `~/.local/state/fleet-orchestrator/sandbox-destructive-tests.md`.
-- `~/.local/state/fleet-orchestrator/hygiene-box/` has the mutants (`nfmut.py`, `nfmut2.py`, and `nfmut3.py` to `nfmut5.py` for this PR), `box.sh SRC BOX COMMAND` (copies a checkout into the sandbox, proves it, runs the command), `both_versions.py` (a pytest plugin that asks the released version the same on every planted repo) and `compare.py` (two `--json` surveys). pytest prints no closing line in this repo: read the exit code.
+- `~/.local/state/fleet-orchestrator/hygiene-box/` has the mutants (`nfmut.py`, `nfmut2.py`, and `nfmut3.py` to `nfmut6.py` for this PR), `box.sh SRC BOX COMMAND` (copies a checkout into the sandbox, proves it, runs the command), `both_versions.py` (a pytest plugin that asks the released version the same on every planted repo) and `compare.py` (two `--json` surveys). pytest prints no closing line in this repo: read the exit code.
 - Then `make lint`, and the `validate` check on the PR.
 
 ## Later
@@ -44,4 +45,5 @@ First real run of `fleet tidy report`, 2026-12-25: 0 finished, 68 kept and named
 - The looks of one run could outlast its deadline on a much larger roster (all of techne's checkouts take 115 s of 240 s).
 - A worktree folder whose name is not UTF-8 makes its whole repo unread.
 - In a reftable repo, a commit whose own reflog entry git has already expired is not found (the docs say so).
+- A repo that GitHub closed to this login reads as no answer, so `--auto` is silent about it.
 - Every built docs site is held. A list written by the docs build would prove it.
