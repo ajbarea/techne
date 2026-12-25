@@ -191,6 +191,21 @@ def hidden_changes(wpath: str) -> str:
     return ""
 
 
+def filtered(wpath: str) -> str:
+    """The first tracked file under a clean filter of the user's own, such as nbstripout: `status`
+    compares what the filter leaves, so what it takes out may exist only in the file. Git LFS
+    takes nothing out."""
+    said = _git_ok(wpath, "config", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$")
+    drivers = {key.removeprefix("filter.").rpartition(".")[0] for key in (said or "").splitlines()}
+    for driver in sorted(drivers - {"lfs"}):
+        names = _git_ok(wpath, "ls-files", "-z", "--", f":(top,attr:filter={driver})")
+        if names is None:
+            return f"git cannot list those of `{printable(driver)}`"
+        if names:
+            return f"{printable(names.partition(chr(0))[0])} (`{printable(driver)}`)"
+    return ""
+
+
 def printable(name: str) -> str:
     """NAME for a report: a byte that is not UTF-8 must not stop it, nor a newline forge a line."""
     text = os.fsencode(name).decode("utf-8", "backslashreplace")
@@ -1173,6 +1188,7 @@ def worktree_blockers(
             if not regenerable(ln[3:].strip(), wpath):
                 kept.append(ln[3:].strip())
     hidden = hidden_changes(wpath)
+    behind = filtered(wpath)
     nested = [o for o in others if o.startswith(wpath + os.sep)]
     gitdir = gitdir_of(wpath)
     midway = bool(gitdir) and any(os.path.exists(os.path.join(gitdir, f)) for f in IN_PROGRESS)
@@ -1229,6 +1245,7 @@ def worktree_blockers(
         f"ignored files that are not build output: {', '.join(kept[:3])}" if kept else "",
         f"git status warned: {printable(warned[0])}" if warned else "",
         f"a change git was told to hide: {hidden}" if hidden else "",
+        f"a clean filter may hide a change in {behind}" if behind else "",
         f"{len(nested)} worktree(s) inside it" if nested else "",
         IN_PROGRESS_HOLD if midway else "",
         BUSY_UNKNOWN if busy is None else "",
@@ -1328,8 +1345,9 @@ def leftover(after: str, pr: dict | None, hold: list[str]) -> str:
 # its path, and the folder may have been moved with its work in it, or the whole repo renamed. A
 # leftover record costs nothing.
 GONE = (
-    "directory is gone; if it was moved, `git worktree repair NEW_FOLDER` links it again, and if "
-    "you deleted it, `git worktree remove OLD_FOLDER` drops its record alone"
+    "directory is gone; if it was moved, `git worktree repair NEW_FOLDER`, run from the repo, "
+    "links it again; only if you deleted it, `git worktree remove OLD_FOLDER` drops that one "
+    "record"
 )
 NO_DOT_GIT = (
     "its folder stands without its `.git`; `git worktree repair FOLDER` writes that again, or "
@@ -1363,17 +1381,22 @@ def collect(
         repo.base = base
     # Every worktree holding each branch: a branch two worktrees share goes only with the last.
     in_use = branches_in_use(path, trees)
+    gone = {t["worktree"] for t in trees if "prunable" in t}
 
-    locals_ = {}
-    for line in git(
-        path, "for-each-ref", "--format=%(refname:lstrip=2) %(objectname)", "refs/heads/"
-    ).splitlines():
-        branch, sha = line.split()
+    locals_, aliases = {}, {}
+    form = "--format=%(refname:lstrip=2) %(objectname) %(symref:lstrip=2)"
+    for line in git(path, "for-each-ref", form, "refs/heads/").splitlines():
+        branch, sha, *alias = line.split()
         locals_[branch] = sha
+        if alias:
+            aliases[branch] = alias[0]
 
     judged: dict[str, tuple[str, str]] = {}
     for branch, sha in locals_.items():
         if branch == default:
+            continue
+        if branch in aliases:  # nobody's work, and git shows who uses it under the other name only
+            judged[branch] = "review", f"an alias (`git symbolic-ref`) of `{aliases[branch]}`"
             continue
         judged[branch] = judge_branch(path, sha, default, prs.get(branch), me, remote=False)
 
@@ -1452,6 +1475,8 @@ def collect(
         elif users:  # a gone worktree's record, a rebase or a bisect: execute() would refuse
             group, reason = "review", reason + f"; in use by {', '.join(users)}"
         left = leftover(group, prs.get(branch), []) if group == "review" else ""
+        if in_use and users and gone.issuperset(in_use[ref]):
+            left = ""  # the line on the gone worktrees speaks for it
         merged = bool(prs.get(branch) and prs[branch]["state"] == "MERGED")
         items.append(
             Item(
@@ -1777,6 +1802,7 @@ def execute(repo: Repo, item: Item) -> str:
             "push",
             "--quiet",
             "--no-verify",
+            "--no-follow-tags",  # the user's push.followTags would publish their local tags
             f"--force-with-lease={ref}:{item.sha}",
             "origin",
             f":{ref}",
@@ -1923,8 +1949,8 @@ def remove_worktree(repo: Repo, item: Item) -> str:
     trees = worktrees(repo.path)
     if twice_recorded(trees, item.path):
         raise RuntimeError(f"held: {TWO_RECORDS}")
-    # The plan may be hours old: another worktree can stand here now, or a detached one have a
-    # commit of its own. (A branch that moved is only kept, below.)
+    # Since the survey another worktree can have taken the place, or a detached one a commit of
+    # its own. (A branch that moved is only kept, below.)
     now = next((t for t in trees if t["worktree"] == item.path), {})
     branch = now.get("branch", "").removeprefix("refs/heads/")
     if branch != item.branch or (not branch and now.get("HEAD", "") != item.sha):
@@ -2075,12 +2101,11 @@ def auto_targets(paths: list[str], names: list[str], sweep: bool) -> tuple[list[
 def held_lines(repo: Repo) -> dict[str, list[str]]:
     """Lines for the report's two lists: left behind by a merge, and closed unmerged."""
     out: dict[str, list[str]] = {"held": [], "closed": []}
-    gone = [i for i in repo.items if i.kind == "prune"]
-    if gone:  # one line for all: they stay until a person looks, and may be many
+    records = [i for i in repo.items if i.kind == "prune"]
+    for why in dict.fromkeys(i.reason for i in records):  # one line for all: they may be many
+        gone = [i for i in records if i.reason == why]
         names = ", ".join(f"`{i.name}`" for i in gone[:3]) + (", ..." if len(gone) > 3 else "")
-        out["held"].append(
-            f"- {repo.name}: {len(gone)} worktree record(s), {names}: {gone[0].reason}"
-        )
+        out["held"].append(f"- {repo.name}: {len(gone)} worktree record(s), {names}: {why}")
     for i in repo.items:
         if i.group != "review" or i.kind == "prune":
             continue

@@ -816,10 +816,44 @@ def test_the_record_of_a_gone_worktree_is_never_removed(fleet, hy, auto, tmp_pat
 
 
 def test_many_gone_records_are_one_line(fleet, auto):
-    for name in "abcde":
-        shutil.rmtree(add_worktree(fleet, name, "--detach"))
-    (line,) = [ln for ln in auto().splitlines() if ".claude/worktrees/" in ln]
-    assert line.startswith("- repo: 5 worktree record(s), ")
+    for n, name in enumerate("abcde"):
+        fleet.prs[f"feat/{name}"] = pr(n + 1, "MERGED", fleet.branch(f"feat/{name}", name))
+        shutil.rmtree(add_worktree(fleet, name, f"feat/{name}"))
+    bare = add_worktree(fleet, "z", "--detach")
+    (bare / ".git").unlink()
+    lines = [ln for ln in auto().splitlines() if "worktrees/" in ln or "feat/" in ln]
+    gone, stands = sorted(lines, key=lambda ln: "stands" in ln)
+    assert gone.startswith("- repo: 5 worktree record(s), ")
+    assert gone.count(".claude/worktrees/") == 3
+    assert "repair NEW_FOLDER" in gone
+    assert stands.startswith(
+        "- repo: 1 worktree record(s), `.claude/worktrees/z`: its folder stands"
+    )
+
+
+@pytest.mark.parametrize("driver", ["strip", "lfs", "unused"])
+def test_what_a_clean_filter_takes_out_of_a_file_holds_it(fleet, hy, auto, driver):
+    """As nbstripout does with a notebook's outputs: git status shows nothing."""
+    if driver != "unused":
+        (fleet.path / ".git/info/attributes").write_text(f"*.nb filter={driver}\n")
+    sh(fleet.path, "config", f"filter.{driver}.clean", "sed /^out/d")
+    sh(fleet.path, "config", f"filter.{driver}.smudge", "cat")
+    fleet.branch("feat/a")
+    wt = add_worktree(fleet, "a", "feat/a")
+    write_and_commit(wt, "book.nb", "in\n")
+    fleet.prs["feat/a"] = pr(1, "MERGED", sh(wt, "rev-parse", "HEAD"))
+    if driver == "strip":
+        (wt / "book.nb").write_text("in\nout: hours of work\n")
+        sh(wt, "add", "book.nb")
+    assert not sh(wt, "status", "--porcelain")
+    for items in surveys(fleet, hy):
+        found = items[("worktree", ".claude/worktrees/a")]
+        assert (found.group == "review") is (driver == "strip"), found
+        assert ("a clean filter may hide a change in book.nb (`strip`)" in found.reason) is (
+            driver == "strip"
+        )
+    auto()
+    assert wt.exists() is (driver == "strip")
 
 
 @pytest.mark.parametrize("moved", ["the folder", "its parent"])
@@ -857,17 +891,55 @@ def test_a_worktree_that_is_no_longer_the_surveyed_one_stays(fleet, hy, change):
     assert wt.exists()
 
 
-def test_removing_an_alias_leaves_the_branch_it_names(fleet, hy, auto, tmp_path):
-    """`git update-ref -d` follows a symbolic ref, to a branch in use here."""
+def test_a_filter_git_cannot_look_up_holds_the_worktree(fleet):
+    sh(fleet.path, "config", "filter.a,b.clean", "cat")  # a comma ends a pathspec's magic word
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    add_worktree(fleet, "a", "feat/a")
+    found = fleet.survey()[("worktree", ".claude/worktrees/a")]
+    assert found.group == "review"
+    assert "git cannot list those of `a,b`" in found.reason
+
+
+def test_a_gone_worktree_does_not_silence_a_branch_in_use_elsewhere(fleet, hy):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    sh(wt, "-c", "sequence.editor=sed -i 1ibreak", "rebase", "-q", "-i", "main")
+    shutil.rmtree(add_worktree(fleet, "z", "--detach"))
+    for items in surveys(fleet, hy):
+        assert items[("local-branch", "feat/a")].left == "held"
+
+
+def test_an_alias_of_a_branch_is_never_removed(fleet, hy, auto, tmp_path):
+    """`git update-ref -d` follows a symbolic ref, and `git worktree list` names the branch behind
+    one, so nobody seems to use it."""
     tip = fleet.branch("feat/new", "n1")
-    add_worktree(fleet, "new", "feat/new")
     sh(fleet.path, "symbolic-ref", "refs/heads/feat/old", "refs/heads/feat/new")
     sh(fleet.path, "symbolic-ref", "refs/heads/master", "refs/heads/main")
+    sh(fleet.path, "symbolic-ref", "HEAD", "refs/heads/master")
+    add_worktree(fleet, "old", "feat/old")
     fleet.prs["feat/old"] = pr(1, "MERGED", tip)
+    for items in surveys(fleet, hy):
+        for name, of in (("feat/old", "feat/new"), ("master", "main")):
+            found = items[("local-branch", name)]
+            assert (found.group, found.auto) == ("review", False)
+            assert f"of `{of}`" in found.reason
     auto()
     assert hy.apply(fleet.plan(tmp_path)) == 0
-    assert {"main", "feat/new"} <= local_branches(fleet.path)
-    assert not {"master", "feat/old"} & local_branches(fleet.path)
+    assert {"main", "master", "feat/new", "feat/old"} <= local_branches(fleet.path)
+    alias = hy.Item("local-branch", "feat/old", "remove", "", sha=tip)  # made since the survey
+    hy.execute(hy.Repo("repo", f"{ME}/repo", str(fleet.path)), alias)
+    assert "feat/new" in local_branches(fleet.path)
+
+
+def test_deleting_a_remote_branch_publishes_no_tag(fleet, auto, tmp_path):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    sh(fleet.path, "push", "-q", "origin", "feat/a")
+    sh(fleet.path, "tag", "-a", "-m", "mine", "private", "main")
+    sh(fleet.path, "config", "push.followTags", "true")
+    auto()
+    left = sh(tmp_path / "origin.git", "for-each-ref", "--format=%(refname)")
+    assert "feat/a" not in left
+    assert "private" not in left
 
 
 @pytest.mark.parametrize("gone", [False, True])
@@ -899,7 +971,7 @@ def test_a_folder_two_records_name_is_held(fleet, hy, tmp_path, order, gone):
         hy.execute(repo, item)
 
 
-@pytest.mark.parametrize("stands", ["edits", "notes"])
+@pytest.mark.parametrize("stands", ["edits", "notes", "a file"])
 def test_a_folder_that_stands_without_its_git_file_is_not_gone(fleet, hy, stands):
     fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
     wt = add_worktree(fleet, "a", "feat/a")
@@ -908,8 +980,9 @@ def test_a_folder_that_stands_without_its_git_file_is_not_gone(fleet, hy, stands
         (wt / "a1").write_text("half an idea")
     else:
         shutil.rmtree(wt)
-        wt.mkdir()
-        (wt / "notes").write_text("mine")
+        if stands == "notes":
+            wt.mkdir()
+        (wt / "notes" if stands == "notes" else wt).write_text("mine")
     for items in surveys(fleet, hy):
         assert (items[GONE].group, items[GONE].left) == ("review", "held")
         assert "directory is gone" not in items[GONE].reason
