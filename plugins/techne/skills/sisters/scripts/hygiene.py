@@ -1207,12 +1207,17 @@ def logged(path: str, gitdir: str, ref: str) -> set[str]:
     return {w for w in words if _SHA.fullmatch(w) and not NULL_SHA.fullmatch(w)}
 
 
+def reftable(path: str) -> bool:
+    """PATH's repo keeps refs and reflogs somewhere else than in files of its git directory."""
+    form = _git_ok(path, "config", "--get", "extensions.refStorage") or "files"
+    return form.strip().lower() != "files"  # `files://DIR` too: they are in DIR
+
+
 def in_reflogs(path: str) -> set[str]:
     """Every commit that some reflog of a reftable repo keeps from git's gc: git tells the old
     commit of an entry there, but not which log it is in. Nothing in a repo whose reflogs are
     files, as logged() reads those in full."""
-    form = _git_ok(path, "config", "--get", "extensions.refStorage") or "files"
-    if form.strip().partition(":")[0].lower() == "files":
+    if not reftable(path):
         return set()
     with git_env({}, GIT_NO_LAZY_FETCH="1"):
         return set(git(path, "rev-list", "--no-walk", "--ignore-missing", "--reflog").split())
@@ -1231,20 +1236,40 @@ def branch_log(path: str, ref: str) -> set[str]:
     return logged(path, common_dir(path), ref)
 
 
-RECORDS = ("*HEAD", "MERGE_AUTOSTASH", "rebase-*/autostash", "refs/**/*")
+_NAMED = re.compile(rb"[0-9a-f]{64}|[0-9a-f]{40}")  # what is no commit here, git passes over
+OF_ONE_WORKTREE = ("refs/bisect/", "refs/rewritten/", "refs/worktree/")
+
+
+def named_in(folder: str) -> set[str]:
+    """Every commit id written in a file under FOLDER, but in its index and in the repositories of
+    its submodules. Raises when one cannot be read."""
+
+    def stop(exc: OSError) -> None:
+        raise exc
+
+    found = set()
+    for at, folders, files in os.walk(folder, onerror=stop):
+        if at == folder:
+            folders[:] = [f for f in folders if f != "modules"]
+            files = [f for f in files if f != "index"]
+        for file in (os.path.join(at, f) for f in files):
+            if os.path.isfile(file):  # no pipe
+                found |= {sha.decode() for sha in _NAMED.findall(Path(file).read_bytes())}
+    return found
 
 
 def of_worktree(path: str, gitdir: str) -> set[str]:
-    """Every commit that goes with the worktree record GITDIR of PATH's repo: what its HEAD reflog
-    names, its ORIG_HEAD, FETCH_HEAD and the like, its own refs and what a merge or a rebase set
-    aside. In a reftable repo its own refs are in no file, and are not found."""
-    found = logged(path, gitdir, "HEAD")
-    known = f"worktrees/{os.path.basename(gitdir)}/ORIG_HEAD"  # reftable has no file for it
-    found.add((_git_ok(path, "rev-parse", "--verify", "--quiet", known) or "").strip())
-    for file in (f for kind in RECORDS for f in Path(gitdir).glob(kind) if f.is_file()):
-        lines = file.read_text(errors="replace").splitlines()
-        found |= {w for line in lines for w in line.split()[:1] if _SHA.fullmatch(w)}
-    return {w for w in found if w and not NULL_SHA.fullmatch(w)}
+    """Every commit that goes with the worktree record GITDIR of PATH's repo: whatever a file in
+    it names, as all of it goes (reflogs, ORIG_HEAD and the like, its own refs, what a merge or a
+    rebase set aside); and in a reftable repo, where those are in no file, what git says."""
+    found = named_in(gitdir) | logged(path, gitdir, "HEAD")
+    if reftable(path):
+        form = "--format=%(objectname) %(refname)"
+        for line in lines_of(git(gitdir, "for-each-ref", "--include-root-refs", form)):
+            sha, _, ref = line.partition(" ")
+            if not ref.startswith("refs/") or ref.startswith(OF_ONE_WORKTREE):
+                found.add(sha)
+    return {sha for sha in found if not NULL_SHA.fullmatch(sha)}
 
 
 def unnamed(
@@ -1345,10 +1370,7 @@ def root_ref(wpath: str, name: str) -> str:
 
 def own_refs(wpath: str) -> str:
     """The first ref that belongs to this worktree alone, or why it is not known."""
-    names = _git_ok(
-        wpath, "for-each-ref", "--format=%(refname)", "refs/bisect/", "refs/rewritten/",
-        "refs/worktree/",
-    )  # fmt: skip
+    names = _git_ok(wpath, "for-each-ref", "--format=%(refname)", *OF_ONE_WORKTREE)
     return "git cannot list them" if names is None else printable(names.partition("\n")[0])
 
 

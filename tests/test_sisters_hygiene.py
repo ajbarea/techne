@@ -2667,6 +2667,69 @@ def test_a_commit_that_an_entry_only_left_is_saved(fleet, auto, form):
     assert lost in saved_commits(fleet.path)
 
 
+def names_last(wt: Path, where: str, lost: str) -> None:
+    """The one name of LOST is in what goes with the worktree WT."""
+    record = Path(sh(wt, "rev-parse", "--absolute-git-dir"))
+    if where == "the log of ORIG_HEAD":
+        sh(wt, "config", "core.logAllRefUpdates", "always")
+        sh(wt, "update-ref", "ORIG_HEAD", lost)
+        sh(wt, "update-ref", "ORIG_HEAD", "HEAD")
+    elif where == "a file of a tool":
+        (record / "tool").mkdir()
+        (record / "tool/state").write_text(f"was={lost};\n")
+    else:
+        sh(wt, "update-ref", where, lost)
+
+
+@pytest.mark.parametrize("gone", [False, True])
+@pytest.mark.parametrize("form", ["files", "reftable"])
+@pytest.mark.parametrize(
+    "where",
+    ["the log of ORIG_HEAD", "a file of a tool", "ORIG_HEAD", "REBASE_HEAD", "AUTO_MERGE"],
+)  # fmt: skip
+def test_whatever_names_a_commit_in_a_worktrees_record_counts(fleet, auto, where, form, gone):
+    """All of the record goes with it: no list of git's files can be complete."""
+    if form == "reftable":
+        sh(fleet.path, "refs", "migrate", "--ref-format=reftable")
+    tip = fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    lost = sh(fleet.path, "commit-tree", "-m", "lost", "-p", tip, f"{tip}^{{tree}}")
+    names_last(wt, where, lost)
+    if gone:
+        shutil.rmtree(wt)
+        assert lost[:12] in fleet.survey()[GONE].reason
+        return
+    fleet.prs["feat/a"] = pr(1, "MERGED", tip)
+    auto()
+    assert not wt.exists()
+    assert lost in saved_commits(fleet.path)
+
+
+def test_a_shared_ref_is_not_said_to_be_the_gone_worktrees(fleet):
+    sh(fleet.path, "refs", "migrate", "--ref-format=reftable")
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    other = sh(fleet.path, "commit-tree", "-m", "other", "-p", "main", "main^{tree}")
+    sh(fleet.path, "update-ref", "refs/x/other", other)
+    shutil.rmtree(wt)
+    assert other[:12] not in fleet.survey()[GONE].reason
+
+
+@pytest.mark.parametrize("what", ["a missing commit", "a file", "a pipe", "a checksum"])
+def test_what_is_no_commit_of_this_repo_in_the_record_changes_nothing(fleet, auto, what):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    record = Path(sh(wt, "rev-parse", "--absolute-git-dir"))
+    if what == "a pipe":
+        os.mkfifo(record / "pipe")
+    else:
+        ids = {"a file": sh(wt, "rev-parse", "HEAD:base"), "a checksum": "3" * 64}
+        (record / "note").write_text(f"{ids.get(what, '1' * 40)}\n{'2' * 41}\n{'0' * 40}\n")
+    auto()
+    assert not wt.exists()
+    assert not sh(fleet.path, "for-each-ref", "refs/techne/")
+
+
 @pytest.mark.parametrize("form", ["files", "reftable"])
 def test_a_commit_that_an_entry_of_a_gone_worktree_only_left_is_listed(fleet, form):
     wt, lost = left_in_the_middle(fleet, form)
