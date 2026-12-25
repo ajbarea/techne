@@ -22,9 +22,13 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import pytest
 from conftest import HYGIENE_SCRIPT, ROOT
+
+if TYPE_CHECKING:
+    from hygiene import Item
 
 ME = "ajbarea"
 NO_ISSUES = {"data": {"repository": {"issues": {"nodes": []}}}}
@@ -95,7 +99,7 @@ def fleet(tmp_path, monkeypatch, hy):
             sh(clone, "checkout", "-q", "main")
             return tip
 
-        def survey(self) -> dict[tuple[str, str], object]:
+        def survey(self) -> dict[tuple[str, str], Item]:
             (repo,) = hy.survey(hy.load_sisters([])[0], ME)
             assert not repo.error, repo.error
             return {(i.kind, i.name): i for i in repo.items}
@@ -588,7 +592,7 @@ def test_no_fetch_holds_what_landed_since_the_last_fetch(fleet, hy):
     assert fleet.survey()[("local-branch", "spent")].group == "remove"
 
 
-def survey_unfetched(hy) -> dict[tuple[str, str], object]:
+def survey_unfetched(hy) -> dict[tuple[str, str], Item]:
     (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=False)
     assert not repo.error, repo.error
     return {(i.kind, i.name): i for i in repo.items}
