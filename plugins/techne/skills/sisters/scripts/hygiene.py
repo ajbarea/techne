@@ -156,16 +156,47 @@ def regenerable(ignored: str, root: str | None = None) -> bool:
     )
 
 
+def hidden_changes(wpath: str) -> str:
+    """The first tracked file that differs from the index although git was told not to look
+    (`update-index --skip-worktree` or `--assume-unchanged`), so that `status` is silent."""
+    rows = _git_ok(wpath, "ls-files", "-v", "-s", "-z")
+    if rows is None:
+        return "git cannot list them"
+    flagged = {}
+    for row in filter(None, rows.split("\0")):  # H 100644 <sha> 0<tab>name
+        fields, _, name = row.partition("\t")
+        tag, _, sha, _ = fields.split(" ")
+        if (tag == "S" or tag.islower()) and os.path.lexists(os.path.join(wpath, name)):
+            flagged[name] = sha  # a sparse checkout's are not on disk
+    names = list(flagged)
+    for at in range(0, len(names), 200):
+        some = names[at : at + 200]
+        here = (_git_ok(wpath, "hash-object", "--", *some) or "").split()
+        if len(here) != len(some):
+            return f"one of {len(some)}, such as {printable(some[0])}"  # git cannot read one
+        for name, sha in zip(some, here, strict=True):
+            if sha != flagged[name]:
+                return printable(name)
+    return ""
+
+
+def printable(name: str) -> str:
+    """NAME for a report: a byte that is not UTF-8 must not stop it, nor a newline forge a line."""
+    text = os.fsencode(name).decode("utf-8", "backslashreplace")
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in text)
+
+
 OUTPUT_UNKNOWN = "cannot tell whether its build folders hold only build output"
 
 
 def hand_made(wpath: str, ignored: list[str], base: str) -> tuple[str, str]:
     """(the first file among the IGNORED build output that nothing proves a tool wrote, "") or
     ("", why nobody can tell). See build_output.py; BASE's own files count as copies."""
-    entries = [unquote(e) for e in ignored if not LIGHTHOUSE_PROFILE.match(e)]
+    entries = [unquote(e) for e in ignored]
     try:
         copies = build_output.Copies(wpath, base, git_base_env())
-        return build_output.unproven(wpath, entries, copies), ""
+        found = build_output.unproven(wpath, entries, copies)
+        return printable(found), ""
     except (build_output.CannotTell, OSError) as exc:
         return "", f"{OUTPUT_UNKNOWN}: {exc}"
 
@@ -1035,8 +1066,15 @@ def worktree_blockers(
     if not own_gitdir(wpath):  # every git call below would read some other repository
         return Hold([NOT_OWN_GITDIR])
     # Explicit flags: a user's status.showUntrackedFiles=no must not hide work.
+    # Quoted paths, whatever the user's core.quotePath: a raw byte would stop the whole repo.
     lines = git(
-        wpath, "status", "--porcelain", "--untracked-files=all", "--ignored=matching"
+        wpath,
+        "-c",
+        "core.quotePath=true",
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--ignored=matching",
     ).splitlines()
     changes = [ln for ln in lines if not ln.startswith("!!")]
     kept = []
@@ -1050,6 +1088,7 @@ def worktree_blockers(
             wpath, [ln[3:].strip() for ln in lines if ln.startswith("!!")], base
         )
         kept = [found] if found else []
+    hidden = hidden_changes(wpath) if look else ""
     nested = [o for o in others if o.startswith(wpath + os.sep)]
     gitdir = gitdir_of(wpath)
     midway = bool(gitdir) and any(os.path.exists(os.path.join(gitdir, f)) for f in IN_PROGRESS)
@@ -1102,6 +1141,7 @@ def worktree_blockers(
         f"{len(changes)}{UNCOMMITTED}" if changes else "",
         f"ignored files that are not build output: {', '.join(kept[:3])}" if kept else "",
         unknown,
+        f"a change git was told to hide: {hidden}" if hidden else "",
         f"{len(nested)} worktree(s) inside it" if nested else "",
         IN_PROGRESS_HOLD if midway else "",
         BUSY_UNKNOWN if busy is None else "",
@@ -1702,6 +1742,14 @@ def remove_worktree(repo: Repo, item: Item) -> str:
     )  # fmt: skip
     if hold.blockers:
         raise RuntimeError("held: " + ", ".join(hold.blockers))
+    # Looking through the build folders takes seconds, in which a session may have started here or
+    # somebody saved a file. Everything but that look is asked once more.
+    again = worktree_blockers(
+        item.path, others, busy_paths(), item.branch, item.pr_number, item.pr_head,
+        repo.base, look=False,
+    )  # fmt: skip
+    if again.blockers or again.proof != hold.proof:
+        raise RuntimeError("held: " + (", ".join(again.blockers) or "it changed just now"))
     if over_deadline():
         raise RuntimeError("deadline passed")  # never start a removal the run cannot finish
     gitdir = gitdir_of(item.path)

@@ -4,11 +4,18 @@ A folder's name proves nothing: people keep results in `out/`, notes in `logs/` 
 `target/`. So each file must be shown to be output, by the layout its tool documents, by a marker
 the tool writes in the file, by the installer's own list, or by being a copy of a file the default
 branch holds. A file with no such proof is `unproven()` and keeps its worktree, whatever it is.
-Folders whose tools leave no proof (`out`, `build`, `htmlcov`, `mutants`, any other `*cache*`) pass
-only copies of tracked files.
+Folders whose tools leave no proof (`out`, `build`, `site`, `htmlcov`, `mutants`, any other
+`*cache*`) pass only copies of tracked files.
 
-Known limits: a `.log` or `.pyc` file counts as a tool's in `logs/` or by itself, and a file put
-inside one of Cargo's own hashed folders counts as Cargo's.
+A time proves something only against another file of the same run, and never with room for a hand:
+`install && edit` takes milliseconds.
+
+Known limits, which the docs state too:
+- a tool's small state files are taken by their fixed name (`pyvenv.cfg`, `.astro/settings.json`,
+  `.husky/_/h`, `.eslintcache`, `*.pyc`), as is any file inside Cargo's own hashed folders;
+- an installed Python file over 8 MB with its recorded size and an old time is not read;
+- an npm package edited within a minute of its install counts as npm's once a later install follows,
+  and so does one edited before the whole `node_modules` was copied.
 
 research(2026-12):
 - Cargo's target layout: https://doc.rust-lang.org/cargo/reference/build-cache.html
@@ -20,6 +27,7 @@ research(2026-12):
 
 from __future__ import annotations
 
+import base64
 import csv
 import hashlib
 import json
@@ -27,6 +35,9 @@ import os
 import re
 import stat
 import subprocess
+import tarfile
+import zipfile
+import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -134,25 +145,40 @@ def cargo(folder: str, rel: str) -> bool:
     return bool(CARGO_PROGRAM.fullmatch(rel)) and head(os.path.join(folder, rel)).startswith(BINARY)
 
 
-GENERATOR = re.compile(rb'<meta name="?generator"? content="?(zensical|mkdocs)', re.IGNORECASE)
-SITE = re.compile(
-    r"(?:404\.html|search\.json|search/search_index\.json|sitemap\.xml(?:\.gz)?|objects\.inv)"
-    r"|assets/(?:stylesheets|javascripts)/(?:[\w-]+/)*[\w-]+\.[0-9a-f]{8}\.min\.(?:css|js)(?:\.map)?"
-    r"|assets/images/favicon\.png|assets/javascripts/LICENSE|assets/images/social/(?:[^/]+/)*[^/]+\.png"
-)
+PACKAGE = re.compile(r"[\w.]+-[\w.+!]+(?:-[\w.]+){3,4}\.whl|[\w.]+-\d[\w.+!]*\.tar\.gz")
 
 
-def site(folder: str, rel: str) -> bool:
-    """Zensical or MkDocs: a page carries the generator's name, the rest is the theme's."""
-    if not GENERATOR.search(head(os.path.join(folder, "index.html"))):
+def dist(folder: str, rel: str) -> bool:
+    """A Python package that says so inside: a wheel's RECORD, an sdist's PKG-INFO. Vite and Astro
+    leave no list of what they wrote here."""
+    if rel == ".gitignore":
+        return head(os.path.join(folder, rel)).strip() == b"*"  # uv's
+    if not PACKAGE.fullmatch(rel):
         return False
-    if SITE.fullmatch(rel):
-        return True
-    return rel.endswith(".html") and bool(GENERATOR.search(head(os.path.join(folder, rel))))
+    path = os.path.join(folder, rel)
+    try:
+        if rel.endswith(".whl"):
+            with zipfile.ZipFile(path) as z:
+                return any(re.fullmatch(r"[^/]+\.dist-info/RECORD", n) for n in z.namelist())
+        with tarfile.open(path) as t:
+            top = rel.removesuffix(".tar.gz")
+            return any(m.name == f"{top}/PKG-INFO" for m in t)
+    except (OSError, EOFError, ValueError, zipfile.BadZipFile, tarfile.TarError, zlib.error):
+        return False
 
 
 def sqlite(path: str) -> bool:
     return head(path, 16) == b"SQLite format 3\0"
+
+
+DEV_LOG = re.compile(r"dev-(?:latest|runner-latest|\d{8}T\d{6}Z?-[\w-]+)\.log")
+
+
+def dev_log(folder: str, rel: str) -> bool:
+    """The dev runner's, by name and by the banner it opens with. Any other log may be the only
+    record of an experiment."""
+    path = os.path.join(folder, rel)
+    return bool(DEV_LOG.fullmatch(rel)) and bool(re.match(rb"={20,}\n.*dev runner", head(path)))
 
 
 def never(folder: str, rel: str) -> bool:
@@ -172,9 +198,9 @@ RULES: dict[str, Rule] = {
     ),
     ".ipynb_checkpoints": never,  # may be the only copy of an unsaved notebook
     "out": never, "build": never, "htmlcov": never, "mutants": never,
-    "logs": layout(r"(?:[^/]+/)*[^/]+\.log(?:\.\d+)?"),
-    "dist": layout(r"\.gitignore|[\w.]+-[\w.+!]+(?:-[\w.]+){3,4}\.whl|[\w.]+-\d[\w.+!]*\.tar\.gz"),
-    "site": site,
+    "site": never,  # Zensical and MkDocs leave no list, and theme files carry no mark
+    "logs": dev_log,
+    "dist": dist,
     "target": cargo,
     ".astro": layout(
         r"content-assets\.mjs|content-modules\.mjs|content\.d\.ts|types\.d\.ts|settings\.json"
@@ -192,39 +218,131 @@ RULES: dict[str, Rule] = {
 
 VENV_OWN = re.compile(
     r"pyvenv\.cfg|CACHEDIR\.TAG|\.gitignore|\.lock|lib64"
-    r"|bin/(?:activate(?:_this\.py|\.\w+)?|Activate\.ps1|deactivate\.bat|pydoc\.bat"
-    r"|(?:py|𝜋)thon[\d.]*|pip[\d.]*)"
     r"|lib/python[\d.]+/site-packages/_virtualenv\.(?:py|pth)"
+)
+VENV_SCRIPT = re.compile(
+    r"bin/(?:activate(?:_this\.py|\.(?:csh|fish|nu|ps1|bat|xsh))?|Activate\.ps1"
+    r"|deactivate\.bat|pydoc\.bat)"
 )
 
 
+def not_later(path: str, mark: os.stat_result, seconds: float) -> bool:
+    """PATH was neither written nor moved in more than SECONDS after MARK."""
+    st = os.lstat(path)
+    return st.st_mtime <= mark.st_mtime + seconds and st.st_ctime <= mark.st_ctime + seconds
+
+
+BIG = 8 << 20  # bytes; an environment with CUDA holds 6 GB, nearly all in larger binaries
+
+
+VENV_PYTHON = re.compile(r"bin/(?:py|𝜋)thon[\d.]*")
+
+
+def uv_scripts(folder: str, made: os.stat_result) -> Callable[[str], bool]:
+    """uv writes the scripts in one go and `pyvenv.cfg` after them. A script later than that file
+    was edited; so was one later than its siblings, when that file was changed since."""
+    stats = {}
+    for name in os.listdir(os.path.join(folder, "bin")):
+        if VENV_SCRIPT.fullmatch(rel := f"bin/{name}"):
+            stats[rel] = os.lstat(os.path.join(folder, rel))
+    first_m = min((s.st_mtime for s in stats.values()), default=0)
+    first_c = min((s.st_ctime for s in stats.values()), default=0)
+
+    def proven(rel: str) -> bool:
+        st = stats.get(rel)
+        return (
+            st is not None
+            and st.st_mtime_ns <= made.st_mtime_ns
+            and st.st_ctime_ns <= made.st_ctime_ns
+            and st.st_mtime <= first_m + 1
+            and st.st_ctime <= first_c + 1
+        )
+
+    return proven
+
+
+def venv_scripts(folder: str, cfg: str) -> Callable[[str], bool]:
+    """`python -m venv` fills in templates that its interpreter keeps beside the module, so a
+    script is compared with its template: only what stands for a placeholder may differ."""
+    keys = dict(re.findall(r"^(\w+) = (.*)$", cfg, re.MULTILINE))
+    version = ".".join(keys.get("version", "").split(".")[:2])
+    base = Path(keys.get("home", "")).parent / f"lib/python{version}/venv/scripts"
+
+    def proven(rel: str) -> bool:
+        for kind in ("common", "posix"):
+            try:
+                template = (base / kind / os.path.basename(rel)).read_bytes()
+                text = Path(folder, rel).read_bytes()
+            except OSError:
+                continue
+            fixed = [re.escape(part) for part in re.split(rb"__VENV_[A-Z_]+__", template)]
+            return re.fullmatch(rb"[^\n]*".join(fixed), text) is not None
+        return False
+
+    return proven
+
+
+def recorded(path: str, claims: list[tuple[str, str, float]]) -> bool:
+    """The file at PATH is what one of CLAIMS (a RECORD's hash, size and time) says was
+    installed. A big file of the right size that is no newer than its RECORD is not read."""
+    if os.path.islink(path):
+        return True
+    st = os.lstat(path)
+    for claim, length, installed in claims:
+        if length and length != str(st.st_size):
+            continue
+        if claim and length and st.st_size > BIG and st.st_mtime <= installed:
+            return True
+        algo, _, digest = claim.partition("=")
+        if not digest:  # RECORD itself, which cannot name its own hash, and what pip compiles
+            if path.endswith((".dist-info/RECORD", ".pyc")):
+                return True
+            continue
+        try:
+            with open(path, "rb") as f:
+                have = hashlib.file_digest(f, algo).digest()
+        except ValueError:  # an algorithm this Python does not know
+            continue
+        if base64.urlsafe_b64encode(have).rstrip(b"=").decode() == digest.rstrip("="):
+            return True
+    return False
+
+
 def venv_proof(folder: str) -> Callable[[str], bool]:
-    """A file is the environment's own, or some package's RECORD lists it at its present size."""
-    if not os.path.isfile(os.path.join(folder, "pyvenv.cfg")):
+    """A file is one of the environment's own scripts, unedited, or has the very content some
+    package's RECORD lists. Times would not do for the packages: uv links each file from its
+    cache, so making another environment changes them."""
+    try:
+        cfg = os.path.join(folder, "pyvenv.cfg")
+        text, made = Path(cfg).read_text(encoding="utf-8", errors="replace"), os.lstat(cfg)
+        by_uv = re.search(r"^uv = ", text, re.MULTILINE)
+        script = uv_scripts(folder, made) if by_uv else venv_scripts(folder, text)
+    except OSError:
         return lambda rel: False
-    listed: dict[str, set[str]] = {}
+    listed: dict[str, list[tuple[str, str, float]]] = {}
     for record in Path(folder).glob("lib/python*/site-packages/*.dist-info/RECORD"):
         base = record.parent.parent
         try:
+            when = os.lstat(record).st_mtime
             with open(record, newline="", encoding="utf-8", errors="surrogateescape") as f:
                 for row in csv.reader(f):
                     if row:
                         path = os.path.normpath(os.path.join(base, row[0]))
-                        listed.setdefault(path, set()).add(row[2] if len(row) > 2 else "")
+                        # Two packages may list one file; the last installed won.
+                        claim, length = (*row[1:3], "", "")[:2]
+                        listed.setdefault(path, []).append((claim, length, when))
         except (OSError, csv.Error) as exc:
             raise CannotTell(f"{record}: {exc}") from None
 
     def proven(rel: str) -> bool:
-        if VENV_OWN.fullmatch(rel):
-            return True
-        if re.search(r"(?:^|/)__pycache__/[^/]+\.pyc$", rel):
-            return True
         path = os.path.join(folder, rel)
-        sizes = listed.get(path)
-        if not sizes:
-            return False
-        # Two packages may list one file, each with its own size; the last installed won.
-        return "" in sizes or os.path.islink(path) or str(os.lstat(path).st_size) in sizes
+        if VENV_OWN.fullmatch(rel) or re.search(r"(?:^|/)__pycache__/[^/]+\.pyc$", rel):
+            return True
+        if path in listed:
+            return recorded(path, listed[path])
+        if VENV_PYTHON.fullmatch(rel):
+            return os.path.islink(path)
+        return bool(VENV_SCRIPT.fullmatch(rel)) and script(rel)
 
     return proven
 
@@ -234,31 +352,44 @@ NODE_OWN = re.compile(
     r"\.package-lock\.json|\.vite/vitest/[0-9a-f]{40}/results\.json|\.tmp/[\w.-]+\.tsbuildinfo"
     r"|\.mermaid-svg-lock"
 )
+UNPACK = 60  # seconds npm may take between two files of one package (a slow disk: 35 seen)
 
 
 def node_proof(folder: str) -> Callable[[str], bool]:
-    """A file stands in a package npm's hidden lockfile lists, and nothing touched it since npm
-    wrote that file, which it does last. Its change time is held against the lockfile's own, so
-    that a copy of the whole folder still counts."""
-    lock = os.path.join(folder, ".package-lock.json")
+    """A file stands in a package npm's hidden lockfile lists, was unpacked together with that
+    package's package.json, and is no later than the lockfile, which npm writes last. The lockfile
+    alone would not do: every later `npm install` renews it and leaves an edited package alone."""
     try:
-        done = os.lstat(lock)
-        with open(lock, encoding="utf-8") as f:
+        with open(os.path.join(folder, ".package-lock.json"), encoding="utf-8") as f:
+            done = os.fstat(f.fileno()).st_mtime_ns
             packages = json.load(f)["packages"]
         names = {k.removeprefix("node_modules/") for k in packages if k.startswith("node_modules/")}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return lambda rel: False
+    unpacked: dict[str, os.stat_result | None] = {}
 
     def proven(rel: str) -> bool:
-        if NODE_OWN.fullmatch(rel):
+        path = os.path.join(folder, rel)
+        if NODE_OWN.fullmatch(rel) or os.path.islink(path):  # npm links; a link holds no work
             return True
-        st = os.lstat(os.path.join(folder, rel))
-        if st.st_mtime > done.st_mtime + 1 or st.st_ctime > done.st_ctime + 1:
-            return False
-        if rel.startswith(".bin/"):
-            return stat.S_ISLNK(st.st_mode)
         parts = rel.split("/")
-        return any("/".join(parts[:n]) in names for n in range(1, len(parts)))
+        own = next(
+            (p for n in range(len(parts) - 1, 0, -1) if (p := "/".join(parts[:n])) in names), ""
+        )
+        if not own:
+            return False
+        if own not in unpacked:
+            try:
+                unpacked[own] = os.lstat(os.path.join(folder, own, "package.json"))
+            except OSError:
+                unpacked[own] = None
+        mark, st = unpacked[own], os.lstat(path)
+        return (
+            mark is not None
+            and st.st_mtime_ns <= done
+            and abs(st.st_mtime - mark.st_mtime) <= UNPACK
+            and abs(st.st_ctime - mark.st_ctime) <= UNPACK
+        )
 
     return proven
 
@@ -286,10 +417,22 @@ INSTALLED = {
 EGG_INFO = layout(
     r"PKG-INFO|SOURCES\.txt|(?:dependency_links|entry_points|requires|top_level)\.txt|not-zip-safe|zip-safe"
 )
-LATEX = (
-    ".aux", ".bbl", ".blg", ".out", ".toc", ".fls", ".fdb_latexmk", ".synctex.gz", ".bcf",
-    ".run.xml",
-)  # fmt: skip
+# What LaTeX writes beside a document, with how such a file begins where that is fixed.
+LATEX = {
+    ".aux": rb"\\relax", ".log": rb"This is [\w-]*TeX", ".out": rb"\\BOOKMARK|\Z", ".bbl": rb"",
+    ".blg": rb"", ".toc": rb"\\|\Z", ".fdb_latexmk": rb"# Fdb", ".synctex.gz": rb"\x1f\x8b",
+    ".bcf": rb"<\?xml", ".run.xml": rb"<\?xml",
+    ".fls": rb"PWD ",
+}  # fmt: skip
+
+
+def chrome_profile(folder: str, rel: str) -> bool:
+    """chrome-launcher's throwaway profile: Chrome writes `Local State` as it closes."""
+    try:
+        mark = os.lstat(os.path.join(folder, "Local State"))
+        return not_later(os.path.join(folder, rel), mark, 5)
+    except OSError:
+        return False
 
 
 def is_latex_main(tex: Path) -> bool:
@@ -300,6 +443,16 @@ def is_latex_main(tex: Path) -> bool:
         return False
 
 
+def same_run(path: str, log: str) -> bool:
+    """PATH was written by the run that wrote LOG, which ends with its log. A later run that fails
+    renews the log and leaves an edited PATH behind, so being the older one is not enough."""
+    try:
+        gap = os.lstat(log).st_mtime_ns - os.lstat(path).st_mtime_ns
+    except OSError:
+        return False
+    return 0 <= gap <= 2 * 10**9
+
+
 def lone_file(root: str, rel: str) -> bool:
     """A file taken for output by its own name."""
     name = os.path.basename(rel)
@@ -308,13 +461,18 @@ def lone_file(root: str, rel: str) -> bool:
         return head(path, 8) == b"\0\0\0\1Bud1"
     if name == ".coverage" or name.startswith(".coverage."):
         return sqlite(path)
-    if name.endswith((".pyc", ".log")) or name in (".eslintcache", ".bibcache.json"):
+    if name.endswith(".pyc") or name in (".eslintcache", ".bibcache.json"):
         return True
     if name.endswith(".pdf"):
-        return is_latex_main(Path(path[:-4] + ".tex"))
-    for end in LATEX:  # LaTeX writes these beside the document
+        return is_latex_main(Path(path[:-4] + ".tex")) and same_run(path, path[:-4] + ".log")
+    for end, begins in LATEX.items():
         if name.endswith(end):
-            return os.path.isfile(path[: -len(end)] + ".tex")
+            tex = Path(path[: -len(end)] + ".tex")
+            # An included chapter has an .aux of its own and no \\documentclass.
+            beside = tex.is_file() if end == ".aux" else is_latex_main(tex)
+            if end == ".bbl" and not same_run(path, path[:-4] + ".blg"):
+                return False  # corrected by hand after BibTeX, or typed
+            return beside and re.match(begins, head(path)) is not None
     return False
 
 
@@ -358,6 +516,9 @@ class Copies:
         return {r[2].decode() for r in rows if len(r) == 3 and r[1] == b"blob"}
 
 
+PROFILE_NAME = re.compile(r"(?:[A-Za-z]:\\(?:[^/\\]+\\)*)?lighthouse\.\d{8}")
+
+
 def split(rel: str) -> tuple[str, str]:
     """The outermost folder of REL that a name takes for output, and that name; "" for none."""
     for name in (".husky/_", "test-results", "playwright-report", ".lighthouseci", ".astro",
@@ -366,10 +527,13 @@ def split(rel: str) -> tuple[str, str]:
             return name, name
     parts = rel.split("/")
     for n, part in enumerate(parts[:-1], 1):
-        if part in RULES or part in INSTALLED or part.endswith(".egg-info"):
+        if (
+            part in RULES
+            or part in INSTALLED
+            or part.endswith(".egg-info")
+            or (n == 1 and PROFILE_NAME.fullmatch(part))
+        ):
             return "/".join(parts[:n]), part
-        if "cache" in part.lower():
-            return "/".join(parts[:n]), "out"  # nobody's known cache
     return "", ""
 
 
@@ -404,5 +568,10 @@ def unproven(root: str, entries: list[str], copies: Copies) -> str:
 def prover(folder: str, name: str) -> Callable[[str], bool]:
     if name in INSTALLED:
         return INSTALLED[name](folder)
-    rule = EGG_INFO if name.endswith(".egg-info") else RULES[name]
+    if name.endswith(".egg-info"):
+        rule = EGG_INFO
+    elif PROFILE_NAME.fullmatch(name):
+        rule = chrome_profile
+    else:
+        rule = RULES[name]
     return lambda rel: rule(folder, rel)

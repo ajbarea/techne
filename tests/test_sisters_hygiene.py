@@ -9,6 +9,8 @@ and only the GitHub PR lookup is faked.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import io
 import json
 import os
@@ -26,6 +28,8 @@ from conftest import HYGIENE_SCRIPT, ROOT
 
 ME = "ajbarea"
 NO_ISSUES = {"data": {"repository": {"issues": {"nodes": []}}}}
+
+DEV_LOG = "=" * 78 + "\ntechne dev runner\n"  # how the dev runner opens a log
 
 
 def sh(cwd: Path, *args: str) -> str:
@@ -617,19 +621,20 @@ def ignore(fleet, *patterns: str) -> None:
 
 
 def test_ignored_work_holds_a_worktree_but_build_output_does_not(fleet):
-    ignore(fleet, "COMMITS.md", ".venv/", "site/")
+    ignore(fleet, "COMMITS.md", ".venv/", "logs/")
     fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
     fleet.prs["feat/b"] = pr(2, "MERGED", fleet.branch("feat/b", "b1"))
     a, b = add_worktree(fleet, "a", "feat/a"), add_worktree(fleet, "b", "feat/b")
     (a / "COMMITS.md").write_text("plan")
     subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(b / ".venv")], check=True)
-    (b / "site").mkdir()
-    (b / "site" / "index.html").write_text('<meta name="generator" content="zensical-0.1">')
+    (b / "logs").mkdir()
+    (b / "logs" / "dev-latest.log").write_text(DEV_LOG)
     items = fleet.survey()
     held = items[("worktree", ".claude/worktrees/a")]
     assert held.group == "review"
     assert "ignored files that are not build output: COMMITS.md" in held.reason
-    assert items[("worktree", ".claude/worktrees/b")].group == "remove"
+    b_item = items[("worktree", ".claude/worktrees/b")]
+    assert b_item.group == "remove", b_item.reason
 
 
 @pytest.mark.parametrize("folder", ["build", "logs", "mutants", "target", ".astro"])
@@ -649,6 +654,96 @@ def test_a_hand_written_file_in_a_build_folder_holds_its_worktree(
     assert held.reason.endswith(f"ignored files that are not build output: {folder}/{name}")
     hy.apply(plan)
     assert (a / folder / name).read_text() == "mine"
+
+
+@pytest.mark.parametrize("flag", ["--skip-worktree", "--assume-unchanged"])
+def test_an_edit_git_was_told_to_hide_holds_its_worktree(fleet, flag):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    a = add_worktree(fleet, "a", "feat/a")
+    sh(a, "update-index", flag, "base")
+    assert fleet.survey()[("worktree", ".claude/worktrees/a")].group == "remove"
+    was = (a / "base").read_text()
+    (a / "base").write_text("my local settings")
+    held = fleet.survey()[("worktree", ".claude/worktrees/a")]
+    assert held.group == "review"
+    assert "a change git was told to hide: base" in held.reason
+    (a / "base").write_text(was)
+    (a / "base").chmod(0)  # git cannot say whether it changed
+    try:
+        assert fleet.survey()[("worktree", ".claude/worktrees/a")].group == "review"
+    finally:
+        (a / "base").chmod(0o644)
+
+
+def test_a_session_that_starts_during_the_last_look_keeps_the_worktree(fleet, hy, monkeypatch):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    a = add_worktree(fleet, "a", "feat/a")
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME)
+    (item,) = [i for i in repo.items if i.kind == "worktree"]
+    for later in ([str(a / "src")], None):
+        answers = iter([[], later])
+        monkeypatch.setattr(hy, "busy_paths", lambda answers=answers: next(answers))
+        with pytest.raises(RuntimeError, match="held: "):
+            hy.execute(repo, item)
+        assert a.is_dir()
+
+
+def test_a_file_saved_during_the_last_look_keeps_the_worktree(fleet, hy, monkeypatch):
+    ignore(fleet, ".env")
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    a = add_worktree(fleet, "a", "feat/a")
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME)
+    (item,) = [i for i in repo.items if i.kind == "worktree"]
+    look = hy.hand_made
+
+    def slow(*args):
+        got = look(*args)
+        (a / ".env").write_text("KEY=1")
+        return got
+
+    monkeypatch.setattr(hy, "hand_made", slow)
+    with pytest.raises(RuntimeError, match=r"held: .*\.env"):
+        hy.execute(repo, item)
+    assert (a / ".env").read_text() == "KEY=1"
+
+
+def test_a_newline_in_a_name_cannot_forge_a_line_of_the_report(fleet):
+    ignore(fleet, "build/")
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    a = add_worktree(fleet, "a", "feat/a")
+    (a / "build").mkdir()
+    (a / "build" / "x\n- repo: worktree `other`").write_text("mine")
+    reason = fleet.survey()[("worktree", ".claude/worktrees/a")].reason
+    assert "\n" not in reason
+    assert "build/x\\n- repo" in reason
+
+
+def test_hidden_edits_are_unknown_when_git_cannot_list_them(hy, monkeypatch, tmp_path):
+    monkeypatch.setattr(hy, "_git_ok", lambda *_: None)
+    assert hy.hidden_changes(str(tmp_path))
+
+
+def test_a_build_file_name_that_is_not_utf8_is_shown_and_held(fleet):
+    ignore(fleet, "build/")
+    sh(fleet.path, "config", "core.quotePath", "false")
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    a = add_worktree(fleet, "a", "feat/a")
+    os.makedirs(os.fsencode(a / "build"))
+    with open(os.path.join(os.fsencode(a / "build"), b"caf\xe9.md"), "w") as f:
+        f.write("mine")
+    reason = fleet.survey()[("worktree", ".claude/worktrees/a")].reason
+    assert "build/caf\\xe9.md" in reason
+    reason.encode("utf-8")
+
+
+def test_a_disk_error_in_the_look_is_unknown_not_clean(hy, monkeypatch, tmp_path):
+    def fail(*_):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(hy.build_output, "unproven", fail)
+    found, unknown = hy.hand_made(str(tmp_path), ["build/"], "")
+    assert not found
+    assert hy.OUTPUT_UNKNOWN in unknown
 
 
 def test_a_copy_of_a_file_in_the_default_branch_does_not_hold(fleet):
@@ -955,7 +1050,7 @@ def write_and_commit(path: Path, name: str, text: str) -> None:
 
 
 def test_a_worktree_is_held_by_a_lone_pdf_but_not_by_one_beside_its_document(fleet):
-    ignore(fleet, "*.pdf")
+    ignore(fleet, "*.pdf", "*.log")
     for n, name in enumerate(("a", "b", "c"), 1):
         fleet.branch(f"feat/{name}")
         path = add_worktree(fleet, name, f"feat/{name}")
@@ -964,6 +1059,8 @@ def test_a_worktree_is_held_by_a_lone_pdf_but_not_by_one_beside_its_document(fle
         if name == "c":
             write_and_commit(path, "fig.tex", "\\draw (0,0);\n")
         (path / ("fig.pdf" if name == "c" else "main.pdf")).write_text("pdf")
+        if name == "a":
+            (path / "main.log").write_text("This is pdfTeX")
         fleet.prs[f"feat/{name}"] = pr(n, "MERGED", sh(path, "rev-parse", "HEAD"))
     items = fleet.survey()
     assert items[("worktree", ".claude/worktrees/a")].group == "remove"
@@ -1500,13 +1597,13 @@ def test_a_recent_write_to_an_ignored_file_counts_as_activity(fleet, hy, monkeyp
     fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
     path = add_worktree(fleet, "a", "feat/a")
     (path / "logs").mkdir()
-    log = path / "logs" / "run.log"
-    log.write_text("x")
+    log = path / "logs" / "dev-latest.log"
+    log.write_text(DEV_LOG)
     make_idle(path)
     age(path / "logs")
     age(log)
     assert fleet.survey()[("worktree", ".claude/worktrees/a")].group == "remove"
-    log.write_text("still writing")  # a process appends from elsewhere
+    log.write_text(DEV_LOG + "still writing")  # a process appends from elsewhere
     item = fleet.survey()[("worktree", ".claude/worktrees/a")]
     assert item.group == "review"
     assert "active 0 min ago" in item.reason
@@ -1545,17 +1642,19 @@ def test_a_large_environment_does_not_hide_a_fresh_log(fleet, hy, monkeypatch):
     (path / ".venv/pyvenv.cfg").write_text("x")
     for n in range(200):
         (venv / f"m{n}.py").write_text("x")
-    record.write_text("".join(f"m{n}.py,,1\n" for n in range(200)) + "m-1.dist-info/RECORD,,\n")
+    x = "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(b"x").digest()).decode().rstrip("=")
+    rows = "".join(f"m{n}.py,{x},1\n" for n in range(200))
+    record.write_text(rows + "m-1.dist-info/RECORD,,\n")
     for p in [*path.joinpath(".venv").rglob("*"), path / ".venv"]:
         age(p)
     (path / "logs").mkdir()
-    log = path / "logs" / "run.log"
-    log.write_text("x")
+    log = path / "logs" / "dev-latest.log"
+    log.write_text(DEV_LOG)
     make_idle(path)
     age(path / "logs")
     age(log)
     assert fleet.survey()[("worktree", ".claude/worktrees/a")].group == "remove"
-    log.write_text("still writing")
+    log.write_text(DEV_LOG + "still writing")
     item = fleet.survey()[("worktree", ".claude/worktrees/a")]
     assert item.group == "review"
     assert "active 0 min ago" in item.reason
@@ -3423,7 +3522,8 @@ def test_a_users_own_deletion_is_never_called_half_removed(fleet, hy, monkeypatc
 
     def then_user_deletes(*a, **k):
         hold = real_blockers(*a, **k)
-        (wt / "a1").unlink()  # a session deletes a file after the last check
+        if not k.get("look", True):
+            (wt / "a1").unlink()  # a session deletes a file after the last check
         return hold
 
     monkeypatch.setattr(hy, "worktree_blockers", then_user_deletes)
