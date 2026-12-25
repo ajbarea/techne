@@ -329,7 +329,10 @@ def _empty_home(monkeypatch, tmp_path_factory):
     """Every test, and every script it runs, has an empty home: no roster of repos, no login.
     Only the programs in TOOLS are still found. It starts in an empty folder too: a git call that
     loses its `-C PATH` would otherwise act on the checkout the suite runs in."""
-    monkeypatch.chdir(tmp_path_factory.mktemp("cwd"))
+    start = tmp_path_factory.mktemp("cwd")
+    monkeypatch.chdir(start)
+    # git looks no higher, should pytest's temporary folder itself stand in a checkout
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(start.parent))
     for name, folder in TOOLS.items():
         monkeypatch.setenv(name, folder)
     monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("empty-home")))

@@ -13,7 +13,8 @@ the --repo names, and sorts what it finds into three groups per repo:
   remove   provably finished: a PR merged into the default branch whose head is
            the branch tip (or contains it), or a local branch with no PR already
            inside the default branch; a worktree on such a branch that is clean,
-           idle and unused; a prunable worktree
+           idle and unused; git's record of such a worktree whose folder is gone, when the
+           record holds no staged files, rebase or submodule of its own
   review   anything a person should decide: unmerged commits, commits added after
            the PR merged, a PR merged elsewhere or closed unmerged, a dirty,
            locked, busy, recently active or ignored-work-holding worktree, a
@@ -343,6 +344,7 @@ def gitdir_of(wpath: str) -> str:
 
 
 NOT_OWN_GITDIR = "its .git does not lead to its own git directory"
+OTHER_CLONE = "another clone's worktree stands at its path now, and only this repo's record is old"
 
 
 def gitdir_target(gitdir: str) -> str:
@@ -1139,8 +1141,10 @@ def worktree_blockers(
     for a worktree nobody would remove anyway. Unless BASE is CURRENT, the default branch as
     origin has it now, a copy of one of its files proves nothing: origin may have dropped it."""
     # Every git call below would read some other repository.
-    if not own_gitdir(wpath) or (others and of_another_clone(wpath, others[0])):
+    if not own_gitdir(wpath):
         return Hold([NOT_OWN_GITDIR])
+    if others and of_another_clone(wpath, others[0]):
+        return Hold([OTHER_CLONE])
     # Explicit flags: a user's status.showUntrackedFiles=no must not hide work.
     # Quoted paths, whatever the user's core.quotePath: a raw byte would stop the whole repo.
     status = sp(
@@ -1282,7 +1286,7 @@ def hold_moved(items: list[Item], moved: set[str]) -> None:
     nor does an orphan's or a stale index's proof, which counts what any remote branch holds.
     A build folder's proof was already made without the default branch if that moved."""
     for item in items:
-        if item.group != "remove" or item.kind == "prune":
+        if item.group != "remove":
             continue
         if item.kind == "remote-branch":
             rests = item.name in moved
@@ -1311,6 +1315,41 @@ def leftover(after: str, pr: dict | None, hold: list[str]) -> str:
     return "held" if finished and after == "review" else ""
 
 
+GONE = "directory is gone"
+MOVED_AWAY = "if the folder was moved, `git worktree repair FOLDER` links it again"
+
+
+def record_holds(path: str, wpath: str, head: str) -> str:
+    """What the record of WPATH, a worktree whose folder is gone, still holds by itself, or "":
+    a submodule's commits, a rebase under way, files staged on top of HEAD."""
+    records = Path(common_dir(path), "worktrees").glob("*")
+    mine = [r for r in records if gitdir_target(str(r)) == os.path.realpath(wpath)]
+    if len(mine) != 1:
+        return "git's record of it cannot be told"
+    if (mine[0] / "modules").is_dir():
+        return SUBMODULE
+    if any((mine[0] / f).exists() for f in IN_PROGRESS):
+        return IN_PROGRESS_HOLD
+    index = {"GIT_INDEX_FILE": str(mine[0] / "index")}
+    same = sp(["git", "-C", path, "diff-index", "--cached", "--quiet", head, "--"], env=index)
+    return "" if same.returncode == 0 else "it may have staged changes"
+
+
+def judge_gone(
+    path: str, wt: dict[str, str], judged: dict[str, tuple[str, str]], base: str
+) -> tuple[str, str]:
+    """(group, reason) for the record of a worktree with nothing at its path. git calls it
+    prunable, and that says no more: the folder may have been moved, with its work in it, or the
+    whole repo renamed. So it goes only when what it had checked out is finished."""
+    head, branch = wt.get("HEAD", ""), wt.get("branch", "").removeprefix("refs/heads/")
+    if branch in judged:
+        done = judged[branch][0] == "remove"
+    else:  # detached, or on the default branch
+        done = is_ancestor(path, head, base)
+    why = record_holds(path, wt["worktree"], head) if done else "its work is not known to be merged"
+    return ("review", f"{GONE}; {why}; {MOVED_AWAY}") if why else ("remove", GONE)
+
+
 def collect(
     name: str, path: str, slug: str, me: str, prs: dict[str, dict], repo: Repo | None = None,
     fetch: bool = True,
@@ -1330,7 +1369,6 @@ def collect(
     gitdir_of.cache_clear()
     trees = worktrees(path)
     main_tree = trees[0]["worktree"] if trees else path
-    gone = frozenset(t["worktree"] for t in trees if "prunable" in t)
     if repo is not None:
         repo.base = base
     # Every worktree holding each branch: a branch two worktrees share goes only with the last.
@@ -1348,12 +1386,24 @@ def collect(
         if branch == default:
             continue
         judged[branch] = judge_branch(path, sha, default, prs.get(branch), me, remote=False)
+    records = {t["worktree"]: judge_gone(path, t, judged, base) for t in trees if "prunable" in t}
+    # Pruned before any branch: a record that stays keeps its branch in use.
+    gone = frozenset(at for at, (group, _) in records.items() if group == "remove")
 
     for wt in trees[1:]:
         wpath, head = wt["worktree"], wt.get("HEAD", "")
         label = os.path.relpath(wpath, path)
         if "prunable" in wt:
-            items.append(Item("prune", label, "remove", "directory is gone", path=wpath, auto=True))
+            group, reason = records[wpath]
+            pr = prs.get(wt.get("branch", "").removeprefix("refs/heads/"))
+            merged = bool(pr and pr["state"] == "MERGED")
+            items.append(
+                Item(
+                    "prune", label, group, reason, sha=head, path=wpath,
+                    left=leftover(group, pr, []) if group == "review" else "",
+                    auto=group == "remove" and merged,
+                )
+            )  # fmt: skip
             continue
         branch = wt.get("branch", "").removeprefix("refs/heads/")
         pr = prs.get(branch) if branch else None
@@ -1724,9 +1774,23 @@ def key(repo: str, item: Item) -> tuple:
     return (repo, item.kind, item.name, item.sha)
 
 
+def prune_record(path: str, item: Item) -> None:
+    """Drop ITEM's record alone: `git worktree prune` would take every folder's that is not there,
+    also one nobody approved. Looked at again first, as the folder may be back."""
+    now = [t for t in worktrees(path) if t["worktree"] == item.path and "prunable" in t]
+    if not now or os.path.lexists(item.path):
+        raise RuntimeError("its folder is back, or its record went")
+    if now[0].get("HEAD", "") != item.sha:
+        raise RuntimeError("its commit changed since the survey")
+    held = record_holds(path, item.path, item.sha)
+    if held:
+        raise RuntimeError(held)
+    git(path, "worktree", "remove", item.path)
+
+
 def execute(repo: Repo, item: Item) -> str:
     if item.kind == "prune":
-        git(repo.path, "worktree", "prune")
+        prune_record(repo.path, item)
     elif item.kind == "worktree":
         return remove_worktree(repo, item)
     elif item.kind == "local-branch":

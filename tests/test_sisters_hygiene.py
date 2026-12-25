@@ -774,6 +774,102 @@ def test_a_submodules_own_work_holds_a_merged_worktree(fleet, hy, tmp_path):
         assert hy.SUBMODULE in item.reason
 
 
+def test_a_repo_git_cannot_name_owns_no_worktree(hy, monkeypatch):
+    monkeypatch.setattr(hy, "common_dir", lambda path: "")
+    assert hy.of_another_clone("/repo/wt", "/repo")
+
+
+GONE = ("prune", ".claude/worktrees/a")
+
+
+def surveys(fleet, hy) -> list[dict]:
+    return [survey_unfetched(hy), fleet.survey()]
+
+
+@pytest.mark.parametrize("how", ["open", "detached", "staged", "rebase", "submodule"])
+def test_the_record_of_a_moved_worktree_with_work_in_it_stays(fleet, hy, tmp_path, how):
+    """git calls it prunable, as nothing stands at the old path. Once pruned, `git worktree repair`
+    could not link the moved folder again."""
+    tip = fleet.branch("feat/a", "a1", "a2")
+    wt = add_worktree(fleet, "a", "feat/a")
+    fleet.prs["feat/a"] = pr(1, "OPEN" if how == "open" else "MERGED", tip)
+    if how == "detached":
+        sh(wt, "checkout", "-q", "--detach")
+        commit(wt, "only-here")
+    elif how == "staged":
+        (wt / "a1").write_text("half an idea")
+        sh(wt, "add", "a1")
+    elif how == "rebase":
+        # stopped on main's own commit, with nothing staged: only the todo list is left to lose
+        sh(wt, "-c", "sequence.editor=sed -i 1ibreak", "rebase", "-q", "-i", "main")
+    elif how == "submodule":
+        gitdir = Path(sh(wt, "rev-parse", "--absolute-git-dir"))
+        (gitdir / "modules/sub").mkdir(parents=True)
+    wt.rename(tmp_path / "moved")
+    for items in surveys(fleet, hy):
+        assert (items[GONE].group, items[GONE].auto) == ("review", False)
+        assert "git worktree repair" in items[GONE].reason
+        if how in ("staged", "submodule"):
+            assert items[("local-branch", "feat/a")].group == "review", "its record uses it"
+    sh(fleet.path, "worktree", "repair", str(tmp_path / "moved"))
+    assert sh(tmp_path / "moved", "rev-parse", "HEAD")
+
+
+def test_the_record_of_a_finished_worktree_goes_alone(fleet, hy, tmp_path, capsys):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    fleet.prs["feat/b"] = pr(2, "OPEN", fleet.branch("feat/b", "b1"))
+    for name in "ab":
+        shutil.rmtree(add_worktree(fleet, name, f"feat/{name}"))
+    for items in surveys(fleet, hy):
+        assert (items[GONE].group, items[GONE].auto) == ("remove", True)
+    assert hy.apply(fleet.plan(tmp_path)) == 0, capsys.readouterr()
+    listed = sh(fleet.path, "worktree", "list")
+    assert "worktrees/a" not in listed
+    assert "worktrees/b" in listed
+
+
+def test_the_log_names_the_commit_a_pruned_record_pointed_at(fleet, auto):
+    tip = fleet.branch("feat/a", "a1")
+    fleet.prs["feat/a"] = pr(1, "MERGED", tip)
+    fleet.branch("feat/b", "b1")
+    for name in "ab":
+        shutil.rmtree(add_worktree(fleet, name, f"feat/{name}"))
+    auto()
+    rows = [r.split("\t") for r in (auto.cache / "hygiene-auto.log").read_text().splitlines()]
+    assert [r[3:] for r in rows if r[2] == "prune"] == [[".claude/worktrees/a", tip]]
+    assert "worktrees/b" in sh(fleet.path, "worktree", "list")
+
+
+def test_the_record_of_a_gone_detached_worktree_waits_for_a_yes(fleet, hy):
+    """Its commit is in main, but no pull request says that the work is done."""
+    shutil.rmtree(add_worktree(fleet, "a", "--detach"))
+    for items in surveys(fleet, hy):
+        assert (items[GONE].group, items[GONE].auto) == ("remove", False)
+    as_last_fetched(fleet, "main", fleet.branch("feat/later", "l1"))
+    assert survey_unfetched(hy)[GONE].group == "review"
+
+
+@pytest.mark.parametrize("change", ["back", "commit", "staged"])
+def test_a_record_is_looked_at_again_before_it_goes(fleet, hy, tmp_path, change):
+    tip = fleet.branch("feat/a", "a1")
+    fleet.prs["feat/a"] = pr(1, "MERGED", tip)
+    wt = add_worktree(fleet, "a", "feat/a")
+    wt.rename(tmp_path / "moved")
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME)
+    (item,) = [i for i in repo.items if i.kind == "prune"]
+    (tmp_path / "moved").rename(wt)
+    if change == "commit":
+        sh(wt, "commit", "-q", "--allow-empty", "-m", "the same files, another commit")
+    elif change == "staged":
+        (wt / "a1").write_text("more")
+        sh(wt, "add", "a1")
+    if change != "back":
+        wt.rename(tmp_path / "moved")
+    with pytest.raises(RuntimeError):
+        hy.execute(repo, item)
+    assert "worktrees/a" in sh(fleet.path, "worktree", "list")
+
+
 @pytest.mark.parametrize("unknown", [False, True])
 def test_another_clones_worktree_at_a_finished_ones_place_is_held(fleet, hy, tmp_path, unknown):
     """Its folder was deleted by hand and git was not told, then the path was used again. UNKNOWN:
@@ -792,7 +888,7 @@ def test_another_clones_worktree_at_a_finished_ones_place_is_held(fleet, hy, tmp
         items = survey()
         item = items[("worktree", ".claude/worktrees/a")]
         assert (item.group, item.auto) == ("review", False)
-        assert hy.NOT_OWN_GITDIR in item.reason
+        assert hy.OTHER_CLONE in item.reason
         assert items[("local-branch", "feat/b")].group == "remove"
 
 
