@@ -20,12 +20,12 @@ A change passes through these steps in order. Small ones skip some: a typo needs
 | --- | --- |
 | 1. Check whether an idea is new | [`heuresis:idea`](skills/idea.md) searches papers, patents, products and your own work |
 | 2. Track it | [`techne:board`](skills/board.md) keeps every repo's work on one board, by stage |
-| 3. Start an agent on it | `fleet brief` writes its task and [`fleet/launch.sh`](https://github.com/ajbarea/klepsydra/blob/main/docs/fleet.md) starts it, in the lane with allowance left |
-| 4. Keep it from doing harm | [phylax](plugins/phylax.md) guards commits, pushes and pull requests; the [fleet guard](https://github.com/ajbarea/klepsydra/blob/main/docs/fleet-guard.md) refuses ways around the fleet's own rules |
-| 5. Run its tests | [`techne:audit`](skills/audit.md) checks the build; [`fleet heavy`](https://github.com/ajbarea/klepsydra/blob/main/docs/heavy.md) makes agents take turns with heavy runs |
+| 3. Start an agent on it | `fleet brief` writes its task and [`fleet/launch.sh`](https://github.com/ajbarea/klepsydra/blob/main/docs/fleet.md) starts it, on a Claude account with allowance left |
+| 4. Keep it from doing harm | [phylax](plugins/phylax.md), once you switch its guards on, checks commits, pushes and pull requests; the [fleet guard](https://github.com/ajbarea/klepsydra/blob/main/docs/fleet-guard.md) refuses ways around the fleet's own rules |
+| 5. Run its tests | [`techne:audit`](skills/audit.md) runs the repo's lint and tests; [`fleet heavy`](https://github.com/ajbarea/klepsydra/blob/main/docs/heavy.md) makes heavy runs wait until there is room |
 | 6. Push it | In klepsydra, the [push gate](https://github.com/ajbarea/klepsydra/blob/main/docs/ci-gate.md) refuses a branch whose fast checks have not passed |
 | 7. Review it | [`techne:elenchus`](skills/elenchus.md) sends in a reviewer who did not write the change |
-| 8. Merge it on green | The [CI watch](https://github.com/ajbarea/klepsydra/blob/main/docs/ci-watch.md) reports red runs; [`techne:ci-audit`](skills/ci-audit.md) explains and fixes them |
+| 8. Merge it on green | You merge. The [CI watch](https://github.com/ajbarea/klepsydra/blob/main/docs/ci-watch.md) reports red runs; [`techne:ci-audit`](skills/ci-audit.md) explains and fixes them |
 | 9. See what changed | klepsydra's [What's new](https://github.com/ajbarea/klepsydra/blob/main/docs/whats-new.md) lists each change in one plain line |
 
 ## Between changes
