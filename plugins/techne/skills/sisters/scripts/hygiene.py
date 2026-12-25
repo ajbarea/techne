@@ -45,8 +45,8 @@ refs/techne/removed/, which nothing here ever deletes.
 The survey asks origin for its branches (`git ls-remote`) and fetches when one is new or moved,
 never with a prune, whatever fetch.prune says: that would drop the reflog of a branch GitHub
 deleted, and with it the last record of a commit. The ref of such a branch stays here, is not
-reported, and keeps no commit. One that keeps git from storing a new branch (`x` and `x/y`) is
-reported as `old-ref`.
+reported, and keeps no commit; one that moved there and was not fetched keeps none either. One that
+keeps git from storing a new branch (`x` and `x/y`) is reported as `old-ref`.
 
 --no-fetch makes the survey read-only: it only asks origin, and holds whatever rests on a branch
 that moved since the last fetch. An origin that does not answer is an error, and so is a partial
@@ -334,11 +334,11 @@ class Repo:
     base: str = ""  # set by collect: the default branch as origin has it, for the proof
     # For the run itself; --json leaves these out (INTERNAL).
     heads: set[str] = field(default_factory=set)  # PRs.heads
-    gone: set[str] = field(default_factory=set)  # origin's branches that only this clone still has
+    outdated: set[str] = field(default_factory=set)  # see at_origin_still()
     away: bool = False  # the error is that GitHub or origin gave no answer
 
 
-INTERNAL = ("heads", "gone", "away")
+INTERNAL = ("heads", "outdated", "away")
 
 
 RESCUE_TIMEOUT = 15  # seconds for a step that undoes a half-done removal
@@ -545,7 +545,10 @@ def fetch_prs(slug: str) -> PRs:
 def default_branch(slug: str) -> str:
     """From GitHub, not origin/HEAD, which a clone never updates on its own."""
     out = run(["gh", "repo", "view", slug, "--json", "defaultBranchRef"])
-    return json.loads(out)["defaultBranchRef"]["name"]
+    ref = json.loads(out)["defaultBranchRef"]
+    if not ref:
+        raise RuntimeError(f"{slug} has no default branch: it is empty on GitHub")
+    return ref["name"]
 
 
 def on_origin(branch: str) -> str:
@@ -1055,9 +1058,9 @@ REFLOG_SAYS = {
 }
 
 
-def reflog_lost(wpath: str, pr_head: str, base: str, gone: Collection[str] = ()) -> str:
+def reflog_lost(wpath: str, pr_head: str, base: str, outdated: Collection[str] = ()) -> str:
     """A commit WPATH's own HEAD reflog names that neither PR_HEAD, BASE nor any other local
-    branch, tag or remote branch (but those GONE from origin) reaches; "" when there is none;
+    branch, tag or remote branch (but the OUTDATED ones) reaches; "" when there is none;
     else one of REFLOG_SAYS's keys (unreadable, as reftable keeps it in its tables; empty; too
     many). An orphan's branch reflog went with its ref, so removing the worktree (which deletes
     this reflog) would lose such a commit, one reset away for one."""
@@ -1074,7 +1077,7 @@ def reflog_lost(wpath: str, pr_head: str, base: str, gone: Collection[str] = ())
         return REFLOG_EMPTY
     left = _git_ok(
         wpath, "rev-list", "-n1", *sorted(shas), "--not", pr_head, *([base] if base else []),
-        "--branches", "--tags", *at_origin_still(gone),
+        "--branches", "--tags", *at_origin_still(outdated),
     )  # fmt: skip
     return REFLOG_GONE if left is None else left.strip()  # rev-list fails on a missing object
 
@@ -1082,11 +1085,13 @@ def reflog_lost(wpath: str, pr_head: str, base: str, gone: Collection[str] = ())
 KEPT_REFS = "refs/techne/removed/"
 
 
-def at_origin_still(gone: Collection[str]) -> list[str]:
-    """For rev-list: every remote branch, but those GONE from origin. The survey leaves their refs,
-    but the user's next `git fetch --prune` drops them, so they keep no commit. origin/HEAD is an
-    alias, and may still lead to one of them."""
-    return [*(f"--exclude=origin/{branch}" for branch in ("HEAD", *sorted(gone))), "--remotes"]
+def at_origin_still(outdated: Collection[str]) -> list[str]:
+    """For rev-list: every remote branch, but the OUTDATED ones, which this clone knows at a tip
+    that origin does not have: deleted there, or moved and not fetched. The user's next `git fetch
+    --prune` drops or moves such a ref, so it keeps no commit. origin/HEAD is an alias, and may
+    lead to one of them."""
+    names = ("HEAD", *sorted(outdated))
+    return [*(f"--exclude=origin/{branch}" for branch in names), "--remotes"]
 
 
 def logged(path: str, gitdir: str, ref: str) -> set[str]:
@@ -1127,15 +1132,15 @@ def of_worktree(path: str, gitdir: str) -> set[str]:
 
 
 def unnamed(
-    path: str, shas: set[str], also: Collection[str], gone: Collection[str], branch: str = ""
+    path: str, shas: set[str], also: Collection[str], outdated: Collection[str], branch: str = ""
 ) -> list[str]:
-    """The newest of the commits SHAS that no tag and no branch reaches, here or on origin (GONE:
-    see at_origin_still), BRANCH left out on both sides, nor one of ALSO. One git has already
-    dropped cannot be lost, and one that is not here yet is not fetched (a partial clone would ask
-    origin for each pull request head it lacks, one by one)."""
+    """The newest of the commits SHAS that no tag and no branch reaches, here or on origin
+    (OUTDATED: see at_origin_still), BRANCH left out on both sides, nor one of ALSO. One git
+    has already dropped cannot be lost, and one that is not here yet is not fetched (a partial
+    clone would ask origin for each pull request head it lacks, one by one)."""
     if not shas:
         return []
-    here, there = ([f"--exclude={branch}"], {branch, *gone}) if branch else ([], gone)
+    here, there = ([f"--exclude={branch}"], {branch, *outdated}) if branch else ([], outdated)
     with git_env({}, GIT_NO_LAZY_FETCH="1"):
         out = git(
             path, "rev-list", "--ignore-missing", "--parents", *sorted(shas), "--not",
@@ -1147,7 +1152,7 @@ def unnamed(
 
 
 def only_logged(
-    path: str, item: Item, heads: Collection[str] = (), gone: Collection[str] = ()
+    path: str, item: Item, heads: Collection[str] = (), outdated: Collection[str] = ()
 ) -> list[str]:
     """The newest of the commits that nothing but what goes with ITEM names: the reflog of its
     branch, and what of_worktree() finds. A reset, an amend or a rebase leaves such commits. A
@@ -1158,7 +1163,7 @@ def only_logged(
     found = of_worktree(path, gitdir_of(item.path)) if item.kind == "worktree" else set()
     if branch:
         found |= branch_log(path, ref)
-    return unnamed(path, found, heads, gone, branch)
+    return unnamed(path, found, heads, outdated, branch)
 
 
 def keep_commits(repo: Repo, item: Item) -> str:
@@ -1166,7 +1171,7 @@ def keep_commits(repo: Repo, item: Item) -> str:
     words for the report say which and how to get it back, "" when there is nothing. ITEM stays
     when that fails."""
     try:
-        tips = only_logged(repo.path, item, repo.heads, repo.gone)
+        tips = only_logged(repo.path, item, repo.heads, repo.outdated)
         return save_commits(repo, item, tips) if tips else ""
     except (RuntimeError, OSError, ValueError) as exc:
         if over_deadline():
@@ -1255,15 +1260,15 @@ def populated(folder: str) -> bool:
 
 
 def index_commit(
-    wpath: str, head: str, pr_head: str, base: str = "", gone: Collection[str] = ()
+    wpath: str, head: str, pr_head: str, base: str = "", outdated: Collection[str] = ()
 ) -> str:
     """The commit in the merged PR's history whose tree is this worktree's index, or "". The
     history is PR_HEAD's commits that BASE (the default branch) lacks, plus the commits where
     they leave it; with no BASE, or a PR head BASE already holds, all of PR_HEAD's history.
     HEAD must be in PR_HEAD's history too; when the branch ref is gone (HEAD ""), the commit
     the worktree's HEAD reflog last moved to stands in for it, and every commit that reflog
-    names must stay reachable (GONE: see at_origin_still), since removing the worktree deletes it,
-    the last record of the branch's own commits. With nothing unstaged
+    names must stay reachable (OUTDATED: see at_origin_still), since removing the worktree deletes
+    it, the last record of the branch's own commits. With nothing unstaged
     or untracked, such a worktree holds nothing the PR lacks. Reads only: a PR head the clone
     lacks proves nothing."""
     if not pr_head or not has_object(wpath, pr_head):
@@ -1274,7 +1279,7 @@ def index_commit(
     # An orphan's branch reflog went with its ref: its HEAD reflog, which removal deletes, is
     # the last record of the branch's own commits. (Every removal also saves what only the reflogs
     # name, keep_commits(); a commit an orphan's PR lacks is a reason to look first.)
-    if not head and reflog_lost(wpath, pr_head, base, gone):
+    if not head and reflog_lost(wpath, pr_head, base, outdated):
         return ""
     if has_submodule(wpath):
         return ""  # git refuses to remove such a worktree without --force
@@ -1410,14 +1415,14 @@ def worktree_blockers(
     base: str = "",
     look: bool = True,
     current: bool = True,
-    gone: Collection[str] = (),
+    outdated: Collection[str] = (),
 ) -> Hold:
     """Why a worktree must not be removed now (empty when nothing holds it), and the proof that
     a staged-only index is a stale one when the merged PR (PR_NUMBER at PR_HEAD) holds it.
     BASE is the default branch. Without LOOK the build folders are not looked through, which is
     for a worktree nobody would remove anyway. Unless BASE is CURRENT, the default branch as
     origin has it now, a copy of one of its files proves nothing: origin may have dropped it.
-    A branch GONE from origin keeps no commit, see at_origin_still()."""
+    An OUTDATED branch keeps no commit, see at_origin_still()."""
     # Every git call below would read some other repository.
     if not own_gitdir(wpath):
         return Hold([NOT_OWN_GITDIR])
@@ -1461,10 +1466,10 @@ def worktree_blockers(
         named = (_git_ok(wpath, "symbolic-ref", "--quiet", "HEAD") or "").strip()
         orphan = not head and bool(named)
         if head or orphan:
-            proof = index_commit(wpath, head, pr_head, base, gone)
+            proof = index_commit(wpath, head, pr_head, base, outdated)
         if not proof and orphan and has_object(wpath, pr_head):
             # Say why: the index shows as all new files, so "N uncommitted" would mislead.
-            lost = reflog_lost(wpath, pr_head, base, gone)
+            lost = reflog_lost(wpath, pr_head, base, outdated)
             names = _paths(_git_ok(wpath, "diff-index", "--cached", "--name-only", "-z", pr_head))
             reasons = []
             if lost in REFLOG_SAYS:
@@ -1607,11 +1612,13 @@ def fetch_origin(path: str, there: dict[str, str]) -> dict[str, list[str]]:
     return blocked
 
 
-def in_the_way(path: str, old: str, names: list[str], tip: str, prs: PRs, gone: set[str]) -> Item:
+def in_the_way(
+    path: str, old: str, names: list[str], tip: str, prs: PRs, outdated: set[str]
+) -> Item:
     """The report's line for the ref of OLD, at TIP, that keeps the branches NAMES out."""
     ref = on_origin(old)
     also = {*prs.heads, f"--glob={KEPT_REFS}"}
-    last = unnamed(path, {tip} | branch_log(path, ref), also, gone)
+    last = unnamed(path, {tip} | branch_log(path, ref), also, outdated)
     new = ", ".join(f"`{n}`" for n in names[:3]) + (" and more" if len(names) > 3 else "")
     drop = shlex.join(["git", "-C", path, "update-ref", "-d", ref, tip])
     reason = f"gone from origin, and its ref here keeps git from fetching {new}"
@@ -1678,7 +1685,7 @@ NO_DOT_GIT = (
 
 
 def only_recorded(
-    path: str, wpath: str, head: str, ref: str, heads: Collection[str], gone: Collection[str]
+    path: str, wpath: str, head: str, ref: str, heads: Collection[str], outdated: Collection[str]
 ) -> list[str]:
     """The newest of the commits only the record of the gone worktree WPATH, at HEAD, names. What
     the reflog of its branch REF has too is not lost with the record, nor what one of HEADS
@@ -1689,7 +1696,7 @@ def only_recorded(
     for gitdir in (d for d in dirs if gitdir_target(d) == here):
         found |= of_worktree(path, gitdir)
     also = {*branch_log(path, ref), *heads, f"--glob={KEPT_REFS}"}
-    return unnamed(path, found, also, gone)
+    return unnamed(path, found, also, outdated)
 
 
 def collect(
@@ -1708,9 +1715,9 @@ def collect(
         blocked = fetch_origin(path, there)
         known = last_fetched(path)
     # Nothing here prunes, so a branch that is gone from origin keeps its ref. It is nobody's to
-    # look at, and keeps no commit (at_origin_still).
-    gone_there = known.keys() - there.keys()
-    moved = {b for b, sha in known.items() if there.get(b, sha) != sha}
+    # look at. Nor does it keep a commit, and neither does one that moved (at_origin_still).
+    outdated = {b for b, sha in known.items() if there.get(b) != sha}
+    moved = outdated & there.keys()
     if default not in there:
         moved.add(default)
     base = on_origin(default)
@@ -1720,8 +1727,8 @@ def collect(
     trees = worktrees(path)
     main_tree = trees[0]["worktree"] if trees else path
     if repo is not None:
-        repo.base, repo.heads, repo.gone = base, prs.heads, gone_there
-    items += [in_the_way(path, b, new, known[b], prs, gone_there) for b, new in blocked.items()]
+        repo.base, repo.heads, repo.outdated = base, prs.heads, outdated
+    items += [in_the_way(path, b, new, known[b], prs, outdated) for b, new in blocked.items()]
     # Every worktree holding each branch: a branch two worktrees share goes only with the last.
     in_use = branches_in_use(path, trees)
     gone = {t["worktree"] for t in trees if "prunable" in t}
@@ -1771,11 +1778,13 @@ def collect(
         if "prunable" in wt:
             reason = NO_DOT_GIT if os.path.lexists(wpath) else GONE
             try:
-                last = only_recorded(path, wpath, head, wt.get("branch", ""), prs.heads, gone_there)
+                last = only_recorded(path, wpath, head, wt.get("branch", ""), prs.heads, outdated)
             except (RuntimeError, OSError, ValueError):  # a damaged one must not hide the repo
                 last = []
                 reason += "; git cannot read every commit it names, so leave it until that is known"
             reason += keep_first(last, "this record")
+            if last and moved:
+                reason += f" ({MOVED}, so a branch there may have it too)"
             items.append(Item("prune", label, "review", reason, sha=head, path=wpath, left="held"))
             continue
         branch = wt.get("branch", "").removeprefix("refs/heads/")
@@ -1805,7 +1814,7 @@ def collect(
         try:
             hold = worktree_blockers(
                 wpath, others, busy, branch, pr_number, pr_head, base, look,
-                default not in moved, gone_there,
+                default not in moved, outdated,
             )  # fmt: skip
         except (RuntimeError, OSError, ValueError) as exc:  # one of them must not hide the repo
             if over_deadline():
@@ -1868,7 +1877,7 @@ def collect(
         )  # fmt: skip
 
     for branch, sha in known.items():
-        if branch == default or branch in gone_there:
+        if branch == default or branch not in there:
             continue
         pr = prs.get(branch)
         group, reason = judge_branch(path, sha, default, pr, me, remote=True)
@@ -2375,7 +2384,7 @@ def remove_worktree(repo: Repo, item: Item) -> str:
     def check(look: bool) -> Hold:
         return worktree_blockers(
             item.path, others, busy_paths(), item.branch, item.pr_number, item.pr_head,
-            repo.base, look=look, gone=repo.gone,
+            repo.base, look=look, outdated=repo.outdated,
         )  # fmt: skip
 
     hold = check(look=True)

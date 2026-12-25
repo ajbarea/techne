@@ -2146,13 +2146,16 @@ def test_nothing_is_fetched_when_origin_has_nothing_new(fleet, hy, monkeypatch, 
 
 
 @pytest.mark.parametrize("kind", ["worktree", "orphan", "gone record"])
-@pytest.mark.parametrize("still", [True, False])
+@pytest.mark.parametrize("now", ["still there", "deleted", "moved", "moved, and not fetched"])
 @pytest.mark.parametrize("head", ["", "origin/HEAD leads to it"])
-def test_a_branch_gone_from_origin_is_no_name_that_keeps_a_commit(
-    fleet, hy, auto, tmp_path, kind, still, head
+def test_a_branch_origin_no_longer_has_so_is_no_name_that_keeps_a_commit(
+    fleet, hy, auto, tmp_path, kind, now, head
 ):
-    """Its ref stays here, but the user's own next `git fetch --prune` drops it. origin/HEAD goes on
-    leading to a default branch that was renamed on GitHub."""
+    """Its ref stays here, but the user's own next `git fetch --prune` drops or moves it.
+    origin/HEAD goes on leading to a default branch that was renamed on GitHub."""
+    still, origin = now == "still there", tmp_path / "origin.git"
+    if now == "moved, and not fetched":  # `x` beside `x/y` stops git, so the survey goes on
+        sh(fleet.path, "push", "-q", "origin", "main:x")
     tip = fleet.branch("feat/a", "a1")
     wt = add_worktree(fleet, "a", "feat/a")
     fleet.prs["feat/a"] = pr(1, "MERGED", tip)
@@ -2165,8 +2168,14 @@ def test_a_branch_gone_from_origin_is_no_name_that_keeps_a_commit(
         sh(fleet.path, "update-ref", "-d", "refs/heads/feat/a")
     if kind == "gone record":
         shutil.rmtree(wt)
-    if not still:
-        sh(tmp_path / "origin.git", "branch", "-q", "-D", "theirs")
+    if now == "deleted":
+        sh(origin, "branch", "-q", "-D", "theirs")
+    elif not still:
+        sh(origin, "update-ref", "refs/heads/theirs", "main")
+    if now == "moved, and not fetched":
+        sh(origin, "branch", "-q", "-D", "x")
+        sh(origin, "branch", "x/y", "main")
+        (fleet.path / ".git/refs/remotes/origin/theirs.lock").touch()
     at = GONE if kind == "gone record" else ("worktree", ".claude/worktrees/a")
     for items in surveys(fleet, hy):
         if kind == "gone record":
@@ -2191,14 +2200,37 @@ def test_a_removal_does_not_count_a_branch_gone_from_origin_either(fleet, hy):
     sh(wt, "reset", "-q", "--hard", tip)
     sh(fleet.path, "update-ref", "-d", "refs/heads/feat/o")
     base, at = "refs/remotes/origin/main", str(wt)
-    repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path), base=base, gone={"theirs"})
+    repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path), base=base, outdated={"theirs"})
     null = "0" * 40
     item = hy.Item("worktree", "o", "remove", "", null, at, "feat/o", pr_number=9, pr_head=tip)
     with pytest.raises(RuntimeError, match="held: its HEAD reflog names commit"):
         hy.execute(repo, item)
-    repo.gone = set()
+    repo.outdated = set()
     hy.execute(repo, item)
     assert not wt.exists()
+
+
+def test_the_line_of_a_gone_worktree_says_when_origin_moved(fleet, hy, tmp_path):
+    """Read only, nobody can tell whether the branch there still has the commit."""
+    wt = fleet.path / ".claude/worktrees/a"
+    sh(fleet.path, "worktree", "add", "-q", "--detach", str(wt), "main")
+    lost = commit(wt, "lost")
+    sh(wt, "push", "-q", "origin", "HEAD:refs/heads/theirs")
+    shutil.rmtree(wt)
+    assert "still names" not in survey_unfetched(hy)[GONE].reason
+    sh(tmp_path / "origin.git", "update-ref", "refs/heads/theirs", "main")
+    reason = survey_unfetched(hy)[GONE].reason
+    assert f"only this record still names {lost[:12]}: first" in reason
+    assert hy.MOVED in reason
+    reason = fleet.survey()[GONE].reason
+    assert f"only this record still names {lost[:12]}: first" in reason
+    assert hy.MOVED not in reason, "it was fetched"
+
+
+def test_an_empty_repo_on_github_does_not_stop_the_others(hy, monkeypatch):
+    monkeypatch.setattr(hy, "run", lambda *a, **k: '{"defaultBranchRef":null}')
+    with pytest.raises(RuntimeError, match="me/new has no default branch"):
+        hy.default_branch("me/new")
 
 
 def test_a_branch_gone_from_origin_does_not_hold_the_rest(fleet, hy, tmp_path):

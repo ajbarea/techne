@@ -18,7 +18,9 @@ Branch `fix/hygiene-never-prune-687`, one PR to techne, part of klepsydra#621. `
 - ✅ Code, planted cases and docs are in PR #692 (code head b3dd5d93). Suite green in the box, `make lint` clean. `nfmut3.py`: 79 mutants, all caught (11 survived the first run, and their tests were added). `nfmut2.py`: 66 caught, none survived, 16 name lines that changed. `nfmut.py`: 65 caught, 6 name changed lines; one survived at first, because the new hold for an unreadable worktree hid it from its test (fixed). Put `uv` on `PATH` in the box, or its tests are skipped and a mutant survives.
 - ✅ CI was red at d4fe3ed6, 3 tests: `--auto` named sisters never cloned here (the code was wrong), and two tests read the runner's own Git LFS setup (the tests were wrong).
 - ✅ Round 1, first half (`/code-review medium`): 6 findings, all fixed with a test each. `nfmut4.py`: 15 mutants of these fixes, all caught.
-- 📋 Round 1, second half: a fresh Opus reader on the pushed head.
+- ✅ Round 1, second half (fresh Opus reader at 18a18d59): nothing Blocking, 2 Should-fix of one class. A branch that moved on origin, and was not fetched, still counted as a name for its old commits. Fixed at the root: one set, `outdated`, for deleted and moved branches alike. `nfmut5.py`: 13 mutants, all caught.
+- ✅ `fuzz_never_lost.py` (from that reader, in `hygiene-box/`): random repos, then the user's own prune. With `FOCUS=1 LOCKS=1` 18a18d59 loses commits in 4 of 50, this code in none. A commit held by a branch origin has at that moment is no loss, by design.
+- 📋 Round 2: a fresh Opus reader on the pushed head.
 - `.claude/worktrees/rev-692-r1` (detached at b3dd5d93) was made for that reader and holds nothing: use it again or remove it.
 
 ## Next, in this order
@@ -34,7 +36,7 @@ First real run of `fleet tidy report`, 2026-12-25: 0 finished, 68 kept and named
 ## Verify
 
 - Tests and mutants of `hygiene.py` run only in a `bwrap` box where `/home`, `/mnt` and the network do not exist: a broken copy once ran the real cleanup from its own test and removed three worktrees. Recipe: `~/.local/state/fleet-orchestrator/sandbox-destructive-tests.md`.
-- `~/.local/state/fleet-orchestrator/hygiene-box/` has the mutants (`nfmut.py`, `nfmut2.py`, and `nfmut3.py` for this PR), `box.sh SRC BOX COMMAND` (copies a checkout into the sandbox, proves it, runs the command), `both_versions.py` (a pytest plugin that asks the released version the same on every planted repo) and `compare.py` (two `--json` surveys). pytest prints no closing line in this repo: read the exit code.
+- `~/.local/state/fleet-orchestrator/hygiene-box/` has the mutants (`nfmut.py`, `nfmut2.py`, and `nfmut3.py` to `nfmut5.py` for this PR), `box.sh SRC BOX COMMAND` (copies a checkout into the sandbox, proves it, runs the command), `both_versions.py` (a pytest plugin that asks the released version the same on every planted repo) and `compare.py` (two `--json` surveys). pytest prints no closing line in this repo: read the exit code.
 - Then `make lint`, and the `validate` check on the PR.
 
 ## Later
