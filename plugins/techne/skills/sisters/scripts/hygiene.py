@@ -197,7 +197,7 @@ def hand_made(wpath: str, ignored: list[str], base: str) -> tuple[str, str]:
         copies = build_output.Copies(wpath, base, git_base_env())
         found = build_output.unproven(wpath, entries, copies)
         return printable(found), ""
-    except (build_output.CannotTell, OSError) as exc:
+    except Exception as exc:  # whatever a damaged file raises, the worktree stays
         return "", f"{OUTPUT_UNKNOWN}: {exc}"
 
 
@@ -1070,12 +1070,13 @@ def worktree_blockers(
     status = sp(
         ["git", "--no-optional-locks", "-C", wpath, "-c", "core.quotePath=true",
          "status", "--porcelain", "--untracked-files=all", "--ignored=matching"],
+        raw=True,  # a warning names a folder in its own bytes, UTF-8 or not
     )  # fmt: skip
     if status.returncode != 0:
-        raise RuntimeError(f"git status in {wpath}: {status.stderr.strip()}")
-    lines = status.stdout.splitlines()
+        raise RuntimeError(f"git status in {wpath}: {printable(os.fsdecode(status.stderr))}")
+    lines = os.fsdecode(status.stdout).splitlines()
     # A folder it may not read, for one: git says so, goes on and exits 0.
-    warned = status.stderr.strip().splitlines()[:1]
+    warned = os.fsdecode(status.stderr).strip().splitlines()[:1]
     changes = [ln for ln in lines if not ln.startswith("!!")]
     kept = []
     for ln in lines:

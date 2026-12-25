@@ -222,7 +222,23 @@ def at(path: Path, when: float) -> None:
     os.utime(path, (when, when))
 
 
-@pytest.mark.parametrize(("made", "log"), [("cv.pdf", "cv.log"), ("cv.bbl", "cv.blg")])
+def test_a_bibliography_is_latexmks_only_with_its_checksum(bo, tmp_path):
+    """`bibtex main && echo ... >> main.bbl` can land in the same tick of the clock."""
+    write(tmp_path / "main.tex", "\\documentclass{article}")
+    write(tmp_path / "main.bbl", "\\bibitem{a} A.")
+    write(tmp_path / "main.blg", "")
+    assert ask(bo, tmp_path, "main.bbl") == "main.bbl"  # nothing lists it
+    now = hashlib.md5((tmp_path / "main.bbl").read_bytes()).hexdigest()
+    write(
+        tmp_path / "main.fdb_latexmk",
+        f'# Fdb version 4\n  "main.bbl" 17.5 14 {now} "bibtex main"\n',
+    )
+    assert ask(bo, tmp_path, "main.bbl") == ""
+    write(tmp_path / "main.bbl", "\\bibitem{a} B.")
+    assert ask(bo, tmp_path, "main.bbl") == "main.bbl"
+
+
+@pytest.mark.parametrize(("made", "log"), [("cv.pdf", "cv.log")])
 def test_a_latex_result_changed_after_its_run_is_found(bo, tmp_path, made, log):
     """Also when a later run that fails renewed the log and left the changed file."""
     write(tmp_path / "cv.tex", "\\documentclass{article}")

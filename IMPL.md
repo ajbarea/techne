@@ -15,13 +15,15 @@ Branch `fix/build-output-682`, one PR to techne. Closes #682. Asked for by ajbar
   `pyvenv.cfg`, npm's files older than its lockfile, a PDF or `.bbl` not later than its log. The rule for docs sites is gone: they are held. Everything but the look is asked again after it.
 - Third review: 1 blocking. An `activate` edited in the same tick of the clock passed, so no time decides there now: uv's scripts are compared with those of an environment made on the spot (0.06 s).
   npm's files and package folders may not be moved in after the lockfile either. The slow look runs only when nothing else holds the worktree, and reads the environments last.
+- Fourth review: nothing blocking. A `.bbl` is taken only with the checksum latexmk lists for it, and the docs name every case that passes without proof.
 - Measured read-only on 187 real checkouts: 144 have build folders, 39 are held, 12 of those over results or documents in `out/`. 17 have an environment made by an older uv, whose scripts
   have changed since; a new `uv venv` clears that. Built docs sites are held.
-- Each of 83 guards broken on purpose turns a test red.
+- Each of 85 guards broken on purpose turns a test red.
 
 ## Next
 
 - Independent reviews until one is clean, CI, merge. The `clean_finished_work` option stays off until then, until the plugin is updated on both accounts, and until the planted case is kept live.
+- Later: the looks of one run could outlast its deadline on a much larger roster (all of techne's checkouts take 115 s of 240 s).
 - Later: every built docs site is held. A list written by the docs build would prove it.
 
 ## Verify

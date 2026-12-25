@@ -12,11 +12,14 @@ A time proves something only against another file of the same run, and never wit
 
 Known limits, which the docs state too. These pass without proof:
 - a tool's small state files of a fixed name (`pyvenv.cfg`, `.astro/*.d.ts`, `.husky/_/h`,
-  `.eslintcache`, `*.pyc`), and in Cargo's `target` its own names and hashed folders;
-- text added to a file that keeps its tool's own header: a dev runner's log, a split test shard;
+  `.eslintcache`, `*.pyc`, `playwright-report/data/<40 hex>.*`, a split suite's `prelude.sh`), and
+  in Cargo's `target` its own names and hashed folders;
+- text added to a file that still begins as its tool begins it: a dev runner's log, a split test
+  shard, LaTeX's `.log`, `.aux` or `.toc`;
+- files added to a built wheel or sdist that is still one;
 - an installed Python file over 8 MB with its recorded size and an old time;
 - an npm package edited within a minute of its install, or one that is only a `package.json`,
-  once a later install follows.
+  once a later install follows; or edited before the whole `node_modules` was copied.
 
 research(2026-12):
 - Cargo's target layout: https://doc.rust-lang.org/cargo/reference/build-cache.html
@@ -468,6 +471,17 @@ def same_run(path: str, log: str) -> bool:
     return 0 <= gap <= 2 * 10**9
 
 
+def latexmk_knows(path: str) -> bool:
+    """latexmk's own list beside PATH holds its present MD5."""
+    try:
+        listed = Path(path[:-4] + ".fdb_latexmk").read_text(encoding="utf-8", errors="replace")
+        now = hashlib.md5(Path(path).read_bytes(), usedforsecurity=False).hexdigest()
+    except OSError:
+        return False
+    name = re.escape(os.path.basename(path))
+    return re.search(rf'^\s*"(?:[^"]*/)?{name}" \S+ \d+ {now} ', listed, re.MULTILINE) is not None
+
+
 def lone_file(root: str, rel: str) -> bool:
     """A file taken for output by its own name."""
     name = os.path.basename(rel)
@@ -485,7 +499,7 @@ def lone_file(root: str, rel: str) -> bool:
             tex = Path(path[: -len(end)] + ".tex")
             # An included chapter has an .aux of its own and no \\documentclass.
             beside = tex.is_file() if end == ".aux" else is_latex_main(tex)
-            if end == ".bbl" and not same_run(path, path[:-4] + ".blg"):
+            if end == ".bbl" and not latexmk_knows(path):
                 return False  # corrected by hand after BibTeX, or typed
             return beside and re.match(begins, head(path)) is not None
     return False

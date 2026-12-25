@@ -745,7 +745,7 @@ def test_the_build_folders_are_not_read_when_something_else_holds(fleet, hy, mon
 
 def test_a_folder_git_cannot_read_holds_its_worktree(fleet):
     fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
-    shut = add_worktree(fleet, "a", "feat/a") / "drafts"
+    shut = add_worktree(fleet, "a", "feat/a") / os.fsdecode(b"drafts-\xe9")
     shut.mkdir()
     (shut / "idea.md").write_text("mine")
     shut.chmod(0)
@@ -798,9 +798,10 @@ def test_a_build_file_name_that_is_not_utf8_is_shown_and_held(fleet):
     reason.encode("utf-8")
 
 
-def test_a_disk_error_in_the_look_is_unknown_not_clean(hy, monkeypatch, tmp_path):
+@pytest.mark.parametrize("error", [OSError(5, "Input/output error"), NotImplementedError("zip")])
+def test_an_error_in_the_look_is_unknown_not_clean(hy, monkeypatch, tmp_path, error):
     def fail(*_):
-        raise OSError(5, "Input/output error")
+        raise error
 
     monkeypatch.setattr(hy.build_output, "unproven", fail)
     found, unknown = hy.hand_made(str(tmp_path), ["build/"], "")
