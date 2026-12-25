@@ -13,6 +13,24 @@ import pytest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "quality"))
 import run  # ty: ignore[import-not-found]
 
+REAL_WORK = run.WORK
+
+
+@pytest.fixture(autouse=True)
+def _own_work_folder(tmp_path_factory, monkeypatch):
+    """run.py removes folders under WORK, where the real runs and their evidence are kept. Every
+    folder it names there, a new one too, is one of the test's own; a test may still set its own."""
+    own = tmp_path_factory.mktemp("quality-work")
+    for name, value in list(vars(run).items()):
+        if isinstance(value, pathlib.Path) and value.is_relative_to(REAL_WORK):
+            monkeypatch.setattr(run, name, own / value.relative_to(REAL_WORK))
+
+
+def test_no_folder_of_the_real_runs_is_named():
+    folders = {n: v for n, v in vars(run).items() if isinstance(v, pathlib.Path)}
+    assert {"WORK", "LIVE", "DONE", "SCORE", "CHECK", "SEEDS", "TOOLS"} <= set(folders)
+    assert not [n for n, v in folders.items() if v.is_relative_to(REAL_WORK)]
+
 
 @pytest.fixture(autouse=True)
 def _private_heavy_lock(tmp_path, monkeypatch):
@@ -98,13 +116,14 @@ def test_strip_meta_drops_what_could_name_a_mode():
 @pytest.mark.parametrize(
     "command",
     [
-        f"cat {run.DONE}/x/ws/a.py",
+        "cat {done}/x/ws/a.py",
         "ls /home/someone/.codex/.tmp/marketplaces/techne",
         "cat ../../score/run/tests/test_x.py",
         "grep -r fix /root",
     ],
 )
 def test_reads_past_the_workspace_by_shell_are_leaks(tmp_path, command):
+    command = command.format(done=run.DONE)  # here, not above: a parameter names the real folder
     assert run.leaks(transcript(tmp_path, ("Bash", {"command": command})), tmp_path / "ws")
 
 
