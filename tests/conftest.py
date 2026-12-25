@@ -306,13 +306,32 @@ def _private_state_home(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
 
 
-# Before any test plants a home of its own: what no test may ever clean.
-REAL_ROSTER = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir) / ".claude" / "techne.toml"
+REAL_HOME = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir)
+REAL_ROSTER = REAL_HOME / ".claude" / "techne.toml"  # what no test may ever clean
+
+# Programs kept in the home folder, under the setting each reads for its place, looked up once,
+# before the home is replaced: https://playwright.dev/docs/browsers#managing-browser-binaries and
+# https://rust-lang.github.io/rustup/environment-variables.html. Not CARGO_HOME, which can hold
+# credentials.toml; an offline build needs nothing from it.
+CACHES = REAL_HOME / ("Library/Caches" if sys.platform == "darwin" else ".cache")
+TOOLS = {
+    name: os.environ.get(name) or str(folder)
+    for name, folder in {
+        "PLAYWRIGHT_BROWSERS_PATH": CACHES / "ms-playwright",
+        "RUSTUP_HOME": REAL_HOME / ".rustup",
+    }.items()
+    if name in os.environ or folder.is_dir()
+}
 
 
 @pytest.fixture(autouse=True)
 def _empty_home(monkeypatch, tmp_path_factory):
-    """Every test, and every script it runs, has an empty home: no roster of repos, no login."""
+    """Every test, and every script it runs, has an empty home: no roster of repos, no login.
+    Only the programs in TOOLS are still found. It starts in an empty folder too: a git call that
+    loses its `-C PATH` would otherwise act on the checkout the suite runs in."""
+    monkeypatch.chdir(tmp_path_factory.mktemp("cwd"))
+    for name, folder in TOOLS.items():
+        monkeypatch.setenv(name, folder)
     monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("empty-home")))
 
 

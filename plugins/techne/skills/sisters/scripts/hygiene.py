@@ -169,7 +169,7 @@ def regenerable(ignored: str, root: str | None = None) -> bool:
 def hidden_changes(wpath: str) -> str:
     """The first tracked file that differs from the index although git was told not to look
     (`update-index --skip-worktree` or `--assume-unchanged`), so that `status` is silent."""
-    rows = listed(wpath, "-v", "-s")
+    rows = _git_ok(wpath, "ls-files", "-v", "-s", "-z")
     if rows is None:
         return "git cannot list them"
     flagged = {}
@@ -366,6 +366,19 @@ def own_gitdir(wpath: str) -> bool:
     return bool(named) and named == os.path.realpath(wpath)
 
 
+def common_dir(path: str) -> str:
+    """The git directory that PATH's repository shares among its worktrees, or ""."""
+    said = (_git_ok(path, "rev-parse", "--git-common-dir") or "").strip()
+    return os.path.realpath(os.path.join(path, said)) if said else ""
+
+
+def of_another_clone(wpath: str, main: str) -> bool:
+    """WPATH belongs to another repository than the checkout MAIN, or git cannot tell: the folder
+    of a worktree deleted by hand, where another clone has since put one of its own."""
+    ours = common_dir(main)
+    return not ours or common_dir(wpath) != ours
+
+
 # A worktree stopped in one of these keeps state only its git directory holds (an edited
 # rebase todo, a bisect log), which removing the worktree deletes.
 IN_PROGRESS = (
@@ -553,7 +566,10 @@ BUSY_UNKNOWN = "cannot tell whether a process is using it"
 UNCOMMITTED = " uncommitted change(s)"
 ACTIVITY_UNKNOWN = "too many ignored files"
 BUSY_LIVE = "a live process is using it"
-SUBMODULE = "it holds a submodule, whose own commits may be nowhere else"
+SUBMODULE = (
+    "it holds a submodule, whose own commits may be nowhere else"
+    " (once you have looked, git removes it only with --force)"
+)
 ACTIVE_PREFIX = "active "
 STALE_INDEX = "stale index on branch "
 ORPHANED = "orphaned: HEAD names a branch that does not exist, "
@@ -877,17 +893,6 @@ def index_copy(wpath: str) -> Generator[str]:
             yield tmp
 
 
-def listed(wpath: str, *args: str) -> str | None:
-    """`git ls-files -z` with ARGS, or None. It writes out the folders of a sparse index as trees,
-    which go to a throwaway folder."""
-    with tempfile.TemporaryDirectory(prefix="techne-index-") as tmp:
-        scratch = scratch_objects(wpath, tmp)
-        if scratch is None:
-            return None
-        with git_env({}, **scratch):
-            return _git_ok(wpath, "ls-files", *args, "-z")
-
-
 def index_tree(wpath: str) -> str:
     """The tree of WPATH's index, or "". Nothing in the repo is written: `write-tree` runs on a
     copy of the index and stores any tree object it makes in a throwaway object directory that
@@ -954,7 +959,7 @@ def has_submodule(wpath: str) -> bool:
     when the index cannot be read (a wrong False would detach HEAD on every run)."""
     if os.path.isdir(os.path.join(gitdir_of(wpath), "modules")):
         return True
-    staged = listed(wpath, "--stage")
+    staged = _git_ok(wpath, "ls-files", "--stage", "-z")
     if staged is None:
         return True
     for entry in staged.split("\0"):
@@ -1133,7 +1138,8 @@ def worktree_blockers(
     BASE is the default branch. Without LOOK the build folders are not looked through, which is
     for a worktree nobody would remove anyway. Unless BASE is CURRENT, the default branch as
     origin has it now, a copy of one of its files proves nothing: origin may have dropped it."""
-    if not own_gitdir(wpath):  # every git call below would read some other repository
+    # Every git call below would read some other repository.
+    if not own_gitdir(wpath) or (others and of_another_clone(wpath, others[0])):
         return Hold([NOT_OWN_GITDIR])
     # Explicit flags: a user's status.showUntrackedFiles=no must not hide work.
     # Quoted paths, whatever the user's core.quotePath: a raw byte would stop the whole repo.

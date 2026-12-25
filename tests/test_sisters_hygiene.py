@@ -70,6 +70,7 @@ def test_no_test_can_reach_this_machines_repos(hy, tmp_path):
     assert not hy.TECHNE_TOML.exists()
     assert hy.cache_dir().is_relative_to(tmp_path)
     assert not list(Path.home().iterdir())
+    assert not list(Path.cwd().iterdir())
     with pytest.raises(SystemExit):
         hy.run_auto([], [], 0)
 
@@ -771,6 +772,28 @@ def test_a_submodules_own_work_holds_a_merged_worktree(fleet, hy, tmp_path):
         item = items[("worktree", ".claude/worktrees/a")]
         assert (item.group, item.auto) == ("review", False)
         assert hy.SUBMODULE in item.reason
+
+
+@pytest.mark.parametrize("unknown", [False, True])
+def test_another_clones_worktree_at_a_finished_ones_place_is_held(fleet, hy, tmp_path, unknown):
+    """Its folder was deleted by hand and git was not told, then the path was used again. UNKNOWN:
+    that clone has a commit this one lacks, which must not hide the rest of the repo."""
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    fleet.prs["feat/b"] = pr(2, "MERGED", fleet.branch("feat/b", "b1"))
+    sh(fleet.path, "push", "-q", "origin", "feat/a")
+    wt = add_worktree(fleet, "a", "feat/a")
+    shutil.rmtree(wt)
+    other = tmp_path / "other"
+    sh(tmp_path, "clone", "-q", str(tmp_path / "origin.git"), str(other))
+    sh(other, "worktree", "add", "-q", str(wt), "feat/a")
+    if unknown:
+        commit(wt, "theirs")
+    for survey in (lambda: survey_unfetched(hy), fleet.survey):
+        items = survey()
+        item = items[("worktree", ".claude/worktrees/a")]
+        assert (item.group, item.auto) == ("review", False)
+        assert hy.NOT_OWN_GITDIR in item.reason
+        assert items[("local-branch", "feat/b")].group == "remove"
 
 
 def test_a_worktree_without_an_index_does_not_stop_the_repo(fleet, hy):

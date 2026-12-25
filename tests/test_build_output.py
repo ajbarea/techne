@@ -706,7 +706,8 @@ def test_what_a_real_cargo_build_writes_is_proven(bo, tmp_path):
     write(tmp_path / "Cargo.toml", '[package]\nname = "demo"\nversion = "0.1.0"\n')
     write(tmp_path / "src/main.rs", "fn main() {}\n")
     write(tmp_path / "build.rs", "fn main() {}\n")
-    subprocess.run(
-        ["cargo", "build", "--offline", "-q"], cwd=tmp_path, check=True, capture_output=True
+    built = subprocess.run(
+        ["cargo", "build", "--offline", "-q"], cwd=tmp_path, capture_output=True, text=True
     )
+    assert built.returncode == 0, built.stderr
     assert ask(bo, tmp_path, "target/") == ""
