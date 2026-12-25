@@ -20,14 +20,15 @@ Branch `fix/hygiene-last-paths-693`, after #692, one PR to techne, part of kleps
 - ✅ `fuzz_never_lost.py` compares random repos with the user's own prune: d8095b8b loses commits in 8 of 50, this code in none, in all six modes. A commit that a branch of origin holds at that moment is no loss, by design.
 - ✅ Round 5 (fresh Opus reader at 879df3a9) was clean. Its small findings are techne#693, two of them rare ways to lose a commit: branch `fix/hygiene-last-paths-693`, worktree `last-paths-693` on main. All five are fixed, `nfmut9.py` has 18 mutants, all caught. With `AGAIN=1` (a second remote for the same repo) 197a2c45 loses commits in 18 of 50 random repos, this code in none.
 - ✅ #694 rounds 1 to 3 (fresh Opus readers at 8f221b63, c3bc74dc, 27fb2919): a Should-fix each, all one class, a list of places that can name a commit which was not complete. Its roots now: `of_worktree()` reads every file of the record that goes, no list; in a reftable repo `in_reflogs()` (`git rev-list --reflog`) gives all that git keeps. `logged()` stays exact, for ruling commits out. `nfmut10.py`: 24 mutants, all caught (one by its timeout). With `MV=1` 27fb2919 loses commits in 5 of 50, this code in none.
-- ✅ #694 round 4 (d59e9fb7): no lost commit in a repo with plain ref files; a Should-fix in the report: the line of a gone worktree did not say that staged files and a submodule's repository go with its record. `goes_along()` says it now. `nfmut10.py`: 33 mutants.
-- 📋 #694 round 5: a fresh Opus reader.
+- ✅ #694 round 4 (d59e9fb7): no lost commit in a repo with plain ref files; a Should-fix in the report: the line of a gone worktree did not say that staged files and a submodule's repository go with its record. `goes_along()` says it now. `nfmut10.py`: 35 mutants.
+- ✅ #694 round 5 (7c285f67): clean. Two Minors fixed after it: the printed command passed over files of a sparse checkout and files in conflict, and a committed file could be called staged.
+- 📋 A fresh Opus reader checks that fix, then merge.
 - `.claude/worktrees/rev-692-r1` (detached) is the readers' checkout: remove it after the merge.
 
 ## Next, in this order
 
 1. PR of this branch for #693: rounds until one is clean, every check green, no open comment, merge.
-2. Tell the orchestrator at each merge, before slice 3: he installs it and compares the survey with `survey-267faef7-1225.json`.
+2. Tell the orchestrator at each merge, before slice 3: he installs it and compares the survey with `survey-705b5ad7-1225.json`.
 3. Slice 3 starts on the version installed after #694 (the orchestrator's baseline is now `survey-705b5ad7-1225.json`). Some finished worktrees are kept on purpose: mark them with `git worktree lock --reason`, which techne holds already, and let the report show the reason. The orchestrator locked six on 12-25 (sphragis fa-pilots; klepsydra fleet-tidy, fleet-tidy-2, rev-tidy-1; techne hygiene-local-only, hygiene-nofetch), so those differ from that baseline: review, "locked". klepsydra: move the pin in `scripts/ci-gate-finished.sh` (now 538db60b), then slices 3 and 4 of klepsydra#621 and #1064. Their state is in klepsydra's IMPL.md and in the issue. The mutant there for "origin does not answer" names `origin_moved`, which is now `on_origin_now`.
 
 ## For the week of reports

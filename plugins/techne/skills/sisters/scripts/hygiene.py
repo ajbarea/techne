@@ -1884,19 +1884,27 @@ def records_of(path: str, wpath: str) -> list[str]:
 def staged_in(gitdir: str) -> str:
     """What to say of files staged in the record GITDIR of a gone worktree, whose index is the
     last to name what is in them; "" when there are none. They are looked for against the commit
-    its HEAD last moved to, and against HEAD, which another checkout may have moved or deleted."""
+    its HEAD last moved to, and against HEAD, which another checkout may have moved or deleted:
+    what is as in either is in a commit."""
     index = ("diff-index", "--cached", "--name-only", "--no-renames", "--diff-filter=d", "-z")
     tips = [tip for tip in (_head_reflog_tip(gitdir), "HEAD") if tip]
     told = [out for tip in tips if (out := _git_ok(gitdir, *index, tip, "--")) is not None]
     if not told:
         return "git cannot tell whether files are staged in it, so leave it until that is known"
-    if "" in told:
+    names = sorted(set.intersection(*map(_paths, told)))
+    if not names:
         return ""
-    names = sorted(_paths(told[0]))
     out = ["git", f"--git-dir={gitdir}", "--work-tree=EMPTY_FOLDER", "checkout-index", "--all"]
+    both = ""
+    if _git_ok(gitdir, "ls-files", "--unmerged", "-z") != "":  # those the first command passes over
+        both = (
+            f", and `{shlex.join([*out, '--stage=all', '--temp'])}` each version of those in "
+            "conflict, under the names it prints"
+        )
+    out.append("--ignore-skip-worktree-bits")  # what a sparse checkout leaves out
     return (
         f"it holds {len(names)} staged file(s), such as {printable(names[0])}, and they go with "
-        f"it: first `{shlex.join(out)}` writes its files to a folder you made"
+        f"it: first `{shlex.join(out)}` writes its files to a folder you made{both}"
     )
 
 

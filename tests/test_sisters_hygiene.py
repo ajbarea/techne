@@ -3263,11 +3263,61 @@ def test_the_line_of_a_gone_worktree_names_staged_files(fleet, auto, tmp_path, n
         return
     assert f"it holds 1 staged file(s), such as {name}, and they go with it" in reason
     assert "such as " + name in auto()
-    command = shlex.split(reason.partition("first `git --git-dir")[2].partition("`")[0])
-    (tmp_path / "out").mkdir()
-    rest = [c.replace("EMPTY_FOLDER", str(tmp_path / "out")) for c in command[1:]]
-    subprocess.run(["git", f"--git-dir{command[0]}", *rest], cwd=tmp_path, check=True)
-    assert (tmp_path / "out" / name).read_text() == "hours of work"
+    assert "in conflict" not in reason
+    assert rescued(fleet, tmp_path)[name] == "hours of work"
+
+
+def rescued(fleet, tmp_path: Path) -> dict[str, str]:
+    """The files that the commands in the line of the gone worktree write to an empty folder."""
+    out = tmp_path / "out"
+    out.mkdir()
+    for part in fleet.survey()[GONE].reason.split("`")[1::2]:
+        if "checkout-index" in part:
+            command = shlex.split(part.replace("EMPTY_FOLDER", str(out)))
+            subprocess.run(command, cwd=tmp_path, check=True)
+    return {f.relative_to(out).as_posix(): f.read_text() for f in out.rglob("*") if f.is_file()}
+
+
+def test_a_staged_file_that_a_sparse_checkout_leaves_out_is_written_too(fleet, tmp_path):
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    (wt / "d").mkdir()
+    (wt / "d/x").write_text("hours of work")
+    sh(wt, "add", "d/x")
+    sh(wt, "sparse-checkout", "set", "e")
+    assert not (wt / "d/x").exists()
+    shutil.rmtree(wt)
+    assert rescued(fleet, tmp_path)["d/x"] == "hours of work"
+
+
+def test_every_version_of_a_file_in_conflict_is_written(fleet, tmp_path):
+    """After `git apply -3` or `git stash pop` nothing is in progress."""
+    fleet.branch("feat/a", "a1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    (wt / "a1").write_text("hours of work\n")
+    sh(wt, "add", "a1")
+    patch = tmp_path / "patch"
+    patch.write_text(sh(wt, "diff", "--cached", "--full-index") + "\n")
+    (wt / "a1").write_text("something else\n")
+    sh(wt, "add", "a1")
+    sh(wt, "commit", "-q", "-m", "else")
+    subprocess.run(["git", "-C", str(wt), "apply", "-3", str(patch)], capture_output=True)
+    assert sh(wt, "ls-files", "--unmerged")
+    shutil.rmtree(wt)
+    assert "is in progress" not in fleet.survey()[GONE].reason
+    assert "hours of work\n" in rescued(fleet, tmp_path).values()
+
+
+def test_a_file_that_is_in_a_commit_is_not_said_to_be_staged(fleet):
+    fleet.branch("feat/a", "a1")
+    fleet.branch("feat/b", "a1", "b1")
+    wt = add_worktree(fleet, "a", "feat/a")
+    sh(fleet.path, "update-ref", "refs/heads/feat/a", "feat/b")
+    sh(wt, "reset", "-q")
+    (wt / "new").write_text("mine")
+    sh(wt, "add", "new")
+    shutil.rmtree(wt)
+    assert "it holds 1 staged file(s), such as new, " in fleet.survey()[GONE].reason
 
 
 @pytest.mark.parametrize("form", ["files", "reftable"])
