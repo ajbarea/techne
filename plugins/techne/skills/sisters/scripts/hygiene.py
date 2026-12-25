@@ -38,9 +38,10 @@ branch that moved after the plan was shown is left alone, and a branch another
 worktree still has checked out, rebasing or bisecting is kept.
 
 --no-fetch makes the survey read-only: the default one runs `git fetch --prune`, which drops
-the refs of branches deleted on GitHub. It judges against origin as last fetched, so work
-that landed since is held, and it reports a partial clone as an error, since reading one
-can fetch. It goes with the report only, never with --apply or --auto.
+the refs of branches deleted on GitHub. It asks origin for its branches (`git ls-remote`,
+which stores nothing) and holds whatever rests on one that moved since the last fetch. An
+origin that does not answer is an error, and so is a partial clone, since reading one can
+fetch. It goes with the report only, never with --apply or --auto.
 
 --auto skips the plan: it surveys the roster plus each --path repo, removes the
 remove group straight away (execute() checks again at the last moment), and prints
@@ -60,6 +61,7 @@ authenticated gh.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import difflib
 import functools
 import json
@@ -72,6 +74,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Generator
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -1185,6 +1188,43 @@ def resume_gap(wpath: str, branch: str, base: str, blockers: list[str], merged: 
     return UNRESUMABLE + base if impl_matches(wpath, base) is True else ""
 
 
+MOVED = "origin moved since the last fetch"
+
+
+def origin_moved(path: str) -> set[str]:
+    """The branches of origin that this clone knows at another tip, or that are gone there. New
+    ones do not count: nothing here rests on them. Raises when origin does not answer."""
+    there = {}
+    for line in git(path, "ls-remote", "--heads", "origin").splitlines():
+        sha, ref = line.split("\t", 1)
+        there[ref.removeprefix("refs/heads/")] = sha
+    here = git(
+        path, "for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", "refs/remotes/origin/"
+    )
+    known = dict(line.split() for line in here.splitlines())
+    known.pop("HEAD", None)
+    return {branch for branch, sha in known.items() if there.get(branch) != sha}
+
+
+def hold_moved(items: list[Item], moved: set[str]) -> None:
+    """Take back each `remove` that a branch in MOVED could change. A merged PR whose head is
+    the tip stands by itself (GitHub was just asked); being inside the default branch does not,
+    nor does an orphan's or a stale index's proof, which counts what any remote branch holds."""
+    for item in items:
+        if item.group != "remove" or item.kind == "prune":
+            continue
+        if item.kind == "remote-branch":
+            rests = item.name in moved
+        else:
+            by_itself = (
+                item.auto and ORPHANED not in item.reason and "stale index" not in item.reason
+            )
+            rests = bool(moved) and not by_itself
+        if rests:
+            item.group, item.auto = "review", False
+            item.reason += f"; {MOVED}"
+
+
 def leftover(after: str, pr: dict | None, hold: list[str]) -> str:
     """Item.left for a branch or worktree: `after` is its group with its holds applied.
 
@@ -1211,6 +1251,7 @@ def collect(
         git(path, "fetch", "--quiet", "--prune", "origin")
     elif promisor(path):
         raise RuntimeError("a partial clone cannot be surveyed with --no-fetch: reading may fetch")
+    moved = set() if fetch else origin_moved(path)
     default = default_branch(slug)
     base = f"origin/{default}"
     now, busy = time.time(), busy_paths()
@@ -1345,7 +1386,9 @@ def collect(
                 f"{len(dirty.splitlines())} uncommitted change(s) in the main checkout",
             )
         )
-    items += landed_prs(path, default, prs, me)
+    hold_moved(items, moved)
+    if default not in moved:
+        items += landed_prs(path, default, prs, me)
     try:
         items += stale_issues(fetch_issue_links(slug), slug, time.time(), me)
     except (RuntimeError, OSError, ValueError, KeyError, TypeError):
@@ -1407,6 +1450,9 @@ def landed_prs(path: str, default: str, prs: dict[str, dict], me: str) -> list[I
             continue
         if (pr.get("author") or {}).get("login") != me:
             continue  # someone else's PR is theirs to close
+        tip = _git_ok(path, "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{branch}")
+        if (tip or "").strip() != pr["headRefOid"]:
+            continue  # it has commits this clone lacks
         with tempfile.TemporaryDirectory(prefix="techne-merge-") as tmp:  # it stores the tree
             scratch = scratch_objects(path, tmp)
             if scratch is None:
@@ -1547,6 +1593,21 @@ def print_env() -> None:
     print(sh_function("sister_slug", slugs))
 
 
+@contextlib.contextmanager
+def no_fsmonitor() -> Generator[None]:
+    """Git here starts no file watcher, which writes in `.git` and stays running."""
+    global _env
+    was, env = _env, dict(git_base_env())
+    n = int(env.get("GIT_CONFIG_COUNT") or 0)
+    env |= {"GIT_CONFIG_COUNT": str(n + 1), f"GIT_CONFIG_KEY_{n}": "core.fsmonitor",
+            f"GIT_CONFIG_VALUE_{n}": "false"}  # fmt: skip
+    _env = env
+    try:
+        yield
+    finally:
+        _env = was
+
+
 def survey(targets: list[Target], me: str, fetch: bool = True) -> list[Repo]:
     repos = []
     for name, slug, path, *refused in targets:
@@ -1556,7 +1617,8 @@ def survey(targets: list[Target], me: str, fetch: bool = True) -> list[Repo]:
             repos.append(repo)
             continue
         try:
-            repo.items = collect(name, path, slug, me, fetch_prs(slug), repo, fetch)
+            with contextlib.nullcontext() if fetch else no_fsmonitor():
+                repo.items = collect(name, path, slug, me, fetch_prs(slug), repo, fetch)
         except (RuntimeError, OSError) as exc:  # one broken repo never stops the rest
             repo.error = str(exc)
         repos.append(repo)

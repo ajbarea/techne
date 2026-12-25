@@ -565,7 +565,7 @@ def test_no_fetch_writes_nothing_and_still_judges(fleet, hy, tmp_path):
     assert not repo.error, repo.error
     groups = {(i.kind, i.name): i.group for i in repo.items}
     assert groups[("worktree", ".claude/worktrees/a")] == "review"
-    assert groups[("remote-branch", "gone")] == "review"  # still known here
+    assert groups[("remote-branch", "gone")] == "review"  # closed, and still known here
     assert ("remote-branch", "gone") not in fleet.survey()  # the default survey pruned it
 
 
@@ -576,6 +576,104 @@ def test_no_fetch_holds_what_landed_since_the_last_fetch(fleet, hy):
     (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=False)
     assert {i.name: i.group for i in repo.items}["spent"] == "review"
     assert fleet.survey()[("local-branch", "spent")].group == "remove"
+
+
+def survey_unfetched(hy) -> dict[tuple[str, str], object]:
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=False)
+    assert not repo.error, repo.error
+    return {(i.kind, i.name): i for i in repo.items}
+
+
+def as_last_fetched(fleet, branch: str, sha: str) -> None:
+    """Origin has moved on, and this clone still knows BRANCH at SHA."""
+    sh(fleet.path, "update-ref", f"refs/remotes/origin/{branch}", sha)
+
+
+def test_no_fetch_holds_a_remote_branch_pushed_to_after_its_merge(fleet, hy):
+    tip = fleet.branch("feat/a", "a1")
+    fleet.prs["feat/a"] = pr(1, "MERGED", tip)
+    sh(fleet.path, "push", "-q", "origin", "feat/a")
+    assert survey_unfetched(hy)[("remote-branch", "feat/a")].group == "remove"
+    sh(fleet.path, "checkout", "-q", "feat/a")
+    commit(fleet.path, "a2")
+    sh(fleet.path, "push", "-q", "origin", "feat/a")
+    sh(fleet.path, "reset", "-q", "--hard", tip)
+    sh(fleet.path, "checkout", "-q", "main")
+    as_last_fetched(fleet, "feat/a", tip)
+    items = survey_unfetched(hy)
+    held = items[("remote-branch", "feat/a")]
+    assert (held.group, held.auto) == ("review", False)
+    assert hy.MOVED in held.reason
+    # The branch here is the very commit that merged: nothing on origin changes that.
+    assert items[("local-branch", "feat/a")].group == "remove"
+
+
+def test_no_fetch_holds_a_remote_branch_that_is_gone(fleet, hy, tmp_path):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    sh(fleet.path, "push", "-q", "origin", "feat/a")
+    sh(tmp_path / "origin.git", "branch", "-q", "-D", "feat/a")
+    assert survey_unfetched(hy)[("remote-branch", "feat/a")].group == "review"
+
+
+def test_no_fetch_holds_what_a_rewritten_main_dropped(fleet, hy):
+    base = sh(fleet.path, "rev-parse", "main")
+    dropped = fleet.branch("spent", "s1")
+    path = fleet.path / ".claude/worktrees/look"
+    sh(fleet.path, "worktree", "add", "-q", "--detach", str(path), dropped)
+    sh(fleet.path, "push", "-q", "origin", "spent:main")
+    for kind, name in (("local-branch", "spent"), ("worktree", ".claude/worktrees/look")):
+        assert survey_unfetched(hy)[(kind, name)].group == "remove"
+    sh(fleet.path, "push", "-q", "--force", "origin", f"{base}:main")
+    as_last_fetched(fleet, "main", dropped)
+    items = survey_unfetched(hy)
+    for kind, name in (("local-branch", "spent"), ("worktree", ".claude/worktrees/look")):
+        assert items[(kind, name)].group == "review"
+        assert hy.MOVED in items[(kind, name)].reason
+
+
+def test_no_fetch_does_not_trust_an_orphans_proof_when_origin_moved(hy):
+    def item(reason: str):
+        return hy.Item("worktree", "w", "remove", reason, auto=True)
+
+    plain, orphan, stale = item("PR #1 merged"), item(hy.ORPHANED + "x"), item("; stale index: x")
+    hy.hold_moved([plain, orphan, stale], {"backup"})
+    assert [i.group for i in (plain, orphan, stale)] == ["remove", "review", "review"]
+    fresh = item(hy.ORPHANED + "x")
+    hy.hold_moved([fresh], set())
+    assert fresh.group == "remove"
+
+
+def test_no_fetch_without_an_answer_from_origin_is_an_error(fleet, hy, tmp_path):
+    fleet.branch("spent")
+    sh(fleet.path, "remote", "set-url", "origin", str(tmp_path / "nowhere.git"))
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=False)
+    assert "ls-remote" in repo.error
+    assert repo.items == []
+
+
+def test_a_landed_pr_with_a_later_push_is_not_called_landed(fleet, hy):
+    tip = fleet.branch("feat/a", "a1")
+    sh(fleet.path, "push", "-q", "origin", "feat/a", "feat/a:main")
+    fleet.prs["feat/a"] = pr(1, "OPEN", tip)
+    assert ("pr", "#1") in survey_unfetched(hy)
+    fleet.prs["feat/a"] = pr(1, "OPEN", "b" * 40)  # GitHub has a commit this clone lacks
+    assert ("pr", "#1") not in survey_unfetched(hy)
+
+
+def test_the_flag_reaches_the_survey_and_starts_no_watcher(
+    fleet, hy, monkeypatch, capsys, tmp_path
+):
+    fleet.prs["gone"] = pr(1, "MERGED", fleet.branch("gone", "g1"))
+    sh(fleet.path, "push", "-q", "origin", "gone")
+    sh(tmp_path / "origin.git", "branch", "-q", "-D", "gone")
+    sh(fleet.path, "config", "core.fsmonitor", "true")
+    before = every_file(fleet.path)
+    monkeypatch.setattr(sys, "argv", ["hygiene.py", "--json", "--no-fetch"])
+    assert hy.main() == 0
+    assert every_file(fleet.path) == before  # the pruned ref would show, and the watcher's files
+    names = [i["name"] for i in json.loads(capsys.readouterr().out)[0]["items"]]
+    assert "gone" in names
+    assert hy._env is None
 
 
 def test_no_fetch_reports_a_partial_clone_as_unknown(fleet, hy):

@@ -10,9 +10,12 @@ Branch `feat/hygiene-no-fetch`, one PR to techne. For klepsydra#621: its cleanup
 - The merge tree goes to a throwaway object folder in every mode, through `scratch_objects()`, which `index_tree()` now uses too.
 - Tests: every file of the clone and its origin is the same after a survey; work that landed since the last fetch is held; a partial clone; the refused pairs.
 
+- First review: a verdict that rests on a ref origin has since moved is held (`git ls-remote`, which stores nothing); no file watcher is started; an open PR with commits this clone
+  lacks is not called landed.
+
 ## Next
 
-- An independent review until clean, CI, merge. Then klepsydra's `fleet tidy` calls `hygiene.py --json --no-fetch`.
+- Rebase on #683 when it merges (same file), a second independent review, CI, merge. Then klepsydra's `fleet tidy` calls `hygiene.py --json --no-fetch`.
 
 ## Verify
 
