@@ -94,6 +94,7 @@ nav = [
   ]},
   { "Explanation" = [
       { "Architecture" = "architecture.md" },
+      { "The Forge" = "forge.md" },
   ]},
 ]
 
@@ -218,6 +219,7 @@ markdown_description = """techne is a Claude Code plugin marketplace (ajbarea/te
 ]
 "Explanation" = [
   { "architecture.md" = "How the techne skills fit together: categories, typical workflows, design philosophy, how skills are tested and how the repo stays current." },
+  { "forge.md" = "How techne, klepsydra and a private settings repo work together as one agent workflow, from an idea to a merged change, and which tool acts at each step." },
 ]
 "Privacy" = [
   { "epistole.md" = "epistole, the Google OAuth app the epistole Claude Code plugin signs in with: what it does, and its privacy policy (what it reads, what stays on your computer, the two Gmail scopes it requests, and how to revoke access)." },
