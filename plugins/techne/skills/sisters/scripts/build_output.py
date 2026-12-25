@@ -10,12 +10,13 @@ Folders whose tools leave no proof (`out`, `build`, `site`, `htmlcov`, `mutants`
 A time proves something only against another file of the same run, and never with room for a hand:
 `install && edit` takes milliseconds.
 
-Known limits, which the docs state too:
-- a tool's small state files are taken by their fixed name (`pyvenv.cfg`, `.astro/settings.json`,
-  `.husky/_/h`, `.eslintcache`, `*.pyc`), as is any file inside Cargo's own hashed folders;
-- an installed Python file over 8 MB with its recorded size and an old time is not read;
-- an npm package edited within a minute of its install counts as npm's once a later install follows,
-  and so does one edited before the whole `node_modules` was copied.
+Known limits, which the docs state too. These pass without proof:
+- a tool's small state files of a fixed name (`pyvenv.cfg`, `.astro/*.d.ts`, `.husky/_/h`,
+  `.eslintcache`, `*.pyc`), and in Cargo's `target` its own names and hashed folders;
+- text added to a file that keeps its tool's own header: a dev runner's log, a split test shard;
+- an installed Python file over 8 MB with its recorded size and an old time;
+- an npm package edited within a minute of its install, or one that is only a `package.json`,
+  once a later install follows.
 
 research(2026-12):
 - Cargo's target layout: https://doc.rust-lang.org/cargo/reference/build-cache.html
@@ -29,6 +30,7 @@ from __future__ import annotations
 
 import base64
 import csv
+import functools
 import hashlib
 import json
 import os
@@ -36,6 +38,7 @@ import re
 import stat
 import subprocess
 import tarfile
+import tempfile
 import zipfile
 import zlib
 from collections.abc import Callable, Iterator
@@ -178,7 +181,7 @@ def dev_log(folder: str, rel: str) -> bool:
     """The dev runner's, by name and by the banner it opens with. Any other log may be the only
     record of an experiment."""
     path = os.path.join(folder, rel)
-    return bool(DEV_LOG.fullmatch(rel)) and bool(re.match(rb"={20,}\n.*dev runner", head(path)))
+    return bool(DEV_LOG.fullmatch(rel)) and bool(re.match(rb"={20,}\n.*session log\n", head(path)))
 
 
 def never(folder: str, rel: str) -> bool:
@@ -216,59 +219,58 @@ RULES: dict[str, Rule] = {
 
 # --- installed environments: proven by the installer's own list ---------------------------------
 
-VENV_OWN = re.compile(
-    r"pyvenv\.cfg|CACHEDIR\.TAG|\.gitignore|\.lock|lib64"
-    r"|lib/python[\d.]+/site-packages/_virtualenv\.(?:py|pth)"
-)
-VENV_SCRIPT = re.compile(
-    r"bin/(?:activate(?:_this\.py|\.(?:csh|fish|nu|ps1|bat|xsh))?|Activate\.ps1"
-    r"|deactivate\.bat|pydoc\.bat)"
-)
-
-
-def not_later(path: str, mark: os.stat_result, seconds: float) -> bool:
-    """PATH was neither written nor moved in more than SECONDS after MARK."""
-    st = os.lstat(path)
-    return st.st_mtime <= mark.st_mtime + seconds and st.st_ctime <= mark.st_ctime + seconds
-
-
+VENV_OWN = re.compile(r"pyvenv\.cfg|CACHEDIR\.TAG|\.gitignore|\.lock|lib64")
 BIG = 8 << 20  # bytes; an environment with CUDA holds 6 GB, nearly all in larger binaries
-
-
 VENV_PYTHON = re.compile(r"bin/(?:py|𝜋)thon[\d.]*")
 
 
-def uv_scripts(folder: str, made: os.stat_result) -> Callable[[str], bool]:
-    """uv writes the scripts in one go and `pyvenv.cfg` after them. A script later than that file
-    was edited; so was one later than its siblings, when that file was changed since."""
-    stats = {}
-    for name in os.listdir(os.path.join(folder, "bin")):
-        if VENV_SCRIPT.fullmatch(rel := f"bin/{name}"):
-            stats[rel] = os.lstat(os.path.join(folder, rel))
-    first_m = min((s.st_mtime for s in stats.values()), default=0)
-    first_c = min((s.st_ctime for s in stats.values()), default=0)
+@functools.cache
+def fresh_uv(python: str) -> dict[str, re.Pattern[bytes]]:
+    """Every file uv writes in a new environment for PYTHON, by path, as a pattern in which only
+    the folder and the prompt may differ. Empty when uv cannot make one."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("UV_") and k != "VIRTUAL_ENV"}
+    found = {}
+    with tempfile.TemporaryDirectory(prefix="techne-uv-") as tmp:
+        new = Path(os.path.realpath(tmp), "TECHNE-FOLDER")
+        make = ["uv", "venv", "--quiet", "--no-config", "--no-project", "--no-cache", "--offline",
+                "--no-python-downloads", "--prompt", "TECHNE-PROMPT",
+                "--python", python, str(new)]  # fmt: skip
+        try:
+            subprocess.run(make, check=True, capture_output=True, timeout=30, cwd=tmp, env=env)
+        except (OSError, subprocess.SubprocessError):
+            return {}
+        varies = re.escape(os.fsencode(new)) + rb"|TECHNE-(?:FOLDER|PROMPT)"
+        for path in new.rglob("*"):
+            if path.is_file() and not path.is_symlink():
+                parts = [re.escape(part) for part in re.split(varies, path.read_bytes())]
+                found[str(path.relative_to(new))] = re.compile(rb"[^\n]*".join(parts))
+    return found
+
+
+def uv_scripts(folder: str, cfg: dict[str, str]) -> Callable[[str], bool]:
+    """uv keeps its templates inside itself, so a script is compared with that of an environment
+    made on the spot. One from a uv whose templates have changed since is not proven."""
+    version = ".".join(cfg.get("version_info", "").split(".")[:2])
+    fresh = fresh_uv(os.path.join(cfg.get("home", ""), f"python{version}"))
 
     def proven(rel: str) -> bool:
-        st = stats.get(rel)
-        return (
-            st is not None
-            and st.st_mtime_ns <= made.st_mtime_ns
-            and st.st_ctime_ns <= made.st_ctime_ns
-            and st.st_mtime <= first_m + 1
-            and st.st_ctime <= first_c + 1
-        )
+        try:
+            return rel in fresh and bool(fresh[rel].fullmatch(Path(folder, rel).read_bytes()))
+        except OSError:
+            return False
 
     return proven
 
 
-def venv_scripts(folder: str, cfg: str) -> Callable[[str], bool]:
+def venv_scripts(folder: str, cfg: dict[str, str]) -> Callable[[str], bool]:
     """`python -m venv` fills in templates that its interpreter keeps beside the module, so a
     script is compared with its template: only what stands for a placeholder may differ."""
-    keys = dict(re.findall(r"^(\w+) = (.*)$", cfg, re.MULTILINE))
-    version = ".".join(keys.get("version", "").split(".")[:2])
-    base = Path(keys.get("home", "")).parent / f"lib/python{version}/venv/scripts"
+    version = ".".join(cfg.get("version", "").split(".")[:2])
+    base = Path(cfg.get("home", "")).parent / f"lib/python{version}/venv/scripts"
 
     def proven(rel: str) -> bool:
+        if not rel.startswith("bin/") or rel.count("/") > 1:
+            return False
         for kind in ("common", "posix"):
             try:
                 template = (base / kind / os.path.basename(rel)).read_bytes()
@@ -313,12 +315,11 @@ def venv_proof(folder: str) -> Callable[[str], bool]:
     package's RECORD lists. Times would not do for the packages: uv links each file from its
     cache, so making another environment changes them."""
     try:
-        cfg = os.path.join(folder, "pyvenv.cfg")
-        text, made = Path(cfg).read_text(encoding="utf-8", errors="replace"), os.lstat(cfg)
-        by_uv = re.search(r"^uv = ", text, re.MULTILINE)
-        script = uv_scripts(folder, made) if by_uv else venv_scripts(folder, text)
+        text = Path(folder, "pyvenv.cfg").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return lambda rel: False
+    cfg = dict(re.findall(r"^([\w-]+) = (.*)$", text, re.MULTILINE))
+    script = uv_scripts(folder, cfg) if "uv" in cfg else venv_scripts(folder, cfg)
     listed: dict[str, list[tuple[str, str, float]]] = {}
     for record in Path(folder).glob("lib/python*/site-packages/*.dist-info/RECORD"):
         base = record.parent.parent
@@ -342,7 +343,7 @@ def venv_proof(folder: str) -> Callable[[str], bool]:
             return recorded(path, listed[path])
         if VENV_PYTHON.fullmatch(rel):
             return os.path.islink(path)
-        return bool(VENV_SCRIPT.fullmatch(rel)) and script(rel)
+        return script(rel)
 
     return proven
 
@@ -361,12 +362,15 @@ def node_proof(folder: str) -> Callable[[str], bool]:
     alone would not do: every later `npm install` renews it and leaves an edited package alone."""
     try:
         with open(os.path.join(folder, ".package-lock.json"), encoding="utf-8") as f:
-            done = os.fstat(f.fileno()).st_mtime_ns
+            done = os.fstat(f.fileno())
             packages = json.load(f)["packages"]
         names = {k.removeprefix("node_modules/") for k in packages if k.startswith("node_modules/")}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return lambda rel: False
     unpacked: dict[str, os.stat_result | None] = {}
+
+    def in_time(st: os.stat_result) -> bool:
+        return st.st_mtime_ns <= done.st_mtime_ns and st.st_ctime_ns <= done.st_ctime_ns
 
     def proven(rel: str) -> bool:
         path = os.path.join(folder, rel)
@@ -380,13 +384,15 @@ def node_proof(folder: str) -> Callable[[str], bool]:
             return False
         if own not in unpacked:
             try:
-                unpacked[own] = os.lstat(os.path.join(folder, own, "package.json"))
+                mark = os.lstat(os.path.join(folder, own, "package.json"))
+                # A folder moved here later, or given a file later, has a later time itself.
+                unpacked[own] = mark if in_time(os.lstat(os.path.join(folder, own))) else None
             except OSError:
                 unpacked[own] = None
         mark, st = unpacked[own], os.lstat(path)
         return (
             mark is not None
-            and st.st_mtime_ns <= done
+            and in_time(st)
             and abs(st.st_mtime - mark.st_mtime) <= UNPACK
             and abs(st.st_ctime - mark.st_ctime) <= UNPACK
         )
@@ -426,11 +432,20 @@ LATEX = {
 }  # fmt: skip
 
 
+def not_later(path: str, mark: os.stat_result, seconds: float) -> bool:
+    """PATH was neither written nor moved in more than SECONDS after MARK."""
+    st = os.lstat(path)
+    return st.st_mtime <= mark.st_mtime + seconds and st.st_ctime <= mark.st_ctime + seconds
+
+
+CHROME_CLOSES = 5  # seconds Chrome may write on after its `Local State`
+
+
 def chrome_profile(folder: str, rel: str) -> bool:
     """chrome-launcher's throwaway profile: Chrome writes `Local State` as it closes."""
     try:
         mark = os.lstat(os.path.join(folder, "Local State"))
-        return not_later(os.path.join(folder, rel), mark, 5)
+        return not_later(os.path.join(folder, rel), mark, CHROME_CLOSES)
     except OSError:
         return False
 
@@ -543,7 +558,8 @@ def unproven(root: str, entries: list[str], copies: Copies) -> str:
     CannotTell when a folder cannot be read to its end."""
     proofs: dict[str, Callable[[str], bool]] = {}
     seen = 0
-    for entry in entries:
+    # The environments last: they take seconds to read, and one other file settles it.
+    for entry in sorted(entries, key=lambda e: os.path.basename(e.rstrip("/")) in INSTALLED):
         top = entry.rstrip("/")
         full = os.path.join(root, top)
         if os.path.islink(full):

@@ -13,8 +13,11 @@ Branch `fix/build-output-682`, one PR to techne. Closes #682. Asked for by ajbar
   running processes are listed again after the last look.
 - Second review: 4 blocking, all where a time decided with room to spare (`install && edit`). No room after a run now: venv's scripts are compared with their templates, uv's must be older than
   `pyvenv.cfg`, npm's files older than its lockfile, a PDF or `.bbl` not later than its log. The rule for docs sites is gone: they are held. Everything but the look is asked again after it.
-- Measured read-only on 186 real checkouts: 143 have build folders, 32 are held, 12 of those over results or documents in `out/`. No installed Python environment is held. The slowest look took 19 s.
-- Each of 74 guards broken on purpose turns a test red.
+- Third review: 1 blocking. An `activate` edited in the same tick of the clock passed, so no time decides there now: uv's scripts are compared with those of an environment made on the spot (0.06 s).
+  npm's files and package folders may not be moved in after the lockfile either. The slow look runs only when nothing else holds the worktree, and reads the environments last.
+- Measured read-only on 187 real checkouts: 144 have build folders, 39 are held, 12 of those over results or documents in `out/`. 17 have an environment made by an older uv, whose scripts
+  have changed since; a new `uv venv` clears that. Built docs sites are held.
+- Each of 83 guards broken on purpose turns a test red.
 
 ## Next
 

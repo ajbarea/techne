@@ -1067,28 +1067,22 @@ def worktree_blockers(
         return Hold([NOT_OWN_GITDIR])
     # Explicit flags: a user's status.showUntrackedFiles=no must not hide work.
     # Quoted paths, whatever the user's core.quotePath: a raw byte would stop the whole repo.
-    lines = git(
-        wpath,
-        "-c",
-        "core.quotePath=true",
-        "status",
-        "--porcelain",
-        "--untracked-files=all",
-        "--ignored=matching",
-    ).splitlines()
+    status = sp(
+        ["git", "--no-optional-locks", "-C", wpath, "-c", "core.quotePath=true",
+         "status", "--porcelain", "--untracked-files=all", "--ignored=matching"],
+    )  # fmt: skip
+    if status.returncode != 0:
+        raise RuntimeError(f"git status in {wpath}: {status.stderr.strip()}")
+    lines = status.stdout.splitlines()
+    # A folder it may not read, for one: git says so, goes on and exits 0.
+    warned = status.stderr.strip().splitlines()[:1]
     changes = [ln for ln in lines if not ln.startswith("!!")]
     kept = []
     for ln in lines:
         if ln.startswith("!!"):
             if not regenerable(ln[3:].strip(), wpath):
                 kept.append(ln[3:].strip())
-    unknown = ""
-    if look and not kept:
-        found, unknown = hand_made(
-            wpath, [ln[3:].strip() for ln in lines if ln.startswith("!!")], base
-        )
-        kept = [found] if found else []
-    hidden = hidden_changes(wpath) if look else ""
+    hidden = hidden_changes(wpath)
     nested = [o for o in others if o.startswith(wpath + os.sep)]
     gitdir = gitdir_of(wpath)
     midway = bool(gitdir) and any(os.path.exists(os.path.join(gitdir, f)) for f in IN_PROGRESS)
@@ -1140,7 +1134,7 @@ def worktree_blockers(
         stale,
         f"{len(changes)}{UNCOMMITTED}" if changes else "",
         f"ignored files that are not build output: {', '.join(kept[:3])}" if kept else "",
-        unknown,
+        f"git status warned: {printable(warned[0])}" if warned else "",
         f"a change git was told to hide: {hidden}" if hidden else "",
         f"{len(nested)} worktree(s) inside it" if nested else "",
         IN_PROGRESS_HOLD if midway else "",
@@ -1148,7 +1142,12 @@ def worktree_blockers(
         BUSY_LIVE if busy and any(c == wpath or c.startswith(wpath + os.sep) for c in busy) else "",
         f"{ACTIVE_PREFIX}{int(idle // 60)} min ago" if idle < IDLE_SECONDS else "",
     ]
-    return Hold([b for b in blockers if b], proof, head)
+    blockers = [b for b in blockers if b]
+    if look and not blockers:  # the slow question, so only when nothing else holds it
+        found, unknown = hand_made(wpath, ignored, base)
+        if found or unknown:
+            blockers = [f"ignored files that are not build output: {found}" if found else unknown]
+    return Hold(blockers, proof, head)
 
 
 def transient(blockers: list[str]) -> bool:

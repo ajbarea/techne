@@ -29,7 +29,7 @@ from conftest import HYGIENE_SCRIPT, ROOT
 ME = "ajbarea"
 NO_ISSUES = {"data": {"repository": {"issues": {"nodes": []}}}}
 
-DEV_LOG = "=" * 78 + "\ntechne dev runner\n"  # how the dev runner opens a log
+DEV_LOG = "=" * 78 + "\ntechne dev runner — session log\n"  # how the dev runner opens a log
 
 
 def sh(cwd: Path, *args: str) -> str:
@@ -705,6 +705,68 @@ def test_a_file_saved_during_the_last_look_keeps_the_worktree(fleet, hy, monkeyp
     with pytest.raises(RuntimeError, match=r"held: .*\.env"):
         hy.execute(repo, item)
     assert (a / ".env").read_text() == "KEY=1"
+
+
+def test_a_proof_that_changed_during_the_last_look_keeps_the_worktree(fleet, hy, monkeypatch):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    a = add_worktree(fleet, "a", "feat/a")
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME)
+    (item,) = [i for i in repo.items if i.kind == "worktree"]
+    holds = iter([hy.Hold([], "a" * 40, ""), hy.Hold([], "", "")])
+    monkeypatch.setattr(hy, "worktree_blockers", lambda *a, **k: next(holds))
+    with pytest.raises(RuntimeError, match="it changed just now"):
+        hy.execute(repo, item)
+    assert a.is_dir()
+
+
+def test_an_edit_hidden_during_the_last_look_keeps_the_worktree(fleet, hy, monkeypatch):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    a = add_worktree(fleet, "a", "feat/a")
+    sh(a, "update-index", "--skip-worktree", "base")
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME)
+    (item,) = [i for i in repo.items if i.kind == "worktree"]
+
+    def slow(*_):
+        (a / "base").write_text("mine")
+        return "", ""
+
+    monkeypatch.setattr(hy, "hand_made", slow)
+    with pytest.raises(RuntimeError, match="told to hide: base"):
+        hy.execute(repo, item)
+
+
+def test_the_build_folders_are_not_read_when_something_else_holds(fleet, hy, monkeypatch):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    a = add_worktree(fleet, "a", "feat/a")
+    (a / "new").write_text("x")
+    monkeypatch.setattr(hy, "hand_made", lambda *_: pytest.fail("not needed"))
+    assert fleet.survey()[("worktree", ".claude/worktrees/a")].group == "review"
+
+
+def test_a_folder_git_cannot_read_holds_its_worktree(fleet):
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "a1"))
+    shut = add_worktree(fleet, "a", "feat/a") / "drafts"
+    shut.mkdir()
+    (shut / "idea.md").write_text("mine")
+    shut.chmod(0)
+    try:
+        held = fleet.survey()[("worktree", ".claude/worktrees/a")]
+    finally:
+        shut.chmod(0o755)
+    assert held.group == "review"
+    assert "git status warned: " in held.reason
+    assert "drafts" in held.reason
+
+
+def test_many_hidden_files_are_all_compared(fleet, hy):
+    names = [f"h{n:03}" for n in range(205)]
+    for name in names:
+        (fleet.path / name).write_text(name)
+    sh(fleet.path, "add", "-A")
+    sh(fleet.path, "update-index", "--assume-unchanged", *names)
+    assert hy.hidden_changes(str(fleet.path)) == ""
+    (fleet.path / "h204").write_text("mine")
+    assert hy.hidden_changes(str(fleet.path)) == "h204"
 
 
 def test_a_newline_in_a_name_cannot_forge_a_line_of_the_report(fleet):
