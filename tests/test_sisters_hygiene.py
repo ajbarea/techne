@@ -660,6 +660,17 @@ def test_a_landed_pr_with_a_later_push_is_not_called_landed(fleet, hy):
     assert ("pr", "#1") not in survey_unfetched(hy)
 
 
+def test_no_fetch_calls_no_pr_landed_on_a_main_that_moved(fleet, hy):
+    base = sh(fleet.path, "rev-parse", "main")
+    tip = fleet.branch("feat/a", "a1")
+    sh(fleet.path, "push", "-q", "origin", "feat/a", "feat/a:main")
+    fleet.prs["feat/a"] = pr(1, "OPEN", tip)
+    assert ("pr", "#1") in survey_unfetched(hy)
+    sh(fleet.path, "push", "-q", "--force", "origin", f"{base}:main")
+    as_last_fetched(fleet, "main", tip)
+    assert ("pr", "#1") not in survey_unfetched(hy)
+
+
 def test_the_flag_reaches_the_survey_and_starts_no_watcher(
     fleet, hy, monkeypatch, capsys, tmp_path
 ):

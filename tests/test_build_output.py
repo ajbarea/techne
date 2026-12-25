@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -432,6 +433,36 @@ def test_an_edited_activate_script_of_venv_is_found(bo, tmp_path, name):
         assert ask(bo, tmp_path, f".venv/bin/{name}") == f".venv/bin/{name}"
     script.write_bytes(text)
     assert ask(bo, tmp_path, f".venv/bin/{name}") == ""
+
+
+@pytest.mark.parametrize("name", ["activate", "activate.csh", "activate.fish"])
+@pytest.mark.parametrize("added", [b"; export KEY=1", b" KEY=1", b"  # mine"])
+def test_text_after_the_path_that_venv_filled_in_is_found(bo, tmp_path, name, added):
+    """On the line itself, which a pattern open to its end would take for the path."""
+    env = venv(tmp_path)
+    script = env / "bin" / name
+    here = re.escape(str(env).encode())
+    text, n = re.subn(
+        rb"(?m)^(.*VIRTUAL_ENV.*" + here + rb".*)$", rb"\1" + added, script.read_bytes()
+    )
+    assert n
+    script.write_bytes(text)
+    assert ask(bo, tmp_path, f".venv/bin/{name}") == f".venv/bin/{name}"
+
+
+@pytest.mark.parametrize(
+    ("template", "own", "edited"),
+    [
+        ('V="__VENV_DIR__"\n', ['V="/x"\n', 'V="/my env/(a)"\n'], ['V="/x"; K="1"\n', 'V="/x\n"']),
+        ("V=__VENV_DIR__\n", ["V=/x\n", "V='/my env'\n"], ["V=/x K=1\n", "V='/x' # mine\n"]),
+        ('P="$V/"__VENV_BIN_NAME__":$P"\n', ['P="$V/"bin":$P"\n'], ['P="$V/"bin; K=1 ":$P"\n']),
+    ],
+)  # fmt: skip
+def test_what_venv_fills_in_ends_where_its_quotes_end(bo, template, own, edited):
+    """Older Pythons quote in the template, newer ones quote the value."""
+    pattern = bo.filled(template.encode())
+    assert all(re.fullmatch(pattern, text.encode()) for text in own)
+    assert not any(re.fullmatch(pattern, text.encode()) for text in edited)
 
 
 def test_a_venv_whose_interpreter_is_gone_has_no_templates_to_compare(bo, tmp_path):
