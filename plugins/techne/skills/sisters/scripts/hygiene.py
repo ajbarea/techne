@@ -13,11 +13,11 @@ the --repo names, and sorts what it finds into three groups per repo:
   remove   provably finished: a PR merged into the default branch whose head is
            the branch tip (or contains it), or a local branch with no PR already
            inside the default branch; a worktree on such a branch that is clean,
-           idle and unused; git's record of such a worktree whose folder is gone, when the
-           record holds no staged files, rebase or submodule of its own
+           idle and unused
   review   anything a person should decide: unmerged commits, commits added after
            the PR merged, a PR merged elsewhere or closed unmerged, a dirty,
-           locked, busy, recently active or ignored-work-holding worktree, a
+           locked, busy, recently active or ignored-work-holding worktree, git's
+           record of a worktree whose folder is gone (it may have been moved), a
            remote branch with no PR or someone else's. A dirty, idle worktree whose
            IMPL.md is unchanged since its branch left the default branch is marked
            not resumable; a worktree whose branch ref another checkout moved while
@@ -230,9 +230,9 @@ class Item:
     # What a merge left behind, for --auto: "held" (a merged branch something blocks),
     # "closed" (its PR closed unmerged), "" (nothing, or a hold that clears by itself).
     left: str = ""
-    # --auto removes only this: the branch's PR merged into the default branch at this tip,
-    # or the worktree directory is gone. A branch merely inside the default branch (a fresh
-    # `worktree add -b x origin/main`) is removable on request, never unasked.
+    # --auto removes only this: the branch's PR merged into the default branch at this tip. A
+    # branch merely inside the default branch (a fresh `worktree add -b x origin/main`) is
+    # removable on request, never unasked.
     auto: bool = False
     # A worktree whose branch's PR merged into the default branch: that PR, for the proof that
     # a staged-only index holds nothing the PR's history lacks (index_commit).
@@ -381,7 +381,11 @@ def of_another_clone(wpath: str, main: str) -> bool:
     return not ours or common_dir(wpath) != ours
 
 
-TWO_RECORDS = "two of git's records name its folder, so whose work is in it cannot be told"
+TWO_RECORDS = (
+    "two of git's records name its folder, so whose work is in it cannot be told; look before any "
+    "`git worktree prune`, which may drop the one in use"
+)
+LINKED = "its recorded path goes through a link, as after a move, so its sessions cannot be told"
 
 
 def twice_recorded(trees: list[dict[str, str]], wpath: str) -> bool:
@@ -1106,18 +1110,14 @@ def branches_in_use(
     return use
 
 
-def users_of(
-    use: dict[str, list[str]] | None, ref: str, path: str, gone: frozenset[str] = frozenset()
-) -> list[str]:
-    """The worktrees in USE (branches_in_use) that hold REF, as paths relative to PATH, less
-    GONE (worktrees whose directory is gone, pruned before any branch in the same run)."""
+def users_of(use: dict[str, list[str]] | None, ref: str, path: str) -> list[str]:
+    """The worktrees in USE (branches_in_use) that hold REF, as paths relative to PATH."""
     if use is None:
         return [UNREADABLE_REPO]
     main = os.path.realpath(path)
     return [
         "the main checkout" if os.path.realpath(u) == main else os.path.relpath(u, path)
         for u in use.get(ref, [])
-        if u not in gone
     ]
 
 
@@ -1152,6 +1152,8 @@ def worktree_blockers(
         return Hold([NOT_OWN_GITDIR])
     if others and of_another_clone(wpath, others[0]):
         return Hold([OTHER_CLONE])
+    if os.path.realpath(wpath) != os.path.abspath(wpath):
+        return Hold([LINKED])
     # Explicit flags: a user's status.showUntrackedFiles=no must not hide work.
     # Quoted paths, whatever the user's core.quotePath: a raw byte would stop the whole repo.
     status = sp(
@@ -1322,42 +1324,17 @@ def leftover(after: str, pr: dict | None, hold: list[str]) -> str:
     return "held" if finished and after == "review" else ""
 
 
-GONE = "directory is gone"
-NO_DOT_GIT = "its folder stands without its `.git`; `git worktree repair FOLDER` writes that again"
-MOVED_AWAY = "if the folder was moved, `git worktree repair FOLDER` links it again"
-
-
-def record_holds(path: str, wpath: str, head: str) -> str:
-    """What the record of WPATH, a worktree whose folder is gone, still holds by itself, or "":
-    a submodule's commits, a rebase under way, files staged on top of HEAD."""
-    records = Path(common_dir(path), "worktrees").glob("*")
-    mine = [r for r in records if gitdir_target(str(r)) == os.path.realpath(wpath)]
-    if len(mine) != 1:
-        return "git's record of it cannot be told"
-    if (mine[0] / "modules").is_dir():
-        return SUBMODULE
-    if any((mine[0] / f).exists() for f in IN_PROGRESS):
-        return IN_PROGRESS_HOLD
-    index = {"GIT_INDEX_FILE": str(mine[0] / "index")}
-    same = sp(["git", "-C", path, "diff-index", "--cached", "--quiet", head, "--"], env=index)
-    return "" if same.returncode == 0 else "it may have staged changes"
-
-
-def judge_gone(
-    path: str, wt: dict[str, str], judged: dict[str, tuple[str, str]], base: str
-) -> tuple[str, str]:
-    """(group, reason) for the record of a worktree with nothing at its path. git calls it
-    prunable, and that says no more: the folder may have been moved, with its work in it, or the
-    whole repo renamed. So it goes only when what it had checked out is finished."""
-    if os.path.lexists(wt["worktree"]):
-        return "review", NO_DOT_GIT
-    head, branch = wt.get("HEAD", ""), wt.get("branch", "").removeprefix("refs/heads/")
-    if branch in judged:
-        done = judged[branch][0] == "remove"
-    else:  # detached, or on the default branch
-        done = is_ancestor(path, head, base)
-    why = record_holds(path, wt["worktree"], head) if done else "its work is not known to be merged"
-    return ("review", f"{GONE}; {why}; {MOVED_AWAY}") if why else ("remove", GONE)
+# Never removed here, whatever its branch says: git calls a record prunable when nothing stands at
+# its path, and the folder may have been moved with its work in it, or the whole repo renamed. A
+# leftover record costs nothing.
+GONE = (
+    "directory is gone; if it was moved, `git worktree repair NEW_FOLDER` links it again, and if "
+    "you deleted it, `git worktree remove OLD_FOLDER` drops its record alone"
+)
+NO_DOT_GIT = (
+    "its folder stands without its `.git`; `git worktree repair FOLDER` writes that again, or "
+    "delete the folder if nothing in it matters"
+)
 
 
 def collect(
@@ -1370,7 +1347,8 @@ def collect(
     if fetch:
         # Its maintenance would drop the record of a folder that is gone for three months, merged
         # or not (gc.worktreePruneExpire).
-        git(path, "fetch", "--quiet", "--prune", "--no-auto-maintenance", "origin")
+        still = ("-c", "maintenance.auto=false", "-c", "gc.auto=0")
+        git(path, *still, "fetch", "--quiet", "--prune", "origin")
     elif promisor(path):
         raise RuntimeError("a partial clone cannot be surveyed with --no-fetch: reading may fetch")
     moved = set() if fetch else origin_moved(path)
@@ -1398,26 +1376,13 @@ def collect(
         if branch == default:
             continue
         judged[branch] = judge_branch(path, sha, default, prs.get(branch), me, remote=False)
-    records = {t["worktree"]: judge_gone(path, t, judged, base) for t in trees if "prunable" in t}
-    # Pruned before any branch: a record that stays keeps its branch in use.
-    gone = frozenset(at for at, (group, _) in records.items() if group == "remove")
 
     for wt in trees[1:]:
         wpath, head = wt["worktree"], wt.get("HEAD", "")
         label = os.path.relpath(wpath, path)
         if "prunable" in wt:
-            group, reason = records[wpath]
-            pr = prs.get(wt.get("branch", "").removeprefix("refs/heads/"))
-            merged = bool(pr and pr["state"] == "MERGED" and pr.get("baseRefName") == default)
-            if group == "remove" and not merged:
-                reason += f"; {MOVED_AWAY}"
-            items.append(
-                Item(
-                    "prune", label, group, reason, sha=head, path=wpath,
-                    left=leftover(group, pr, []) if group == "review" else "",
-                    auto=group == "remove" and merged,
-                )
-            )  # fmt: skip
+            reason = NO_DOT_GIT if os.path.lexists(wpath) else GONE
+            items.append(Item("prune", label, "review", reason, sha=head, path=wpath, left="held"))
             continue
         branch = wt.get("branch", "").removeprefix("refs/heads/")
         pr = prs.get(branch) if branch else None
@@ -1462,7 +1427,7 @@ def collect(
             gap = resume_gap(wpath, branch, base, blockers, merged)
             reason += f"; {gap}" if gap else ""
         ref = f"refs/heads/{branch}"
-        shared = users_of(in_use, ref, path, gone) if branch and in_use is not None else []
+        shared = users_of(in_use, ref, path) if branch and in_use is not None else []
         shared = [u for u in shared if u != label]
         if shared and group == "remove":
             reason += f"{SHARED}{', '.join(shared)} still has it"
@@ -1480,7 +1445,7 @@ def collect(
 
     for branch, (group, reason) in judged.items():
         ref = f"refs/heads/{branch}"
-        users = users_of(in_use, ref, path, gone)
+        users = users_of(in_use, ref, path)
         if in_use is not None and main_tree in in_use.get(ref, []):
             doing = "checked out" if trees[0].get("branch") == ref else "rebased or bisected"
             group, reason = "review", reason + f"; {doing} in the main checkout"
@@ -1790,26 +1755,8 @@ def key(repo: str, item: Item) -> tuple:
     return (repo, item.kind, item.name, item.sha)
 
 
-def prune_record(path: str, item: Item) -> None:
-    """Drop ITEM's record alone: `git worktree prune` would take every folder's that is not there,
-    also one nobody approved. Looked at again first, as the folder may be back."""
-    now = [t for t in worktrees(path) if t["worktree"] == item.path and "prunable" in t]
-    if not now:
-        raise RuntimeError("its record went, or its folder is back")
-    if now[0].get("HEAD", "") != item.sha:
-        raise RuntimeError("its commit changed since the survey")
-    held = record_holds(path, item.path, item.sha)
-    if held:
-        raise RuntimeError(held)
-    if os.path.lexists(item.path):  # last, as git would delete a clean folder that is back
-        raise RuntimeError("its folder is back")
-    git(path, "worktree", "remove", item.path)
-
-
 def execute(repo: Repo, item: Item) -> str:
-    if item.kind == "prune":
-        prune_record(repo.path, item)
-    elif item.kind == "worktree":
+    if item.kind == "worktree":
         return remove_worktree(repo, item)
     elif item.kind == "local-branch":
         ref = f"refs/heads/{item.name}"
@@ -1820,7 +1767,8 @@ def execute(repo: Repo, item: Item) -> str:
         users = users_of(use, ref, repo.path)
         if users:
             raise RuntimeError(f"checked out, rebased or bisected in {', '.join(users)}")
-        git(repo.path, "update-ref", "-d", ref, item.sha)
+        # --no-deref: a branch can be an alias (`git symbolic-ref`), and only it is meant.
+        git(repo.path, "update-ref", "--no-deref", "-d", ref, item.sha)
     elif item.kind == "remote-branch":
         ref = f"refs/heads/{item.name}"
         # --no-verify: a pre-push hook has nothing to check on a delete.
@@ -1882,7 +1830,7 @@ HALF_REMOVED = "removal stopped with {path} half-removed"
 
 def stopped_removal(stopped: BaseException, wpath: str, gitdir: str, undo) -> None:
     """Decide what a removal stopped by STOPPED left, and raise accordingly. The folder gone
-    counts as removed (a git directory left behind is pruned later). A folder left without its
+    counts as removed (a git directory left behind is listed as held). A folder left without its
     `.git` or its git directory is half-removed and needs a person (NeedsHand). Otherwise UNDO()
     runs, returning what it could not put back. An interrupt always stays an interrupt, after
     any message is printed. Nothing here raises before that decision is made."""
@@ -1893,7 +1841,7 @@ def stopped_removal(stopped: BaseException, wpath: str, gitdir: str, undo) -> No
         )
         why = (
             f"{HALF_REMOVED.format(path=wpath)}: git deleted part of it ({stopped}); check what "
-            "is left, delete the folder, then `git worktree prune`"
+            "is left, delete the folder, then `git worktree remove` it"
             if half
             else (undo() if undo is not None and not finished else "")
         )
@@ -1975,6 +1923,12 @@ def remove_worktree(repo: Repo, item: Item) -> str:
     trees = worktrees(repo.path)
     if twice_recorded(trees, item.path):
         raise RuntimeError(f"held: {TWO_RECORDS}")
+    # The plan may be hours old: another worktree can stand here now, or a detached one have a
+    # commit of its own. (A branch that moved is only kept, below.)
+    now = next((t for t in trees if t["worktree"] == item.path), {})
+    branch = now.get("branch", "").removeprefix("refs/heads/")
+    if branch != item.branch or (not branch and now.get("HEAD", "") != item.sha):
+        raise RuntimeError("held: it is not on the branch or commit it was on at the survey")
     others = [t["worktree"] for t in trees if t["worktree"] != item.path]
     hold = worktree_blockers(
         item.path, others, busy_paths(), item.branch, item.pr_number, item.pr_head,
@@ -2009,7 +1963,7 @@ def remove_worktree(repo: Repo, item: Item) -> str:
         users = users_of(use, ref, repo.path)
         if users:
             return f"{done}; kept branch `{item.branch}`, which {', '.join(users)} still uses"
-        deleted = sp(["git", "-C", repo.path, "update-ref", "-d", ref, item.sha])
+        deleted = sp(["git", "-C", repo.path, "update-ref", "--no-deref", "-d", ref, item.sha])
         if deleted.returncode != 0:
             said = deleted.stderr.strip()
             why = "which moved since the survey" if "but expected" in said or not said else said
@@ -2031,9 +1985,8 @@ def apply(plan_file: Path) -> int:
             failures += 1
             continue
         still = {key(repo.name, i): i for i in repo.items if i.group == "remove"}
-        # Prunes, then worktrees, then branches: a branch a gone worktree held is free once its
-        # record is pruned, and a worktree held at the last moment keeps its branches.
-        order = {"prune": 0, "worktree": 1, "local-branch": 2, "remote-branch": 3}
+        # Worktrees, then branches: a worktree held at the last moment keeps its branches.
+        order = {"worktree": 1, "local-branch": 2, "remote-branch": 3}
         for k in sorted(
             (a for a in approved if a[0] == repo.name), key=lambda a: (order.get(a[1], 4), a)
         ):
@@ -2122,8 +2075,14 @@ def auto_targets(paths: list[str], names: list[str], sweep: bool) -> tuple[list[
 def held_lines(repo: Repo) -> dict[str, list[str]]:
     """Lines for the report's two lists: left behind by a merge, and closed unmerged."""
     out: dict[str, list[str]] = {"held": [], "closed": []}
+    gone = [i for i in repo.items if i.kind == "prune"]
+    if gone:  # one line for all: they stay until a person looks, and may be many
+        names = ", ".join(f"`{i.name}`" for i in gone[:3]) + (", ..." if len(gone) > 3 else "")
+        out["held"].append(
+            f"- {repo.name}: {len(gone)} worktree record(s), {names}: {gone[0].reason}"
+        )
     for i in repo.items:
-        if i.group != "review":
+        if i.group != "review" or i.kind == "prune":
             continue
         line = f"- {repo.name}: {i.kind} `{i.name}`: {i.reason}"
         if i.kind in ("issue", "pr"):
@@ -2208,8 +2167,7 @@ def clean_targets(paths: list[str], names: list[str], sweep: bool, log: Path) ->
             (repo,) = survey([target], me)
             if repo.error:
                 continue  # offline, logged out or broken: a later run tries again
-            # Prunes first, as --apply: a branch a gone worktree held is free once it is pruned.
-            for item in sorted(repo.items, key=lambda i: i.kind != "prune"):
+            for item in repo.items:
                 if item.group != "remove" or not item.auto or over_deadline():
                     continue
                 try:
