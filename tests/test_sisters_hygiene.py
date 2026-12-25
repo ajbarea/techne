@@ -1148,7 +1148,8 @@ def test_what_goes_does_not_count_as_a_name_that_stays(fleet, hy, kind):
     else:
         sh(fleet.path, "update-ref", "-d", "refs/remotes/origin/feat/a")
         tip = sh(fleet.path, "rev-parse", "feat/a")
-    assert hy.only_logged(str(fleet.path), hy.Item(kind, "feat/a", "remove", "", sha=tip)) == [tip]
+    item = hy.Item(kind, "feat/a", "remove", "", sha=tip)
+    assert hy.only_logged(str(fleet.path), item, (), {"feat/a": tip}) == [tip]
 
 
 def test_nothing_is_saved_when_every_commit_is_still_named(fleet, auto):
@@ -2157,6 +2158,11 @@ def test_nothing_is_fetched_when_origin_has_nothing_new(fleet, hy, monkeypatch, 
         "deleted, and an alias leads to it",
         "deleted, but tagged",
         "tagged, and tags are pruned",
+        "tagged, and a refspec takes tags",
+        "tagged, and another remote prunes them",
+        "deleted, but a branch here has it",
+        "a branch here, and a refspec takes branches",
+        "a branch here, and a refspec takes it",
     ],
 )
 @pytest.mark.parametrize("head", ["", "origin/HEAD leads to it"])
@@ -2165,7 +2171,7 @@ def test_a_branch_origin_no_longer_has_so_is_no_name_that_keeps_a_commit(
 ):
     """Its ref stays here, but the user's own next `git fetch --prune` drops or moves it.
     origin/HEAD goes on leading to a default branch that was renamed on GitHub."""
-    still = now in ("still there", "deleted, but tagged")
+    still = now == "still there" or ", but " in now
     origin, remote = tmp_path / "origin.git", "origin"
     if now == "on another remote":  # which the survey does not ask
         remote = "upstream"
@@ -2180,8 +2186,17 @@ def test_a_branch_origin_no_longer_has_so_is_no_name_that_keeps_a_commit(
     sh(wt, "push", "-q", remote, "HEAD:refs/heads/theirs")
     if "tagged" in now:
         sh(wt, "tag", "t")
-    if "pruned" in now:
-        sh(fleet.path, "config", "fetch.pruneTags", "true")
+    if "a branch here" in now:
+        sh(wt, "branch", "mine")
+    for said, key, value in (
+        ("are pruned", "fetch.pruneTags", "true"),
+        ("prunes them", "remote.up.pruneTags", "yes"),
+        ("takes tags", "remote.origin.fetch", "+refs/tags/*:refs/tags/*"),
+        ("takes branches", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"),
+        ("takes it", "remote.origin.fetch", "+main:mine"),
+    ):
+        if said in now:
+            sh(fleet.path, "config", "--add", key, value)
     if "alias" in now:
         sh(fleet.path, "symbolic-ref", "refs/heads/short", "refs/remotes/origin/theirs")
     sh(wt, "reset", "-q", "--hard", tip)
@@ -2191,7 +2206,7 @@ def test_a_branch_origin_no_longer_has_so_is_no_name_that_keeps_a_commit(
         sh(fleet.path, "update-ref", "-d", "refs/heads/feat/a")
     if kind == "gone record":
         shutil.rmtree(wt)
-    if now.startswith("deleted") or "tagged" in now:
+    if now.startswith("deleted") or "tagged" in now or "a branch here" in now:
         sh(origin, "branch", "-q", "-D", "theirs")
     elif not still and remote == "origin":
         sh(origin, "update-ref", "refs/heads/theirs", "main")
@@ -2222,8 +2237,9 @@ def test_the_branch_that_goes_is_no_name_that_keeps_its_commits(fleet, hy, side)
     if side == "on origin":
         sh(fleet.path, "push", "-q", "origin", "feat/a")
         sh(fleet.path, "update-ref", "-d", "refs/heads/feat/a")
-    assert hy.unnamed(str(fleet.path), {tip}, (), (), "feat/a") == [tip]
-    assert hy.unnamed(str(fleet.path), {tip}, (), ()) == []
+    there = {"feat/a": tip} if side == "on origin" else {}
+    assert hy.unnamed(str(fleet.path), {tip}, (), there, "feat/a") == [tip]
+    assert hy.unnamed(str(fleet.path), {tip}, (), there) == []
 
 
 def test_a_removal_does_not_count_a_branch_gone_from_origin_either(fleet, hy):
@@ -2234,12 +2250,12 @@ def test_a_removal_does_not_count_a_branch_gone_from_origin_either(fleet, hy):
     sh(wt, "reset", "-q", "--hard", tip)
     sh(fleet.path, "update-ref", "-d", "refs/heads/feat/o")
     base, at = "refs/remotes/origin/main", str(wt)
-    repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path), base=base, outdated={"theirs"})
+    repo = hy.Repo("repo", f"{ME}/repo", str(fleet.path), base=base)
     null = "0" * 40
     item = hy.Item("worktree", "o", "remove", "", null, at, "feat/o", pr_number=9, pr_head=tip)
     with pytest.raises(RuntimeError, match="held: its HEAD reflog names commit"):
         hy.execute(repo, item)
-    repo.outdated = set()
+    repo.at_origin = {"theirs": sh(fleet.path, "rev-parse", "origin/theirs")}
     hy.execute(repo, item)
     assert not wt.exists()
 
@@ -2304,7 +2320,7 @@ def test_an_old_ref_in_the_way_of_a_new_branch_is_reported(fleet, hy, auto, tmp_
     assert sh(fleet.path, "rev-parse", f"origin/{old}") == tip
     # What the line says to do works, and ends it.
     sh(fleet.path, "branch", "kept", lost)
-    (command,) = re.findall(r"`(git -C [^`]* update-ref -d [^`]*)`", item.reason)
+    (command,) = re.findall(r"`(git -C [^`]* update-ref --no-deref -d [^`]*)`", item.reason)
     subprocess.run(shlex.split(command), check=True)
     after = fleet.survey()
     assert ("old-ref", f"origin/{old}") not in after
@@ -2329,6 +2345,154 @@ def test_an_old_ref_in_the_way_says_no_more_than_is_so(fleet, tmp_path):
     assert said in fleet.survey()[("old-ref", "origin/x")].reason
     fleet.prs["p"] = pr(1, "MERGED", tip)
     assert "still names" not in fleet.survey()[("old-ref", "origin/x")].reason
+
+
+@pytest.mark.parametrize("space", ["tags", "heads"])
+def test_the_survey_moves_no_tag_and_no_branch_here(fleet, tmp_path, space):
+    """A refspec of the user's may say so, and a tag that moves leaves no trace of where it was."""
+    tip = fleet.branch("mine", "m1")
+    sh(fleet.path, "update-ref", f"refs/{space}/it", tip)
+    sh(fleet.path, "config", "--add", "remote.origin.fetch", f"+refs/{space}/*:refs/{space}/*")
+    sh(fleet.path, "config", "remote.origin.tagOpt", "--tags")
+    sh(tmp_path / "origin.git", "update-ref", f"refs/{space}/it", "main")
+    news(tmp_path)
+    fleet.survey()
+    assert sh(fleet.path, "rev-parse", f"refs/{space}/it") == tip
+    there = sh(tmp_path / "origin.git", "rev-parse", "main")
+    assert sh(fleet.path, "rev-parse", "origin/main") == there, "it did fetch"
+
+
+def test_a_clone_that_fetches_no_branch_is_an_error(fleet, hy, tmp_path):
+    sh(fleet.path, "config", "remote.origin.fetch", "+refs/heads/*:refs/other/*")
+    news(tmp_path)
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME)
+    assert "writes origin's branches to refs/remotes/origin/*" in repo.error
+
+
+def test_names_that_a_fetch_has_taken_say_so(fleet):
+    """A tag may have the commit, but one that the user's next fetch may drop."""
+    wt = fleet.path / ".claude/worktrees/a"
+    sh(fleet.path, "worktree", "add", "-q", "--detach", str(wt), "main")
+    commit(wt, "lost")
+    sh(wt, "tag", "t")
+    shutil.rmtree(wt)
+    assert "still names" not in fleet.survey()[GONE].reason
+    sh(fleet.path, "config", "remote.origin.pruneTags", "true")
+    assert "(a fetch here may move or drop refs/tags/*)" in fleet.survey()[GONE].reason
+
+
+@pytest.mark.parametrize("to", ["refs/*", "refs/techne/*", "refs/techne/removed/repo/*"])
+def test_what_cannot_be_kept_is_not_removed(fleet, auto, to):
+    """The next fetch with a prune would drop the ref that holds the commits, too."""
+    tip = fleet.branch("feat/a", "a1")
+    fleet.prs["feat/a"] = pr(1, "MERGED", tip)
+    wt = add_worktree(fleet, "a", "feat/a")
+    commit(wt, "lost")
+    sh(wt, "reset", "-q", "--hard", tip)
+    sh(fleet.path, "config", "--add", "remote.up.fetch", f"+refs/*:{to}")
+    assert "cannot be saved (a fetch here may drop refs/techne/removed/ too" in auto()
+    assert wt.exists()
+
+
+@pytest.mark.parametrize("target", ["refs/heads/work", "refs/remotes/origin/main"])
+def test_the_advice_for_an_old_alias_leaves_what_it_leads_to(fleet, tmp_path, target):
+    fleet.branch("work", "w1")
+    sh(fleet.path, "symbolic-ref", "refs/remotes/origin/x", target)
+    sh(tmp_path / "origin.git", "branch", "x/y", "main")
+    reason = fleet.survey()[("old-ref", "origin/x")].reason
+    drop = re.findall(r"`(git -C [^`]*update-ref[^`]*)`", reason)[-1]
+    subprocess.run(shlex.split(drop), check=True)
+    assert sh(fleet.path, "rev-parse", "--verify", target)
+    assert not sh(fleet.path, "for-each-ref", "refs/remotes/origin/x")
+    assert ("remote-branch", "x/y") in fleet.survey()
+
+
+def test_an_alias_among_origins_branches_is_no_branch_of_origins(fleet, hy, auto, tmp_path):
+    """A delete, or a fetch, of `foo` would go through it, to a branch that lives only here."""
+    tip = fleet.branch("work", "w1")
+    sh(fleet.path, "push", "-q", "origin", "work:foo")
+    sh(fleet.path, "update-ref", "-d", "refs/remotes/origin/foo")
+    sh(fleet.path, "symbolic-ref", "refs/remotes/origin/foo", "refs/heads/work")
+    fleet.prs["foo"] = pr(1, "MERGED", tip)
+    news(tmp_path)
+    for fetch in (True, False):
+        (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=fetch)
+        assert "`refs/remotes/origin/foo` is an alias here" in repo.error
+    assert "is an alias here" in auto()
+    assert sh(fleet.path, "rev-parse", "work") == tip
+    assert sh(tmp_path / "origin.git", "rev-parse", "foo") == tip
+    sh(tmp_path / "origin.git", "branch", "-q", "-D", "foo")
+    assert ("remote-branch", "foo") not in fleet.survey(), "an old alias, as after a rename"
+
+
+def test_a_new_default_branch_that_is_kept_out_is_told(fleet, hy, auto, tmp_path, monkeypatch):
+    sh(fleet.path, "push", "-q", "origin", "main:trunk/old")
+    sh(tmp_path / "origin.git", "branch", "-q", "-D", "trunk/old")
+    sh(tmp_path / "origin.git", "branch", "trunk", "main")
+    fleet.branch("idea", "i1")
+    monkeypatch.setattr(hy, "default_branch", lambda slug: "trunk")
+    (item,) = fleet.survey().values()
+    assert (item.kind, item.name) == ("old-ref", "origin/trunk/old")
+    assert "until `trunk` is here, nothing else in this repo is judged" in item.reason
+    assert "origin/trunk/old" in auto()
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=False)
+    assert "has not fetched `trunk`, the default branch, yet" in repo.error
+
+
+@pytest.mark.parametrize(
+    "what", ["a repo", "a damaged repo", "a text file", "a folder", "a link", "in an unread folder"]
+)
+@pytest.mark.parametrize("mode", ["auto", "apply"])
+def test_a_repo_inside_that_git_does_not_show_holds_the_worktree(
+    fleet, hy, auto, tmp_path, what, mode
+):
+    """In a tracked folder git walks past its `.git`; its commits are nowhere else."""
+    (fleet.path / "proj").mkdir()
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "proj/file"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    plan = fleet.plan(tmp_path)
+    proj, new = wt / "proj", wt / "new"
+    if what == "a repo":
+        sh(proj, "init", "-q")
+        sh(proj, "add", "file")
+        sh(proj, "commit", "-q", "-m", "only here")
+    elif what == "a folder":
+        (proj / ".git").mkdir()
+        (proj / ".git/notes").write_text("only here")
+    elif what == "a link":
+        (proj / ".git").symlink_to("/nowhere")
+    else:
+        new.mkdir()
+        if what == "a text file":
+            (new / ".git").write_text("only here")
+        else:
+            sh(new, "init", "-q")
+            (new / ".git/HEAD").write_text("")
+    if what == "in an unread folder":
+        monkey = pytest.MonkeyPatch()
+        real = os.walk
+
+        def walk(top, **kw):
+            kw["onerror"](PermissionError(13, "no", f"{top}/new"))
+            yield from ((at, d, f) for at, d, f in real(top) if not at.startswith(f"{top}/new"))
+
+        monkey.setattr(hy.os, "walk", walk)
+    try:
+        at = ("worktree", ".claude/worktrees/a")
+        assert "that git status does not show: " in fleet.survey()[at].reason
+        auto() if mode == "auto" else hy.apply(plan)
+    finally:
+        if what == "in an unread folder":
+            monkey.undo()
+    assert wt.exists()
+
+
+def test_a_folder_of_plain_files_holds_nothing(fleet, auto):
+    (fleet.path / "proj").mkdir()
+    fleet.prs["feat/a"] = pr(1, "MERGED", fleet.branch("feat/a", "proj/file"))
+    wt = add_worktree(fleet, "a", "feat/a")
+    auto()
+    assert not wt.exists()
 
 
 def test_a_damaged_ref_in_the_way_does_not_hide_the_repo(fleet, hy, tmp_path):
@@ -2384,8 +2548,8 @@ def test_an_origin_lost_in_the_middle_ends_quietly(fleet, hy, auto, tmp_path, mo
 
 def test_the_audits_own_fetch_drops_nothing_either(hy):
     """checks.md has a fetch of its own, and it needs every option of the survey's."""
-    text = (Path(hy.__file__).parents[1] / "references/checks.md").read_text()
-    (command,) = re.findall(r"git -C [^\n]*(?:\\\n[^\n]*)?\bfetch\b[^\n]*", text)
+    text = (Path(hy.__file__).parents[1] / "references/checks.md").read_text().replace("\\\n", "")
+    (command,) = re.findall(r"git -C [^\n]*\bfetch\b[^\n]*", text)
     assert [w for w in command.split() if w in hy.FETCH] == list(hy.FETCH)
 
 
@@ -2402,7 +2566,7 @@ def test_a_partial_clone_fetches_no_pull_request_head(fleet, hy, tmp_path):
     sh(fleet.path, "push", "-q", "origin", f"{head}:refs/pull/1/head")
     lost = commit(partial, "lost")
     sh(partial, "reset", "-q", "--hard", "HEAD~1")
-    assert hy.unnamed(str(partial), {lost}, {head}, ()) == [lost]
+    assert hy.unnamed(str(partial), {lost}, {head}, {}) == [lost]
     batch = ["git", "-C", str(partial), "cat-file", "--batch-all-objects", "--batch-check"]
     assert head not in subprocess.run(batch, capture_output=True, text=True, check=True).stdout
 

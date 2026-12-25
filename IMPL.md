@@ -21,7 +21,8 @@ Branch `fix/hygiene-never-prune-687`, one PR to techne, part of klepsydra#621. `
 - ✅ Round 1, second half (fresh Opus reader at 18a18d59): nothing Blocking, 2 Should-fix of one class. A branch that moved on origin, and was not fetched, still counted as a name for its old commits. Fixed at the root: one set, `outdated`, for deleted and moved branches alike. `nfmut5.py`: 13 mutants, all caught.
 - ✅ `fuzz_never_lost.py` (from that reader, in `hygiene-box/`): random repos, then the user's own prune. With `FOCUS=1 LOCKS=1` 18a18d59 loses commits in 4 of 50, this code in none. A commit held by a branch origin has at that moment is no loss, by design.
 - ✅ Round 2 (fresh Opus reader at b99f22da): nothing Blocking, 1 Should-fix of the same class. A branch of another remote, which nobody asks, still counted. Fixed at the root: `lasting_names()` is the one list of names that keep a commit, and holds only what lasts through the user's own `git fetch --prune`. Aliases and pruned tags are out too. `nfmut6.py`: 14 mutants, all caught. The comparison with a second remote: b99f22da loses commits in 13 of 50 random repos, this code in none.
-- 📋 Round 3: a fresh Opus reader on the pushed head.
+- ✅ Round 3 (fresh Opus reader at ca2d4074): 1 Blocking, older than this PR (a repo begun inside a tracked folder went with its worktree), and 2 Should-fix. Fixed: such a `.git` holds the worktree; origin's branches keep a commit by the tip origin has, not by a ref here; any refspec or tag prune of the user's takes the names it writes to off the list; the survey's own fetch writes to `refs/remotes/origin/` alone; aliases among origin's branches are never followed. `nfmut7.py`: 28 mutants, all caught. With `SPECS=1` ca2d4074 loses commits in 4 of 50 random repos, this code in none.
+- 📋 Round 4: a fresh Opus reader on the pushed head.
 - `.claude/worktrees/rev-692-r1` (detached) is the readers' checkout: remove it after the merge.
 
 ## Next, in this order
@@ -37,7 +38,7 @@ First real run of `fleet tidy report`, 2026-12-25: 0 finished, 68 kept and named
 ## Verify
 
 - Tests and mutants of `hygiene.py` run only in a `bwrap` box where `/home`, `/mnt` and the network do not exist: a broken copy once ran the real cleanup from its own test and removed three worktrees. Recipe: `~/.local/state/fleet-orchestrator/sandbox-destructive-tests.md`.
-- `~/.local/state/fleet-orchestrator/hygiene-box/` has the mutants (`nfmut.py`, `nfmut2.py`, and `nfmut3.py` to `nfmut6.py` for this PR), `box.sh SRC BOX COMMAND` (copies a checkout into the sandbox, proves it, runs the command), `both_versions.py` (a pytest plugin that asks the released version the same on every planted repo) and `compare.py` (two `--json` surveys). pytest prints no closing line in this repo: read the exit code.
+- `~/.local/state/fleet-orchestrator/hygiene-box/` has the mutants (`nfmut.py`, `nfmut2.py`, and `nfmut3.py` to `nfmut7.py` for this PR), `box.sh SRC BOX COMMAND` (copies a checkout into the sandbox, proves it, runs the command), `both_versions.py` (a pytest plugin that asks the released version the same on every planted repo) and `compare.py` (two `--json` surveys). pytest prints no closing line in this repo: read the exit code.
 - Then `make lint`, and the `validate` check on the PR.
 
 ## Later
