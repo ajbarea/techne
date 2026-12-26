@@ -194,11 +194,11 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 
 ### green-exit-not-a-verdict: The exit code reports the last process, not the work
 
-- **Symptom:** a step reports success while the log says failure or nothing was produced. Seen on `gh run watch --exit-status` and `gh pr checks --watch` (exit 0 when checks finish, pass or fail), a verify piped to `tail` (`&&` commits on red), a backgrounded pipe or task notification (the wrapper's code, not the command's), `latexmk` with every citation `[?]`, `tar --strip-components` extracting nothing, `python -m` on a module with no `__main__` guard, and ugrep exiting 2 on a complex pattern that `if grep` reads as no match.
+- **Symptom:** a step reports success while the log says failure or nothing was produced. Seen on `gh pr checks --watch` (exit 0 before late jobs are listed), a verify piped to `tail` (`&&` commits on red), a backgrounded pipe or task notification (the wrapper's code, not the command's), `latexmk` with every citation `[?]`, `tar --strip-components` extracting nothing, `python -m` on a module with no `__main__` guard, and ugrep exiting 2 on a complex pattern that `if grep` reads as no match.
 - **Question:** was the exit code captured from the command itself, and does the output, or the count of produced artifacts, agree with it?
-- **Guard:** `cmd > log 2>&1; rc=$?`, then read the log; never put a verify left of a pipe or gate a commit on one; read `gh run view <id> --json conclusion` after a watch.
-- **Incidents:** pharos (2026-08-06): a notification said exit 0 for a run whose log said `MAKE_CI_EXIT=2`; a private MCP server's CI (2026-07-04): `gh pr checks --watch` exited 0 while `lint-and-test (3.12)` failed.
-- **Reviewed:** 2026-11-20
+- **Guard:** `cmd > log 2>&1; rc=$?`, then read the log; never put a verify left of a pipe or gate a commit on one; read `gh run view <id> --json conclusion` after a watch, and `mergeStateStatus` before a merge.
+- **Incidents:** pharos (2026-08-06): a notification said exit 0 for a run whose log said `MAKE_CI_EXIT=2`; a private MCP server's CI (2026-07-04): `gh pr checks --watch` exited 0 while `lint-and-test (3.12)` failed; techne#697 (2026-12-25): ended before required jobs appeared.
+- **Reviewed:** 2026-12-25
 
 ### overlapping-gate-runs: A second gate or an unbounded watcher reports a superseded run
 
