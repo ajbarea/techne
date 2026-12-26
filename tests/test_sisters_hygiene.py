@@ -6989,6 +6989,29 @@ DAMAGE: dict[str, tuple[Callable, str]] = {
         lambda f: record(f, "HEAD", ""),
         "git cannot tell what the worktree ",
     ),
+    "HEAD of a worktree cut within the name": (
+        lambda f: git_file(f, "worktrees/a/HEAD", "ref: refs/heads/fe"),
+        "worktrees/a/HEAD is cut short",
+    ),
+    "gitdir of a worktree full of NULs": (
+        lambda f: record(f, "gitdir", "\0" * 30),
+        "worktrees/g does not say where its worktree is",
+    ),
+    "branch lost beside one that differs by case": (
+        lambda f: (
+            sh(f.path, "branch", "Case/y"),
+            sh(f.path, "branch", "case/y"),
+            (f.path / ".git/refs/heads/Case/y").unlink(),
+        ),
+        "refs/heads/Case/y is gone, but its log is not: ",
+    ),
+    "branch lost whose log expired": (
+        lambda f: (
+            git_file(f, "logs/refs/heads/feat/b"),
+            (f.path / ".git/refs/heads/feat/b").unlink(),
+        ),
+        "refs/heads/feat/b is gone, but its log is not: ",
+    ),
     "HEAD of a worktree gone": (
         lambda f: (f.path / ".git/worktrees/a/HEAD").unlink(),
         "git cannot tell what the worktree ",
@@ -7254,3 +7277,44 @@ def test_a_worktree_with_a_commit_but_no_word_on_its_branch_is_unread(finished, 
     monkeypatch.setattr(hy, "git", lambda *args: f"worktree {finished.wt}\nHEAD {tip}\n")
     with pytest.raises(hy.Unread, match="cannot tell what the worktree"):
         hy.worktrees(str(finished.path))
+
+
+def test_a_disk_that_ignores_case_may_keep_a_log_in_a_folder_of_another_name(finished, hy):
+    sh(finished.path, "branch", "Case/x")
+    sh(finished.path, "pack-refs", "--all")
+    # what such a disk does: `case` is `Case`, where the log of the new branch lands
+    (finished.path / ".git/logs/refs/heads/case").symlink_to("Case")
+    sh(finished.path, "branch", "case/y")
+    assert (finished.path / ".git/logs/refs/heads/Case/y").is_file()
+    hy.check_refs(str(finished.path))
+
+
+def test_a_branch_made_while_the_refs_are_read_is_no_damage(finished, hy, monkeypatch):
+    real = hy.git
+
+    def then_a_branch(path, *args):
+        said = real(path, *args)
+        if args[0] == "for-each-ref":
+            sh(finished.path, "branch", "just-now")
+        return said
+
+    monkeypatch.setattr(hy, "git", then_a_branch)
+    hy.check_refs(str(finished.path))
+    assert (finished.path / ".git/logs/refs/heads/just-now").is_file()
+
+
+def test_the_empty_log_of_a_branch_with_no_commit_yet_is_no_damage(finished, hy):
+    sh(finished.path, "config", "core.logAllRefUpdates", "false")
+    sh(finished.wt, "checkout", "-q", "--orphan", "later", "-l")
+    assert not (finished.path / ".git/logs/refs/heads/later").stat().st_size
+    hy.check_refs(str(finished.path))
+    git_file(finished, "logs/refs/heads/later", "a commit was here")
+    with pytest.raises(hy.Unread, match="refs/heads/later is gone"):
+        hy.check_refs(str(finished.path))
+
+
+@pytest.mark.parametrize("text", ["ref: refs/heads/feat/a", "ref: refs/heads/later\n"])
+def test_a_head_that_names_a_whole_branch_is_no_cut_one(finished, hy, text):
+    sh(finished.wt, "checkout", "-q", "--orphan", "later")
+    git_file(finished, "worktrees/a/HEAD", text)
+    assert len(hy.worktrees(str(finished.path))) == 2

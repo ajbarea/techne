@@ -92,7 +92,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Collection, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -499,9 +499,9 @@ def gitdir_target(gitdir: str) -> str:
         dot_git = (
             Path(gitdir, "gitdir").read_text(errors="surrogateescape").strip() if gitdir else ""
         )
-    except (OSError, ValueError):
+        return os.path.dirname(os.path.realpath(os.path.join(gitdir, dot_git))) if dot_git else ""
+    except (OSError, ValueError):  # ValueError: a crash left it full of NULs
         return ""
-    return os.path.dirname(os.path.realpath(os.path.join(gitdir, dot_git))) if dot_git else ""
 
 
 def own_gitdir(wpath: str) -> bool:
@@ -666,31 +666,57 @@ def readable_refs(folder: str) -> None:
             raise Unread(f"{printable(packed)} is empty")
 
 
+def file_ids(folder: str, names: Iterable[str]) -> set[tuple[int, int]]:
+    """Which files the NAMES in FOLDER are, for those that exist."""
+    ids = set()
+    for name in names:
+        with contextlib.suppress(OSError):
+            st = os.stat(os.path.join(folder, name))
+            ids.add((st.st_dev, st.st_ino))
+    return ids
+
+
 def check_refs(path: str) -> None:
     """Raises unless git can read every ref of PATH's repo and has the object each one names. (In a
     partial clone an object may be on origin only, and asking for it would fetch it.) A packed-refs
     that is gone, or lost whole lines, looks sound; the logs tell, as git deletes a ref's log with
-    the ref. They are listed first, so that a branch made meanwhile is not missed."""
+    the ref. They are listed first, so that a branch made meanwhile is not taken for a lost one."""
     common = common_dir(path)
     logs = files_under(os.path.join(common, "logs", "refs"))
     form = "%(refname)" if promisor(path) else "%(refname) %(objecttype)"
     there = {line.split(" ")[0] for line in lines_of(git(path, "for-each-ref", f"--format={form}"))}
     readable_refs(common)
-    for log in sorted(logs):
-        ref = os.path.relpath(log, os.path.join(common, "logs"))
-        if ref in there or _git_ok(path, "check-ref-format", ref) is None:  # a file of no ref
+    trees = worktrees(path)
+    root = os.path.join(common, "logs")
+    unexplained = [log for log in sorted(logs) if os.path.relpath(log, root) not in there]
+    if not unexplained:
+        return
+    # A disk that ignores case puts the log of a new `fix/y` in the folder of an old `Fix/x`. The
+    # file tells, whatever the disk; core.ignorecase is stale once a repo moves to another one.
+    known = file_ids(root, there)
+    in_use = file_ids(root, (tree["branch"] for tree in trees if "branch" in tree))
+    for log in unexplained:
+        ref = os.path.relpath(log, root)
+        if _git_ok(path, "check-ref-format", ref) is None:  # a file of no ref
             continue
-        # Neither an alias of a branch that is gone, nor a branch deleted just now.
-        if _git_ok(path, "symbolic-ref", "--quiet", ref) is None and os.path.isfile(log):
-            raise Unread(f"{printable(ref)} is gone, but its log is not: {printable(log)}")
-    worktrees(path)
+        if _git_ok(path, "symbolic-ref", "--quiet", ref) is not None:  # an alias of a gone branch
+            continue
+        try:
+            st = os.stat(log)
+        except FileNotFoundError:  # the branch was deleted just now
+            continue
+        # `git checkout --orphan X -l` makes an empty log before the branch has a commit.
+        if (st.st_dev, st.st_ino) in (known if st.st_size else known | in_use):
+            continue
+        raise Unread(f"{printable(ref)} is gone, but its log is not: {printable(log)}")
 
 
 def worktrees(path: str) -> list[dict[str, str]]:
     """What `git worktree list` says of each worktree. Raises when it says nothing of one, or not
     what it has checked out, as with a HEAD or a gitdir file that a crash left empty: any branch may
     be the one in use there. A HEAD that is gone reads as detached at no commit; one on a branch
-    that has no commit yet still has the branch."""
+    that has no commit yet still has the branch. So has one cut within the branch's name, but it
+    lacks the line end that git writes."""
     out: list[dict[str, str]] = []
     cur: dict[str, str] = {}
     for line in [*git(path, "worktree", "list", "--porcelain").split("\n"), ""]:
@@ -706,11 +732,24 @@ def worktrees(path: str) -> list[dict[str, str]]:
         if not (at_commit or {"branch", "bare"} & tree.keys()):
             where = printable(tree["worktree"])
             raise Unread(f"git cannot tell what the worktree {where} has checked out")
-    records = os.path.join(common_dir(path), "worktrees")
+    common = common_dir(path)
+    gitdirs = [common]
+    records = os.path.join(common, "worktrees")
     with contextlib.suppress(FileNotFoundError):  # no linked worktree
         for record in (os.path.join(records, name) for name in os.listdir(records)):
-            if os.path.isdir(record) and not gitdir_target(record):
+            if not os.path.isdir(record):
+                continue
+            if not gitdir_target(record):
                 raise Unread(f"{printable(record)} does not say where its worktree is")
+            gitdirs.append(record)
+    no_commit = {
+        t["branch"] for t in out if "branch" in t and NULL_SHA.fullmatch(t.get("HEAD", ""))
+    }
+    for head in (os.path.join(gitdir, "HEAD") for gitdir in gitdirs):
+        with contextlib.suppress(FileNotFoundError):  # its worktree was removed just now
+            text = Path(head).read_text(encoding="utf-8", errors="surrogateescape")
+            if not text.endswith("\n") and text.removeprefix("ref:").strip() in no_commit:
+                raise Unread(f"{printable(head)} is cut short")
     return out
 
 
