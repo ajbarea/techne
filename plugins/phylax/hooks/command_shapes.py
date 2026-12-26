@@ -105,7 +105,9 @@ LOOP_DENY = (
     "phylax: this background command runs a `while` or `until` loop that no `timeout` bounds, "
     "so it can wait for hours: a network error reads as pending, and a removed worktree leaves "
     "it running. Bound the wait: `timeout 1800 bash -c 'until CHECK; do sleep 30; done'`, or "
-    "for CI `gh pr checks N --watch --fail-fast`, or end the loop on a clock: "
+    "for CI `gh run watch RUN_ID --exit-status` with a run of the commit you pushed "
+    "(`gh run list --commit SHA`; `gh pr checks --watch` can end before the test jobs are "
+    "listed), or end the loop on a clock: "
     "`until CHECK || [ $SECONDS -gt 1800 ]; do sleep 30; done`. " + READ_LIST
 )
 LOOP_DENY_AMP = (
