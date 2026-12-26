@@ -423,7 +423,7 @@ def test_pgrep_reads_a_signal_name_as_options(cs):
         "while (( SECONDS < 600 )); do sleep 5; done",
         "timeout 600 bash -c 'until gh pr checks 3; do sleep 30; done'",
         "gh pr checks 3 --watch --fail-fast",
-        "gh run watch 123 --exit-status",
+        "timeout 1800 gh run watch 123 --exit-status",
         "sleep 600",
         "for i in 1 2 3; do sleep 1; done",
         "until x; do [ $SECONDS -gt 9 ] && break; sleep 1; done",  # a clock test that breaks out
@@ -891,7 +891,7 @@ def test_pkill_and_pgrep_get_their_own_refusal_once(cs):
 
 def test_refusals_name_the_form_that_works(cs):
     assert "timeout 1800 bash -c" in cs.LOOP_DENY
-    assert "gh run watch RUN_ID --exit-status" in cs.LOOP_DENY
+    assert "timeout 1800 gh run watch RUN_ID --exit-status" in cs.LOOP_DENY
     assert "$SECONDS" in cs.LOOP_DENY
     assert "pkill -x NAME" in cs.FULL_DENY["pkill"] and "`kill PID`" in cs.FULL_DENY["pkill"]
     assert "pgrep -x NAME" in cs.FULL_DENY["pgrep"]
