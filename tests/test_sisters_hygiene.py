@@ -2473,7 +2473,8 @@ def test_a_repo_inside_that_git_does_not_show_holds_the_worktree(
         real = os.walk
 
         def walk(top, **kw):
-            kw["onerror"](PermissionError(13, "no", f"{top}/new"))
+            if os.path.basename(top) != "refs":
+                kw["onerror"](PermissionError(13, "no", f"{top}/new"))
             yield from ((at, d, f) for at, d, f in real(top) if not at.startswith(f"{top}/new"))
 
         monkey.setattr(hy.os, "walk", walk)
@@ -2781,8 +2782,16 @@ def test_a_stash_that_git_cannot_list_says_why(fleet, hy):
     sha = sh(fleet.path, "rev-parse", "refs/stash")
     (fleet.path / ".git/objects" / sha[:2] / sha[2:]).unlink()
     (repo,) = hy.survey(hy.load_sisters([])[0], ME)
+    assert f"missing object {sha} for refs/stash" in repo.error
+
+
+def test_a_failing_stash_list_is_an_error(fleet, hy, monkeypatch):
+    real = hy.sp
+    monkeypatch.setattr(
+        hy, "sp", lambda cmd, *a, **k: real(["false"] if "stash" in cmd else cmd, *a, **k)
+    )
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME)
     assert "git stash list in " in repo.error
-    assert "bad object refs/stash" in repo.error
 
 
 def test_a_signature_shown_in_the_log_is_no_commit(fleet, hy, tmp_path):
@@ -4741,7 +4750,7 @@ def test_git_runs_with_a_timeout_and_without_prompts_under_auto(fleet, auto, hy,
     calls.clear()
     hy.git(str(fleet.path), "status")  # outside --auto: no timeout, no prompt change
     assert calls[0][1]["timeout"] is None
-    assert calls[0][1]["env"] == hy.own_env()
+    assert calls[0][1]["env"] == hy.own_env() | {"LC_ALL": "C"}
 
 
 @pytest.mark.parametrize("where", ["GIT_SSH_COMMAND", "GIT_SSH", "core.sshCommand"])
@@ -6871,3 +6880,262 @@ def test_an_orphan_whose_detach_was_refused_is_retried_not_handed_over(fleet, hy
         hy.execute(repo, item)
     assert not isinstance(stopped.value, hy.NeedsHand)  # nothing was detached
     assert wt.exists()
+
+
+# --------------------------------------------------- answers git leaves something out of --
+
+NOWHERE = "1234567890123456789012345678901234567890"  # no object has this name
+
+
+def git_file(fleet, name: str, text: str = "") -> None:
+    at = fleet.path / ".git" / name
+    at.parent.mkdir(parents=True, exist_ok=True)
+    at.write_text(text)
+
+
+def in_packed_refs(fleet, change: Callable[[str], str]) -> None:
+    sh(fleet.path, "pack-refs", "--all")
+    at = fleet.path / ".git" / "packed-refs"
+    at.write_text(change(at.read_text()))
+
+
+def closed(fleet, folder: str) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root may read anything")
+    (fleet.path / ".git" / folder).chmod(0)
+
+
+def without_its_commit(fleet, form: str) -> None:
+    if form == "reftable":  # git migrates no repo that has worktrees
+        sh(fleet.path, "worktree", "remove", str(fleet.wt))
+        sh(fleet.path, "refs", "migrate", "--ref-format=reftable")
+        add_worktree(fleet, "a", "feat/a")
+    tip = sh(fleet.path, "rev-parse", "gone")
+    (fleet.path / ".git/objects" / tip[:2] / tip[2:]).unlink()
+
+
+def record(fleet, name: str, text: str) -> None:
+    add_worktree(fleet, "g", "gone")
+    git_file(fleet, f"worktrees/g/{name}", text)
+
+
+BROKEN = "warning: ignoring broken ref refs/"
+DAMAGE: dict[str, tuple[Callable, str]] = {
+    **{
+        f"{what} {how}": (lambda f, ref=ref, text=text: git_file(f, ref, text), BROKEN + ref[5:])
+        for what, ref in {
+            "branch": "refs/heads/gone",
+            "branch of origin": "refs/remotes/origin/gone",
+            "tag": "refs/tags/v1",
+            "stash": "refs/stash",
+        }.items()
+        for how, text in {"empty": "", "cut": "1234567\n", "zeros": "0" * 40 + "\n"}.items()
+    },
+    "branch unreadable": (lambda f: closed(f, "refs/heads/gone"), BROKEN + "heads/gone"),
+    "branch with a bad name": (
+        lambda f: git_file(f, "refs/heads/a..b", sh(f.path, "rev-parse", "main")),
+        "warning: ignoring ref with broken name refs/heads/a..b",
+    ),
+    "branch without its commit": (
+        lambda f: without_its_commit(f, "files"),
+        "for refs/heads/gone",
+    ),
+    "reftable branch without its commit": (
+        lambda f: without_its_commit(f, "reftable"),
+        "for refs/heads/gone",
+    ),
+    "tag of no object": (
+        lambda f: git_file(f, "refs/tags/v1", NOWHERE + "\n"),
+        f"missing object {NOWHERE} for refs/tags/v1",
+    ),
+    "packed line cut": (
+        lambda f: in_packed_refs(f, lambda s: re.sub(r"\w{40}( refs/heads/gone)", r"1234567\1", s)),
+        "unexpected line in .git/packed-refs",
+    ),
+    "packed-refs cut": (
+        lambda f: in_packed_refs(f, lambda s: s[:-4]),
+        "unterminated line in .git/packed-refs",
+    ),
+    "packed-refs empty": (lambda f: in_packed_refs(f, lambda s: ""), "packed-refs is empty"),
+    "folder unreadable": (
+        lambda f: (sh(f.path, "branch", "sub/x"), closed(f, "refs/heads/sub")),
+        "Permission denied: ",
+    ),
+    "worktrees unreadable": (lambda f: closed(f, "worktrees"), "Permission denied: "),
+    "HEAD of a worktree empty": (
+        lambda f: record(f, "HEAD", ""),
+        "git cannot tell what the worktree ",
+    ),
+    "gitdir of a worktree empty": (
+        lambda f: record(f, "gitdir", ""),
+        "worktrees/g does not say where its worktree is",
+    ),
+}
+
+
+@pytest.fixture
+def finished(fleet):
+    """A worktree and a branch that would go, and the branch `gone`, on origin too, to damage."""
+    for n, name in enumerate(("feat/a", "feat/b"), 1):
+        fleet.prs[name] = pr(n, "MERGED", fleet.branch(name, f"f{n}"))
+    fleet.wt = add_worktree(fleet, "a", "feat/a")
+    fleet.branch("gone", "g1")
+    sh(fleet.path, "push", "-q", "origin", "gone")
+    yield fleet
+    # so that pytest can delete them
+    for folder in ("refs/heads/sub", "worktrees", "worktrees/a/refs/worktree"):
+        if (at := fleet.path / ".git" / folder).exists():
+            at.chmod(0o755)
+
+
+@pytest.mark.parametrize("case", DAMAGE)
+def test_a_repo_git_leaves_something_out_of_is_unread_and_loses_nothing(
+    finished, hy, auto, tmp_path, capsys, case
+):
+    items = finished.survey()
+    assert items[("worktree", ".claude/worktrees/a")].group == "remove"
+    assert items[("local-branch", "feat/b")].group == "remove"
+    plan = finished.plan(tmp_path)
+    damage, words = DAMAGE[case]
+    damage(finished)
+
+    def refs() -> list[tuple[Path, int]]:
+        kept = (finished.path / ".git").rglob("*ref*/**/*")
+        return sorted((p, p.stat().st_size) for p in kept if p.is_file())
+
+    before = refs()
+    for fetch in (True, False):
+        (repo,) = hy.survey(hy.load_sisters([])[0], ME, fetch=fetch)
+        assert words in repo.error
+        assert not repo.items
+        assert not repo.away, "--auto would not name it"
+        assert words in hy.report([repo])
+    assert hy.apply(plan) == 1
+    assert "repo: skipped, " in capsys.readouterr().out
+    text = auto()
+    assert "this repo cannot be read (1)" in text
+    assert "Removed" not in text
+    assert finished.wt.exists()
+    assert before
+    assert refs() == before
+
+
+@pytest.mark.parametrize(
+    "noise",
+    ["dangling origin/HEAD", "dangling alias", "a lock left", "ambiguous", "empty ORIG_HEAD"],
+)
+def test_what_takes_no_ref_out_of_an_answer_leaves_the_repo_read(finished, hy, noise):
+    if noise == "dangling origin/HEAD":
+        git_file(finished, "refs/remotes/origin/HEAD", "ref: refs/remotes/origin/old\n")
+    elif noise == "dangling alias":
+        git_file(finished, "refs/heads/alias", "ref: refs/heads/old\n")
+    elif noise == "a lock left":
+        git_file(finished, "refs/heads/gone.lock")
+    elif noise == "empty ORIG_HEAD":
+        git_file(finished, "ORIG_HEAD")
+    else:
+        sh(finished.path, "tag", "feat/b", "main")
+        sh(finished.path, "tag", "origin/main", "gone")
+    for items in surveys(finished, hy):
+        assert items[("worktree", ".claude/worktrees/a")].group == "remove"
+        assert items[("local-branch", "feat/b")].group == "remove"
+        assert items[("local-branch", "gone")].group == "review"
+
+
+@pytest.mark.parametrize("ref", ["refs/worktree/mine", "refs/bisect/bad", "a closed folder"])
+def test_a_broken_ref_of_its_own_holds_the_worktree(finished, hy, auto, ref):
+    """It is in nobody else's answer, so the rest of the repo is read."""
+    if ref == "a closed folder":
+        git_file(finished, "worktrees/a/refs/worktree/mine", sh(finished.path, "rev-parse", "main"))
+        closed(finished, "worktrees/a/refs/worktree")
+        words = "Permission denied: "
+    else:
+        git_file(finished, f"worktrees/a/{ref}")
+        words = f"warning: ignoring broken ref {ref}"
+    for items in surveys(finished, hy):
+        item = items[("worktree", ".claude/worktrees/a")]
+        assert (item.group, item.left) == ("review", "held")
+        assert words in item.reason
+    assert words in auto()
+    assert finished.wt.exists()
+    assert "feat/b" not in local_branches(finished.path)
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_read_whose_answer_is_not_whole_is_no_answer(hy, monkeypatch, raw, code):
+    names = "abcde"
+    said = "".join(f"warning: ignoring broken ref refs/heads/{n}\n" for n in names)
+    said = f"hint: x\n{said}{said}warning: ignoring dangling symref refs/heads/z\n"
+    done = subprocess.CompletedProcess([], code, "", said.encode() if raw else said)
+    monkeypatch.setattr(hy.subprocess, "run", lambda *a, **k: done)
+    with pytest.raises(hy.Unread) as raised:
+        hy.sp(["git", "-C", "/r", "for-each-ref"], raw=raw)
+    text = str(raised.value)
+    assert text.startswith("not fully read: git says `warning: ignoring broken ref refs/heads/a; ")
+    assert text.count("ignoring") == 3
+    assert text.endswith("refs/heads/c; and 2 more`")
+    # These did what they did, and say so by their exit code.
+    assert hy.sp(["git", "-C", "/r", "update-ref", "-d", "refs/heads/x"], raw=raw) is done
+    assert hy.sp(["git", "-C", "/r", "push", "origin", ":x"], raw=raw) is done
+    assert hy.sp(["git", "-C", "/r", "worktree", "remove", "w"], raw=raw, finish=True) is done
+    assert hy.sp(["git", "-C", "/r", "symbolic-ref", "HEAD"], raw=raw, rescue=True) is done
+    assert hy.sp(["gh", "pr", "list"], raw=raw) is done
+
+
+def test_a_tag_that_breaks_after_the_survey_stops_the_removal(finished, hy):
+    (repo,) = hy.survey(hy.load_sisters([])[0], ME)
+    git_file(finished, "refs/tags/v1")
+    for item in (i for i in repo.items if i.group == "remove"):
+        with pytest.raises(hy.NeedsHand, match="ignoring broken ref refs/tags/v1"):
+            hy.execute(repo, item)
+    assert finished.wt.exists()
+    assert {"feat/a", "feat/b"} <= local_branches(finished.path)
+
+
+def test_the_log_of_a_branch_whose_commit_is_gone_is_read(finished, hy):
+    path = str(finished.path)
+    main, tip = sh(finished.path, "rev-parse", "main"), sh(finished.path, "rev-parse", "gone")
+    git_file(finished, "refs/heads/gone", NOWHERE + "\n")
+    assert hy.branch_log(path, "refs/heads/gone") == {main, tip}
+    assert hy.branch_log(path, "refs/heads/never") == set()
+    assert hy.branch_log(path, "refs/heads/feat") == set(), "a folder of branches is none"
+
+
+def test_a_partial_clone_is_read_although_a_tag_names_what_it_lacks(fleet, hy, tmp_path):
+    origin, partial = tmp_path / "origin.git", tmp_path / "partial"
+    sh(origin, "config", "uploadpack.allowFilter", "true")
+    clone = ["git", "clone", "-q", "--filter=blob:none", "--no-checkout", f"file://{origin}"]
+    subprocess.run([*clone, str(partial)], check=True)
+    blob = sh(partial, "rev-parse", "main:base")
+    (partial / ".git/refs/tags/a-file").write_text(blob + "\n")
+    there = every_file(partial / ".git/objects")
+    hy.check_refs(str(partial))
+    assert every_file(partial / ".git/objects") == there, "it asked origin for the object"
+
+
+def test_gits_words_are_english_and_lsofs_paths_stay_as_they_are(hy, monkeypatch):
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    calls = spy_runs(hy, monkeypatch)
+    hy.sp(["git", "--version"])
+    hy.sp(["true"])  # lsof, asked in C, writes a letter such as an e acute as an escape
+    assert [kw["env"]["LC_ALL"] for _, kw in calls] == ["C", "de_DE.UTF-8"]
+
+
+def test_a_folder_of_refs_that_goes_while_it_is_read_is_no_damage(finished, hy, monkeypatch):
+    """Git deletes the folder of a branch's name with its last branch."""
+
+    def walk(top, onerror):
+        onerror(FileNotFoundError(2, "No such file or directory", f"{top}/heads/feat"))
+        return iter(())
+
+    monkeypatch.setattr(hy.os, "walk", walk)
+    hy.readable_refs(str(finished.path / ".git"))
+
+
+def test_the_worktrees_of_a_bare_repo_are_read(finished, hy, tmp_path):
+    bare = tmp_path / "origin.git"
+    sh(bare, "worktree", "add", "-q", "--detach", str(tmp_path / "of-bare"), "main")
+    first, second = hy.worktrees(str(bare))
+    assert "bare" in first
+    assert "detached" in second

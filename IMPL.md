@@ -1,6 +1,14 @@
-# No path loses a commit: `hygiene.py`, #687 and #693
+# A repo git cannot read in full says so: `hygiene.py`, #699
 
-Branch `fix/hygiene-last-paths-693`, after #692, one PR to techne, part of klepsydra#621. `--auto`, `--apply` and clean mode stay banned for everyone until the orchestrator says the ban is over, and until then the survey runs on real repos with `--no-fetch` only, from the installed copy (705b5ad7).
+Branch `fix/empty-ref-699`, one PR to techne. `clean_finished_work` stays off; the ban below stands.
+
+- Done: `sp()` raises `Unread` when git says it left a ref out, whatever its exit code; `check_refs()` looks for what git passes over without a word; `worktrees()` refuses a list with a gap. Git runs with `LC_ALL=C`.
+- Next: independent review, then merge.
+- Verify: the `leaves_something_out` tests in the box, as under Verify below.
+
+## Before it: no path loses a commit, #687 and #693
+
+Merged as #692 and #694, part of klepsydra#621. `--auto`, `--apply` and clean mode stay banned for everyone until the orchestrator says the ban is over, and until then the survey runs on real repos with `--no-fetch` only, from the installed copy (705b5ad7).
 
 ## Conditions for turning cleanup on
 
