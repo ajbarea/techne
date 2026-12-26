@@ -2,8 +2,8 @@
 
 Branch `fix/empty-ref-699`, one PR to techne. `clean_finished_work` stays off; the ban below stands.
 
-- Done: `sp()` raises `Unread` when git says it left a ref out, whatever its exit code; `check_refs()` looks for what git passes over without a word; `worktrees()` refuses a list with a gap. Git runs with `LC_ALL=C`.
-- Next: independent review, then merge.
+- Done: `sp()` raises `Unread` when git says it left a ref out, whatever its exit code; `check_refs()` looks for what git passes over without a word, a lost `packed-refs` line by the log it leaves; `worktrees()` refuses a list with a gap. Git runs with `LC_ALL=C`.
+- Next: review round 2 (round 1's four findings are fixed), then merge.
 - Verify: the `leaves_something_out` tests in the box, as under Verify below.
 
 ## Before it: no path loses a commit, #687 and #693

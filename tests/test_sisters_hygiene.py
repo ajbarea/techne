@@ -6905,11 +6905,21 @@ def closed(fleet, folder: str) -> None:
     (fleet.path / ".git" / folder).chmod(0)
 
 
+def to_reftable(fleet) -> None:
+    sh(fleet.path, "worktree", "remove", str(fleet.wt))  # git migrates no repo that has one
+    sh(fleet.path, "refs", "migrate", "--ref-format=reftable")
+    add_worktree(fleet, "a", "feat/a")
+
+
+def without_its_tables(fleet, whose: str, gone: bool) -> None:
+    to_reftable(fleet)
+    tables = fleet.path / ".git" / whose / "reftable/tables.list"
+    tables.unlink() if gone else tables.write_text("")
+
+
 def without_its_commit(fleet, form: str) -> None:
-    if form == "reftable":  # git migrates no repo that has worktrees
-        sh(fleet.path, "worktree", "remove", str(fleet.wt))
-        sh(fleet.path, "refs", "migrate", "--ref-format=reftable")
-        add_worktree(fleet, "a", "feat/a")
+    if form == "reftable":
+        to_reftable(fleet)
     tip = sh(fleet.path, "rev-parse", "gone")
     (fleet.path / ".git/objects" / tip[:2] / tip[2:]).unlink()
 
@@ -6957,6 +6967,19 @@ DAMAGE: dict[str, tuple[Callable, str]] = {
         "unterminated line in .git/packed-refs",
     ),
     "packed-refs empty": (lambda f: in_packed_refs(f, lambda s: ""), "packed-refs is empty"),
+    "packed-refs gone": (
+        lambda f: (in_packed_refs(f, str), (f.path / ".git/packed-refs").unlink()),
+        "refs/heads/feat/a is gone, but its log is not: ",
+    ),
+    "packed-refs only a header": (
+        lambda f: in_packed_refs(f, lambda s: s.splitlines(keepends=True)[0]),
+        "refs/heads/feat/a is gone, but its log is not: ",
+    ),
+    "packed-refs cut at a line end": (
+        lambda f: in_packed_refs(f, lambda s: s.partition("refs/heads/feat/b\n")[0][:-41]),
+        "refs/heads/feat/b is gone, but its log is not: ",
+    ),
+    "logs unreadable": (lambda f: closed(f, "logs/refs/heads/feat"), "Permission denied: "),
     "folder unreadable": (
         lambda f: (sh(f.path, "branch", "sub/x"), closed(f, "refs/heads/sub")),
         "Permission denied: ",
@@ -6966,6 +6989,22 @@ DAMAGE: dict[str, tuple[Callable, str]] = {
         lambda f: record(f, "HEAD", ""),
         "git cannot tell what the worktree ",
     ),
+    "HEAD of a worktree gone": (
+        lambda f: (f.path / ".git/worktrees/a/HEAD").unlink(),
+        "git cannot tell what the worktree ",
+    ),
+    "HEAD of a worktree zeros": (
+        lambda f: git_file(f, "worktrees/a/HEAD", "0" * 40 + "\n"),
+        "git cannot tell what the worktree ",
+    ),
+    **{
+        f"reftable list of {'a worktree' if whose else 'the repo'} {'gone' if gone else 'empty'}": (
+            lambda f, whose=whose, gone=gone: without_its_tables(f, whose, gone),
+            "git cannot tell what the worktree ",
+        )
+        for whose in ("", "worktrees/a")
+        for gone in (True, False)
+    },
     "gitdir of a worktree empty": (
         lambda f: record(f, "gitdir", ""),
         "worktrees/g does not say where its worktree is",
@@ -6983,7 +7022,12 @@ def finished(fleet):
     sh(fleet.path, "push", "-q", "origin", "gone")
     yield fleet
     # so that pytest can delete them
-    for folder in ("refs/heads/sub", "worktrees", "worktrees/a/refs/worktree"):
+    for folder in (
+        "refs/heads/sub",
+        "logs/refs/heads/feat",
+        "worktrees",
+        "worktrees/a/refs/worktree",
+    ):
         if (at := fleet.path / ".git" / folder).exists():
             at.chmod(0o755)
 
@@ -7022,13 +7066,38 @@ def test_a_repo_git_leaves_something_out_of_is_unread_and_loses_nothing(
 
 @pytest.mark.parametrize(
     "noise",
-    ["dangling origin/HEAD", "dangling alias", "a lock left", "ambiguous", "empty ORIG_HEAD"],
+    [
+        "dangling origin/HEAD",
+        "dangling alias",
+        "a lock left",
+        "ambiguous",
+        "empty ORIG_HEAD",
+        "dangling alias with a log",
+        "a deleted branch",
+        "a log of no ref",
+        "all packed",
+        "a stray file by the worktrees",
+    ],
 )
 def test_what_takes_no_ref_out_of_an_answer_leaves_the_repo_read(finished, hy, noise):
     if noise == "dangling origin/HEAD":
         git_file(finished, "refs/remotes/origin/HEAD", "ref: refs/remotes/origin/old\n")
     elif noise == "dangling alias":
         git_file(finished, "refs/heads/alias", "ref: refs/heads/old\n")
+    elif noise == "dangling alias with a log":
+        sh(finished.path, "branch", "alias", "main")
+        sh(finished.path, "symbolic-ref", "refs/heads/alias", "refs/heads/old")
+        assert (finished.path / ".git/logs/refs/heads/alias").exists()
+    elif noise == "a deleted branch":
+        for name in ("feat/c", "old"):
+            sh(finished.path, "branch", name, "main")
+            sh(finished.path, "branch", "-D", name)
+    elif noise == "a log of no ref":
+        git_file(finished, "logs/refs/heads/.DS_Store", "x")
+    elif noise == "a stray file by the worktrees":
+        git_file(finished, "worktrees/.DS_Store", "x")
+    elif noise == "all packed":
+        sh(finished.path, "pack-refs", "--all")
     elif noise == "a lock left":
         git_file(finished, "refs/heads/gone.lock")
     elif noise == "empty ORIG_HEAD":
@@ -7139,3 +7208,49 @@ def test_the_worktrees_of_a_bare_repo_are_read(finished, hy, tmp_path):
     first, second = hy.worktrees(str(bare))
     assert "bare" in first
     assert "detached" in second
+
+
+def test_a_branch_deleted_while_the_refs_are_read_is_no_damage(finished, hy, monkeypatch):
+    log = str(finished.path / ".git/logs/refs/heads/just-now")
+    monkeypatch.setattr(hy, "files_under", lambda folder: [log])
+    hy.check_refs(str(finished.path))
+
+
+@pytest.mark.parametrize("object_format", ["sha1", "sha256"])
+@pytest.mark.parametrize("ref_format", ["files", "reftable"])
+def test_a_branch_with_no_commit_yet_is_no_lost_head(
+    finished, hy, tmp_path, object_format, ref_format
+):
+    repo, unborn, detached = tmp_path / "new", tmp_path / "unborn", tmp_path / "detached"
+    make = ["git", "init", "-q", f"--object-format={object_format}", f"--ref-format={ref_format}"]
+    subprocess.run([*make, str(repo)], check=True)
+    assert "branch" in hy.worktrees(str(repo))[0]
+    sh(repo, "commit", "-q", "--allow-empty", "-m", "first")
+    sh(repo, "worktree", "add", "-q", "--orphan", "-b", "later", str(unborn))
+    sh(repo, "worktree", "add", "-q", "--detach", str(detached))
+    assert len(hy.worktrees(str(repo))) == 3
+    lost = "HEAD" if ref_format == "files" else "reftable/tables.list"
+    (repo / ".git/worktrees/detached" / lost).unlink()
+    with pytest.raises(hy.Unread, match=r"what the worktree .*detached has checked out"):
+        hy.worktrees(str(repo))
+
+
+def test_a_broken_ref_of_a_repo_it_borrows_from_is_named_by_auto(finished, hy, auto, tmp_path):
+    lender, other = tmp_path / "lender", tmp_path / "other"
+    for clone in (lender, other):
+        subprocess.run(["git", "clone", "-q", str(tmp_path / "origin.git"), str(clone)], check=True)
+    commit(other, "news")
+    sh(other, "push", "-q", "origin", "HEAD:news")  # a commit to fetch that the lender lacks
+    git_file(SimpleNamespace(path=lender), "refs/heads/theirs")
+    git_file(finished, "objects/info/alternates", f"{lender}/.git/objects\n")
+    text = auto()
+    assert "this repo cannot be read (1)" in text
+    assert "broken ref refs/heads/theirs`, perhaps of a repo this one borrows objects from" in text
+    assert finished.wt.exists()
+
+
+def test_a_worktree_with_a_commit_but_no_word_on_its_branch_is_unread(finished, hy, monkeypatch):
+    tip = sh(finished.path, "rev-parse", "main")
+    monkeypatch.setattr(hy, "git", lambda *args: f"worktree {finished.wt}\nHEAD {tip}\n")
+    with pytest.raises(hy.Unread, match="cannot tell what the worktree"):
+        hy.worktrees(str(finished.path))

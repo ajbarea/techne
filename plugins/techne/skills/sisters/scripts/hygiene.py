@@ -461,7 +461,8 @@ def sp(
         raise RuntimeError(f"{' '.join(cmd[:4])}: timed out") from None
     if is_git and not (rescue or finish or WRITES & set(cmd)):
         if said := left_out(os.fsdecode(done.stderr) if raw else done.stderr):
-            raise Unread(f"git says `{said}`")
+            lent = ", perhaps of a repo this one borrows objects from" if "fetch" in cmd else ""
+            raise Unread(f"git says `{said}`{lent}")
     return done
 
 
@@ -645,16 +646,20 @@ def lines_of(text: str) -> list[str]:
     return [line for line in text.split("\n") if line]
 
 
+def files_under(folder: str) -> list[str]:
+    """Every file in FOLDER and below. Raises when one of the folders may not be opened."""
+
+    def stop(exc: OSError) -> None:
+        if not isinstance(exc, FileNotFoundError):  # its last file was deleted just now
+            raise Unread(f"{exc.strerror}: {printable(str(exc.filename))}")
+
+    return [os.path.join(at, f) for at, _, files in os.walk(folder, onerror=stop) for f in files]
+
+
 def readable_refs(folder: str) -> None:
     """Raises when git passes over refs in the git directory FOLDER without a word: those in a
     folder it may not open, or in a packed-refs that a crash left empty. (Git writes a header.)"""
-
-    def stop(exc: OSError) -> None:
-        if not isinstance(exc, FileNotFoundError):  # its last ref was deleted just now
-            raise Unread(f"{exc.strerror}: {printable(str(exc.filename))}")
-
-    for _ in os.walk(os.path.join(folder, "refs"), onerror=stop):
-        pass
+    files_under(os.path.join(folder, "refs"))
     packed = os.path.join(folder, "packed-refs")
     with contextlib.suppress(FileNotFoundError):
         if not os.stat(packed).st_size:
@@ -663,16 +668,29 @@ def readable_refs(folder: str) -> None:
 
 def check_refs(path: str) -> None:
     """Raises unless git can read every ref of PATH's repo and has the object each one names. (In a
-    partial clone an object may be on origin only, and asking for it would fetch it.)"""
+    partial clone an object may be on origin only, and asking for it would fetch it.) A packed-refs
+    that is gone, or lost whole lines, looks sound; the logs tell, as git deletes a ref's log with
+    the ref. They are listed first, so that a branch made meanwhile is not missed."""
+    common = common_dir(path)
+    logs = files_under(os.path.join(common, "logs", "refs"))
     form = "%(refname)" if promisor(path) else "%(refname) %(objecttype)"
-    git(path, "for-each-ref", f"--format={form}")
-    readable_refs(common_dir(path))
+    there = {line.split(" ")[0] for line in lines_of(git(path, "for-each-ref", f"--format={form}"))}
+    readable_refs(common)
+    for log in sorted(logs):
+        ref = os.path.relpath(log, os.path.join(common, "logs"))
+        if ref in there or _git_ok(path, "check-ref-format", ref) is None:  # a file of no ref
+            continue
+        # Neither an alias of a branch that is gone, nor a branch deleted just now.
+        if _git_ok(path, "symbolic-ref", "--quiet", ref) is None and os.path.isfile(log):
+            raise Unread(f"{printable(ref)} is gone, but its log is not: {printable(log)}")
+    worktrees(path)
 
 
 def worktrees(path: str) -> list[dict[str, str]]:
     """What `git worktree list` says of each worktree. Raises when it says nothing of one, or not
     what it has checked out, as with a HEAD or a gitdir file that a crash left empty: any branch may
-    be the one in use there."""
+    be the one in use there. A HEAD that is gone reads as detached at no commit; one on a branch
+    that has no commit yet still has the branch."""
     out: list[dict[str, str]] = []
     cur: dict[str, str] = {}
     for line in [*git(path, "worktree", "list", "--porcelain").split("\n"), ""]:
@@ -684,7 +702,8 @@ def worktrees(path: str) -> list[dict[str, str]]:
         key, _, value = line.partition(" ")
         cur[key] = value
     for tree in out:
-        if not {"branch", "detached", "bare"} & tree.keys():
+        at_commit = "detached" in tree and not NULL_SHA.fullmatch(tree.get("HEAD", ""))
+        if not (at_commit or {"branch", "bare"} & tree.keys()):
             where = printable(tree["worktree"])
             raise Unread(f"git cannot tell what the worktree {where} has checked out")
     records = os.path.join(common_dir(path), "worktrees")
@@ -2469,9 +2488,11 @@ class Away(RuntimeError):
 
 @contextlib.contextmanager
 def asking() -> Generator[None]:
-    """A failure inside is Away."""
+    """A failure inside is Away, but for an answer that is not whole."""
     try:
         yield
+    except Unread:
+        raise
     except (RuntimeError, OSError) as exc:
         raise Away(str(exc)) from exc
 
