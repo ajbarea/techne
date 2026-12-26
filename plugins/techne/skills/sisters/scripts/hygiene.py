@@ -48,6 +48,10 @@ deleted, and with it the last record of a commit. The ref of such a branch stays
 reported, and keeps no commit; one that moved there and was not fetched keeps none either. One that
 keeps git from storing a new branch (`x` and `x/y`) is reported as `old-ref`.
 
+A repo that git cannot read in full (a ref file a crash left empty, a ref whose commit is gone, a
+worktree whose HEAD says nothing) is reported as an error with git's own words, and nothing in it
+is offered: see Unread.
+
 --no-fetch makes the survey read-only: it only asks origin, and holds whatever rests on a branch
 that moved since the last fetch. An origin that does not answer is an error, and so is a partial
 clone, since reading one can fetch. All that can change is the date of an object or a shared
@@ -88,7 +92,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Collection, Generator, Mapping
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -398,6 +402,30 @@ def git_env(config: dict[str, str], **more: str) -> Generator[None]:
         _env = was
 
 
+class Unread(RuntimeError):
+    """An answer about a repo leaves something out, so nothing may rest on it."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(f"not fully read: {why}")
+
+
+# What git says when it leaves a ref out of its answer and goes on, mostly to exit 0: the ref is
+# there, but its file is empty, cut short, zeros or unreadable, or its name is not a valid one. No
+# other line counts, or a healthy repo would go unread: a dangling symref (an origin/HEAD whose
+# branch was renamed) names no commit, and an ambiguous name, a config file git may not open or a
+# deprecated setting take no ref out of the answer. Where git says nothing at all: check_refs().
+LEFT_OUT = re.compile(r"^warning: ignoring (?:broken ref|ref with broken name) .*$", re.MULTILINE)
+# These change a ref, and their exit code says whether they did, whatever else they came across.
+WRITES = {"update-ref", "push"}
+
+
+def left_out(stderr: str) -> str:
+    """The lines of git's STDERR that say its answer is not whole, "" when there are none."""
+    said = list(dict.fromkeys(printable(line) for line in LEFT_OUT.findall(stderr)))
+    more = f"; and {len(said) - 3} more" if len(said) > 3 else ""
+    return "; ".join(said[:3]) + more
+
+
 def sp(
     cmd: list[str],
     cwd: str | None = None,
@@ -412,7 +440,8 @@ def sp(
     puts a worktree back) ignores the deadline and has its own short timeout. A FINISH step (a
     delete that must not stop part-way, started only before the deadline) ignores the deadline
     too, with a cap of DELETE_TIMEOUT under --auto so a hung git cannot hold the run's lock for
-    good."""
+    good. Every git call goes through here, so here is decided whether its answer is whole: Unread
+    when it is not, whatever its exit code."""
     timeout = RESCUE_TIMEOUT if rescue else limit
     if finish and _deadline is not None:
         timeout = DELETE_TIMEOUT
@@ -420,18 +449,21 @@ def sp(
         timeout = min(CALL_TIMEOUT, _deadline - time.time())
         if timeout <= 0:
             raise RuntimeError("deadline passed")
-    base = git_base_env()
+    base = {**git_base_env(), **(env or {})}
+    is_git = cmd[0] == "git"
+    if is_git:  # left_out() reads its words. Not for lsof, which would escape letters in a path
+        base["LC_ALL"] = "C"
     try:
-        return subprocess.run(
-            cmd,
-            cwd=cwd,
-            capture_output=True,
-            text=not raw,
-            timeout=timeout,
-            env={**base, **env} if env else base,
+        done = subprocess.run(
+            cmd, cwd=cwd, capture_output=True, text=not raw, timeout=timeout, env=base
         )
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"{' '.join(cmd[:4])}: timed out") from None
+    if is_git and not (rescue or finish or WRITES & set(cmd)):
+        if said := left_out(os.fsdecode(done.stderr) if raw else done.stderr):
+            lent = ", perhaps of a repo this one borrows objects from" if "fetch" in cmd else ""
+            raise Unread(f"git says `{said}`{lent}")
+    return done
 
 
 def run(cmd: list[str], cwd: str | None = None, check: bool = True, finish: bool = False) -> str:
@@ -467,9 +499,9 @@ def gitdir_target(gitdir: str) -> str:
         dot_git = (
             Path(gitdir, "gitdir").read_text(errors="surrogateescape").strip() if gitdir else ""
         )
-    except (OSError, ValueError):
+        return os.path.dirname(os.path.realpath(os.path.join(gitdir, dot_git))) if dot_git else ""
+    except (OSError, ValueError):  # ValueError: a crash left it full of NULs
         return ""
-    return os.path.dirname(os.path.realpath(os.path.join(gitdir, dot_git))) if dot_git else ""
 
 
 def own_gitdir(wpath: str) -> bool:
@@ -614,7 +646,77 @@ def lines_of(text: str) -> list[str]:
     return [line for line in text.split("\n") if line]
 
 
+def files_under(folder: str) -> list[str]:
+    """Every file in FOLDER and below. Raises when one of the folders may not be opened."""
+
+    def stop(exc: OSError) -> None:
+        if not isinstance(exc, FileNotFoundError):  # its last file was deleted just now
+            raise Unread(f"{exc.strerror}: {printable(str(exc.filename))}")
+
+    return [os.path.join(at, f) for at, _, files in os.walk(folder, onerror=stop) for f in files]
+
+
+def readable_refs(folder: str) -> None:
+    """Raises when git passes over refs in the git directory FOLDER without a word: those in a
+    folder it may not open, or in a packed-refs that a crash left empty. (Git writes a header.)"""
+    files_under(os.path.join(folder, "refs"))
+    packed = os.path.join(folder, "packed-refs")
+    with contextlib.suppress(FileNotFoundError):
+        if not os.stat(packed).st_size:
+            raise Unread(f"{printable(packed)} is empty")
+
+
+def file_ids(folder: str, names: Iterable[str]) -> set[tuple[int, int]]:
+    """Which files the NAMES in FOLDER are, for those that exist."""
+    ids = set()
+    for name in names:
+        with contextlib.suppress(OSError):
+            st = os.stat(os.path.join(folder, name))
+            ids.add((st.st_dev, st.st_ino))
+    return ids
+
+
+def check_refs(path: str) -> None:
+    """Raises unless git can read every ref of PATH's repo and has the object each one names. (In a
+    partial clone an object may be on origin only, and asking for it would fetch it.) A packed-refs
+    that is gone, or lost whole lines, looks sound; the logs tell, as git deletes a ref's log with
+    the ref. They are listed first, so that a branch made meanwhile is not taken for a lost one."""
+    common = common_dir(path)
+    logs = files_under(os.path.join(common, "logs", "refs"))
+    form = "%(refname)" if promisor(path) else "%(refname) %(objecttype)"
+    there = {line.split(" ")[0] for line in lines_of(git(path, "for-each-ref", f"--format={form}"))}
+    readable_refs(common)
+    trees = worktrees(path)
+    root = os.path.join(common, "logs")
+    unexplained = [log for log in sorted(logs) if os.path.relpath(log, root) not in there]
+    if not unexplained:
+        return
+    # A disk that ignores case puts the log of a new `fix/y` in the folder of an old `Fix/x`. The
+    # file tells, whatever the disk; core.ignorecase is stale once a repo moves to another one.
+    known = file_ids(root, there)
+    in_use = file_ids(root, (tree["branch"] for tree in trees if "branch" in tree))
+    for log in unexplained:
+        ref = os.path.relpath(log, root)
+        if _git_ok(path, "check-ref-format", ref) is None:  # a file of no ref
+            continue
+        if _git_ok(path, "symbolic-ref", "--quiet", ref) is not None:  # an alias of a gone branch
+            continue
+        try:
+            st = os.stat(log)
+        except FileNotFoundError:  # the branch was deleted just now
+            continue
+        # `git checkout --orphan X -l` makes an empty log before the branch has a commit.
+        if (st.st_dev, st.st_ino) in (known if st.st_size else known | in_use):
+            continue
+        raise Unread(f"{printable(ref)} is gone, but its log is not: {printable(log)}")
+
+
 def worktrees(path: str) -> list[dict[str, str]]:
+    """What `git worktree list` says of each worktree. Raises when it says nothing of one, or not
+    what it has checked out, as with a HEAD or a gitdir file that a crash left empty: any branch may
+    be the one in use there. A HEAD that is gone reads as detached at no commit; one on a branch
+    that has no commit yet still has the branch. So has one cut within the branch's name, but it
+    lacks the line end that git writes."""
     out: list[dict[str, str]] = []
     cur: dict[str, str] = {}
     for line in [*git(path, "worktree", "list", "--porcelain").split("\n"), ""]:
@@ -625,6 +727,29 @@ def worktrees(path: str) -> list[dict[str, str]]:
             continue
         key, _, value = line.partition(" ")
         cur[key] = value
+    for tree in out:
+        at_commit = "detached" in tree and not NULL_SHA.fullmatch(tree.get("HEAD", ""))
+        if not (at_commit or {"branch", "bare"} & tree.keys()):
+            where = printable(tree["worktree"])
+            raise Unread(f"git cannot tell what the worktree {where} has checked out")
+    common = common_dir(path)
+    gitdirs = [common]
+    records = os.path.join(common, "worktrees")
+    with contextlib.suppress(FileNotFoundError):  # no linked worktree
+        for record in (os.path.join(records, name) for name in os.listdir(records)):
+            if not os.path.isdir(record):
+                continue
+            if not gitdir_target(record):
+                raise Unread(f"{printable(record)} does not say where its worktree is")
+            gitdirs.append(record)
+    no_commit = {
+        t["branch"] for t in out if "branch" in t and NULL_SHA.fullmatch(t.get("HEAD", ""))
+    }
+    for head in (os.path.join(gitdir, "HEAD") for gitdir in gitdirs):
+        with contextlib.suppress(FileNotFoundError):  # its worktree was removed just now
+            text = Path(head).read_text(encoding="utf-8", errors="surrogateescape")
+            if not text.endswith("\n") and text.removeprefix("ref:").strip() in no_commit:
+                raise Unread(f"{printable(head)} is cut short")
     return out
 
 
@@ -1231,7 +1356,8 @@ def left_behind(path: str) -> set[str]:
 
 def branch_log(path: str, ref: str) -> set[str]:
     """What the reflog of the branch REF names, nothing when there is no such branch."""
-    if sp(["git", "-C", path, "show-ref", "--verify", "--quiet", ref]).returncode:
+    # Not `show-ref --verify`: it fails the same way for no ref and for one whose commit is gone.
+    if ref not in lines_of(git(path, "for-each-ref", "--format=%(refname)", ref)):
         return set()
     return logged(path, common_dir(path), ref)
 
@@ -1376,6 +1502,7 @@ def in_progress(gitdir: str) -> bool:
 
 def own_refs(wpath: str) -> str:
     """The first ref that belongs to this worktree alone, or why it is not known."""
+    readable_refs(gitdir_of(wpath))
     names = _git_ok(wpath, "for-each-ref", "--format=%(refname)", *OF_ONE_WORKTREE)
     return "git cannot list them" if names is None else printable(names.partition("\n")[0])
 
@@ -1943,6 +2070,7 @@ def collect(
     items: list[Item] = []
     if not fetch and promisor(path):
         raise RuntimeError("a partial clone cannot be surveyed with --no-fetch: reading may fetch")
+    check_refs(path)  # before origin is asked: a damaged repo is no origin that does not answer
     with asking():
         there, default = on_origin_now(path), default_branch(slug)
     (known, aliases), blocked = last_fetched(path), {}
@@ -2399,9 +2527,11 @@ class Away(RuntimeError):
 
 @contextlib.contextmanager
 def asking() -> Generator[None]:
-    """A failure inside is Away."""
+    """A failure inside is Away, but for an answer that is not whole."""
     try:
         yield
+    except Unread:
+        raise
     except (RuntimeError, OSError) as exc:
         raise Away(str(exc)) from exc
 
