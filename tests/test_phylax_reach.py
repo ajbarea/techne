@@ -508,6 +508,10 @@ def test_the_next_step_fits_the_problem(world):
     """A tool that did not start is no reason to correct a settings file."""
     world.reg_exe(code=5)
     assert "interop" in world.lines()[0].fixes[0]
+    without_a_socket(world)  # a new session would have none either
+    assert "in a terminal without it" in world.lines()[0].fixes[0]
+    given_file(lambda w, f: f.write_text("{}"))(world)
+    assert "start a new session" in world.lines()[0].fixes[0]
     not_a_process(world)
     assert all("sandbox or container" in line.fixes[0] for line in world.lines())
 

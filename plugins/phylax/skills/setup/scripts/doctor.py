@@ -445,7 +445,7 @@ def look(project: str) -> host.Look:
         return seen
     except Exception as exc:
         why = f"the check itself failed ({type(exc).__name__}: {exc})"
-        return host.Look([host.Problem(why, host.UPDATE)], [], None)
+        return host.Look([host.Problem(why, host.REINSTALL)], [], None)
 
 
 def checks(

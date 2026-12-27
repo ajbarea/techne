@@ -343,7 +343,7 @@ def flags_of(process: Process) -> tuple[list[str], list[Problem]]:
             given.append(value)
             if not is_inline(value) and changed_since(value, process.began):
                 why = "the file given with --settings can have changed since this session read it"
-                found.append(Problem(why, NEW))
+                found.append(Problem(why, NEW if process.began else PLAIN))
         elif takes is None or name == "--settings":
             why = f"this session was started with {d.first_line(name, 40)}"
             found.append(Problem(f"{why}, which is not known to leave the hooks alone", PLAIN))
