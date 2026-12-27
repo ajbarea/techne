@@ -1,14 +1,15 @@
-# A repo git cannot read in full says so: `hygiene.py`, #699
+# The paper search asks arXiv for words, not one exact phrase, #705
 
-Branch `fix/empty-ref-699`, one PR to techne. `clean_finished_work` stays off; the ban below stands.
+Branch `fix/arxiv-705`, one PR to techne.
 
-- Done: `sp()` raises `Unread` when git says it left a ref out, whatever its exit code; `check_refs()` looks for what git passes over without a word, a lost `packed-refs` line by the log it leaves; `worktrees()` refuses a list with a gap. Git runs with `LC_ALL=C`.
-- Next: review round 3 (the findings of rounds 1 and 2 are fixed), then merge.
-- Verify: the `leaves_something_out` tests in the box, as under Verify below.
+- Done: `arxiv_search` joins the words with `AND`, drops the words arXiv does not index, takes plain words and quoted phrases only (nobody sends operators or field prefixes), names every word it left out, and sends one second request with any one word left out when the first finds nothing. Those papers are marked `relaxed` through to the judge and do not support a `do`. `pool.py` keeps the fullest copy of a paper and marks a paper source `suspect` when it found nothing while another did. A refused query no longer stops the others. Review rounds 1 and 2 are fixed.
+- Next: review round 3, then merge. After that, run the recent ideas' paper searches again from the ideas repository (asked for in #705).
+- Edit `plugins/techne/_shared/scholarly.py` only, then copy it to graphe and heuresis; `make guards` compares them.
+- Verify: `uv run pytest tests/test_scholarly.py tests/test_heuresis_pool.py tests/test_heuresis_cli.py`, then `scholarly.py arxiv "federated poisoning benchmark"` prints papers.
 
-## Before it: no path loses a commit, #687 and #693
+## Cleanup work, carried over
 
-Merged as #692 and #694, part of klepsydra#621. `--auto`, `--apply` and clean mode stay banned for everyone until the orchestrator says the ban is over, and until then the survey runs on real repos with `--no-fetch` only, from the installed copy (705b5ad7).
+#687, #693 and #699 are merged (#692, #694, #701), part of klepsydra#621. `--auto`, `--apply` and clean mode stay banned for everyone until the orchestrator says the ban is over, and until then the survey runs on real repos with `--no-fetch` only, from the installed copy (705b5ad7).
 
 ## Conditions for turning cleanup on
 
@@ -18,9 +19,8 @@ Merged as #692 and #694, part of klepsydra#621. `--auto`, `--apply` and clean mo
 
 ## Next, in this order
 
-1. This branch's pull request for #699: rounds until one is clean, every check green, no open comment, merge.
-2. Tell the orchestrator at each merge, before slice 3: he installs it and compares the survey with `survey-705b5ad7-1225.json`.
-3. Slice 3 starts on the version installed after #694 (the orchestrator's baseline is now `survey-705b5ad7-1225.json`). Some finished worktrees are kept on purpose: mark them with `git worktree lock --reason`, which techne holds already, and let the report show the reason. The orchestrator locked six on 12-25 (sphragis fa-pilots; klepsydra fleet-tidy, fleet-tidy-2, rev-tidy-1; techne hygiene-local-only, hygiene-nofetch), so those differ from that baseline: review, "locked". klepsydra: move the pin in `scripts/ci-gate-finished.sh` (now 538db60b), then slices 3 and 4 of klepsydra#621 and #1064. Their state is in klepsydra's IMPL.md and in the issue. The mutant there for "origin does not answer" names `origin_moved`, which is now `on_origin_now`.
+1. Tell the orchestrator at each merge, before slice 3: he installs it and compares the survey with `survey-705b5ad7-1225.json`.
+2. Slice 3 starts on the version installed after #694 (the orchestrator's baseline is now `survey-705b5ad7-1225.json`). Some finished worktrees are kept on purpose: mark them with `git worktree lock --reason`, which techne holds already, and let the report show the reason. The orchestrator locked six on 12-25 (sphragis fa-pilots; klepsydra fleet-tidy, fleet-tidy-2, rev-tidy-1; techne hygiene-local-only, hygiene-nofetch), so those differ from that baseline: review, "locked". klepsydra: move the pin in `scripts/ci-gate-finished.sh` (now 538db60b), then slices 3 and 4 of klepsydra#621 and #1064. Their state is in klepsydra's IMPL.md and in the issue. The mutant there for "origin does not answer" names `origin_moved`, which is now `on_origin_now`.
 
 ## For the week of reports
 
