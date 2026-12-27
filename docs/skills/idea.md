@@ -44,7 +44,7 @@ Run `/heuresis:setup` once first. It creates the ideas repository and checks the
     - `scout-patents`: EPO.
     - `scout-products`: GitHub, Hacker News and web search, including pricing pages.
     - `scout-context`: your bibliography, related-work notes, decks, ROADMAPs, marketplace and earlier ideas.
-3. **Pool.** A script merges the scout files into numbered records with a coverage line per source.
+3. **Pool.** A script merges the scout files into numbered records with a coverage line per source. When two records share an address or a DOI, it keeps the one with the fuller text.
 4. **Judge.** The judge reads the restatement, the pooled records and the context scout's facts, and has no web access. It picks the closest rival, argues first that the idea is not new, then compares the two on domain, purpose, mechanism and evaluation, and proposes a verdict. It copies a verbatim quote for each record it relies on.
 5. **Verify.** A script checks that every quote appears in its record, and fetches the source again where it can. A record whose quote fails is dropped. If the closest rival's quote fails, the judge runs again once without it.
 6. **Apply.** A script enforces the rules, writes the verdict into the idea file, regenerates `BOARD.md` and `LOG.md`, and commits and pushes the ideas repository.
@@ -94,7 +94,7 @@ The EPO adapter is written against the provider's documented response shape. It 
 
 ## What it cannot tell you
 
-Patent search covers the granted and published patents EPO indexes. A source's coverage line reads `ok` (with a `partial:` note when it returned only some results), `empty`, `failed` or `skipped`. A paper or product the sources do not index, or a page that renders its text with JavaScript, is invisible to it. A `later` verdict marked "insufficient evidence" means the search came back thin, not that the idea is new.
+Patent search covers the granted and published patents EPO indexes. A source's coverage line reads `ok` (with a `partial:` note when it returned only some results), `empty`, `failed`, `skipped`, or `suspect` when a paper source found nothing in the whole run while another found papers, so its search probably broke. A paper or product the sources do not index, or a page that renders its text with JavaScript, is invisible to it. A `later` verdict marked "insufficient evidence" means the search came back thin, not that the idea is new.
 
 ## Evaluating heuresis
 

@@ -69,7 +69,7 @@ class Record:
 @dataclass(frozen=True)
 class Coverage:
     source: str
-    status: str  # ok | empty | failed | skipped
+    status: str  # ok | empty | failed | skipped, and suspect once pooled
     queries: int = 0
     hits: int = 0
     note: str = ""

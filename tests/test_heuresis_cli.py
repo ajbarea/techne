@@ -672,6 +672,29 @@ def _assert_searches_merge_to(tmp_path: Path, capsys, monkeypatch, runs, expecte
     assert out == expected_cov.line()
 
 
+def test_search_prints_a_suspect_source_but_saves_what_happened(
+    tmp_path: Path, capsys, monkeypatch
+):
+    from heuresis.model import Coverage
+
+    ideas = init_ideas(tmp_path)
+    idea_id = _capture(ideas, capsys)
+    openalex = Coverage("openalex", "ok", 1, 4)
+    batches = iter(
+        [
+            ([], [openalex, Coverage("arxiv", "empty", 1)]),
+            ([], [openalex, Coverage("arxiv", "ok", 1, 2)]),
+        ]
+    )
+    monkeypatch.setattr(cli.sources, "run_queries", lambda *a: next(batches))
+    args = ["search", "--ideas", str(ideas), "--id", idea_id, "--group", "papers", "--query", "q"]
+    capsys.readouterr()
+    assert cli.main(args) == 0
+    assert capsys.readouterr().out.splitlines()[1].startswith("arxiv: suspect, 1 queries, 0 hits (")
+    assert cli.main(args) == 0  # a later search that finds papers clears it
+    assert capsys.readouterr().out.splitlines()[1] == "arxiv: ok, 2 queries, 2 hits"
+
+
 def test_patents_search_rerun_after_setting_keys_drops_skipped_note(
     tmp_path: Path, capsys, monkeypatch
 ):

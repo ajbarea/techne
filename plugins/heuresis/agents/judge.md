@@ -22,7 +22,7 @@ Read `IDEAS/runs/ID/restate.json` (the idea, restated neutrally) and `IDEAS/runs
    - `merged`: it nearly duplicates an earlier idea named by the context scout. Set `duplicate_of` to that idea's id.
    - `do`: it differs from the closest rival on at least one facet in a way that matters, and the evidence is there. Set `type` and `project`.
    - `later`: plausible, not now, or the evidence is thin.
-   Do not choose `do` because the idea sounds good. When coverage shows paper sources failed or empty, choose `later`.
+   Do not choose `do` because the idea sounds good. When coverage shows no paper source `ok`, choose `later`. A `suspect` source found nothing while another found papers, so its search probably broke: name that gap in `reason`.
 4. For type `product`, fill `product_evidence` from saved records only: paying rivals with their pricing passage, demand links, the riskiest assumption, the cheapest test (waitlist, pre-sale). Leave unknowns empty.
 5. Write `IDEAS/runs/ID/judge.json` as one JSON object. The loader rejects the file if any rule below is broken:
    - `closest`: an object `{"ref", "quote", "differs"}`, or `null` when no record comes close. `differs` is an object with the four string keys `domain`, `purpose`, `mechanism`, `evaluation`.

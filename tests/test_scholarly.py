@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import urllib.parse
 
 import pytest
 from conftest import ROOT, SCHOLARLY_SCRIPT, _load
@@ -60,6 +61,105 @@ def test_arxiv_search_parses_atom():
     assert out[0]["evidence_url"].startswith("https://export.arxiv.org/api/query?id_list=")
 
 
+def arxiv_queries(query: str, *bodies: str) -> tuple[list[str], list[dict]]:
+    """The search_query of each request one search sends, when arXiv answers with BODIES in turn."""
+    urls: list[str] = []
+    answers = iter(bodies or ("arxiv_words.xml",))
+
+    def fetch(url, headers):
+        urls.append(url)
+        return (FIX / next(answers)).read_bytes()
+
+    out = s.arxiv_search(query, fetch=fetch)
+    for url in urls:
+        params = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        assert (params["sortBy"], params["sortOrder"]) == ("relevance", "descending")
+    return [
+        dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))["search_query"]
+        for url in urls
+    ], out
+
+
+@pytest.mark.parametrize(
+    ("query", "sent"),
+    [
+        ("federated poisoning benchmark", "all:federated AND all:poisoning AND all:benchmark"),
+        # arXiv does not index these words, so one of them under AND returns nothing.
+        ("compliance as code for the evidence", "all:compliance AND all:code AND all:evidence"),
+        ("attack and defense or detection", "all:attack AND all:defense AND all:detection"),
+        ('"split learning" privacy', 'all:"split learning" AND all:privacy'),
+        ("\u201csplit  learning\u201d privacy", 'all:"split learning" AND all:privacy'),
+        ("human-in-the-loop review", 'all:"human-in-the-loop" AND all:review'),
+        ("ISO/IEC 42001", "all:ISO AND all:IEC AND all:42001"),
+        ("FedAvg: (robust) GPT-4.1?", 'all:FedAvg AND all:robust AND all:"GPT-4.1"'),
+        ("Alzheimer\u2019s MRI.", "all:Alzheimer's AND all:MRI"),
+        ('5" screen \\ [x] ~ ^2 *', "all:5 AND all:screen AND all:x AND all:2"),
+        ("ti:poisoning au:del_maestro", "ti:poisoning AND au:del_maestro"),
+        ('Ti:"split learning" cat:cs.LG', 'ti:"split learning" AND cat:cs.LG'),
+        ("au:will graphs", "au:will AND all:graphs"),
+        ("cat:hep-th strings", "cat:hep-th AND all:strings"),
+        ("Erdo\u030bs graphs", "all:Erd\u0151s AND all:graphs"),
+        ("\u8054\u90a6 learning", "all:\u8054\u90a6 AND all:learning"),
+        ("agents agents audit", "all:agents AND all:audit"),
+        # The caller's own arXiv syntax goes out as written.
+        ("(LoRA OR adapter) AND federated", "(LoRA OR adapter) AND federated"),
+        ("LoRA ANDNOT federated", "LoRA ANDNOT federated"),
+        ("LoRA NOT federated", "LoRA NOT federated"),
+        (
+            "LoRA AND submittedDate:[202401010000 TO 202402010000]",
+            "LoRA AND submittedDate:[202401010000 TO 202402010000]",
+        ),
+        ('"LoRA OR adapter" federated', 'all:"LoRA OR adapter" AND all:federated'),
+    ],
+)
+def test_arxiv_search_asks_for_every_word_not_the_exact_phrase(query: str, sent: str):
+    queries, out = arxiv_queries(query)
+    assert queries == [sent]
+    assert [r["source"] for r in out] == ["arxiv", "arxiv"]
+
+
+def test_arxiv_search_leaves_one_word_out_when_no_paper_has_them_all(capsys):
+    queries, out = arxiv_queries(
+        "a federated poisoning zzqqx", "arxiv_no_match.xml", "arxiv_words.xml"
+    )
+    assert queries == [
+        "all:federated AND all:poisoning AND all:zzqqx",
+        "(all:poisoning AND all:zzqqx) OR (all:federated AND all:zzqqx)"
+        " OR (all:federated AND all:poisoning)",
+    ]
+    assert len(out) == 2
+    assert "one word left out" in capsys.readouterr().err
+
+
+def test_arxiv_search_never_leaves_out_a_phrase_or_a_field_term():
+    queries, _ = arxiv_queries(
+        'ti:attack "split learning" zzqqx', "arxiv_no_match.xml", "arxiv_no_match.xml"
+    )
+    assert queries[1:] == ['(ti:attack AND all:"split learning")']
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "federated zzqqx",  # one word fewer is a search for one word
+        'ti:attack au:nobody "split learning"',
+        "LoRA NOT federated",
+        " ".join(f"w{i}" for i in range(s.ARXIV_RELAX_MAX + 1)),  # the URL would be too long
+    ],
+)
+def test_arxiv_search_reports_nothing_found_after_one_request(query: str):
+    queries, out = arxiv_queries(query, "arxiv_no_match.xml")
+    assert len(queries) == 1 and out == []
+
+
+@pytest.mark.parametrize("query", ["", "   ", '""', "?! -- _", "to be or not to be"])
+def test_arxiv_search_refuses_a_query_with_no_word_to_search_for(query: str):
+    seen: list = []
+    with pytest.raises(s.ScholarlyError, match="no word"):
+        s.arxiv_search(query, fetch=fake(b"", seen))
+    assert seen == []
+
+
 def test_malformed_json_raises_scholarly_error():
     with pytest.raises(s.ScholarlyError):
         s.openalex_search("q", fetch=fake(b"<html>", []))
@@ -74,8 +174,6 @@ def test_cli_prints_json_lines(capsys, monkeypatch):
 
 @pytest.mark.parametrize("semantic", [False, True])
 def test_openalex_search_strips_commas_from_the_query(semantic: bool):
-    import urllib.parse
-
     seen: list = []
     s.openalex_search("agents, federated,  audit", semantic=semantic, fetch=fake(b"{}", seen))
     params = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(seen[0][0]).query))

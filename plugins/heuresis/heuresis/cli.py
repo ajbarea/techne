@@ -206,7 +206,7 @@ def _search(args) -> int:
         "coverage": [c.to_dict() for c in merged.values()],
     }
     out.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
-    for c in merged.values():
+    for c in pool.mark_suspect(list(merged.values())):
         print(c.line())
     return 0
 

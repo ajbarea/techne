@@ -1,0 +1,69 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<feed xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/" xmlns:arxiv="http://arxiv.org/schemas/atom" xmlns="http://www.w3.org/2005/Atom">
+  <id>https://arxiv.org/api/VDwCXDYvbWEdh9dWDBpwxZG5kKY</id>
+  <title>arXiv Query: search_query=all:federated AND all:poisoning AND all:benchmark&amp;id_list=&amp;start=0&amp;max_results=2</title>
+  <updated>2026-12-27T01:21:31Z</updated>
+  <link href="https://arxiv.org/api/query?search_query=all:federated+AND+(all:poisoning+AND+all:benchmark)&amp;start=0&amp;max_results=2&amp;id_list=" type="application/atom+xml"/>
+  <opensearch:itemsPerPage>2</opensearch:itemsPerPage>
+  <opensearch:totalResults>69</opensearch:totalResults>
+  <opensearch:startIndex>0</opensearch:startIndex>
+  <entry>
+    <id>http://arxiv.org/abs/2502.03801v1</id>
+    <title>SoK: Benchmarking Poisoning Attacks and Defenses in Federated Learning</title>
+    <updated>2025-02-06T06:05:00Z</updated>
+    <link href="https://arxiv.org/abs/2502.03801v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2502.03801v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Federated learning (FL) enables collaborative model training while preserving data privacy, but its decentralized nature exposes it to client-side data poisoning attacks (DPAs) and model poisoning attacks (MPAs) that degrade global model performance. While numerous proposed defenses claim substantial effectiveness, their evaluation is typically done in isolation with limited attack strategies, raising concerns about their validity. Additionally, existing studies overlook the mutual effectiveness of defenses against both DPAs and MPAs, causing fragmentation in this field. This paper aims to provide a unified benchmark and analysis of defenses against DPAs and MPAs, clarifying the distinction between these two similar but slightly distinct domains. We present a systematic taxonomy of poisoning attacks and defense strategies, outlining their design, strengths, and limitations. Then, a unified comparative evaluation across FL algorithms and data heterogeneity is conducted to validate their individual and mutual effectiveness and derive key insights for design principles and future research. Along with the analysis, we frame our work to a unified benchmark, FLPoison, with high modularity and scalability to evaluate 15 representative poisoning attacks and 17 defense strategies, facilitating future research in this domain. Code is available at https://github.com/vio1etus/FLPoison.</summary>
+    <category term="cs.CR" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2025-02-06T06:05:00Z</published>
+    <arxiv:primary_category term="cs.CR"/>
+    <author>
+      <name>Heyi Zhang</name>
+    </author>
+    <author>
+      <name>Yule Liu</name>
+    </author>
+    <author>
+      <name>Xinlei He</name>
+    </author>
+    <author>
+      <name>Jun Wu</name>
+    </author>
+    <author>
+      <name>Tianshuo Cong</name>
+    </author>
+    <author>
+      <name>Xinyi Huang</name>
+    </author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/2112.06274v1</id>
+    <title>SparseFed: Mitigating Model Poisoning Attacks in Federated Learning with Sparsification</title>
+    <updated>2021-12-12T16:34:52Z</updated>
+    <link href="https://arxiv.org/abs/2112.06274v1" rel="alternate" type="text/html"/>
+    <link href="https://arxiv.org/pdf/2112.06274v1" rel="related" type="application/pdf" title="pdf"/>
+    <summary>Federated learning is inherently vulnerable to model poisoning attacks because its decentralized nature allows attackers to participate with compromised devices. In model poisoning attacks, the attacker reduces the model's performance on targeted sub-tasks (e.g. classifying planes as birds) by uploading "poisoned" updates. In this report we introduce \algoname{}, a novel defense that uses global top-k update sparsification and device-level gradient clipping to mitigate model poisoning attacks. We propose a theoretical framework for analyzing the robustness of defenses against poisoning attacks, and provide robustness and convergence analysis of our algorithm. To validate its empirical efficacy we conduct an open-source evaluation at scale across multiple benchmark datasets for computer vision and federated learning.</summary>
+    <category term="cs.LG" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.AI" scheme="http://arxiv.org/schemas/atom"/>
+    <category term="cs.CR" scheme="http://arxiv.org/schemas/atom"/>
+    <published>2021-12-12T16:34:52Z</published>
+    <arxiv:primary_category term="cs.LG"/>
+    <author>
+      <name>Ashwinee Panda</name>
+    </author>
+    <author>
+      <name>Saeed Mahloujifar</name>
+    </author>
+    <author>
+      <name>Arjun N. Bhagoji</name>
+    </author>
+    <author>
+      <name>Supriyo Chakraborty</name>
+    </author>
+    <author>
+      <name>Prateek Mittal</name>
+    </author>
+  </entry>
+</feed>

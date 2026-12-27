@@ -15,7 +15,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
+import unicodedata
 import urllib.parse
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -27,6 +29,25 @@ import polite_http
 TOOL = "techne-scholarly"
 ATOM = "{http://www.w3.org/2005/Atom}"
 OPENALEX_SELECT = "id,doi,title,publication_year,abstract_inverted_index,primary_location"
+
+# research(2026-12): the grammar is the arXiv API manual's, 5.1 "Details of Query Construction":
+# a field prefix per term, terms joined by AND, OR or ANDNOT, a phrase in double quotes.
+# The manual does not say that arXiv leaves these words out of its index, so that one of them
+# joined with AND returns nothing. Each was tried live on 2026-12-26 as
+# `all:learning AND all:<word>`: 0 to 532 papers, where "from" returned 303,047. "a" is indexed
+# and says nothing.
+ARXIV_STOP_WORDS = frozenset(
+    "a an and are as at be but by for if in into is it no not of on or such that the their then "
+    "there these they this to was will with".split()
+)
+# The query that leaves each word out in turn grows with the square of the word count. arXiv
+# answered one of 12 words (2,109 characters) on 2026-12-26; nothing longer was tried.
+ARXIV_RELAX_MAX = 12
+_ARXIV_TERM = re.compile(
+    r"""(?:\b(ti|au|abs|co|jr|cat|rn|all):)?(?:"([^"]*\w[^"]*)"|([^\W_][\w.'-]*))""", re.IGNORECASE
+)
+_ARXIV_SYNTAX = re.compile(r"\S\s+(?:OR|NOT|ANDNOT)\s+\S|\bsubmittedDate:\[")
+_ARXIV_QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2019": "'"})
 
 Fetch = Callable[[str, dict[str, str]], bytes]
 
@@ -196,15 +217,73 @@ def s2_search(query: str, *, api_key: str, limit: int = 8, fetch: Fetch = _get) 
     return out
 
 
-def arxiv_search(query: str, *, limit: int = 8, fetch: Fetch = _get) -> list[dict]:
-    terms = urllib.parse.quote(f'"{query}"')
-    url = f"https://export.arxiv.org/api/query?search_query=all:{terms}&max_results={limit}"
+def _arxiv_terms(query: str) -> dict[str, bool]:
+    """The search terms in QUERY, each with whether it is a bare word, not a phrase or a field.
+
+    A hyphenated word becomes a phrase: arXiv reads `zero-knowledge` as two words anywhere.
+    """
+    terms: dict[str, bool] = {}
+    for field, phrase, word in _ARXIV_TERM.findall(query):
+        word = word.rstrip(".'-")
+        if word and not field and word.lower() in ARXIV_STOP_WORDS:
+            continue
+        value = word if word and (field or "-" not in word) else f'"{word or phrase}"'
+        terms.setdefault(f"{field.lower() or 'all'}:{value}", bool(word and not field))
+    return terms
+
+
+def _arxiv_queries(query: str) -> list[str]:
+    """What to send for QUERY: every word, then, if that finds nothing, any one word left out."""
+    query = " ".join(unicodedata.normalize("NFKC", query).translate(_ARXIV_QUOTES).split())
+    if _ARXIV_SYNTAX.search(re.sub(r'"[^"]*"', '""', query)):
+        return [query]
+    terms = _arxiv_terms(query)
+    if not terms:
+        raise ScholarlyError(f"arXiv query {query!r} has no word to search for")
+    queries = [" AND ".join(terms)]
+    bare = [term for term, is_bare in terms.items() if is_bare]
+    if bare and 3 <= len(terms) <= ARXIV_RELAX_MAX:
+        left = (" AND ".join(t for t in terms if t != out) for out in bare)
+        queries.append(" OR ".join(f"({words})" for words in left))
+    return queries
+
+
+def _arxiv_entries(search_query: str, limit: int, fetch: Fetch) -> list[ET.Element]:
+    params = {
+        "search_query": search_query,
+        "max_results": str(limit),
+        "sortBy": "relevance",
+        "sortOrder": "descending",
+    }
+    url = "https://export.arxiv.org/api/query?" + urllib.parse.urlencode(
+        params, quote_via=urllib.parse.quote, safe=":"
+    )
     try:
-        root = ET.fromstring(fetch(url, {}))
+        return ET.fromstring(fetch(url, {})).findall(f"{ATOM}entry")
     except ET.ParseError as exc:
         raise ScholarlyError("arXiv response was not Atom XML") from exc
+
+
+def arxiv_search(query: str, *, limit: int = 8, fetch: Fetch = _get) -> list[dict]:
+    """Papers that hold every word of QUERY, most relevant first.
+
+    A quoted phrase and a field prefix (`ti:`, `au:`, `cat:`) are kept. A query that holds OR,
+    NOT, ANDNOT or submittedDate goes out as written, where arXiv joins bare words with OR.
+    When no paper has every word, one more request takes papers that lack one of them, and
+    stderr says so. An empty list means both found nothing.
+    """
+    entries: list[ET.Element] = []
+    for i, search_query in enumerate(_arxiv_queries(query)):
+        entries = _arxiv_entries(search_query, limit, fetch)
+        if entries:
+            if i:
+                print(
+                    f"arxiv: no paper has every word of {query!r}; these have one word left out",
+                    file=sys.stderr,
+                )
+            break
     out = []
-    for entry in root.findall(f"{ATOM}entry"):
+    for entry in entries:
         link = entry.findtext(f"{ATOM}id", "")
         arxiv_id = link.rsplit("/abs/", 1)[-1]
         out.append(
