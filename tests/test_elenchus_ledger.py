@@ -383,6 +383,7 @@ def test_counting_ignores_owner_and_case_while_the_plan_keeps_the_name(tmp_path)
 
 HELD = [
     "src/valves/poll_loop.py: `readValveState` hangs when VALVE_LIMIT is unset",
+    "lib/intake/manifold/gate/main.c overflows",
     "the drain in `quench` skips valve-map v3beta; see scripts/deploy",
 ]
 LISTED = [
@@ -437,6 +438,9 @@ def refused(tmp_path, added: str, held=HELD, listed=LISTED, before="# Catalog\n"
         "see https://git.example.org/some-org/some-tool/issues/4",
         "a tool of Other Co",  # the owner of a repo outside the list
         "a cat/tee",
+        "it broke lib/intake/manifold",
+        "it broke intake/manifold/gate",
+        "it broke the intake manifold",
     ],
 )
 def test_scan_refuses_text_no_listed_finding_has(tmp_path, added):

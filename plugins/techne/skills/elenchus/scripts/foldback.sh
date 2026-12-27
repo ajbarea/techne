@@ -160,10 +160,6 @@ fi
 public="${listed//$'\n'/, }"
 private="$(gh repo list "$owner" --visibility private --limit 10000 --json name --jq '.[].name')"
 private="${private//$'\n'/, }"
-if [ -z "$private" ]; then
-    echo "gh lists no private repo of $owner, so none can be recognized" >&2
-    exit 1
-fi
 current="$state/catalog-$day.md"
 git -C "$repo" show "origin/main:$catalog" >"$current"
 plan="$state/plan-$day.json"
