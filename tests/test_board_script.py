@@ -713,8 +713,15 @@ def test_the_queries_are_sent_as_plain_strings(pb, asked):
 
 def test_an_add_that_returns_no_item_is_refused(pb, asked):
     asked.answers = ['{"data": {"addProjectV2ItemById": null}}']
-    with pytest.raises(pb.BoardError, match="no item id"):
+    with pytest.raises(pb.BoardError) as exc:
         pb.add_node(pb.BoardIds(**BOARD_IDS), "N_2", pb.Budget(60))
+    assert str(exc.value) == "GitHub added the item and returned no item id"
+
+
+def test_a_blank_line_in_an_answer_is_part_of_it(pb, asked):
+    """Only the first blank line ends the headers."""
+    asked.answers = ['{"data":\n\n{"x": 1}}']
+    assert pb.graphql("{ x }", [], pb.Budget(60)) == {"x": 1}
 
 
 def test_an_item_on_too_many_projects_is_named(pb, asked):
@@ -749,6 +756,9 @@ def test_a_graphql_answer_that_is_no_object_is_refused(pb, asked, printed: str):
         ("Try later", {"X-RateLimit-Remaining": "0"},
          "Try later (GitHub gave no time: wait up to an hour)"),
         ("Try later", {"retry-after": "7"}, "Try later (GitHub asks to wait 7 s)"),
+        # HTTP allows a date here too, and its colons are part of the value.
+        ("Try later", {"Retry-After": "Fri, 01 Jan 2027 00:05:00 GMT"},
+         "Try later (GitHub asks to wait until Fri, 01 Jan 2027 00:05:00 GMT)"),
         ("Was Submitted Too Quickly", {},
          "Was Submitted Too Quickly (GitHub gave no time: wait up to an hour)"),
     ],
@@ -786,6 +796,16 @@ def test_the_reset_time_is_asked_from_graphql(pb, asked):
     assert said == ["it resets at T", *["GitHub did not say when it resets"] * 2]
     query = ["api", "graphql", "-f", "query={ rateLimit { resetAt } }"]
     assert asked.calls == [(query, pb.GH_TIMEOUT)] * 3
+
+
+def test_the_ids_are_asked_for_the_configured_board_and_its_status_field(board: GhStub):
+    board.rules([*techne_rules(), *board_rules()])
+    assert run(board, "sync").returncode == 0
+    (asked,) = [a for a in board.argvs() if "owner=ajbarea" in a]
+    query = " ".join(next(a for a in asked if a.startswith("query=")).split())
+    assert "repositoryOwner(login: $owner)" in query
+    assert 'projectV2(number: 7) { id field(name: "Status")' in query
+    assert "{ id options { id name } }" in query
 
 
 @pytest.mark.parametrize(

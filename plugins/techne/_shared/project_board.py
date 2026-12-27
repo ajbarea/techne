@@ -248,13 +248,15 @@ def refusal(message: str, headers: dict[str, str], budget: Budget) -> BoardError
     """The error for a call GitHub or gh refused. A rate limit is known by the headers GitHub
     documents for it, and by its message where gh shows no headers or GitHub sends none."""
     why = reason(message)
-    if "retry-after" in headers:
-        return RateLimited(f"{why} (GitHub asks to wait {headers['retry-after']} s)")
-    reset = headers.get("x-ratelimit-reset", "")
-    if headers.get("x-ratelimit-remaining") == "0" and reset.isdigit():
+    wait = headers.get("retry-after")
+    if wait:
+        wait = f"{wait} s" if wait.isdigit() else f"until {wait}"  # HTTP allows a date too
+        return RateLimited(f"{why} (GitHub asks to wait {wait})")
+    spent = headers.get("x-ratelimit-remaining") == "0"
+    reset = headers.get("x-ratelimit-reset")
+    if spent and reset and reset.isdigit():
         when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(reset)))
         return RateLimited(f"{why} (it resets at {when})")
-    spent = headers.get("x-ratelimit-remaining") == "0"
     if spent or any(words in message.lower() for words in _SECONDARY):
         return RateLimited(f"{why} (GitHub gave no time: wait up to an hour)")
     if "rate limit" in message.lower():
