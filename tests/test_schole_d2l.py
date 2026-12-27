@@ -291,6 +291,39 @@ def test_a_group_folder_matches_its_prefixed_title():
     assert d2l.submission_state(rows, "Project", 200, group=True) == "1 submitted"
 
 
+@pytest.mark.parametrize(
+    ("kind", "due", "when"),
+    [
+        ("DUE", NOW + timedelta(days=3), "Mon Oct 19 08:00 EDT"),
+        ("PASTDUE", NOW - timedelta(hours=5), "Fri Oct 16 03:00 EDT"),
+    ],
+)
+def test_sweep_states_a_submitted_an_unsubmitted_and_a_group_folder(kind, due, when):
+    ou = 11
+    folders = [
+        {"Name": "Essay", "DueDate": iso(due)},
+        {"Name": "Quiz Notes", "DueDate": iso(due)},
+        {"Name": "Project Presentation", "DueDate": iso(due), "GroupTypeId": 4},
+    ]
+    listing = (
+        "<table><tr><td><a>Essay</a>Due on Oct 19</td><td><a>1 Submission, 1 File</a></td></tr>"
+        "<tr><td><a>Quiz Notes</a>Due on Oct 19</td><td>Not Submitted</td></tr>"
+        "<tr><td><a>Group 2: Project Presentation</a>Due on Oct 19</td>"
+        "<td><a>2 Submissions, 2 Files</a></td></tr></table>"
+    )
+    site = Site(
+        {
+            d2l.ENROLLMENTS: enrollments((ou, "ISTE.782.01.2261", "Viz")),
+            **course_pages(ou, folders=folders, listing=listing),
+        }
+    )
+    assert d2l.sweep(site, "2261", SINCE, NOW, NY)[1:] == [
+        f"{kind} Viz :: Essay :: {when} :: 1 submitted",
+        f"{kind} Viz :: Quiz Notes :: {when} :: NOT SUBMITTED",
+        f"{kind} Viz :: Project Presentation :: {when} :: 2 submitted",
+    ]
+
+
 def test_no_answer_on_enrollments_is_named():
     with pytest.raises(d2l.SiteError, match="no answer"):
         d2l.courses(Site({d2l.ENROLLMENTS: (0, "")}), "")

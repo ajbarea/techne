@@ -6,6 +6,11 @@ Branch `fix/empty-ref-699`, one PR to techne. `clean_finished_work` stays off; t
 - Next: review round 3 (the findings of rounds 1 and 2 are fixed), then merge.
 - Verify: the `leaves_something_out` tests in the box, as under Verify below.
 
+## Branch `fix/small-1226`: tests for #338 and #518
+
+- Done: a blank `reviewDecision` hides no review in catchup; schole's DUE and PASTDUE lines state a submitted, an unsubmitted and a group folder.
+- Next: a fresh review of the PR, then merge. Verify: `uv run pytest tests/test_catchup_sweep.py tests/test_schole_d2l.py`.
+
 ## Before it: no path loses a commit, #687 and #693
 
 Merged as #692 and #694, part of klepsydra#621. `--auto`, `--apply` and clean mode stay banned for everyone until the orchestrator says the ban is over, and until then the survey runs on real repos with `--no-fetch` only, from the installed copy (705b5ad7).
