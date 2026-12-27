@@ -44,7 +44,7 @@ Four surfaces, because a comment-only sweep misses the quiet events:
 
 It also reports standing state -- open PRs and open issues -- separately from events, because an item nobody answered produces no event at all. An issue you filed and nobody replied to is waiting on them just as much as a blocking review is, and it will never appear in a list of things that happened.
 
-For each open PR it lists every reviewer's last verdict, with its time, whether they commented after it, whether they were asked again, and whether they are a bot. GitHub's one-word `reviewDecision` is never read alone: it can be blank or `REVIEW_REQUIRED` while a reviewer asks for changes.
+For each open PR it lists every reviewer's last verdict, with its time, when they last commented after it (in a review or in the conversation), whether they were asked again, and whether they are a bot. GitHub's one-word `reviewDecision` is never read alone: it can be blank or `REVIEW_REQUIRED` while a reviewer asks for changes. Your own PR is reported as ready to merge only when GitHub allows the merge, a person approved it, no one asks for changes or was asked to look again, and no thread is open.
 
 The fourth is the one hand-runs forget. A teammate can merge four PRs and silently address five review items without writing a word.
 
@@ -52,7 +52,7 @@ All four come from a single GraphQL call in `scripts/sweep.py`, rather than the 
 
 The scan spans every PR and issue state, not just open ones, newest-updated first. That is deliberate: a blocking review posted moments before someone merged lives on a merged PR, and an open-only scan would never see it.
 
-It also reads your permission on the repo and any review explicitly requested from you. Where you hold write access, every open PR of someone else's that no person has reviewed is listed under **🔍 No review yet**, oldest first. Being asked is not a precondition: an unreviewed PR is a gap in the team's review ceremony whoever ends up filling it, and it is a standing state rather than an event, so it appears even on a quiet sweep that reports no new activity.
+It also reads your permission on the repo and any review explicitly requested from you. Where you hold write access, every open PR of someone else's that no person has reviewed is listed under **🔍 No review yet**, oldest first, and says so when only bots have reviewed it. Being asked is not a precondition: an unreviewed PR is a gap in the team's review ceremony whoever ends up filling it, and it is a standing state rather than an event, so it appears even on a quiet sweep that reports no new activity.
 
 The catch-up names the gap and stops there. Running the review itself is [`techne:elenchus`](elenchus.md).
 
@@ -65,7 +65,7 @@ The catch-up names the gap and stops there. Running the review itself is [`techn
 | `--max-events N` | Cap returned events (default 80). Anything mentioning you, or on an item you opened, is kept regardless. |
 | `--prs N` / `--issues N` | Widen the scan past the default 50 each. |
 
-The report states explicitly when a scan was truncated, a PR had more reviews than one page, events were omitted, state changes were collapsed, or the window was capped. A partial answer is always labelled as one.
+The report states explicitly when a scan was truncated, a PR had more reviews, threads or comments than one page, events were omitted, state changes were collapsed, or the window was capped. A partial answer is always labelled as one.
 
 ## What it will not do
 

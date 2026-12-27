@@ -70,6 +70,10 @@ IGNORE_DIRS = {
     "__pycache__",
 }
 
+# The mergeStateStatus values under which GitHub lets a PR merge, at most after an update.
+# UNKNOWN is not an answer; every other value stops the merge.
+MERGE_ALLOWED = {"BEHIND", "CLEAN", "HAS_HOOKS", "UNSTABLE"}
+
 # GitHub computes `mergeable` lazily, so the first query returns UNKNOWN and
 # the answer lands a second or two later.
 MERGEABLE_ATTEMPTS = 3
@@ -105,11 +109,12 @@ query($owner:String!, $name:String!, $prs:Int!, $issues:Int!, $nested:Int!) {
             requestedReviewer {
               __typename
               ... on User { login }
+              ... on Bot { login }
               ... on Team { slug }
             }
           }
         }
-        comments(last:$nested) { nodes { createdAt author { login } body } }
+        comments(last:$nested) { totalCount nodes { createdAt author { login } body } }
         reviews(last:$nested) {
           totalCount
           nodes { submittedAt state author { __typename login } body }
@@ -505,10 +510,11 @@ def _reviewers(pr):
     REVIEW_REQUIRED while someone asks for changes. GitHub's own `latestReviews` drops a
     reviewer who was asked again, so this reads the raw reviews.
 
-    A comment does not replace an approval or a request for changes; it is noted in
-    `commented_since`. The author's replies to inline comments arrive as reviews and are left
-    out, as is the viewer's own pending review. Deleted accounts all have a null author, so
-    each of their reviews is an entry of its own rather than one answering for another.
+    A comment does not replace an approval or a request for changes; the latest one after it,
+    in a review or in the conversation, is noted in `commented_since`. The author's replies to
+    inline comments arrive as reviews and are left out, as is the viewer's own pending review.
+    Deleted accounts all have a null author, so each of their reviews is an entry of its own
+    rather than one answering for another.
     """
     author = (pr.get("author") or {}).get("login")
     requests = (pr.get("reviewRequests") or {}).get("nodes") or []
@@ -534,13 +540,43 @@ def _reviewers(pr):
             "commented_since": None,
             "re_requested": bool(login) and login in asked,
         }
+    for comment in pr["comments"]["nodes"]:
+        entry = standing.get((comment.get("author") or {}).get("login"))
+        if entry and comment["createdAt"] > (entry["commented_since"] or entry["when"]):
+            entry["commented_since"] = comment["createdAt"]
     return sorted(standing.values(), key=lambda r: r["when"])
 
 
 def _reviews_partial(pr):
-    """Whether a page left out an older review or thread of this PR."""
-    pages = (pr["reviews"], pr["verdicts"], pr["reviewThreads"])
+    """Whether a page left out an older review, thread or comment of this PR."""
+    pages = (pr["comments"], pr["reviews"], pr["verdicts"], pr["reviewThreads"])
     return any(page["totalCount"] > len(page["nodes"]) for page in pages)
+
+
+def _unresolved_threads(pr):
+    return sum(1 for t in pr["reviewThreads"]["nodes"] if not t.get("isResolved"))
+
+
+def _ready_to_merge(pr):
+    """True when GitHub and the reviewers both say this PR can merge, None when the sweep
+    cannot tell (GitHub has not settled the merge state, or a page left something out).
+
+    Neither side is enough. An approval can come from a bot, from someone whose approval does
+    not count, or be one of two needed; GitHub's word can ignore a reviewer without write
+    access who asks for changes, or one who was asked to look again.
+    """
+    reviewers = _reviewers(pr)
+    merge = pr.get("mergeStateStatus") or "UNKNOWN"
+    if (
+        pr["isDraft"]
+        or pr.get("reviewDecision") not in (None, "APPROVED")
+        or merge not in MERGE_ALLOWED | {"UNKNOWN"}
+        or not any(r["state"] == "APPROVED" and not r["bot"] for r in reviewers)
+        or any(r["state"] == "CHANGES_REQUESTED" or r["re_requested"] for r in reviewers)
+        or _unresolved_threads(pr)
+    ):
+        return False
+    return None if merge == "UNKNOWN" or _reviews_partial(pr) else True
 
 
 def _tally_states(nodes):
@@ -754,10 +790,9 @@ def main():
                     **_review_request(p, me),
                     "reviewers": _reviewers(p),
                     "reviews": sum(1 for r in p["reviews"]["nodes"] if r["state"] != "PENDING"),
-                    "unresolved_threads": sum(
-                        1 for t in p["reviewThreads"]["nodes"] if not t.get("isResolved")
-                    ),
+                    "unresolved_threads": _unresolved_threads(p),
                     "reviews_partial": _reviews_partial(p),
+                    "ready_to_merge": _ready_to_merge(p),
                     "updatedAt": p["updatedAt"],
                     "url": p["url"],
                 }
