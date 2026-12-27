@@ -4,7 +4,10 @@ Branch `fix/foldback-repair`, one PR to techne ("Fixes #714").
 
 - Why: the daily fold-back had not succeeded since 10-30. #709 fixed its start; a rehearsal on 12-27 then failed the catalog's own test, because the session was given GitHub's list of public repos and the test had another.
 - Done: one list, `plugins/techne/skills/elenchus/scripts/public-repos.txt`, for the session and the test, compared with GitHub at each run; one repair session after a refusal, inside the unit's hour; the PR says what a fold leaves out (`ledger.py missed`); the schole unit starts the installed version; the model is named once in `foldback.sh`; the three board nits.
-- Next: tests green, each new control removed once to see a test fail, one real rehearsal (`ELENCHUS_DRY_RUN=1`, copied state, a scratch clone whose main is this branch), PR, CI.
+- Checked: each new control removed once makes a test fail; one real rehearsal on 12-27 (dry run, copied state) passed every check in five minutes, with one session.
+- Not checked live: the repair, because the rehearsal's edit was accepted the first time.
+- Decided: a long window is not cut into parts. The rehearsal's session read 29% of a two-month plan, the end of each class; a class keeps only its three newest incidents, so folding the oldest part first ends in the same catalog. The PR counts what is left out.
+- Next: CI green, review, merge.
 - Verify: `uv run pytest -q tests/test_elenchus_foldback.py tests/test_bug_classes.py tests/test_elenchus_ledger.py tests/test_board_script.py tests/test_schole_remind.py`.
 - After the merge: update the installed techne plugin (the timer runs the installed copy), and copy `schole-remind.service` again to `~/.config/systemd/user/`. `techne-board-sync.service` there still starts the newest folder by date; it is not in this repo.
 
