@@ -385,7 +385,9 @@ def test_a_script_that_cannot_find_its_own_folder_stops_and_logs_why(world):
 def test_a_state_folder_that_cannot_be_made_reaches_the_journal(world):
     world["state"].write_text("a file where the folder should be")
     proc = run(world)
-    assert proc.returncode != 0 and str(world["state"]) in proc.stderr
+    # The script's own words: not every mkdir names the folder (uutils, on Ubuntu 26.04).
+    assert proc.returncode == 1
+    assert f"elenchus-foldback: cannot make {world['dir']}" in proc.stderr
 
 
 def test_the_shell_is_asked_apart_from_the_terminal(world):

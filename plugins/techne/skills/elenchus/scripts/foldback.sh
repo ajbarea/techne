@@ -14,7 +14,7 @@ dry="${ELENCHUS_DRY_RUN:-}"
 advance() { [ -n "$dry" ] || echo "$1" >"$state/last-fold"; }
 owner="${gh_repo%%/*}"
 state="${XDG_STATE_HOME:-$HOME/.local/state}/elenchus"
-mkdir -p "$state"
+mkdir -p "$state" || { echo "elenchus-foldback: cannot make $state" >&2; exit 1; }
 log="$state/foldback.log"
 if [ -f "$log" ] && [ "$(stat -c %s "$log")" -gt 1048576 ]; then
     mv -f "$log" "$log.1"
