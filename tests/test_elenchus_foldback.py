@@ -250,6 +250,10 @@ def test_the_newest_pr_of_the_branch_counts(world):
     seed_state(world, f"{PENDING_UNTIL} chore/catalog-fold-2026-10-20\n")
     assert run(world, STUB_STATE="none", STUB_EARLIER=earlier).returncode == 0, log(world)
     assert plan_since(world) == PENDING_UNTIL  # opened in the second the fold began
+    seed_state(world, f"{PENDING_UNTIL} chore/catalog-fold-2026-10-20\n")
+    earlier = earlier.replace("MERGED", "CLOSED")
+    assert run(world, STUB_STATE="MERGED", STUB_EARLIER=earlier).returncode == 0, log(world)
+    assert plan_since(world) == PENDING_UNTIL
 
 
 def test_an_empty_window_file_stops_the_run_and_says_what_to_do(world):
@@ -1040,6 +1044,8 @@ def test_a_check_that_crashes_stops_the_run(checked, step, said, code):
     )
     assert fold(checked, "good good").returncode == 1
     assert sessions_run(checked) == (0 if step == "session-plan" else 1)
+    if step == "missed":
+        assert "could not be noted for the next one; nothing pushed" in checked["ran"].stderr
     assert pushed(checked) is None and kept_window(checked)
 
 
