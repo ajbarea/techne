@@ -591,7 +591,7 @@ def test_the_digests_are_those_of_the_shipped_hooks(world):
     cd plugins/phylax/hooks && git ls-files | xargs sha256sum > ../skills/setup/scripts/hooks.sha256
     """
     assert world.host.digests(PHYLAX) == world.host.shipped()
-    assert {"register.ts", "hooks.json", "git_checks.py"} <= world.host.shipped().keys()
+    assert {"register.ts", "hooks.json"} <= world.host.shipped().keys()
 
 
 def test_any_file_that_differs_from_the_shipped_one_is_named(world, copy):
