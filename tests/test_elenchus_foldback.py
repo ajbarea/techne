@@ -46,7 +46,7 @@ case "$1 $2" in
     [ "${STUB_PR:-}" != fails ] || exit 1
     echo "$*" >"$STUB_DIR/pr"
     [ "${STUB_PR:-}" != late ] || { echo 1 >"$STUB_DIR/opened"; exit 1; } ;;
-"api -X") ;;
+"api -X") printf "%b" "${STUB_CLOSED:-}" ;;
 *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac
 """
@@ -62,6 +62,12 @@ GITLEAKS = '#!/bin/bash\necho "$*" >>"$STUB_DIR/gitleaks-ran"\n'
 UV = '#!/bin/bash\necho "$*" >>"$STUB_DIR/uv-ran"\n'
 # What a systemd user service gets: no folder of the user's own (#639).
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+# The variables a user service has that a program here could read (systemd.exec(5)). The job gets
+# these and no other, so what it needs beyond them it has to set itself.
+UNIT_ENV = {"HOME", "LANG", "LOGNAME", "PATH", "SHELL", "USER"}
+# What a test may add: what the stand-ins read, and the job's own switches.
+TEST_ENV = re.compile(r"STUB_\w+|ELENCHUS_\w+")
+IDENTITY = "[user]\n\tname = t\n\temail = t@t\n"
 
 
 # The user's shell, without the machine's own /etc/profile: that may put claude on PATH.
@@ -125,7 +131,8 @@ def world(tmp_path, system):
     program(bin_dir / "gitleaks", GITLEAKS)
     program(home / ".local" / "bin" / "uv", UV)
     program(home / ".local" / "bin" / "claude", CLAUDE)
-    state = tmp_path / "state"
+    (home / ".gitconfig").write_text(IDENTITY)
+    state = home / ".local" / "state"
     return {"repo": repo, "bin": bin_dir, "state": state, "dir": state / "elenchus",
             "home": home, "stub": tmp_path, "system": system,
             "shell": program(tmp_path / "login-shell", LOGIN_SHELL)}  # fmt: skip
@@ -134,19 +141,18 @@ def world(tmp_path, system):
 def run(world, **env) -> subprocess.CompletedProcess:
     """The fold-back with the environment of a systemd user service and an empty home, so a
     claude or uv of the machine the tests run on is never found."""
-    author = {f"GIT_{who}_{what}": "t@t" for who in ("AUTHOR", "COMMITTER")
-              for what in ("NAME", "EMAIL")}  # fmt: skip
     full = {
-        **author,
         "HOME": str(world["home"]),
         "LANG": "C.UTF-8",
+        "LOGNAME": getpass.getuser(),
         "PATH": f"{world['bin']}:{world['system']}",
-        "PYTHONDONTWRITEBYTECODE": "1",
         "SHELL": str(world["shell"]),
+        "USER": getpass.getuser(),
         "STUB_DIR": str(world["stub"]),
-        "XDG_STATE_HOME": str(world["state"]),
         **env,
     }
+    more = {name for name in full if name not in UNIT_ENV and not TEST_ENV.fullmatch(name)}
+    assert not more, f"the timer's unit does not set {more}"
     world["ran"] = subprocess.run(
         ["bash", str(FOLDBACK), str(world["repo"])],
         env=full,
@@ -245,9 +251,9 @@ def test_a_second_run_waits_for_the_first(world):
             fh.close()
 
 
-def finding(world, pr=1, cls="a-b", repo="techne", line="x") -> None:
+def finding(world, pr=1, cls="a-b", repo="techne", line="x", ago=1) -> None:
     """One finding in the window, so the run has something to curate."""
-    when = dt.datetime.now(dt.UTC) - dt.timedelta(hours=1)
+    when = dt.datetime.now(dt.UTC) - dt.timedelta(hours=ago)
     record = {"ts": when.isoformat(), "repo": repo, "pr": str(pr),
               "round": 1, "severity": "Blocking", "class": cls, "line": line}  # fmt: skip
     world["dir"].mkdir(parents=True, exist_ok=True)
@@ -457,6 +463,7 @@ def test_a_missing_flock_is_not_taken_for_another_run(world):
 
 
 def test_a_state_folder_that_cannot_be_made_reaches_the_journal(world):
+    world["state"].parent.mkdir(parents=True, exist_ok=True)
     world["state"].write_text("a file where the folder should be")
     proc = run(world)
     # The script's own words: not every mkdir names the folder (uutils, on Ubuntu 26.04).
@@ -554,15 +561,19 @@ EDITS = {
     "slug": "techne#1 r1 (2026-12-01): it broke other-org/hidden-thing.",
     "cut": "techne#1 r1 (2026-12-01): it broke hidden-thing.",
 }
+C_D = "pharos#2 (2026-10): old."
+C_D_BAD = "techne#5 r1 (2026-12-01): it broke quillfeather."
+C_D_GOOD = "techne#5 r1 (2026-12-01): it broke too."
 # What the findings outside the list say, all made up.
 OTHER_LINE = "src/valves/poll_loop.py: `readValveState` waits for other-org/hidden-thing"
 # The nth session of a run makes the nth edit: one of EDITS, or what the case below says.
 SESSIONS = f"""#!/bin/bash
 echo "$*" >>"$STUB_DIR/claude-ran"
-echo "$CLAUDE_CODE_DISABLE_AUTO_MEMORY" >>"$STUB_DIR/memory-ran"
+echo "$CLAUDE_CODE_DISABLE_AUTO_MEMORY$CLAUDE_CODE_DISABLE_CLAUDE_MDS" >>"$STUB_DIR/memory-ran"
 n=$(($(cat "$STUB_DIR/n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/n"
-for folder in "$XDG_STATE_HOME"/elenchus/curate-*/; do
+for folder in "$HOME"/.local/state/elenchus/curate-*/; do
     cp "$folder/plan.json" "$STUB_DIR/plan-$n"
+    cp "$folder/words.txt" "$STUB_DIR/words-$n"
     [ -f "$folder/failure.txt" ] && cp "$folder/failure.txt" "$STUB_DIR/failure-$n"
 done
 edit="$(cut -d' ' -f"$n" <<<"$STUB_SESSIONS")"
@@ -608,7 +619,7 @@ def checked(world):
         (seed / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / path, seed / path)
     head = "<!-- budget: 90 words -->\n# Catalog\n\n## Learned classes\n\n"
-    rest = "\n" + ENTRY.format("c-d", "pharos#2 (2026-10): old.")
+    rest = "\n" + ENTRY.format("c-d", C_D)
     (seed / CATALOG).write_text(head + ENTRY.format("a-b", "pharos#1 (2026-10): old.") + rest)
     (seed / ".gitignore").write_text(".venv/\n__pycache__/\n")
     git(seed, "add", "-A")
@@ -623,12 +634,16 @@ def checked(world):
         "gone": good,
         "renamed": good + rest.replace("c-d", "c-e"),
         "two": edits["unlisted"].replace("pharos#2", "talks#2"),
+        "mixed": good + rest.replace(C_D, C_D_BAD),
+        "worse": edits["unlisted"].replace(C_D, C_D_BAD),
+        "both": good + rest.replace(C_D, C_D_GOOD),
+        "grown": good + rest.replace(C_D, C_D_GOOD.replace("too", "too" + " word" * 60)),
     }
     for name, text in edits.items():
         (world["stub"] / f"edit-{name}").write_text(text)
     program(world["bin"] / "gh", REAL_GH)
     # Settings that change what git shows, sends or reads, in each place a machine has them.
-    (world["home"] / ".gitconfig").write_text(HOSTILE_GIT)
+    (world["home"] / ".gitconfig").write_text(IDENTITY + HOSTILE_GIT)
     with (world["repo"] / ".git" / "config").open("a") as config:
         config.write(HOSTILE_GIT)
     attributes = world["home"] / ".config" / "git" / "attributes"
@@ -678,7 +693,7 @@ def test_the_session_may_name_only_what_the_catalog_test_accepts(checked):
     assert "talks" not in listed.read_text().split()
     assert fold(checked, "told", STUB_PUBLIC="techne pharos talks").returncode == 0, log(checked)
     asked = ran(checked, "claude")
-    assert "as `name#PR`: pharos, techne." in asked and "talks" not in asked
+    assert "for these repos only: pharos, techne." in asked and "talks" not in asked
     assert sessions_run(checked) == 1 and pushed(checked)
 
 
@@ -718,6 +733,7 @@ def test_an_edit_the_checks_accept_needs_one_session(checked):
         ("cut", "'hidden-thing'"),
         ("budget", "the budget line must stay <!-- budget: 90 words -->"),
         ("budgets", "the budget line must stay <!-- budget: 90 words -->"),
+        ("grown", "over the budget. Longer than before: c-d by "),
         ("gone", "the class heading is gone or changed: ### c-d: A class"),
         ("renamed", "the class heading is gone or changed: ### c-d: A class"),
         ("two", "c-d: incident is at 'talks#2'"),
@@ -736,6 +752,95 @@ def test_a_refused_edit_is_repaired_once_from_the_exact_failure(checked, edit, r
     assert ran(checked, "uv").count("check_private_names") == 2
 
 
+@pytest.mark.parametrize("repair", ["mixed", "worse", "dies"])
+def test_an_entry_still_refused_is_put_back_and_the_rest_is_published(checked, repair):
+    finding(checked, pr=5, cls="c-d")
+    # When the repair makes a good entry worse, that one is put back too.
+    code = 1 if repair == "worse" else 0
+    assert fold(checked, f"mixed {repair}").returncode == code, log(checked)
+    if repair == "worse":
+        assert "the checks refused every entry of the edit" in checked["ran"].stderr
+        assert pushed(checked) is None and kept_window(checked)
+        return
+    got = pushed(checked) or ""
+    assert GOOD_LINE in got and C_D in got and "quillfeather" not in got
+    body = (checked["stub"] / "pr").read_text()
+    assert "or the word budget was full: c-d. The next fold is offered their findings" in body
+    assert "not cited: c-d: techne#5." in body and "quillfeather" not in body
+    noted = json.loads((checked["dir"] / "again-next.json").read_text())
+    assert noted == {name: {"since": OLD, "folds": 1} for name in ("c-d", "new: c-d")}
+
+
+def merge_and_fold_again(world, sessions: str) -> dict:
+    """The last fold's PR is merged; the plan the next day's session gets."""
+    origin = world["stub"] / "origin.git"
+    (at,) = branches(world)
+    git(origin, "update-ref", "-d", at.split()[1])  # the day is the same, so its branch goes
+    (world["stub"] / "n").unlink()
+    fold(world, sessions)
+    return json.loads((world["stub"] / "plan-1").read_text())
+
+
+def test_the_next_fold_reads_a_put_back_entry_s_findings_again(checked):
+    finding(checked, pr=5, cls="c-d", line="broke")
+    assert fold(checked, "mixed mixed").returncode == 0, log(checked)
+    finding(checked, pr=6, line="too", ago=2 / 3600)
+    plan = merge_and_fold_again(checked, "both")
+    assert (checked["dir"] / "last-fold").read_text().strip() != OLD
+    lines = {cls: [i["line"] for i in items] for cls, items in plan["incidents"].items()}
+    assert lines == {"a-b": ["too"], "c-d": ["broke"]}  # a-b's older finding was published
+    assert C_D_GOOD in (pushed(checked) or "")
+    assert json.loads((checked["dir"] / "again-next.json").read_text()) == {}
+
+
+def test_a_fold_pr_closed_unmerged_leaves_the_note_of_the_one_before(checked):
+    finding(checked, pr=5, cls="c-d")
+    assert fold(checked, "mixed mixed").returncode == 0, log(checked)
+    (checked["dir"] / "again.json").write_text("{}")
+    run(checked, STUB_STATE="CLOSED", STUB_SESSIONS="none", ELENCHUS_DRY_RUN="1")
+    assert (checked["dir"] / "again.json").read_text() == "{}"
+    run(checked, STUB_STATE="CLOSED", STUB_SESSIONS="none")
+    assert (checked["dir"] / "again.json").read_text() == "{}"
+
+
+def test_a_retirement_that_was_put_back_is_offered_again(checked):
+    (checked["dir"] / "last-fold").write_text("2026-12-20T00:00:00+00:00\n")
+    again = {"c-d": {"since": OLD, "folds": 1}}
+    (checked["dir"] / "again.json").write_text(json.dumps(again))
+    rows = "".join(f"Mechanical check: {cls}\\t2026-12-01T00:00:00Z\\n" for cls in ("a-b", "c-d"))
+    assert fold(checked, "good", STUB_CLOSED=rows).returncode == 0, log(checked)
+    assert json.loads((checked["stub"] / "plan-1").read_text())["retired"] == ["c-d"]
+
+
+def test_what_is_left_after_putting_back_gets_every_check_once_more(checked):
+    """The name scan is not one of the checks each entry gets by itself."""
+    uv = checked["home"] / ".local" / "bin" / "uv"
+    third = """"run python")
+    echo x >>"$STUB_DIR/scans"
+    [ "$(wc -l <"$STUB_DIR/scans")" != 3 ] || { echo found it; exit 1; }
+   """
+    program(uv, REAL_UV.replace('"run python")', third))
+    assert fold(checked, "mixed mixed").returncode == 1  # one recheck after
+    assert "the checks refused what was left of the edit" in checked["ran"].stderr
+    assert pushed(checked) is None and kept_window(checked)
+
+
+def test_an_entry_that_does_not_fit_waits_for_the_next_fold(checked):
+    finding(checked, pr=5, cls="c-d")
+    assert fold(checked, "grown grown").returncode == 0, log(checked)
+    got = pushed(checked) or ""
+    assert GOOD_LINE in got and C_D in got and len(got.split()) <= 90
+    assert "c-d" in json.loads((checked["dir"] / "again-next.json").read_text())
+
+
+@pytest.mark.parametrize("edit", ["budget", "budgets", "gone", "renamed"])
+def test_what_the_repair_did_not_give_back_is_put_back(checked, edit):
+    assert fold(checked, f"unlisted {edit}").returncode == 0, log(checked)
+    got = pushed(checked) or ""
+    assert GOOD_LINE in got and C_D in got and "c-e" not in got
+    assert got.count("budget:") == 1 and "budget: 90 words" in got
+
+
 @pytest.mark.parametrize(
     ("sessions", "reason"),
     [
@@ -744,13 +849,11 @@ def test_a_refused_edit_is_repaired_once_from_the_exact_failure(checked, edit, r
         ("unlisted teammate good", "the name acme-tools"),
         ("unlisted path good", "src/valves/poll_loop.py"),
         ("unlisted slug good", "other-org/hidden-thing"),
-        ("unlisted budget good", "the budget line must stay"),
-        ("unlisted gone good", "the class heading is gone"),
         ("unlisted undo", "the repair undid the edit"),
         ("unlisted stray", "changed more than the catalog"),
         ("unlisted venv", "changed more than the catalog"),
-        ("unlisted dies", "the repair session failed or timed out"),
-        ("unlisted sleeps", "the repair session failed or timed out"),
+        ("unlisted dies", "talks#197"),
+        ("unlisted sleeps", "talks#197"),
     ],
 )
 def test_a_repair_that_does_not_hold_pushes_nothing(checked, sessions, reason):
@@ -773,7 +876,7 @@ def test_a_dry_run_makes_every_check(checked):
     assert "acme-tools" in log(checked) and pushed(checked) is None
 
 
-@pytest.mark.parametrize(("job", "least", "most"), [(3600, 900, 900), (1000, 600, 700)])
+@pytest.mark.parametrize(("job", "least", "most"), [(3600, 900, 900), (1300, 600, 700)])
 def test_a_repair_gets_only_the_time_the_job_has_left(checked, job, least, most):
     assert fold(checked, "unlisted good", ELENCHUS_JOB_SECONDS=str(job)).returncode == 0
     first, second = map(int, (checked["stub"] / "limits").read_text().split())
@@ -782,7 +885,7 @@ def test_a_repair_gets_only_the_time_the_job_has_left(checked, job, least, most)
 
 def test_no_repair_starts_when_the_job_has_no_time_left(checked):
     assert fold(checked, "unlisted good", ELENCHUS_JOB_SECONDS="300").returncode == 1
-    assert "no time left for a repair" in checked["ran"].stderr
+    assert "no time left for a repair" in log(checked)
     assert "talks#197" in checked["ran"].stderr
     assert sessions_run(checked) == 1 and pushed(checked) is None and kept_window(checked)
 
@@ -854,6 +957,18 @@ def test_a_run_that_cannot_list_the_private_repos_stops_before_a_session(checked
     assert sessions_run(checked) == 0 and kept_window(checked)
 
 
+def test_the_session_can_look_up_each_word_it_may_use(checked):
+    finding(checked, pr=2, line="it broke quillfeather in lib/, too")
+    assert fold(checked, "good").returncode == 0, log(checked)
+    words = (checked["stub"] / "words-1").read_text().split("\n")
+    assert "broke" in words and "quillfeather" not in words
+    plan = json.loads((checked["stub"] / "plan-1").read_text())
+    assert [i["not_allowed"] for i in plan["incidents"]["a-b"]] == [
+        [], ["quillfeather", "lib/"]]  # fmt: skip
+    assert plan["words"]["budget"] == 90 and plan["words"]["free"] == 90 - plan["words"]["now"]
+    assert f"{checked['dir']}/curate-" in ran(checked, "claude").split("words.txt")[0]
+
+
 @pytest.mark.parametrize("step", ["session-plan", "edit", "commit"])
 @pytest.mark.parametrize(("said", "code"), [("", 1), ("", 2), ("found", 0)])
 def test_a_check_that_crashes_stops_the_run(checked, step, said, code):
@@ -893,7 +1008,7 @@ def test_both_sessions_only_read_and_edit(checked):
               f"--strict-mcp-config --add-dir {folder} --permission-mode acceptEdits "
               "--max-turns {} --no-session-persistence --output-format text")  # fmt: skip
     assert calls == [wanted.format(60), wanted.format(30)]
-    assert ran(checked, "memory").split() == ["1", "1"]  # auto memory is off
+    assert ran(checked, "memory").split() == ["11", "11"]  # no auto memory and no CLAUDE.md
 
 
 needs_gitleaks = pytest.mark.skipif(
@@ -952,7 +1067,7 @@ def test_the_scan_lets_an_ordinary_fold_through(checked, key):
 def test_a_hostile_addition_is_refused_and_not_pushed(checked, key, text, said):
     edit_saying(checked, "hostile", text.replace("{key}", key))
     assert fold(checked, "hostile hostile").returncode == 1
-    assert "refused the edit again after one repair" in checked["ran"].stderr
+    assert "refused every entry of the edit" in checked["ran"].stderr
     assert said in (checked["stub"] / "failure-2").read_text()
     assert pushed(checked) is None and kept_window(checked)
 
@@ -1013,7 +1128,8 @@ def test_a_machine_without_gitleaks_starts_no_session(checked):
 
 
 def test_a_machine_without_a_git_identity_starts_no_session(checked):
-    assert fold(checked, "good", GIT_AUTHOR_NAME="").returncode == 1
+    (checked["home"] / ".gitconfig").unlink()
+    assert fold(checked, "good").returncode == 1
     assert "git has no user.name" in checked["ran"].stderr and sessions_run(checked) == 0
 
 

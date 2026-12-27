@@ -200,8 +200,9 @@ def test_a_catalog_that_is_a_link_is_refused(world):
 )
 def test_which_listed_findings_a_session_gets(world, line, usable):
     plan(world, [line], new_seen_once={}, retired=["x"])
-    out = world["tmp"] / "session.json"
-    said = run(world, "session-plan", "--out", str(out))
+    out = world["tmp"] / "plan-of-the-session" / "plan.json"
+    out.parent.mkdir()
+    said = run(world, "session-plan", "--out", str(out.parent))
     assert said.stdout.strip() == ("2" if usable else "1"), said.stderr
     got = json.loads(out.read_text())
     assert [i["line"] for i in got["incidents"].get("a-b", [])] == ([line] if usable else [])
@@ -214,7 +215,143 @@ def test_a_finding_of_another_owners_repo_or_with_a_telling_tag_is_held(world):
         "half-written": [{**item, "owner": "other"}, {**item, "owner": "ACME"}],
         "vault-tools": [{**item, "owner": ""}],
     }, unknown_slugs={"drain": [{**item, "owner": "", "pr": "fix/vault-tools"}]})  # fmt: skip
-    assert run(world, "session-plan", "--out", str(world["tmp"] / "s")).stdout.strip() == "1"
+    assert run(world, "session-plan", "--out", str(world["tmp"])).stdout.strip() == "1"
+
+
+def test_a_session_gets_the_newest_prs_of_a_class_and_every_word_it_may_use(world):
+    item = {"owner": "", "repo": "techne", "line": "the drain in quench", "round": 1}
+    rows = [{**item, "pr": str(n), "ts": f"2026-12-0{n}"} for n in (4, 1, 5, 2, 3)]
+    rows += [{**item, "pr": "5", "ts": "2026-12-01"}, {**item, "pr": "fix/x", "ts": "2026-12-09"}]
+    (world["tmp"] / "plan.json").write_text(json.dumps({"incidents": {"a-b": rows}}))
+    out = world["tmp"] / "out"
+    out.mkdir()
+    assert run(world, "session-plan", "--out", str(out)).stdout.strip() == "4"
+    got = json.loads((out / "plan.json").read_text())
+    assert [i["pr"] for i in got["incidents"]["a-b"]] == ["4", "5", "3", "5"]
+    assert got["incidents"]["a-b"][0]["not_allowed"] == ["quench"]
+    now = len(BEFORE.split())
+    assert got["words"] == {"budget": 90, "now": now, "free": 90 - now}
+    words = (out / "words.txt").read_text().split("\n")
+    assert {"drain", "check_private_names.py", "written"} <= set(words)
+    assert not {"quench", "unseen", "5gb;"} & set(words)
+
+
+OLD_ENTRY = "### a-b: A class\n\n- **Incidents:** techne#1 (2026-10): the drain is lost."
+OTHER = "### c-d: A class\n\n- **Incidents:** techne#2 (2026-10): the exit is lost."
+THIRD = "### e-f: A class\n\n- **Incidents:** techne#3 (2026-10): the deploy is lost."
+HEAD = "<!-- budget: {} words -->\n# Catalog\n\n## Learned"
+SINCE = "2026-12-01T00:00:00+00:00"
+
+
+@pytest.fixture
+def three(world):
+    """A catalog of three classes with four words free, and a keeper of an edit of it."""
+    base = [OLD_ENTRY, OTHER, THIRD]
+    count = len("\n\n".join([HEAD, *base]).split())
+    head = HEAD.format(count + 4)
+    path = world["repo"] / pub.CATALOG
+    path.write_text("\n\n".join([head, *base]) + "\n")
+    git(world["repo"], "commit", "-q", "-am", "three")
+    world["base"] = git(world["repo"], "rev-parse", "HEAD")
+    plan(world, ["the drain"], since=SINCE, unknown_slugs={"odd": []}, new_classes={
+        "late-exit": [{"owner": "", "repo": "techne", "pr": "4", "line": "late", "round": 1,
+                       "ts": "2026-12-01"}]})  # fmt: skip
+
+    def keeper(*parts: str, tests: str = "true", code: int = 0) -> str:
+        path.write_text("\n\n".join([head, *parts]) + "\n")
+        out = run(world, "keep", "--again", str(world["tmp"] / "again"),
+                  "--next", str(world["tmp"] / "next"), "--tests", "bash", "-c", tests)  # fmt: skip
+        assert out.returncode == code, out.stderr
+        world["said"] = out.stdout + out.stderr
+        text = path.read_text() if code == 0 else ""
+        assert text.startswith(head) or code
+        return text
+
+    return keeper
+
+
+def grown(entry: str, words: int) -> str:
+    return entry.replace("lost.", "lost" + " late" * words + ".")
+
+
+def noted(world) -> dict:
+    return json.loads((world["tmp"] / "next").read_text())
+
+
+def test_each_entry_is_kept_or_put_back_by_itself(world, three):
+    text = three(grown(OLD_ENTRY, 1), OTHER.replace("exit", "quench"), grown(THIRD, 1))
+    assert pub.entries(text) == {
+        "a-b": grown(OLD_ENTRY, 1), "c-d": OTHER, "e-f": grown(THIRD, 1)}  # fmt: skip
+    assert "budget was full: c-d. The next fold is offered" in world["said"]
+    assert set(noted(world)) == {"c-d", "new: c-d", "new: late-exit", "odd"}
+    assert noted(world)["c-d"] == {"since": SINCE, "folds": 1}
+
+
+def test_an_entry_that_shrinks_makes_room_then_new_classes_come_first(world, three):
+    new = "### late-exit: A late exit\n\n- **Incidents:** techne#4 (2026-12): late."
+    room = len(new.split()) - 4
+    shorter = THIRD.replace("the deploy is lost.", "x").replace("x", "lost.")
+    assert room > len(THIRD.split()) - len(shorter.split())  # so the new class does not fit yet
+    text = three(grown(OLD_ENTRY, 4), OTHER, shorter, new)
+    assert pub.entries(text) == {"a-b": grown(OLD_ENTRY, 4), "c-d": OTHER, "e-f": shorter}
+    assert "new classes: 1" in world["said"] and "late-exit" not in world["said"]
+    small = new.replace("- **Incidents:** techne#4 (2026-12): late.", "late.")
+    text = three(grown(OLD_ENTRY, 4), OTHER, shorter, small)
+    assert pub.entries(text) == {"a-b": OLD_ENTRY, "c-d": OTHER, "e-f": shorter, "late-exit": small}
+    assert "budget was full: a-b." in world["said"]
+    assert set(noted(world)) == {"a-b", "new: a-b", "odd"}
+
+
+def test_what_an_edit_did_outside_the_entries_is_undone(world, three):
+    text = three("## More\n\nthe drain", OLD_ENTRY, grown(OTHER, 1), THIRD.replace("e-f", "e-x"))
+    assert pub.entries(text) == {"a-b": OLD_ENTRY, "c-d": grown(OTHER, 1), "e-f": THIRD}
+    assert "More" not in text
+    assert "e-f, new classes: 1." in world["said"]
+
+
+def test_an_edit_with_nothing_to_keep_leaves_the_file_as_it_was(world, three):
+    three(OLD_ENTRY.replace("drain", "quench"), OTHER, THIRD)
+    assert git(world["repo"], "status", "--porcelain", "-uno") == ""
+
+
+def test_an_edit_made_through_a_link_is_not_written_through_it(world, three):
+    path, outside = world["repo"] / pub.CATALOG, world["tmp"] / "outside"
+    three(OLD_ENTRY, OTHER, THIRD)
+    outside.write_text("mine")
+    path.unlink()
+    path.symlink_to(outside)
+    out = run(world, "keep", "--again", str(world["tmp"] / "again"),
+              "--next", str(world["tmp"] / "next"), "--tests", "true")  # fmt: skip
+    assert out.returncode == 0, out.stderr
+    assert outside.read_text() == "mine" and not path.is_symlink()
+    assert git(world["repo"], "status", "--porcelain", "-uno") == ""
+
+
+def test_the_catalog_s_own_tests_judge_each_entry_too(world, three):
+    refuses = f"! grep -q 'exit is lost late' {pub.CATALOG}"
+    text = three(grown(OLD_ENTRY, 1), grown(OTHER, 1), THIRD, tests=refuses)
+    assert pub.entries(text) == {"a-b": grown(OLD_ENTRY, 1), "c-d": OTHER, "e-f": THIRD}
+    three(grown(OLD_ENTRY, 1), OTHER, THIRD, tests="exit 2", code=2)
+    assert "the catalog tests did not run (2)" in world["said"]
+
+
+def test_findings_are_offered_three_times_and_then_the_older_ones_no_more(world, three):
+    refused = [OLD_ENTRY.replace("drain", "quench"), OTHER, THIRD]
+    first = "2026-11-01T00:00:00+00:00"
+    (world["tmp"] / "again").write_text(json.dumps({"a-b": {"since": first, "folds": 1}}))
+    three(*refused)
+    assert noted(world)["a-b"] == {"since": first, "folds": 2}
+    (world["tmp"] / "next").rename(world["tmp"] / "again")
+    three(*refused)
+    assert noted(world)["a-b"] == {"since": SINCE, "folds": 1}
+    assert "but no longer the older ones of: a-b." in world["said"]
+
+
+def test_a_new_class_has_a_name_of_the_plan(world, three):
+    text = three(OLD_ENTRY, OTHER, THIRD, "### late-drain: A drain")
+    assert "late-drain" not in text
+    (world["repo"] / pub.CATALOG).write_text(text + "\n### late-drain: A drain\n")
+    assert "'late-drain' is not a new class of the plan" in run(world, "edit").stdout
 
 
 def test_no_private_repo_to_recognize_is_no_verdict(world):

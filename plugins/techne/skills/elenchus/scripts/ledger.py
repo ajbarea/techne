@@ -183,7 +183,13 @@ def fold(args: argparse.Namespace) -> int:
     retired = retired_slugs(text)
     since = aware(dt.datetime.fromisoformat(args.since)) if args.since else ago(1)
     until = aware(dt.datetime.fromisoformat(args.until)) if args.until else None
-    recent = read(since, until)
+    # A class the last fold could not publish is read from the start of that fold's window.
+    again: dict[str, dt.datetime] = {}
+    if args.again and pathlib.Path(args.again).exists():
+        noted = json.loads(pathlib.Path(args.again).read_text(encoding="utf-8"))
+        again = {cls: aware(dt.datetime.fromisoformat(v["since"])) for cls, v in noted.items()}
+    first = min([since, *again.values()])
+    recent = [r for r in read(first, until) if r["when"] >= again.get(r["class"], since)]
     incidents: dict[str, list[dict]] = defaultdict(list)
     new: dict[str, list[dict]] = defaultdict(list)
     unknown: dict[str, list[dict]] = defaultdict(list)
@@ -202,7 +208,9 @@ def fold(args: argparse.Namespace) -> int:
     # A `new:` name counts PRs over the week and the window, as the ladder does: two hits on
     # different days are still two PRs. A name seen in this window is listed with every record
     # of it, so the curator sees each PR that found it.
-    span = read(min(since, ago(args.days)), until)
+    start = min(since, ago(args.days))
+    span = [r for r in read(min(start, first), until)
+            if r["when"] >= min(start, again.get(r["class"], start))]  # fmt: skip
     new_prs: dict[str, set[tuple[str, str]]] = defaultdict(set)
     new_all: dict[str, list[dict]] = defaultdict(list)
     for r in span:
@@ -246,6 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--since", help="ISO time; default 24 hours ago; no zone means UTC")
     f.add_argument("--until", help="ISO time the window ends (exclusive); default now")
     f.add_argument("--days", type=float, default=7)
+    f.add_argument("--again", help="JSON: the classes to read from an earlier time, and from when")
     args = ap.parse_args(argv)
     return {"append": append, "checklist": checklist, "fold": fold}[args.cmd](args)
 

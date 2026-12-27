@@ -260,3 +260,36 @@ def test_counting_ignores_owner_and_case_while_the_plan_keeps_the_name(tmp_path)
     assert "no class found" in run(tmp_path, "checklist").stdout  # one PR, not two
     plan = json.loads(run(tmp_path, "fold", "--catalog", str(catalog)).stdout)
     assert {i["repo"] for i in plan["incidents"]["boundary-input"]} == {"Repo", "repo"}
+
+
+def test_a_class_the_last_fold_put_back_is_read_again_from_its_own_time(tmp_path):
+    """And no other class is: neither its incidents nor the PRs that make a name a new class."""
+    catalog = tmp_path / "bug-classes.md"
+    catalog.write_text(CATALOG)
+    now = dt.datetime.now(dt.UTC)
+    rows = []
+    for days, pr in ((40, 1), (20, 2), (0.5, 3)):
+        ts = (now - dt.timedelta(days=days)).isoformat()
+        for cls in ("boundary-input", "vacuous-guard", "new: one", "new: two"):
+            rows.append(
+                {"ts": ts, "repo": "r", "pr": str(pr), "round": 1, "class": cls, "line": "x"}
+            )
+    write(tmp_path, *rows)
+    since = (now - dt.timedelta(days=30)).isoformat()
+    again = tmp_path / "again.json"
+    again.write_text(
+        json.dumps({c: {"since": since, "folds": 1} for c in ("boundary-input", "new: one")})
+    )
+    window = (now - dt.timedelta(days=1)).isoformat()
+    out = run(tmp_path, "fold", "--catalog", str(catalog), "--since", window, "--again", str(again))
+    plan = json.loads(out.stdout)
+    prs = {cls: [i["pr"] for i in items] for cls, items in plan["incidents"].items()}
+    assert prs == {"boundary-input": ["2", "3"], "vacuous-guard": ["3"]}
+    assert {c: [i["pr"] for i in v] for c, v in plan["new_classes"].items()} == {"one": ["2", "3"]}
+    assert list(plan["new_seen_once"]) == ["two"]
+    assert (
+        run(
+            tmp_path, "fold", "--catalog", str(catalog), "--again", str(tmp_path / "none")
+        ).returncode
+        == 0
+    )

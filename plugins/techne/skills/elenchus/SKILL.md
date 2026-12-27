@@ -106,7 +106,7 @@ python3 "<plugin-root>/skills/elenchus/scripts/ledger.py" append --repo <owner/n
   --class <slug or "new: <short name>"> --line "<the finding in one line>"
 ```
 
-The ledger stays on this machine (`~/.local/state/elenchus/findings.jsonl`), so a private repo's name is fine there; it never reaches the catalog.
+The ledger stays on this machine (`~/.local/state/elenchus/findings.jsonl`), so a private repo's name is fine there: the daily fold-back does not read a private repo's findings into the catalog. A finding of a repo on `scripts/public-repos.txt` is different. What its line says may be published in the catalog, in ordinary words, so write that line as you would write in the public repo itself.
 
 ### Phase 5 — Post the distilled summary
 If an open PR exists for the branch under review and its **Author** (defined under **Only on someone else's PR** below) is not the account owner (`Author ≠ account owner`), post the distilled summary (contract in **Posting the summary** below) as a **single** `gh pr comment`. This is default behavior, not opt-in — the review of record belongs on the PR. Skip when there is no PR, when `Author == account owner`, or when the invoker explicitly said to keep it local; the report then stays in-session (Blocking or Should-fix findings still open when the review loop ends go to its linked issue, when one exists; see **When the review loop ends**).

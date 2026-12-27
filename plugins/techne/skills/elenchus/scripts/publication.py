@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """What foldback.sh may show a curation session, and what it may publish.
 
-    publication.py session-plan OPTIONS --out FILE    the plan a session gets
+    publication.py session-plan OPTIONS --out DIR     the plan a session gets, and the word list
     publication.py missed OPTIONS                     what the edited catalog leaves out
     publication.py edit OPTIONS                       checks the catalog as edited on disk
+    publication.py keep OPTIONS --again F --next F --tests COMMAND...
+                                                      puts back each entry a check refuses
     publication.py commit OPTIONS --commit SHA --branch B --title T --body X
 
 `edit` and `commit` say what a text MAY hold and refuse the rest (Rule): printable ASCII, and only
@@ -31,7 +33,9 @@ from pathlib import Path
 
 CATALOG = "plugins/techne/skills/elenchus/references/bug-classes.md"
 MAX_INCIDENTS = 3  # what one catalog entry holds, by the catalog's own header
+MAX_FOLDS = 3  # how often the same findings are offered again after a check refused their entry
 GIT_SECONDS = 60
+TEST_SECONDS = 60
 GROUPS = ("incidents", "new_classes", "new_seen_once", "unknown_slugs")
 
 PRINTABLE = {chr(n) for n in range(32, 127)} | {"\n"}
@@ -53,6 +57,7 @@ LOCAL = re.compile(
     r"|\$\{?\w+\}?/|[a-z]:\\|\\\\\w)|\bfile:",
     re.I,
 )
+HEADING = re.compile(r"### (?:\d+\. )?([a-z0-9]+(?:-[a-z0-9]+)*): ")
 PAIR = re.compile(r"([\w.-]+)/([\w.-]+)")
 APART = "\n|\n"  # between two texts, so that no name is read across them
 
@@ -143,17 +148,24 @@ class Rule:
     def faults(self, data: bytes) -> list[str]:
         """What DATA holds that the rule does not allow, each with its line."""
         found = []
-        text = data.decode("utf-8", "backslashreplace")
+        text = decoded(data)
         if ALLOW in text.lower():
             found.append(f"a `{ALLOW}` mark, which hides its line from the secret scan")
         found += [f"the name {name}" for name in sorted(self.named(text) - self.said_before)]
         for number, line in enumerate(text.split("\n"), 1):
             odd = {c for c in line if c not in PRINTABLE}
             found += [f"line {number}: the character U+{ord(c):04X}" for c in sorted(odd)]
-            said = {p for p in pieces(line) if not re.search(r"[/\\]", p) and not self.may_say(p)}
             found += [f"line {number}: the path {p!a}" for p in sorted(paths(line) - self.paths)]
-            found += [f"line {number}: {p!a}" for p in sorted(said)]
+            found += [f"line {number}: {p!a}" for p in self.unsayable(line)]
         return found
+
+    def unsayable(self, line: str) -> list[str]:
+        """The words of LINE the rule refuses; its paths have a rule of their own."""
+        return sorted(p for p in pieces(line) if not (re.search(r"[/\\]", p) or self.may_say(p)))
+
+
+def decoded(data: bytes) -> str:
+    return data.decode("utf-8", "backslashreplace")
 
 
 def plan_repos(node: object) -> set[str]:
@@ -229,21 +241,45 @@ class Judge:
         return not (ours or (self.rule.is_public(a) and self.rule.is_public(b)))
 
 
-def session_plan(args: argparse.Namespace) -> int:
-    """Write the plan the curation session gets, from usable findings alone, to OUT; print how
-    many things it holds."""
-    judge = Judge(args)
-    out: dict = {"incidents": {}, "new_classes": {}, "unknown_slugs": {}}
+def pr_of(item: dict) -> str:
+    return f"{item['repo'].lower()}#{item['pr']}"
+
+
+def newest(judge: Judge) -> dict[str, list[str]]:
+    """Per catalogued class, the `repo#PR` of its usable findings, the last found first. A finding
+    made under a branch name has no PR to cite."""
+    last: dict[str, dict[str, str]] = defaultdict(dict)
     for group, cls, item in judge.usable:
-        if group in out:
+        if group == "incidents" and item["pr"].isdigit():
+            last[cls][pr_of(item)] = max(item["ts"], last[cls].get(pr_of(item), ""))
+    return {cls: sorted(prs, key=lambda pr: prs[pr], reverse=True) for cls, prs in last.items()}
+
+
+def session_plan(args: argparse.Namespace) -> int:
+    """Write what the curation session gets to the folder OUT: plan.json, from usable findings
+    alone, and words.txt, the words it may use. Print how many things the plan holds. A class gets
+    the findings of as many PRs as its entry can hold."""
+    judge = Judge(args)
+    rule = judge.rule
+    offered = {cls: set(prs[:MAX_INCIDENTS]) for cls, prs in newest(judge).items()}
+    most, now = budget(rule.before), len(rule.before.split())
+    out: dict = {"words": {"budget": most, "now": now, "free": most - now}}
+    out |= {"incidents": {}, "new_classes": {}, "unknown_slugs": {}}
+    count = 0
+    for group, cls, item in judge.usable:
+        if group in out and (group != "incidents" or pr_of(item) in offered.get(cls, ())):
             row = {k: v for k, v in item.items() if k != "owner"}
+            row["not_allowed"] = rule.unsayable(item["line"])
+            row["not_allowed"] += sorted(paths(item["line"]) - rule.paths)
             out[group].setdefault(cls, []).append(row)
-    count = sum(len(items) for group in out.values() for items in group.values())
+            count += 1
     for key in ("retired", "retired_but_found"):
         out[key] = judge.plan.get(key, [])
         count += len(out[key])
     text = json.dumps(out, indent=1, ensure_ascii=False)
-    args.out.write_text(text + "\n", encoding="utf-8")
+    (args.out / "plan.json").write_text(text + "\n", encoding="utf-8")
+    words = sorted(w for w in rule.words if re.search(r"[a-z]", w) and set(w) <= PRINTABLE)
+    (args.out / "words.txt").write_text("\n".join(words) + "\n", encoding="utf-8")
     print(count)
     return 0
 
@@ -253,12 +289,10 @@ def missed(args: argparse.Namespace) -> int:
     could have been cited is named."""
     judge = Judge(args)
     text = (args.repo / CATALOG).read_text(encoding="utf-8")
-    older, uncited = 0, []
     count: dict[str, int] = defaultdict(int)
     for group, items in judge.plan.items():
         if group in ("incidents", "new_seen_once", "unknown_slugs"):
             count["all"] += sum(map(len, items.values()))
-    newest: dict[str, dict[str, str]] = defaultdict(dict)  # class: {`repo#PR`: its last finding}
     once = set()
     for group, cls, item in judge.usable:
         if group == "new_classes":
@@ -271,11 +305,8 @@ def missed(args: argparse.Namespace) -> int:
             count["branch"] += 1
         elif group == "unknown_slugs":
             count["unknown"] += 1
-        else:
-            pr = f"{item['repo'].lower()}#{item['pr']}"
-            newest[cls][pr] = max(item["ts"], newest[cls].get(pr, ""))
-    for slug, prs in newest.items():
-        ranked = sorted(prs, key=lambda pr: prs[pr], reverse=True)
+    older, uncited = 0, []
+    for slug, ranked in newest(judge).items():
         older += len(ranked[MAX_INCIDENTS:])
         entry = re.search(rf"^### (?:\d+\. )?{re.escape(slug)}: .*?(?=^### |\Z)", text, re.M | re.S)
         cited = set(re.findall(r"[\w.-]+#\d+", entry.group(0).lower())) if entry else set()
@@ -292,28 +323,127 @@ def missed(args: argparse.Namespace) -> int:
     return 0
 
 
-def lost(before: str, after: str) -> list[str]:
-    """What an edit must keep and did not: the word budget, and every class heading."""
-    found = []
+def budget(text: str) -> int:
+    found = re.search(r"<!--\s*budget:\s*(\d+)", text)
+    if not found:
+        raise ValueError("the catalog has no word budget")
+    return int(found.group(1))
+
+
+def parts(text: str) -> list[str]:
+    """The catalog cut before each heading; joined by a blank line they are the catalog again."""
+    return [part.strip("\n") for part in re.split(r"^(?=###? )", text, flags=re.M)]
+
+
+def key(part: str) -> str:
+    """The slug of the class PART is about, or its first line."""
+    heading = HEADING.match(part)
+    return heading.group(1) if heading else part.split("\n", 1)[0]
+
+
+def entries(text: str) -> dict[str, str]:
+    return {key(part): part for part in parts(text) if part.startswith("### ")}
+
+
+def new_names(judge: Judge) -> set[str]:
+    return {cls for group, cls, _ in judge.usable if group == "new_classes"}
+
+
+def catalog_faults(judge: Judge, data: bytes) -> list[str]:
+    """What is wrong with DATA as the next catalog: its text, and what an edit must keep, which is
+    the word budget and every class heading."""
+    before, after = judge.rule.before, decoded(data)
+    found = judge.rule.faults(data)
     if BUDGET.findall(before) != BUDGET.findall(after):
         found.append(f"the budget line must stay {' '.join(BUDGET.findall(before))}")
     lines = set(after.split("\n"))
-    return found + [
+    found += [
         f"the class heading is gone or changed: {line}"
         for line in before.split("\n")
         if line.startswith("### ") and line not in lines
     ]
-
-
-def catalog_faults(rule: Rule, data: bytes) -> list[str]:
-    return rule.faults(data) + lost(rule.before, data.decode("utf-8", "backslashreplace"))
+    old, new = entries(before), entries(after)
+    found += [f"{k!a} is not a new class of the plan" for k in new.keys() - old - new_names(judge)]
+    over = len(after.split()) - budget(before)
+    if over > 0:
+        grown = {k: len(part.split()) - len(old.get(k, "").split()) for k, part in new.items()}
+        longer = [f"{k} by {n}" for k, n in sorted(grown.items(), key=lambda kv: -kv[1]) if n > 0]
+        found.append(f"{over} words over the budget. Longer than before: {', '.join(longer)}")
+    return found
 
 
 def edit(args: argparse.Namespace) -> list[str]:
     path = args.repo / CATALOG
     if path.is_symlink():
         return ["the catalog is a link, not a file"]
-    return catalog_faults(Judge(args).rule, path.read_bytes())
+    return catalog_faults(Judge(args), path.read_bytes())
+
+
+def keep(args: argparse.Namespace) -> int:
+    """Rebuild the catalog from the base and each edited entry that passes every check, one at a
+    time; the rest stay as they were, and their findings are noted in NEXT for the next fold. Print
+    that for the PR. Entries that do not grow come first, then new classes, then the others."""
+    judge = Judge(args)
+    path = args.repo / CATALOG
+    before = judge.rule.before
+    old, now = entries(before), entries("" if path.is_symlink() else decoded(path.read_bytes()))
+    path.unlink()  # never written through a link
+    edited = {k: part for k, part in now.items() if old.get(k) != part}
+    kept: dict[str, str] = {}
+
+    def built(chosen: dict[str, str]) -> bytes:
+        same = [chosen.get(key(part), part) for part in parts(before)]
+        added = [part for k, part in chosen.items() if k not in old]
+        return ("\n\n".join(same + added) + "\n").encode()
+
+    def order(k: str) -> tuple[bool, bool, int]:
+        growth = len(edited[k].split()) - len(old.get(k, "").split())
+        return growth > 0, k in old, growth
+
+    for k in sorted(edited, key=order):
+        trial = built({**kept, k: edited[k]})
+        if catalog_faults(judge, trial):
+            continue
+        path.write_bytes(trial)
+        tests = subprocess.run(args.tests, cwd=args.repo, capture_output=True, check=False,
+                               timeout=TEST_SECONDS).returncode  # fmt: skip
+        if tests not in (0, 1):
+            raise ValueError(f"the catalog tests did not run ({tests})")
+        if tests == 0:
+            kept[k] = edited[k]
+    path.write_bytes(built(kept) if kept else before.encode())
+    back = (edited.keys() - kept) | (old.keys() - now)
+    again, given_up = offered_again(args, judge.plan, back, old.keys() | kept)
+    args.next.write_text(json.dumps(again, indent=1) + "\n", encoding="utf-8")
+    new = len(back - old.keys())
+    said = sorted(back & old.keys()) + ([f"new classes: {new}"] if new else [])
+    print(
+        "Left as they were, because a check refused the new text or the word budget was full: "
+        f"{', '.join(said) or 'none'}. The next fold is offered their findings again"
+        + (f", but no longer the older ones of: {', '.join(given_up)}." if given_up else ".")
+    )
+    return 0
+
+
+def offered_again(
+    args: argparse.Namespace, plan: dict, back: set[str], known: set[str]
+) -> tuple[dict[str, dict], list[str]]:
+    """From when on the next fold reads the findings of each ledger class whose entry was put
+    back, and the catalogued classes whose older findings had their last fold. A tag or a new name
+    without an entry may have been folded into one that was put back, so it is offered too."""
+    earlier = json.loads(args.again.read_text("utf-8")) if args.again.exists() else {}
+    classes = {name for slug in back for name in (slug, f"new: {slug}")}
+    classes |= {f"new: {name}" for name in plan.get("new_classes", {}) if name not in known}
+    classes |= set(plan.get("unknown_slugs", {}))
+    again, given_up = {}, []
+    for cls in sorted(classes if back else ()):
+        was = earlier.get(cls, {"since": plan["since"], "folds": 0})
+        if was["folds"] + 1 < MAX_FOLDS:
+            again[cls] = {"since": was["since"], "folds": was["folds"] + 1}
+        else:
+            again[cls] = {"since": plan["since"], "folds": 1}
+            given_up += [cls] if cls in known else []
+    return again, given_up
 
 
 def committed(repo: Path, base: str, commit: str) -> tuple[bytes, bytes]:
@@ -360,22 +490,22 @@ def secrets(repo: Path, texts: dict[str, bytes]) -> list[str]:
 
 def commit(args: argparse.Namespace) -> list[str]:
     message, catalog = committed(args.repo, args.base, args.commit)
-    rule = Judge(args).rule
-    found = [f"the catalog: {fault}" for fault in catalog_faults(rule, catalog)]
+    judge = Judge(args)
+    found = [f"the catalog: {fault}" for fault in catalog_faults(judge, catalog)]
     if not BRANCH.fullmatch(args.branch):
         found.append(f"the branch: {args.branch!a}")
     texts = {"message": message, "title": args.title.encode(), "body": args.body.encode()}
     for name, data in texts.items():
         if not data.strip():
             raise ValueError(f"the {name} is empty")
-        found += [f"the {name}: {fault}" for fault in rule.faults(data)]
+        found += [f"the {name}: {fault}" for fault in judge.rule.faults(data)]
     return found + [f"a secret in {at}" for at in secrets(args.repo, {"catalog": catalog, **texts})]
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for name in ("session-plan", "missed", "edit", "commit"):
+    for name in ("session-plan", "missed", "edit", "keep", "commit"):
         p = sub.add_parser(name)
         p.add_argument("--repo", required=True, type=Path, help="the worktree of the edit")
         p.add_argument("--base", required=True, help="the full id of the commit it was made on")
@@ -386,12 +516,17 @@ def main() -> int:
         p.add_argument("--owner", required=True, help="the GitHub owner, for owner/name slugs")
         if name == "session-plan":
             p.add_argument("--out", required=True, type=Path)
+        if name == "keep":
+            p.add_argument("--again", required=True, type=Path, help="what the last fold noted")
+            p.add_argument("--next", required=True, type=Path, help="what this fold notes")
+            p.add_argument("--tests", required=True, nargs=argparse.REMAINDER)
         if name == "commit":
             for text in ("--commit", "--branch", "--title", "--body"):
                 p.add_argument(text, required=True)
     args = parser.parse_args()
-    if args.cmd in ("session-plan", "missed"):
-        return {"session-plan": session_plan, "missed": missed}[args.cmd](args)
+    tell = {"session-plan": session_plan, "missed": missed, "keep": keep}
+    if args.cmd in tell:
+        return tell[args.cmd](args)
     found = {"edit": edit, "commit": commit}[args.cmd](args)
     print("\n".join(found))
     return 1 if found else 0
@@ -399,8 +534,8 @@ def main() -> int:
 
 if __name__ == "__main__":
     # Only this job's own git settings count, and gitleaks's own rules.
-    for key in [k for k in os.environ if k.startswith(("GIT_", "GITLEAKS_"))]:
-        del os.environ[key]
+    for setting in [k for k in os.environ if k.startswith(("GIT_", "GITLEAKS_"))]:
+        del os.environ[setting]
     os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1",
                       GIT_NO_REPLACE_OBJECTS="1")  # fmt: skip
     try:

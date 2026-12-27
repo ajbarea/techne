@@ -5,19 +5,21 @@
 # (docs/skills/elenchus.md). The curation session only reads and edits; commits, pushes, the
 # PR and the issues happen here, and nothing is pushed unless the catalog is the only file
 # changed, it kept its budget and classes, its tests pass and the scans ran and found nothing.
-# When a check refuses the edit, a second session gets the output and one try at a repair.
+# When a check refuses the edit, a second session gets the output and one try at a repair. Each
+# class entry that is still refused then goes back to its old text, and the rest is published.
 #
 # The catalog is written from findings of the repos on public-repos.txt alone: those are all the
 # sessions are given, and the PR counts the others. An edit, and in the end the commit and the
 # PR's text, may hold only what publication.py allows, and the commit it read is the one pushed.
 set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1 # a cache in the worktree would count as a change by the session
 
 model=claude-opus-5-6
 # The unit's TimeoutStartSec: systemd kills the job then, and it could not say why it failed.
 job_seconds="${ELENCHUS_JOB_SECONDS:-3600}"
 curate_seconds=1800
 repair_seconds=900   # at most; less when the job has less left
-publish_seconds=300  # kept for the checks after a repair, the push and the PR
+publish_seconds=600  # kept for the checks after a repair, the push and the PR
 
 repo="${1:?usage: foldback.sh <techne clone>}"
 gh_repo="${ELENCHUS_GH_REPO:-ajbarea/techne}"
@@ -138,6 +140,8 @@ if [ "$open_prs" != 0 ]; then
 fi
 
 # The last fold PR, now closed: merged moves the window to its end; closed unmerged keeps it.
+# The classes that PR had to leave as they were are read again from an earlier time.
+again="$state/again.json"
 if [ -f "$state/pending" ]; then
     read -r pend_until pend_branch <"$state/pending" || true
     if [ -z "${pend_branch:-}" ]; then
@@ -149,12 +153,17 @@ if [ -f "$state/pending" ]; then
         exit 1
     }
     if [ "$pend_state" = MERGED ]; then
+        if [ -n "$dry" ]; then
+            again="$state/again-next.json"
+        elif [ -f "$state/again-next.json" ]; then
+            mv -f "$state/again-next.json" "$again"
+        fi
         advance "$pend_until"
         since="$pend_until"
     fi
     [ -n "$dry" ] || rm -f -- "${state:?}/pending"
 fi
-find "${state:?}" -maxdepth 1 \( -name 'catalog-*.md' -o -name 'plan-*.json' \) -mtime +14 -delete
+find "${state:?}" -maxdepth 1 \( -name 'catalog-*.md' -o -name 'plan-*.json' -o -name 'again-2*.json' \) -mtime +14 -delete
 
 git -C "$repo" fetch -q origin
 if [ -d "$fold_wt" ] || git -C "$repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
@@ -178,7 +187,8 @@ private="${private//$'\n'/, }"
 current="$state/catalog-$day.md"
 git -C "$repo" show "origin/main:$catalog" >"$current"
 plan="$state/plan-$day.json"
-python3 "$here/ledger.py" fold --catalog "$current" --since "$since" --until "$until" >"$plan"
+python3 "$here/ledger.py" fold --catalog "$current" --since "$since" --until "$until" \
+    --again "$again" >"$plan"
 
 # Catalogued, unretired classes found in three or more PRs this week: one issue each.
 slugs="$(python3 -c '
@@ -206,12 +216,13 @@ retired="$(gh api -X GET search/issues --paginate \
     -f q="repo:$gh_repo is:issue is:closed reason:completed author:$owner \"Mechanical check:\" in:title" \
     --jq '.items[] | [.title, .closed_at] | @tsv' |
     python3 -c '
-import json, sys
-since, until = sys.argv[1], sys.argv[2]
-out = [t.split(": ", 1)[1] for t, closed in (l.rstrip("\n").split("\t") for l in sys.stdin if l.strip())
-       if t.startswith("Mechanical check: ") and since <= closed < until]
-print(json.dumps(out))
-' "$since" "$until")"
+import json, os, sys
+since, until, again = sys.argv[1:]
+again = json.load(open(again)) if os.path.exists(again) else {}
+rows = [l.rstrip("\n").split("\t") for l in sys.stdin if l.startswith("Mechanical check: ")]
+closed = {title.split(": ", 1)[1]: at for title, at in rows}
+print(json.dumps([c for c, at in closed.items() if again.get(c, {}).get("since", since) <= at < until]))
+' "$since" "$until" "$again")"
 records="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["records"])' "$plan")"
 if [ "$records" = 0 ] && [ "$retired" = "[]" ]; then
     echo "no new findings or retirements since $since"
@@ -267,28 +278,30 @@ publication() { # command $1 of publication.py, with what every one of them read
 # The curator reads a plan made for it, in a folder of its own: never the ledger or the full plan.
 cur="$state/curate-$day"
 mkdir -p "$cur"
-usable="$(publication session-plan --out "$cur/plan.json")" ||
+usable="$(publication session-plan --out "$cur")" ||
     stop "the session's plan could not be made"
 if [ "$usable" = 0 ]; then
     echo "no finding since $since that the catalog can be written from, of $records, and no retirement"
     advance "$until"
     exit 0
 fi
-# Session prompt $1 with its paths and the repo list filled in.
+# Session prompt $1 and the rule for the text, with the paths and the repo list filled in.
 prompt() {
     sed -e "s|{plan}|$cur/plan.json|" -e "s|{failure}|$cur/failure.txt|" \
-        -e "s|{public}|$public|" "$here/$1"
+        -e "s|{words}|$cur/words.txt|" -e "s|{public}|$public|" "$here/$1" "$here/text-rule.md"
 }
 # One session with prompt $3, for at most $1 seconds and $2 turns. Restricted: no user settings,
 # hooks, plugins or MCP servers; file tools stay in the worktree and the plan's folder; no Bash,
-# so nothing the session writes can run; and no auto memory, which could hold anything.
+# so nothing the session writes can run; and no auto memory or CLAUDE.md, the user's own included,
+# since those could hold anything (https://code.claude.com/docs/en/env-vars, 2026-12).
 session() {
-    (cd "$wt" && CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 timeout -k 30 "$1" claude -p "$3" --model "$model" --restricted \
-        --tools "Read,Edit,Glob,Grep" --strict-mcp-config --add-dir "$cur" \
-        --permission-mode acceptEdits --max-turns "$2" --no-session-persistence \
-        --output-format text)
+    (cd "$wt" && CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 \
+        timeout -k 30 "$1" claude -p "$3" --model "$model" --restricted --tools "Read,Edit,Glob,Grep" \
+        --strict-mcp-config --add-dir "$cur" --permission-mode acceptEdits --max-turns "$2" \
+        --no-session-persistence --output-format text)
 }
 changes() { git -C "$wt" status --porcelain --ignored --untracked-files=all; }
+catalog_tests=(uv run pytest -q --tb=short tests/test_bug_classes.py)
 fault="" # what the checks found wrong with the edit; not a file, which a full disk leaves empty
 # Every check of the edit, so that one repair sees all there is to fix: false when one refuses it,
 # with the reasons in fault. A check that could not run ends the job: no session can repair that.
@@ -297,7 +310,7 @@ accepted() {
     fault=""
     (cd "$wt" && uv sync -q) || stop "uv sync failed"
     rc=0
-    out="$(cd "$wt" && uv run pytest -q --tb=short tests/test_bug_classes.py 2>&1)" || rc=$?
+    out="$(cd "$wt" && "${catalog_tests[@]}" 2>&1)" || rc=$?
     case "$rc" in
     0) ;;
     1) fault+="catalog tests failed:"$'\n'"$out"$'\n' ;;
@@ -318,7 +331,7 @@ accepted() {
     out="$(publication edit)" || rc=$?
     case "$rc:${out:+said}" in
     0:) ;;
-    1:said) fault+="not in the public text or numbers an edit may hold:"$'\n'"$out"$'\n' ;;
+    1:said) fault+="the text or the size of the catalog was refused:"$'\n'"$out"$'\n' ;;
     *) stop "the check of the edit's text did not run ($rc)" ;;
     esac
     [ -z "$fault" ]
@@ -339,6 +352,9 @@ if [ -z "$changed" ]; then
     exit 0
 fi
 [ "$changed" = " M $catalog" ] || stop "curation changed more than the catalog: $changed"
+put_back=""
+again_next="$state/again-$day.json"
+echo '{}' >"$again_next"
 if ! accepted; then
     echo "the checks refused the edit; one repair follows"
     echo "$fault"
@@ -348,15 +364,28 @@ if ! accepted; then
     git -C "${wt:?}" clean -qffdX
     left=$((job_seconds - SECONDS - publish_seconds))
     [ "$left" -le "$repair_seconds" ] || left="$repair_seconds"
-    [ "$left" -gt 0 ] || refuse "the checks refused the edit, with no time left for a repair"
-    session "$left" 30 "$(prompt repair.md)" || refuse "the repair session failed or timed out"
+    if [ "$left" -le 0 ]; then
+        echo "no time left for a repair"
+    else
+        session "$left" 30 "$(prompt repair.md)" || echo "the repair session failed or timed out"
+    fi
     changed="$(changes)"
     [ "$changed" = " M $catalog" ] ||
         refuse "the repair undid the edit or changed more than the catalog (${changed:-no change})"
-    accepted || refuse "the checks refused the edit again after one repair"
+    if ! accepted; then
+        echo "the checks refused the edit again; each entry they refuse is put back"
+        echo "$fault"
+        put_back="$(publication keep --again "$again" --next "$again_next" --tests "${catalog_tests[@]}")" ||
+            stop "the entries could not be checked one by one"
+        [ -n "$(git -C "$wt" status --porcelain -- "$catalog")" ] ||
+            refuse "the checks refused every entry of the edit"
+        accepted || refuse "the checks refused what was left of the edit"
+        put_back+=$'\n\n'
+    fi
 fi
 left_out="$(publication missed)" ||
     left_out="What this fold leaves out could not be counted."
+left_out="$put_back$left_out"
 echo "$left_out"
 message="docs(elenchus): fold the findings ledger into the catalog ($day)"
 title="docs(elenchus): catalog fold-back, $day"
@@ -383,6 +412,7 @@ git -C "$wt" push -q --no-follow-tags origin "$commit:refs/heads/$branch"
 # The window moves only when this PR merges (checked at the next run), so findings in a
 # fold PR closed unmerged are folded again.
 [ -f "$state/last-fold" ] || echo "$since" >"$state/last-fold"
+mv -f "$again_next" "$state/again-next.json"
 printf '%s %s\n' "$until" "$branch" >"$state/pending"
 gh pr create -R "$gh_repo" --head "$branch" --base main --label documentation \
     --assignee "$owner" --title "$title" --body "$body"
