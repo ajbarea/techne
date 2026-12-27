@@ -237,18 +237,18 @@ stop() {
     echo "$1; nothing pushed" >&2
     exit 1
 }
-fault="$state/curate-fault" # what the checks found wrong with the edit
+fault="" # what the checks found wrong with the edit; not a file, which a full disk leaves empty
 # Every check of the edit, so that one repair sees all there is to fix: false when one refuses it,
-# with the reasons in $fault. A check that could not run ends the job: no session can repair that.
+# with the reasons in fault. A check that could not run ends the job: no session can repair that.
 accepted() {
     local out rc words
-    : >"$fault"
+    fault=""
     (cd "$wt" && uv sync -q) || stop "uv sync failed"
     rc=0
     out="$(cd "$wt" && uv run pytest -q --tb=short tests/test_bug_classes.py 2>&1)" || rc=$?
     case "$rc" in
     0) ;;
-    1) printf 'catalog tests failed:\n%s\n' "$out" >>"$fault" ;;
+    1) fault+="catalog tests failed:"$'\n'"$out"$'\n' ;;
     *) stop "the catalog tests did not run ($rc): $out" ;;
     esac
     # The scan skips (exit 0, SKIP on stderr) when gh cannot list private repos: unattended,
@@ -258,7 +258,7 @@ accepted() {
     if grep -q '^SKIP' <<<"$out"; then stop "private-name scan skipped: $out"; fi
     case "$rc" in
     0) ;;
-    1) printf 'private-name scan failed:\n%s\n' "$out" >>"$fault" ;;
+    1) fault+="private-name scan failed:"$'\n'"$out"$'\n' ;;
     *) stop "the private-name scan did not run ($rc): $out" ;;
     esac
     # check_private_names.py knows only the owner's private repos; any repo in the plan that is
@@ -271,15 +271,15 @@ accepted() {
         --owner "$owner")" || rc=$?
     case "$rc" in
     0) ;;
-    1) printf 'the edit names a repo that is not on the list of public repos:\n%s\n' "$out" >>"$fault" ;;
+    1) fault+="the edit names a repo that is not on the list of public repos:"$'\n'"$out"$'\n' ;;
     *) stop "the plan-repo scan did not run ($rc)" ;;
     esac
-    [ ! -s "$fault" ]
+    [ -z "$fault" ]
 }
 refuse() { # the log's end, and so the journal, gets the first lines of what was wrong
     local said
     said="$1; nothing pushed, and the window stays at $since. The failure starts:
-$(head -n 12 "$fault" | cut -c1-400)"
+$(head -n 12 <<<"$fault" | cut -c1-400)"
     echo "$said" >&2
     journal_lines="$(wc -l <<<"$said")"
     exit 1
@@ -295,8 +295,8 @@ fi
 [ "$changed" = " M $catalog" ] || stop "curation changed more than the catalog: $changed"
 if ! accepted; then
     echo "the checks refused the edit; one repair follows"
-    cat "$fault"
-    cp "$fault" "$cur/failure.txt"
+    echo "$fault"
+    echo "$fault" >"$cur/failure.txt"
     # What the checks left behind (.venv, caches) goes, so the repair starts from the edit alone
     # and cannot change what the next checks run.
     git -C "${wt:?}" clean -qffdX

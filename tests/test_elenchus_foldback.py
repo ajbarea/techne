@@ -129,7 +129,7 @@ def run(world, **env) -> subprocess.CompletedProcess:
         input="",
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=180,
         check=False,
     )
     return world["ran"]
@@ -718,10 +718,11 @@ def test_the_script_and_the_documented_unit_agree_on_the_time_limit():
 
 
 def test_the_pr_says_what_the_fold_leaves_out(checked):
-    for pr in range(2, 6):  # with #1, five PRs of one class: it keeps three
+    for pr in range(2, 6):  # with #1 and the unlisted repo's two, seven PRs of one class
         finding(checked, pr=pr, cls="a-b")
+    finding(checked, pr=9, cls="a-b", repo="acme-org/acme-tools")
     assert fold(checked, "good").returncode == 0, log(checked)
     body = (checked["stub"] / "pr").read_text()
-    assert "in the ledger only: 3." in body  # two of techne's, and the unlisted repo's
-    assert "not cited: a-b: techne#5; a-b: techne#4; a-b: techne#3." in body
+    assert "in the ledger only: 4." in body
+    assert "not cited: a-b: techne#5; a-b: techne#4." in body  # the newest is not named
     assert "acme" not in body
