@@ -8,8 +8,8 @@
 # When a check refuses the edit, a second session gets the output and one try at a repair.
 #
 # The catalog is written from findings of the repos on public-repos.txt alone: those are all the
-# sessions are given, and the PR counts the others. The scan of the edit is the second check.
-# The commit itself and the PR's text are scanned last (secret_check.py), and that commit is pushed.
+# sessions are given, and the PR counts the others. An edit, and in the end the commit and the
+# PR's text, may hold only what publication.py allows, and the commit it read is the one pushed.
 set -euo pipefail
 
 model=claude-opus-5-6
@@ -106,6 +106,20 @@ for program in claude uv gh git python3 gitleaks; do
     echo "cannot find $program: looked in PATH ($PATH), $HOME/.local/bin and $nvm/*/bin, and asked $shell" >&2
 done
 [ -z "$missing" ] || exit 1
+
+# Only this job's own git settings count: not the user's or the machine's. What it needs of them
+# is who commits, and gh's sign-in for the push.
+GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-$(git -C "$repo" config user.name || true)}"
+GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-$(git -C "$repo" config user.email || true)}"
+if [ -z "$GIT_AUTHOR_NAME" ] || [ -z "$GIT_AUTHOR_EMAIL" ]; then
+    echo "git has no user.name or no user.email to commit with" >&2
+    exit 1
+fi
+export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL
+export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper
+export GIT_CONFIG_VALUE_0='!gh auth git-credential'
 
 day="$(date +%F)"
 branch="chore/catalog-fold-$day"
@@ -213,7 +227,27 @@ json.dump(p, open(sys.argv[1], "w"), indent=1)
 PY
 
 git -C "$repo" worktree add -q "$fold_wt" -b "$branch" origin/main
+published="" # the commit on GitHub, while no PR is known to have come of it
+# Delete the branch again, unless gh opened the PR and failed after that.
+unpublish() {
+    local at prs
+    at="$(git -C "$repo" ls-remote origin "refs/heads/$branch" | cut -f1)" || at=unknown
+    [ -n "$at" ] || return 0
+    prs="$(gh pr list -R "$gh_repo" --head "$branch" --state open --json number --jq length)" || prs=0
+    if [ "$prs" != 0 ]; then
+        echo "the PR of $branch is open"
+        return 0
+    fi
+    rm -f -- "${state:?}/pending"
+    if git -C "$repo" push -q --no-follow-tags --force-with-lease="refs/heads/$branch:$published" \
+        origin ":refs/heads/$branch"; then
+        echo "no PR came of $branch, so it is deleted from GitHub; the window stays at $since"
+    else
+        echo "no PR came of $branch and it could not be deleted: delete it on GitHub by hand"
+    fi
+}
 cleanup() {
+    [ -z "$published" ] || unpublish || true
     rm -rf -- "${state:?}/curate-${day:?}"
     git -C "$repo" worktree remove --force "${wt:?}" 2>/dev/null || true
     # The pushed branch lives on GitHub for its PR; the local copy is not kept.
@@ -226,12 +260,14 @@ stop() {
     exit 1
 }
 words="$(git -C "$repo" rev-parse --path-format=absolute --git-path info/private-words)"
-judge=(--plan "$plan" --public "$public" --private "$private" --private-words "$words"
-    --checker "$wt/scripts/check_private_names.py" --owner "$owner" --before "$current")
+publication() { # command $1 of publication.py, with what every one of them reads
+    python3 "$here/publication.py" "$1" --repo "$wt" --base "$base" --plan "$plan" \
+        --public "$public" --private "$private" --private-words "$words" --owner "$owner" "${@:2}"
+}
 # The curator reads a plan made for it, in a folder of its own: never the ledger or the full plan.
 cur="$state/curate-$day"
 mkdir -p "$cur"
-usable="$(python3 "$here/ledger.py" session-plan "${judge[@]}" --out "$cur/plan.json")" ||
+usable="$(publication session-plan --out "$cur/plan.json")" ||
     stop "the session's plan could not be made"
 if [ "$usable" = 0 ]; then
     echo "no finding since $since that the catalog can be written from, of $records, and no retirement"
@@ -245,14 +281,14 @@ prompt() {
 }
 # One session with prompt $3, for at most $1 seconds and $2 turns. Restricted: no user settings,
 # hooks, plugins or MCP servers; file tools stay in the worktree and the plan's folder; no Bash,
-# so nothing the session writes can run.
+# so nothing the session writes can run; and no auto memory, which could hold anything.
 session() {
-    (cd "$wt" && timeout -k 30 "$1" claude -p "$3" --model "$model" --restricted \
+    (cd "$wt" && CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 timeout -k 30 "$1" claude -p "$3" --model "$model" --restricted \
         --tools "Read,Edit,Glob,Grep" --strict-mcp-config --add-dir "$cur" \
         --permission-mode acceptEdits --max-turns "$2" --no-session-persistence \
         --output-format text)
 }
-changes() { git -C "$wt" status --porcelain --ignored; }
+changes() { git -C "$wt" status --porcelain --ignored --untracked-files=all; }
 fault="" # what the checks found wrong with the edit; not a file, which a full disk leaves empty
 # Every check of the edit, so that one repair sees all there is to fix: false when one refuses it,
 # with the reasons in fault. A check that could not run ends the job: no session can repair that.
@@ -277,22 +313,13 @@ accepted() {
     1) fault+="private-name scan failed:"$'\n'"$out"$'\n' ;;
     *) stop "the private-name scan did not run ($rc): $out" ;;
     esac
-    # check_private_names.py knows only the owner's private repos. This reads the added lines for
-    # any other repo of the plan too, and for text that no finding of a listed repo has. Python
-    # exits 1 on a crash as well, but then it prints nothing here.
+    # The rule for the text itself. Python exits 1 on a crash as well, but then it prints nothing.
     rc=0
-    out="$(git -C "$wt" diff -U0 -- "$catalog" | python3 "$here/ledger.py" scan "${judge[@]}")" || rc=$?
+    out="$(publication edit)" || rc=$?
     case "$rc:${out:+said}" in
     0:) ;;
-    1:said) fault+="not in the catalog or in a finding of a listed repo:"$'\n'"$out"$'\n' ;;
-    *) stop "the scan of the edit did not run ($rc)" ;;
-    esac
-    rc=0
-    out="$(python3 "$here/ledger.py" kept --before "$current" --catalog "$wt/$catalog")" || rc=$?
-    case "$rc:${out:+said}" in
-    0:) ;;
-    1:said) fault+="the edit changed what a fold must keep:"$'\n'"$out"$'\n' ;;
-    *) stop "the check of the budget and the classes did not run ($rc)" ;;
+    1:said) fault+="not in the public text or numbers an edit may hold:"$'\n'"$out"$'\n' ;;
+    *) stop "the check of the edit's text did not run ($rc)" ;;
     esac
     [ -z "$fault" ]
 }
@@ -328,7 +355,7 @@ if ! accepted; then
         refuse "the repair undid the edit or changed more than the catalog (${changed:-no change})"
     accepted || refuse "the checks refused the edit again after one repair"
 fi
-left_out="$(python3 "$here/ledger.py" missed "${judge[@]}" --catalog "$wt/$catalog")" ||
+left_out="$(publication missed)" ||
     left_out="What this fold leaves out could not be counted."
 echo "$left_out"
 message="docs(elenchus): fold the findings ledger into the catalog ($day)"
@@ -339,27 +366,25 @@ $left_out"
 git -C "$wt" add "$catalog"
 git -C "$wt" commit -q -m "$message"
 commit="$(git -C "$wt" rev-parse HEAD)"
-# A git hook of this machine may have added to the commit.
-[ "$(git -C "$wt" diff --name-only "$base" "$commit")" = "$catalog" ] ||
-    stop "the commit holds more than the catalog"
 rc=0
-out="$(printf '%s\n' "$branch" "$message" "$title" "$body" | python3 "$here/secret_check.py" \
-    --hooks "$wt/plugins/phylax/hooks" --repo "$wt" --base "$base" --commit "$commit")" || rc=$?
+out="$(publication commit --commit "$commit" --branch "$branch" --title "$title" --body "$body")" || rc=$?
 case "$rc:${out:+said}" in
 0:) ;;
-1:said) stop "the secret scan refused the commit or the PR's text: $out" ;;
-*) stop "the secret scan gave no verdict ($rc)" ;;
+1:said) stop "the commit or the PR's text was refused: $out" ;;
+*) stop "the check of the commit gave no verdict ($rc)" ;;
 esac
 if [ -n "$dry" ]; then
     echo "dry run: would commit, push and open a PR with:"
     git -C "$wt" show --stat --format=%s "$commit"
     exit 0
 fi
-git -C "$wt" push -q origin "$commit:refs/heads/$branch"
-gh pr create -R "$gh_repo" --head "$branch" --base main --label documentation \
-    --assignee "$owner" --title "$title" --body "$body"
+published="$commit"
+git -C "$wt" push -q --no-follow-tags origin "$commit:refs/heads/$branch"
 # The window moves only when this PR merges (checked at the next run), so findings in a
 # fold PR closed unmerged are folded again.
 [ -f "$state/last-fold" ] || echo "$since" >"$state/last-fold"
 printf '%s %s\n' "$until" "$branch" >"$state/pending"
+gh pr create -R "$gh_repo" --head "$branch" --base main --label documentation \
+    --assignee "$owner" --title "$title" --body "$body"
+published=""
 echo "== $(date -Is) fold-back done"

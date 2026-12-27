@@ -33,7 +33,7 @@ PENDING_UNTIL = "2026-10-20T00:00:00+00:00"
 GH = r"""#!/bin/bash
 # A stand-in for gh: prints what the real one would print after its --jq filter.
 case "$1 $2" in
-"pr list") echo "${STUB_OPEN:-0}" ;;
+"pr list") cat "$STUB_DIR/opened" 2>/dev/null || echo "${STUB_OPEN:-0}" ;;
 "pr view")
     [ -n "${STUB_FAIL:-}" ] && { echo "gh: could not resolve" >&2; exit 1; }
     echo "${STUB_STATE:-MERGED}" ;;
@@ -42,7 +42,10 @@ case "$1 $2" in
     [[ "$*" == *"--visibility private"* ]] && { echo "${STUB_PRIVATE-vault-tools}"; exit; }
     tr ' ' '\n' <<<"${STUB_PUBLIC-techne pharos}" ;;
 "issue create") echo "$*" >>"$STUB_DIR/created" ;;
-"pr create") echo "$*" >"$STUB_DIR/pr" ;;
+"pr create")
+    [ "${STUB_PR:-}" != fails ] || exit 1
+    echo "$*" >"$STUB_DIR/pr"
+    [ "${STUB_PR:-}" != late ] || { echo 1 >"$STUB_DIR/opened"; exit 1; } ;;
 "api -X") ;;
 *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac
@@ -107,6 +110,10 @@ def world(tmp_path, system):
     hooks.mkdir(parents=True)
     for module in (ROOT / "plugins" / "phylax" / "hooks").glob("*.py"):
         shutil.copy(module, hooks)
+    # What the job itself writes, and the words of the edits below, are public in techne too.
+    shutil.copy(FOLDBACK, (seed / LIST).parent)
+    shutil.copy(FOLDBACK.with_name("publication.py"), (seed / LIST).parent)
+    (seed / "words.md").write_text("A word it broke too, and a hidden thing. An incident.\n")
     git(seed.parent, "init", "-q", "-b", "main", str(seed))
     git(seed, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
     git(seed, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "seed")
@@ -552,6 +559,7 @@ OTHER_LINE = "src/valves/poll_loop.py: `readValveState` waits for other-org/hidd
 # The nth session of a run makes the nth edit: one of EDITS, or what the case below says.
 SESSIONS = f"""#!/bin/bash
 echo "$*" >>"$STUB_DIR/claude-ran"
+echo "$CLAUDE_CODE_DISABLE_AUTO_MEMORY" >>"$STUB_DIR/memory-ran"
 n=$(($(cat "$STUB_DIR/n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/n"
 for folder in "$XDG_STATE_HOME"/elenchus/curate-*/; do
     cp "$folder/plan.json" "$STUB_DIR/plan-$n"
@@ -576,6 +584,18 @@ TIMEOUT = """#!/bin/bash
 echo "$3" >>"$STUB_DIR/limits"
 [ "$(wc -l <"$STUB_DIR/limits")" = 1 ] || set -- "$1" "$2" 1 "${@:4}"
 exec /usr/bin/timeout "$@"
+"""
+
+
+HOSTILE_GIT = """[diff]
+\texternal = true
+\tnoprefix = true
+[color]
+\tui = always
+[status]
+\tshowUntrackedFiles = no
+[push]
+\tfollowTags = true
 """
 
 
@@ -607,6 +627,13 @@ def checked(world):
     for name, text in edits.items():
         (world["stub"] / f"edit-{name}").write_text(text)
     program(world["bin"] / "gh", REAL_GH)
+    # Settings that change what git shows, sends or reads, in each place a machine has them.
+    (world["home"] / ".gitconfig").write_text(HOSTILE_GIT)
+    with (world["repo"] / ".git" / "config").open("a") as config:
+        config.write(HOSTILE_GIT)
+    attributes = world["home"] / ".config" / "git" / "attributes"
+    attributes.parent.mkdir(parents=True)
+    attributes.write_text("* -diff\n")
     program(world["bin"] / "timeout", TIMEOUT)
     program(world["home"] / ".local" / "bin" / "uv", REAL_UV)
     program(world["home"] / ".local" / "bin" / "claude", SESSIONS)
@@ -684,11 +711,11 @@ def test_an_edit_the_checks_accept_needs_one_session(checked):
         ("unlisted", "a-b: incident is at 'talks#197 r1'"),
         ("long", "over its budget of 90"),
         ("private", "'vault-tools', a private repo of ajbarea"),
-        ("teammate", "in a finding of a listed repo:\nacme-tools"),
-        ("path", "\nsrc/valves/poll_loop.py\n"),
-        ("name", "in a finding of a listed repo:\nreadValveState"),
-        ("slug", "\nother-org/hidden-thing\n"),
-        ("cut", "in a finding of a listed repo:\nhidden-thing"),
+        ("teammate", "the name acme-tools"),
+        ("path", "the path 'src/valves/poll_loop.py'"),
+        ("name", "'readvalvestate'"),
+        ("slug", "the path 'other-org/hidden-thing'"),
+        ("cut", "'hidden-thing'"),
         ("budget", "the budget line must stay <!-- budget: 90 words -->"),
         ("budgets", "the budget line must stay <!-- budget: 90 words -->"),
         ("gone", "the class heading is gone or changed: ### c-d: A class"),
@@ -714,7 +741,7 @@ def test_a_refused_edit_is_repaired_once_from_the_exact_failure(checked, edit, r
     [
         ("unlisted unlisted good", "a-b: incident is at 'talks#197 r1'"),
         ("unlisted private good", "'vault-tools', a private repo of ajbarea"),
-        ("unlisted teammate good", "in a finding of a listed repo:\nacme-tools"),
+        ("unlisted teammate good", "the name acme-tools"),
         ("unlisted path good", "src/valves/poll_loop.py"),
         ("unlisted slug good", "other-org/hidden-thing"),
         ("unlisted budget good", "the budget line must stay"),
@@ -827,13 +854,17 @@ def test_a_run_that_cannot_list_the_private_repos_stops_before_a_session(checked
     assert sessions_run(checked) == 0 and kept_window(checked)
 
 
-@pytest.mark.parametrize("step", ["session-plan", "scan", "kept"])
-@pytest.mark.parametrize("code", [1, 2])
-def test_a_check_that_crashes_stops_the_run(checked, step, code):
-    """Exit 1 with nothing said is a crash of python, not a refusal with a reason."""
+@pytest.mark.parametrize("step", ["session-plan", "edit", "commit"])
+@pytest.mark.parametrize(("said", "code"), [("", 1), ("", 2), ("found", 0)])
+def test_a_check_that_crashes_stops_the_run(checked, step, said, code):
+    """Exit 1 with nothing said is a crash of python, not a refusal with a reason, and a check
+    that names a fault did not pass."""
+    if step == "session-plan" and code == 0:
+        pytest.skip("it prints a count")
     program(
         checked["bin"] / "python3",
-        f'#!/bin/bash\n[ "$2" = {step} ] && exit {code}\nexec {sys.executable} "$@"\n',
+        f'#!/bin/bash\n[ "$2" = {step} ] && {{ echo -n {said}; exit {code}; }}\n'
+        f'exec {sys.executable} "$@"\n',
     )
     assert fold(checked, "good good").returncode == 1
     assert sessions_run(checked) == (0 if step == "session-plan" else 1)
@@ -862,6 +893,7 @@ def test_both_sessions_only_read_and_edit(checked):
               f"--strict-mcp-config --add-dir {folder} --permission-mode acceptEdits "
               "--max-turns {} --no-session-persistence --output-format text")  # fmt: skip
     assert calls == [wanted.format(60), wanted.format(30)]
+    assert ran(checked, "memory").split() == ["1", "1"]  # auto memory is off
 
 
 needs_gitleaks = pytest.mark.skipif(
@@ -881,7 +913,16 @@ def key(checked) -> str:
 
 def edit_saying(world, name: str, text: str) -> None:
     good = (world["stub"] / "edit-good").read_text()
-    (world["stub"] / f"edit-{name}").write_text(good.replace("it broke.", f"it broke {text}."))
+    path = world["stub"] / f"edit-{name}"
+    path.write_bytes(good.replace("it broke.", f"it broke {text}.").encode())
+
+
+def branches(world, what: str = "refs/heads/chore") -> list[str]:
+    """`commit ref` of each ref at origin under WHAT."""
+    out = subprocess.run(["git", "for-each-ref", "--format=%(objectname) %(refname)", what],
+                         cwd=world["stub"] / "origin.git", capture_output=True, text=True,
+                         check=True)  # fmt: skip
+    return out.stdout.splitlines()
 
 
 @needs_gitleaks
@@ -891,34 +932,62 @@ def test_the_scan_lets_an_ordinary_fold_through(checked, key):
 
 
 @needs_gitleaks
-@pytest.mark.parametrize("sessions", ["key", "unlisted key"])
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("\0 {key} vault-tools", "U+0000"),
+        ("\r src/valves/poll_loop.py", "U+000D"),
+        ("\f src/valves/poll_loop.py", "U+000C"),
+        ("\u2028 src/valves/poll_loop.py", "U+2028"),
+        ("vault\u2011tools", "U+2011"),
+        ("v\u0430ult-tools", "U+0430"),
+        ("\x1b[31mtoo", "U+001B"),
+        ("/srv/secretproj/x.py", "the path '/srv/secretproj/x.py'"),
+        ("hidden-thing", "'hidden-thing'"),
+        ("quillfeather", "'quillfeather'"),
+        ("{key}", "'ghp_"),
+        ("too gitleaks:allow", "`gitleaks:allow` mark"),
+    ],
+)
+def test_a_hostile_addition_is_refused_and_not_pushed(checked, key, text, said):
+    edit_saying(checked, "hostile", text.replace("{key}", key))
+    assert fold(checked, "hostile hostile").returncode == 1
+    assert "refused the edit again after one repair" in checked["ran"].stderr
+    assert said in (checked["stub"] / "failure-2").read_text()
+    assert pushed(checked) is None and kept_window(checked)
+
+
+def make_public(world, text: str) -> None:
+    """TEXT is in a file of techne, so the rule for words lets it through."""
+    seed = world["stub"] / "seed"
+    (seed / "public.md").write_text(text + "\n")
+    git(seed, "add", "-A")
+    git(seed, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "public")
+    git(seed, "push", "-q", str(world["stub"] / "origin.git"), "main")
+
+
+@needs_gitleaks
 @pytest.mark.parametrize("env", [{}, {"ELENCHUS_DRY_RUN": "1"}])
-def test_a_key_in_the_edit_is_not_pushed(checked, key, sessions, env):
+def test_the_secret_scan_reads_the_commit(checked, key, env):
+    make_public(checked, key)
     edit_saying(checked, "key", key)
-    assert fold(checked, sessions, **env).returncode == 1
-    assert "the secret scan refused the commit" in checked["ran"].stderr
-    assert "(github-pat" in checked["ran"].stderr
+    assert fold(checked, "key", **env).returncode == 1
+    assert re.search(r"a secret in catalog:\d+ \(github-pat", checked["ran"].stderr)
     assert key not in checked["ran"].stderr + log(checked)
     assert pushed(checked) is None and kept_window(checked)
 
 
 @needs_gitleaks
-def test_a_mark_that_hides_a_line_from_the_scan_is_refused(checked, key):
-    edit_saying(checked, "key", f"{key} gitleaks:allow")
-    assert fold(checked, "key").returncode == 1
-    assert "`gitleaks:allow` mark" in checked["ran"].stderr and pushed(checked) is None
-
-
-@needs_gitleaks
-def test_a_key_in_the_text_of_the_pr_is_not_published(checked, key):
+def test_the_secret_scan_reads_the_text_of_the_pr(checked, key):
     """No key reaches that text today, so the step that writes it is made to add one."""
+    make_public(checked, key)
     program(
         checked["bin"] / "python3",
-        f'#!/bin/bash\n[ "$2" = missed ] && {{ echo "see {key}"; exit; }}\n'
+        f'#!/bin/bash\n[ "$2" = missed ] && {{ echo "too {key}"; exit; }}\n'
         f'exec {sys.executable} "$@"\n',
     )
     assert fold(checked, "good").returncode == 1
-    assert "body:" in checked["ran"].stderr and "(github-pat" in checked["ran"].stderr
+    assert "a secret in body:3 (github-pat" in checked["ran"].stderr
     assert pushed(checked) is None and kept_window(checked)
 
 
@@ -933,22 +1002,8 @@ def test_a_key_in_the_text_of_the_pr_is_not_published(checked, key):
 def test_a_secret_scan_without_a_verdict_stops_the_run(checked, scanner):
     program(checked["bin"] / "gitleaks", f"#!/bin/bash\n{scanner}\n")
     assert fold(checked, "good").returncode == 1
-    assert "the secret scan gave no verdict (2)" in checked["ran"].stderr
+    assert "the check of the commit gave no verdict (2)" in checked["ran"].stderr
     assert pushed(checked) is None and kept_window(checked)
-
-
-@pytest.mark.parametrize("code", [0, 1])
-def test_a_secret_check_that_says_nothing_it_should_is_no_verdict(checked, code):
-    """0 with a finding, and 1 without one."""
-    said = "echo found; " if code == 0 else ""
-    program(
-        checked["bin"] / "python3",
-        f'#!/bin/bash\n[[ "$1" = */secret_check.py ]] && {{ {said}exit {code}; }}\n'
-        f'exec {sys.executable} "$@"\n',
-    )
-    assert fold(checked, "good").returncode == 1
-    assert f"the secret scan gave no verdict ({code})" in checked["ran"].stderr
-    assert pushed(checked) is None
 
 
 def test_a_machine_without_gitleaks_starts_no_session(checked):
@@ -957,29 +1012,62 @@ def test_a_machine_without_gitleaks_starts_no_session(checked):
     assert "cannot find gitleaks" in checked["ran"].stderr and sessions_run(checked) == 0
 
 
-def test_a_commit_a_git_hook_added_to_is_not_pushed(checked):
-    hook = checked["repo"] / ".git" / "hooks" / "pre-commit"
-    program(hook, "#!/bin/bash\necho x >added.txt && git add added.txt\n")
+def test_a_machine_without_a_git_identity_starts_no_session(checked):
+    assert fold(checked, "good", GIT_AUTHOR_NAME="").returncode == 1
+    assert "git has no user.name" in checked["ran"].stderr and sessions_run(checked) == 0
+
+
+@pytest.mark.parametrize(
+    ("hook", "does", "said"),
+    [
+        ("pre-commit", "echo x >added.txt && git add added.txt", "gave no verdict (2)"),
+        ("pre-commit", f"echo quillfeather >>{CATALOG} && git add -u", "'quillfeather'"),
+        ("commit-msg", "echo 'see vault-tools' >>\"$1\"", "the message: the name vault-tools"),
+    ],
+)
+def test_what_a_git_hook_adds_to_the_commit_is_checked_too(checked, hook, does, said):
+    program(checked["repo"] / ".git" / "hooks" / hook, f"#!/bin/bash\n{does}\n")
     assert fold(checked, "good").returncode == 1
-    assert "the commit holds more than the catalog" in checked["ran"].stderr
+    assert said in checked["ran"].stderr
     assert pushed(checked) is None and kept_window(checked)
 
 
-def test_the_commit_that_was_scanned_is_the_one_pushed(checked):
-    """The scanner's stand-in adds a commit after the scan of the first."""
+def test_the_commit_that_was_checked_is_the_only_thing_pushed(checked):
+    """The scanner's stand-in commits again after the check, and an old tag is not on origin."""
+    git(checked["repo"], "-c", "user.email=t@t", "-c", "user.name=t", "tag", "-am", "x", "old")
     program(
         checked["bin"] / "gitleaks",
         """#!/bin/bash
-echo "$*" >>"$STUB_DIR/gitleaks-ran"
-top="${@: -1}"
-git -C "$top" rev-parse -q --verify HEAD >/dev/null || exit 0  # the text's own repo
-git -C "$top" rev-parse HEAD >>"$STUB_DIR/scanned"
-git -C "$top" commit -q --allow-empty -m later
+cd "$STUB_DIR"/techne/.claude/worktrees/* || exit
+git rev-parse HEAD >"$STUB_DIR/checked"
+git -c user.name=t -c user.email=t@t commit -q --allow-empty -m later
 """,
     )
     assert fold(checked, "good").returncode == 0, log(checked)
-    origin = checked["stub"] / "origin.git"
-    at = subprocess.run(["git", "rev-parse", "--glob=refs/heads/chore/*"], cwd=origin,
-                        capture_output=True, text=True, check=True).stdout  # fmt: skip
-    scanned = (checked["stub"] / "scanned").read_text().split()[0]
-    assert at.split() == [scanned] and f"..{scanned} --" in ran(checked, "gitleaks")
+    (at,) = branches(checked)
+    assert at.split()[0] == (checked["stub"] / "checked").read_text().strip()
+    assert branches(checked, "refs/tags") == []
+
+
+def test_a_branch_no_pr_came_of_is_deleted_and_the_day_can_be_run_again(checked):
+    assert fold(checked, "good", STUB_PR="fails").returncode == 1
+    assert "so it is deleted from GitHub" in checked["ran"].stderr
+    assert branches(checked) == [] and kept_window(checked)
+    (checked["stub"] / "n").unlink()
+    assert fold(checked, "good").returncode == 0, log(checked)
+    assert GOOD_LINE in (pushed(checked) or "") and (checked["dir"] / "pending").exists()
+
+
+def test_a_pr_that_opened_before_gh_failed_keeps_its_branch(checked):
+    assert fold(checked, "good", STUB_PR="late").returncode == 1
+    assert "is open" in checked["ran"].stderr
+    assert branches(checked) and (checked["dir"] / "pending").exists()
+
+
+def test_a_branch_someone_else_moved_is_not_deleted(checked):
+    gh = checked["bin"] / "gh"
+    program(gh, gh.read_text().replace('"pr create")', """"pr create")
+    git -C "$STUB_DIR/origin.git" update-ref "$(git -C "$STUB_DIR/origin.git" \\
+        for-each-ref --format='%(refname)' refs/heads/chore)" main"""))  # fmt: skip
+    assert fold(checked, "good", STUB_PR="fails").returncode == 1
+    assert "delete it on GitHub by hand" in checked["ran"].stderr and branches(checked)

@@ -1,0 +1,408 @@
+#!/usr/bin/env python3
+"""What foldback.sh may show a curation session, and what it may publish.
+
+    publication.py session-plan OPTIONS --out FILE    the plan a session gets
+    publication.py missed OPTIONS                     what the edited catalog leaves out
+    publication.py edit OPTIONS                       checks the catalog as edited on disk
+    publication.py commit OPTIONS --commit SHA --branch B --title T --body X
+
+`edit` and `commit` say what a text MAY hold and refuse the rest (Rule): printable ASCII, and only
+words that techne's own files at the base commit already hold. `commit` reads the bytes git will
+send, never a diff made for reading, and has phylax's secret scan read them too. Exit 0: nothing
+is wrong. Exit 1 with a line for each fault. Anything else: no verdict, so nothing is published.
+Pure standard library; runs on python3 3.9 or newer.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tarfile
+import tempfile
+from collections import defaultdict
+from pathlib import Path
+
+CATALOG = "plugins/techne/skills/elenchus/references/bug-classes.md"
+MAX_INCIDENTS = 3  # what one catalog entry holds, by the catalog's own header
+GIT_SECONDS = 60
+GROUPS = ("incidents", "new_classes", "new_seen_once", "unknown_slugs")
+
+PRINTABLE = {chr(n) for n in range(32, 127)} | {"\n"}
+EDGE = ".,;:!?\"'`()[]{}<>|=*"
+PIECE = re.compile(r"[^\s\"'`,;()\[\]{}<>|=*!?]+")
+WORDS = re.compile(r"[a-z]+(?:-[a-z]+)*")
+# A count, a share, a date, a time as the job writes it, a round, a PR by its number alone.
+NUMBER = re.compile(
+    r"[+-]?\d{1,6}(?:\.\d{1,3})?%?|20\d\d-\d\d(?:-\d\d)?|r\d{1,3}|#\d{1,6}"
+    r"|20\d\d-\d\d-\d\dt\d\d:\d\d:\d\d(?:\.\d+)?(?:z|[+-]\d\d:\d\d)"
+)
+CITED = re.compile(r"([a-z0-9-]+)#\d{1,6}")  # name#123
+BRANCH = re.compile(r"chore/catalog-fold-20\d\d-\d\d-\d\d")
+ALLOW = "gitleaks:allow"  # the secret scan does not report a line with this mark
+BUDGET = re.compile(r"<!--\s*budget:.*?-->", re.I | re.S)
+# A path of a machine rather than of a repo.
+LOCAL = re.compile(
+    r"(?<![\w.~/$}:-])(?:/[\w.-]+/|/(?:home|srv|mnt|root|etc|opt|var|tmp|usr|users)\b|~[/\w]"
+    r"|\$\{?\w+\}?/|[a-z]:\\|\\\\\w)|\bfile:",
+    re.I,
+)
+PAIR = re.compile(r"([\w.-]+)/([\w.-]+)")
+APART = "\n|\n"  # between two texts, so that no name is read across them
+
+
+def git(repo: Path, *args: str, data: bytes | None = None) -> bytes:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        input=data,
+        capture_output=True,
+        check=True,
+        timeout=GIT_SECONDS,
+    ).stdout
+
+
+def pieces(text: str) -> set[str]:
+    """The words of TEXT, lowercased, as a reader splits it: `dict["k"]` is `dict` and `k`."""
+    return {p for p in (p.rstrip(".:") for p in PIECE.findall(text.lower())) if p}
+
+
+def paths(text: str) -> set[str]:
+    found = (w.strip(EDGE) for w in text.lower().split())
+    return {w for w in found if "/" in w or "\\" in w}
+
+
+class Rule:
+    """What a published text may hold, by what is public at the base commit already."""
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.public = {p.strip().lower() for p in args.public.split(",") if p.strip()}
+        self.owner = args.owner.lower()
+        self.before = git(args.repo, "show", f"{args.base}:{CATALOG}").decode("utf-8")
+        self.paths = paths(self.before)
+        self.words: set[str] = set()
+        with tarfile.open(fileobj=io.BytesIO(git(args.repo, "archive", args.base))) as tar:
+            for member in tar:
+                file = tar.extractfile(member) if member.isfile() else None
+                data = file.read() if file else b""
+                if b"\0" not in data:
+                    self.words |= pieces(data.decode("utf-8", "ignore"))
+        # Paths and `name#1` have rules of their own; a compound's parts are words too.
+        self.words = {w for w in self.words if not re.search(r"[/\\#]", w)}
+        self.words |= {part for w in self.words if WORDS.fullmatch(w) for part in w.split("-")}
+        self.words |= pieces(self.before)  # and all the catalog says already
+        self.held: set[str] = set()  # the pieces of findings no session gets
+
+    def names(self, args: argparse.Namespace, plan: dict, owners: set[str]) -> None:
+        """Every repo and owner that is not on the list, matched by the repo's own scanner."""
+        private = {p.strip() for p in args.private.split(",") if p.strip()}
+        if not private:
+            raise ValueError("no private repo is listed, so none can be recognized")
+        checker = args.repo / "scripts" / "check_private_names.py"
+        spec = importlib.util.spec_from_file_location("check_private_names", checker)
+        if spec is None or spec.loader is None:
+            raise ValueError(f"cannot load {checker}")
+        cpn = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cpn)
+        others = plan_repos(plan) | private | owners
+        self.others = sorted(n for n in others if n.lower() not in {"", self.owner, *self.public})
+        words = cpn.read_words(args.private_words) if args.private_words else set()
+        self.regex = cpn.build_regex(args.owner, self.others, words)
+        self.said_before = self.named(self.before)
+
+    def named(self, text: str) -> set[str]:
+        return {
+            self.others[int(group[1:])]
+            for match in self.regex.finditer(text)
+            for group, value in match.groupdict().items()
+            if value
+        }
+
+    def is_public(self, piece: str) -> bool:
+        """Whether PIECE is a number, or a word that techne's files hold."""
+        return bool(piece in self.words or NUMBER.fullmatch(piece) or not re.search(r"\w", piece))
+
+    def compound(self, piece: str) -> bool:
+        return bool(WORDS.fullmatch(piece)) and all(w in self.words for w in piece.split("-"))
+
+    def may_say(self, piece: str) -> bool:
+        if self.is_public(piece):
+            return True
+        cited = CITED.fullmatch(piece)
+        if cited:
+            return cited.group(1) in self.public
+        # A new compound of public words, unless a finding held back is where it comes from.
+        return self.compound(piece) and piece not in self.held
+
+    def faults(self, data: bytes) -> list[str]:
+        """What DATA holds that the rule does not allow, each with its line."""
+        found = []
+        text = data.decode("utf-8", "backslashreplace")
+        if ALLOW in text.lower():
+            found.append(f"a `{ALLOW}` mark, which hides its line from the secret scan")
+        found += [f"the name {name}" for name in sorted(self.named(text) - self.said_before)]
+        for number, line in enumerate(text.split("\n"), 1):
+            odd = {c for c in line if c not in PRINTABLE}
+            found += [f"line {number}: the character U+{ord(c):04X}" for c in sorted(odd)]
+            said = {p for p in pieces(line) if not re.search(r"[/\\]", p) and not self.may_say(p)}
+            found += [f"line {number}: the path {p!a}" for p in sorted(paths(line) - self.paths)]
+            found += [f"line {number}: {p!a}" for p in sorted(said)]
+        return found
+
+
+def plan_repos(node: object) -> set[str]:
+    """Every `repo` string anywhere in a plan: incidents, new classes, unknown slugs, ladder."""
+    found: set[str] = set()
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k == "repo" and isinstance(v, str):
+                found.add(v)
+            found |= plan_repos(v)
+        # the ladder lists `repo#N` strings
+        found |= {str(p).split("#", 1)[0] for p in node.get("prs", [])}
+    elif isinstance(node, list):
+        for v in node:
+            found |= plan_repos(v)
+    return found
+
+
+class Judge:
+    """Which findings of a plan a session gets: those of a repo on the public list that name no
+    other repo, no path of a machine and no `a/b` that could be a repo, and share nothing that is
+    not public with a finding of another repo. Everything else is held back and counted."""
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.plan = json.loads(args.plan.read_text(encoding="utf-8"))
+        rows = [
+            (group, cls, item, self.text(group, cls, item))
+            for group in GROUPS
+            for cls, items in self.plan.get(group, {}).items()
+            for item in items
+        ]
+        self.rule = rule = Rule(args)
+        rule.names(args, self.plan, {item["owner"] for _, _, item, _ in rows})
+        other = {
+            p for *_, item, text in rows if not self.listed(item) for p in pieces(text)
+            if not (rule.is_public(p) or rule.compound(p) or CITED.fullmatch(p))
+        }  # fmt: skip
+        self.usable = []
+        for group, cls, item, text in rows:
+            if (
+                self.listed(item)
+                and not rule.named(text)
+                and not LOCAL.search(text)
+                and not pieces(text) & other
+                and not any(map(self.unclear, pieces(item["line"])))
+            ):
+                self.usable.append((group, cls, item))
+            else:
+                said = pieces(text)  # and each part of a path or a reference
+                rule.held |= said | {part for p in said for part in re.split(r"[/\\#:.@]+", p)}
+
+    @staticmethod
+    def text(group: str, cls: str, item: dict) -> str:
+        words = [item["line"]]
+        if group != "incidents":  # a free tag, not a catalog slug
+            words.append(cls)
+        if not item["pr"].isdigit():
+            words.append(item["pr"])
+        return APART.join(words)
+
+    def listed(self, item: dict) -> bool:
+        ours = item["owner"].lower() in ("", self.rule.owner)
+        return ours and item["repo"].lower() in self.rule.public
+
+    def unclear(self, piece: str) -> bool:
+        """Whether PIECE is an `a/b` that may be a repo: not one of the list's, and not two words
+        that are both public."""
+        pair = PAIR.fullmatch(piece)
+        if not pair:
+            return False
+        a, b = pair.groups()
+        ours = a == self.rule.owner and b in self.rule.public
+        return not (ours or (self.rule.is_public(a) and self.rule.is_public(b)))
+
+
+def session_plan(args: argparse.Namespace) -> int:
+    """Write the plan the curation session gets, from usable findings alone, to OUT; print how
+    many things it holds."""
+    judge = Judge(args)
+    out: dict = {"incidents": {}, "new_classes": {}, "unknown_slugs": {}}
+    for group, cls, item in judge.usable:
+        if group in out:
+            row = {k: v for k, v in item.items() if k != "owner"}
+            out[group].setdefault(cls, []).append(row)
+    count = sum(len(items) for group in out.values() for items in group.values())
+    for key in ("retired", "retired_but_found"):
+        out[key] = judge.plan.get(key, [])
+        count += len(out[key])
+    text = json.dumps(out, indent=1, ensure_ascii=False)
+    args.out.write_text(text + "\n", encoding="utf-8")
+    print(count)
+    return 0
+
+
+def missed(args: argparse.Namespace) -> int:
+    """What the edited catalog leaves out of the plan, in numbers; only a PR of a listed repo that
+    could have been cited is named."""
+    judge = Judge(args)
+    text = (args.repo / CATALOG).read_text(encoding="utf-8")
+    older, uncited = 0, []
+    count: dict[str, int] = defaultdict(int)
+    for group, items in judge.plan.items():
+        if group in ("incidents", "new_seen_once", "unknown_slugs"):
+            count["all"] += sum(map(len, items.values()))
+    newest: dict[str, dict[str, str]] = defaultdict(dict)  # class: {`repo#PR`: its last finding}
+    once = set()
+    for group, cls, item in judge.usable:
+        if group == "new_classes":
+            continue
+        count["usable"] += 1
+        if group == "new_seen_once":
+            count["once"] += 1
+            once.add(cls)
+        elif not item["pr"].isdigit():
+            count["branch"] += 1
+        elif group == "unknown_slugs":
+            count["unknown"] += 1
+        else:
+            pr = f"{item['repo'].lower()}#{item['pr']}"
+            newest[cls][pr] = max(item["ts"], newest[cls].get(pr, ""))
+    for slug, prs in newest.items():
+        ranked = sorted(prs, key=lambda pr: prs[pr], reverse=True)
+        older += len(ranked[MAX_INCIDENTS:])
+        entry = re.search(rf"^### (?:\d+\. )?{re.escape(slug)}: .*?(?=^### |\Z)", text, re.M | re.S)
+        cited = set(re.findall(r"[\w.-]+#\d+", entry.group(0).lower())) if entry else set()
+        uncited += [f"{slug}: {pr}" for pr in ranked[:MAX_INCIDENTS] if pr not in cited]
+    print(
+        f"A class keeps its {MAX_INCIDENTS} newest incidents. Kept in the ledger only:\n\n"
+        f"- {older} times a PR older than the newest {MAX_INCIDENTS} of its class\n"
+        f"- {count['once']} findings of {len(once)} new names seen in one PR\n"
+        f"- {count['branch']} findings made under a branch name, before there was a PR\n"
+        f"- {count['unknown']} findings with a tag no class has, but for those placed in a class\n"
+        f"- {count['all'] - count['usable']} findings not clearly of a repo on the public list\n\n"
+        f"Of the newest, not cited: {'; '.join(uncited) or 'none'}."
+    )
+    return 0
+
+
+def lost(before: str, after: str) -> list[str]:
+    """What an edit must keep and did not: the word budget, and every class heading."""
+    found = []
+    if BUDGET.findall(before) != BUDGET.findall(after):
+        found.append(f"the budget line must stay {' '.join(BUDGET.findall(before))}")
+    lines = set(after.split("\n"))
+    return found + [
+        f"the class heading is gone or changed: {line}"
+        for line in before.split("\n")
+        if line.startswith("### ") and line not in lines
+    ]
+
+
+def catalog_faults(rule: Rule, data: bytes) -> list[str]:
+    return rule.faults(data) + lost(rule.before, data.decode("utf-8", "backslashreplace"))
+
+
+def edit(args: argparse.Namespace) -> list[str]:
+    path = args.repo / CATALOG
+    if path.is_symlink():
+        return ["the catalog is a link, not a file"]
+    return catalog_faults(Judge(args).rule, path.read_bytes())
+
+
+def committed(repo: Path, base: str, commit: str) -> tuple[bytes, bytes]:
+    """The message and the catalog of COMMIT as git holds them, when it is one plain commit on
+    BASE that changes that file alone."""
+    head, _, message = git(repo, "cat-file", "commit", commit).partition(b"\n\n")
+    fields = [line.split(b" ", 1) for line in head.split(b"\n")]
+    if [f[0] for f in fields] != [b"tree", b"parent", b"author", b"committer"]:
+        raise ValueError("the commit has a header this job does not write")
+    if fields[1][1] != base.encode():
+        raise ValueError(f"the commit is not made on {base}")
+    changed = git(
+        repo, "diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", base, commit
+    )
+    one = re.fullmatch(rb":100644 100644 [0-9a-f]+ ([0-9a-f]+) M\0([^\0]+)\0", changed)
+    if not one or one.group(2) != CATALOG.encode():
+        raise ValueError("the commit holds more than an edit of the catalog")
+    return message, git(repo, "cat-file", "blob", one.group(1).decode())
+
+
+def secrets(repo: Path, texts: dict[str, bytes]) -> list[str]:
+    """What phylax's scan finds in TEXTS, committed whole to an empty repo of their own, so that
+    no setting of another repo or of this machine decides what is read."""
+    sys.path.insert(0, str(repo / "plugins" / "phylax" / "hooks"))
+    secret_scan = importlib.import_module("secret_scan")
+    who = ("-c", "user.name=elenchus", "-c", "user.email=elenchus@localhost")
+    with tempfile.TemporaryDirectory(prefix="elenchus-publication-") as folder:
+        tmp = Path(folder)
+        git(tmp, "init", "-q", "--template=")
+        git(tmp, "config", "core.attributesFile", os.devnull)
+        rows = b""
+        for name, data in texts.items():
+            blob = git(tmp, "hash-object", "-w", "--stdin", data=data).strip()
+            rows += b"100644 blob " + blob + b"\t" + name.encode() + b"\n"
+        made = []
+        for tree in (b"", rows):  # the scan reads what the second commit adds to the first
+            sha = git(tmp, "mktree", data=tree).decode().strip()
+            on = ["-p", made[0]] if made else []
+            made.append(git(tmp, *who, "commit-tree", sha, *on, "-m", "x").decode().strip())
+        return [
+            f.where() for f in secret_scan.scan("push", tmp, {}, f"{made[0]}..{made[1]} --", tmp)[1]
+        ]
+
+
+def commit(args: argparse.Namespace) -> list[str]:
+    message, catalog = committed(args.repo, args.base, args.commit)
+    rule = Judge(args).rule
+    found = [f"the catalog: {fault}" for fault in catalog_faults(rule, catalog)]
+    if not BRANCH.fullmatch(args.branch):
+        found.append(f"the branch: {args.branch!a}")
+    texts = {"message": message, "title": args.title.encode(), "body": args.body.encode()}
+    for name, data in texts.items():
+        if not data.strip():
+            raise ValueError(f"the {name} is empty")
+        found += [f"the {name}: {fault}" for fault in rule.faults(data)]
+    return found + [f"a secret in {at}" for at in secrets(args.repo, {"catalog": catalog, **texts})]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for name in ("session-plan", "missed", "edit", "commit"):
+        p = sub.add_parser(name)
+        p.add_argument("--repo", required=True, type=Path, help="the worktree of the edit")
+        p.add_argument("--base", required=True, help="the full id of the commit it was made on")
+        p.add_argument("--plan", required=True, type=Path)
+        p.add_argument("--public", required=True, help="comma-separated public repo names")
+        p.add_argument("--private", required=True, help="comma-separated names of private repos")
+        p.add_argument("--private-words", help="names that are also ordinary words, one a line")
+        p.add_argument("--owner", required=True, help="the GitHub owner, for owner/name slugs")
+        if name == "session-plan":
+            p.add_argument("--out", required=True, type=Path)
+        if name == "commit":
+            for text in ("--commit", "--branch", "--title", "--body"):
+                p.add_argument(text, required=True)
+    args = parser.parse_args()
+    if args.cmd in ("session-plan", "missed"):
+        return {"session-plan": session_plan, "missed": missed}[args.cmd](args)
+    found = {"edit": edit, "commit": commit}[args.cmd](args)
+    print("\n".join(found))
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    # Only this job's own git settings count, and gitleaks's own rules.
+    for key in [k for k in os.environ if k.startswith(("GIT_", "GITLEAKS_"))]:
+        del os.environ[key]
+    os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1",
+                      GIT_NO_REPLACE_OBJECTS="1")  # fmt: skip
+    try:
+        sys.exit(main())
+    except Exception as exc:  # 1 is a refusal, so a crash must not end with it
+        print(f"no verdict: {type(exc).__name__}: {exc}", file=sys.stderr)
+        sys.exit(2)
