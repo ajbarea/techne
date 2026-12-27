@@ -966,7 +966,8 @@ def test_the_session_can_look_up_each_word_it_may_use(checked):
     assert [i["not_allowed"] for i in plan["incidents"]["a-b"]] == [
         [], ["quillfeather", "lib/"]]  # fmt: skip
     assert plan["words"]["budget"] == 90 and plan["words"]["free"] == 90 - plan["words"]["now"]
-    assert f"{checked['dir']}/curate-" in ran(checked, "claude").split("words.txt")[0]
+    where = rf"must stand in `{checked['dir']}/curate-[0-9-]+/words\.txt`"
+    assert re.search(where, ran(checked, "claude"))
 
 
 @pytest.mark.parametrize("step", ["session-plan", "edit", "commit"])
