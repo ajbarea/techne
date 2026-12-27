@@ -7,6 +7,7 @@ follows guards a path that would produce one quietly.
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -197,11 +198,14 @@ def test_a_comment_not_mentioning_me_is_not_marked(sw):
     assert comment["mentions_me"] is False
 
 
-def test_a_blank_review_decision_hides_no_review_or_inline_comment(sw):
-    # reviewDecision can be null while a reviewer asks for changes, as when they only commented,
-    # so the reviews and the threads are what a catch-up reads (#338).
+# Every value GitHub gives reviewDecision. None of them says what each reviewer said (#338).
+DECISIONS = [None, "REVIEW_REQUIRED", "APPROVED", "CHANGES_REQUESTED"]
+
+
+@pytest.mark.parametrize("decision", DECISIONS)
+def test_no_review_decision_hides_a_review_or_inline_comment(sw, decision):
     node = pr_node(
-        reviewDecision=None,
+        reviewDecision=decision,
         reviews={
             "nodes": [
                 {
@@ -242,6 +246,132 @@ def test_a_blank_review_decision_hides_no_review_or_inline_comment(sw):
 def test_an_event_without_a_timestamp_is_dropped(sw):
     node = pr_node(createdAt=None)
     assert sw.collect(base_repo(prs=[node]), ME) == []
+
+
+# ------------------------------------------------------ standing reviews --
+
+
+def review(who, state, day, typename="User"):
+    author = {"__typename": typename, "login": who} if who else None
+    when = f"2026-09-{day:02d}T00:00:00Z" if day else None  # a pending review has no time
+    return {"submittedAt": when, "state": state, "author": author, "body": ""}
+
+
+def thread(resolved):
+    return {"isResolved": resolved, "comments": {"nodes": []}}
+
+
+def page(nodes, size=50):
+    """What GitHub returns for `last: size`: the newest nodes, and how many there are in all."""
+    return {"totalCount": len(nodes), "nodes": nodes[-size:]}
+
+
+def standing(sw, monkeypatch, capsys, given=(), threads=(), requested=(), **over):
+    """The `open_prs` entry main() prints for one open PR of mine, on a sweep with no new event:
+    my latest comment, on another PR, is newer than every review."""
+    verdicts = [r for r in given if r["state"] not in ("COMMENTED", "PENDING")]
+    node = {
+        **pr_node(author={"login": ME}, updatedAt="2026-09-20T00:00:00Z"),
+        "isDraft": False,
+        "mergeable": "MERGEABLE",
+        "reviews": page(list(given)),
+        "verdicts": page(verdicts),
+        "reviewThreads": page(list(threads)),
+        "reviewRequests": {
+            "nodes": [{"requestedReviewer": {"__typename": "User", "login": r}} for r in requested]
+        },
+        **over,
+    }
+    mine = {"createdAt": "2026-09-28T00:00:00Z", "author": {"login": ME}, "body": "done"}
+    other = pr_node(number=2, state="MERGED", comments={"nodes": [mine]})
+    monkeypatch.setattr(sw, "resolve_repo", lambda _: ("o/n", None))
+    monkeypatch.setattr(sw, "graphql", lambda *_: base_repo(prs=[node, other]))
+    monkeypatch.setattr(sw, "run", lambda cmd, **_: ME if cmd[2] == "user" else "null")
+    monkeypatch.setattr(sys, "argv", ["sweep.py", "o/n", "--window-days", "36500"])
+    sw.main()
+    out = json.loads(capsys.readouterr().out)
+    assert out["events"] == []
+    return out["open_prs"][0]
+
+
+def verdicts(pr):
+    return [(r["who"], r["state"], r["when"][8:10]) for r in pr["reviewers"]]
+
+
+@pytest.mark.parametrize("decision", DECISIONS)
+def test_a_quiet_sweep_still_says_who_asked_for_changes(sw, monkeypatch, capsys, decision):
+    pr = standing(
+        sw,
+        monkeypatch,
+        capsys,
+        given=[review("ann", "CHANGES_REQUESTED", 5), review("bob", "COMMENTED", 6)],
+        threads=[thread(False), thread(True)],
+        reviewDecision=decision,
+    )
+    assert pr["reviewDecision"] == decision
+    assert verdicts(pr) == [("ann", "CHANGES_REQUESTED", "05"), ("bob", "COMMENTED", "06")]
+    assert (pr["reviews"], pr["unresolved_threads"]) == (2, 1)
+    assert pr["reviews_partial"] is False
+
+
+@pytest.mark.parametrize(
+    ("said", "want", "commented"),
+    [
+        (["APPROVED", "COMMENTED"], ("APPROVED", "01"), "02"),
+        (["CHANGES_REQUESTED", "COMMENTED", "COMMENTED"], ("CHANGES_REQUESTED", "01"), "03"),
+        (["COMMENTED", "COMMENTED"], ("COMMENTED", "02"), None),
+        (["COMMENTED", "APPROVED"], ("APPROVED", "02"), None),
+        (["CHANGES_REQUESTED", "COMMENTED", "APPROVED"], ("APPROVED", "03"), None),
+        (["APPROVED", "CHANGES_REQUESTED"], ("CHANGES_REQUESTED", "02"), None),
+        # A dismissed review withdraws the verdict; it does not bring an older one back.
+        (["CHANGES_REQUESTED", "DISMISSED"], ("DISMISSED", "02"), None),
+        (["DISMISSED", "CHANGES_REQUESTED"], ("CHANGES_REQUESTED", "02"), None),
+    ],
+)
+def test_a_reviewers_last_verdict_stands_and_a_later_comment_is_noted(
+    sw, monkeypatch, capsys, said, want, commented
+):
+    reviews = [review("ann", state, day) for day, state in enumerate(said, 1)]
+    pr = standing(sw, monkeypatch, capsys, given=reviews)
+    assert verdicts(pr) == [("ann", *want)]
+    since = pr["reviewers"][0]["commented_since"]
+    assert (since and since[8:10]) == commented
+
+
+def test_two_deleted_accounts_do_not_answer_for_each_other(sw, monkeypatch, capsys):
+    reviews = [review(None, "CHANGES_REQUESTED", 1), review(None, "APPROVED", 2)]
+    # The PR's own author is deleted too, which must not make these the author's own.
+    pr = standing(sw, monkeypatch, capsys, given=reviews, author=None)
+    assert verdicts(pr) == [("ghost", "CHANGES_REQUESTED", "01"), ("ghost", "APPROVED", "02")]
+
+
+def test_the_authors_replies_and_a_pending_review_are_no_ones_verdict(sw, monkeypatch, capsys):
+    """GitHub records an author's reply to an inline comment as a review of their own PR."""
+    reviews = [review(ME, "COMMENTED", 3), review("ann", "PENDING", None)]
+    pr = standing(sw, monkeypatch, capsys, given=reviews)
+    assert pr["reviewers"] == []
+    assert pr["reviews"] == 1
+
+
+def test_a_bot_and_a_reviewer_asked_again_are_marked(sw, monkeypatch, capsys):
+    reviews = [review("copilot", "COMMENTED", 1, "Bot"), review("ann", "CHANGES_REQUESTED", 2)]
+    pr = standing(sw, monkeypatch, capsys, given=reviews, requested=["ann", "new"])
+    marks = {r["who"]: (r["bot"], r["re_requested"]) for r in pr["reviewers"]}
+    assert marks == {"copilot": (True, False), "ann": (False, True)}
+
+
+def test_a_verdict_older_than_a_page_of_comments_still_stands(sw, monkeypatch, capsys):
+    reviews = [review("ann", "CHANGES_REQUESTED", 1)] + [review("bob", "COMMENTED", 2)] * 50
+    pr = standing(sw, monkeypatch, capsys, given=reviews)
+    assert ("ann", "CHANGES_REQUESTED", "01") in verdicts(pr)
+    assert pr["reviews_partial"] is True
+
+
+@pytest.mark.parametrize("surface", ["reviews", "verdicts", "reviewThreads"])
+def test_a_surface_longer_than_its_page_is_said_to_be_partial(sw, monkeypatch, capsys, surface):
+    full = {"totalCount": 51, "nodes": []}
+    pr = standing(sw, monkeypatch, capsys, **{surface: full})
+    assert pr["reviews_partial"] is True
 
 
 # ---------------------------------------------------------- find_anchor --

@@ -6,10 +6,10 @@ Branch `fix/empty-ref-699`, one PR to techne. `clean_finished_work` stays off; t
 - Next: review round 3 (the findings of rounds 1 and 2 are fixed), then merge.
 - Verify: the `leaves_something_out` tests in the box, as under Verify below.
 
-## Branch `fix/small-1226`: tests for #338 and #518
+## Branch `fix/small-1226`: #338 and #518, PR #704
 
-- Done: a blank `reviewDecision` hides no review in catchup; schole's DUE and PASTDUE lines state a submitted, an unsubmitted and a group folder.
-- Next: a fresh review of the PR, then merge. Verify: `uv run pytest tests/test_catchup_sweep.py tests/test_schole_d2l.py`.
+- Done: catchup lists each reviewer's standing verdict in `open_prs`, whatever `reviewDecision` says (raw reviews, since GitHub's `latestReviews` drops a reviewer who was asked again); schole's DUE and PASTDUE states are tested and documented, `state unknown` included. Review round 1's six findings are fixed.
+- Next: a fresh review round, then merge. Verify: `uv run pytest tests/test_catchup_sweep.py tests/test_schole_d2l.py`.
 
 ## Before it: no path loses a commit, #687 and #693
 

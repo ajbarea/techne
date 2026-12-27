@@ -110,8 +110,16 @@ query($owner:String!, $name:String!, $prs:Int!, $issues:Int!, $nested:Int!) {
           }
         }
         comments(last:$nested) { nodes { createdAt author { login } body } }
-        reviews(last:$nested) { nodes { submittedAt state author { login } body } }
+        reviews(last:$nested) {
+          totalCount
+          nodes { submittedAt state author { __typename login } body }
+        }
+        verdicts: reviews(last:$nested, states:[APPROVED, CHANGES_REQUESTED, DISMISSED]) {
+          totalCount
+          nodes { submittedAt state author { __typename login } }
+        }
         reviewThreads(last:$nested) {
+          totalCount
           nodes {
             isResolved
             comments(first:$nested) {
@@ -490,6 +498,51 @@ def _review_request(pr, me):
     }
 
 
+def _reviewers(pr):
+    """Each reviewer's standing verdict, oldest first, whatever `reviewDecision` says.
+
+    `reviewDecision` answers for the branch rules, not for the reviewers: it can be null or
+    REVIEW_REQUIRED while someone asks for changes. GitHub's own `latestReviews` drops a
+    reviewer who was asked again, so this reads the raw reviews.
+
+    A comment does not replace an approval or a request for changes; it is noted in
+    `commented_since`. The author's replies to inline comments arrive as reviews and are left
+    out, as is the viewer's own pending review. Deleted accounts all have a null author, so
+    each of their reviews is an entry of its own rather than one answering for another.
+    """
+    author = (pr.get("author") or {}).get("login")
+    requests = (pr.get("reviewRequests") or {}).get("nodes") or []
+    asked = {(n.get("requestedReviewer") or {}).get("login") for n in requests}
+    comments = [r for r in pr["reviews"]["nodes"] if r["state"] == "COMMENTED"]
+    standing = {}
+    ordered = sorted(pr["verdicts"]["nodes"] + comments, key=lambda r: r["submittedAt"])
+    for n, review in enumerate(ordered):
+        who = review.get("author") or {}
+        login = who.get("login")
+        if login and login == author:
+            continue
+        key = login or n
+        before = standing.get(key)
+        if review["state"] == "COMMENTED" and before and before["state"] != "COMMENTED":
+            before["commented_since"] = review["submittedAt"]
+            continue
+        standing[key] = {
+            "who": login or "ghost",
+            "bot": who.get("__typename") == "Bot",
+            "state": review["state"],
+            "when": review["submittedAt"],
+            "commented_since": None,
+            "re_requested": bool(login) and login in asked,
+        }
+    return sorted(standing.values(), key=lambda r: r["when"])
+
+
+def _reviews_partial(pr):
+    """Whether a page left out an older review or thread of this PR."""
+    pages = (pr["reviews"], pr["verdicts"], pr["reviewThreads"])
+    return any(page["totalCount"] > len(page["nodes"]) for page in pages)
+
+
 def _tally_states(nodes):
     """Count nodes by state, so a scan total is never read as an open count."""
     tally = {}
@@ -699,10 +752,12 @@ def main():
                     "mergeStateStatus": p.get("mergeStateStatus"),
                     "checks": _checks_state(p),
                     **_review_request(p, me),
-                    "reviews": len(p["reviews"]["nodes"]),
+                    "reviewers": _reviewers(p),
+                    "reviews": sum(1 for r in p["reviews"]["nodes"] if r["state"] != "PENDING"),
                     "unresolved_threads": sum(
                         1 for t in p["reviewThreads"]["nodes"] if not t.get("isResolved")
                     ),
+                    "reviews_partial": _reviews_partial(p),
                     "updatedAt": p["updatedAt"],
                     "url": p["url"],
                 }
