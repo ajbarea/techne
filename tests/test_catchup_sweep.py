@@ -197,6 +197,48 @@ def test_a_comment_not_mentioning_me_is_not_marked(sw):
     assert comment["mentions_me"] is False
 
 
+def test_a_blank_review_decision_hides_no_review_or_inline_comment(sw):
+    # reviewDecision can be null while a reviewer asks for changes, as when they only commented,
+    # so the reviews and the threads are what a catch-up reads (#338).
+    node = pr_node(
+        reviewDecision=None,
+        reviews={
+            "nodes": [
+                {
+                    "submittedAt": "2026-09-05T00:00:00Z",
+                    "state": "CHANGES_REQUESTED",
+                    "author": {"login": "reviewer"},
+                    "body": "Please fix the split.",
+                }
+            ]
+        },
+        reviewThreads={
+            "nodes": [
+                {
+                    "isResolved": False,
+                    "comments": {
+                        "nodes": [
+                            {
+                                "createdAt": "2026-09-05T00:01:00Z",
+                                "author": {"login": "reviewer"},
+                                "body": "This leaks the test set.",
+                                "path": "train.py",
+                                "line": 12,
+                            }
+                        ]
+                    },
+                }
+            ]
+        },
+    )
+    events = {e["kind"]: e for e in sw.collect(base_repo(prs=[node]), ME)}
+    assert events["review"]["review_state"] == "CHANGES_REQUESTED"
+    assert events["review"]["body"] == "Please fix the split."
+    inline = events["inline_comment"]
+    assert (inline["path"], inline["line"], inline["resolved"]) == ("train.py", 12, False)
+    assert inline["body"] == "This leaks the test set."
+
+
 def test_an_event_without_a_timestamp_is_dropped(sw):
     node = pr_node(createdAt=None)
     assert sw.collect(base_repo(prs=[node]), ME) == []
