@@ -1,4 +1,6 @@
-"""Append-only log of drafts and sends: metadata only, never message bodies."""
+"""Log of drafts and sends: metadata only, never message bodies.
+
+epistole only adds to it. Any program running as the user can still edit the file."""
 
 from __future__ import annotations
 

@@ -46,7 +46,7 @@ Techne is a collection of independent, composable skills that share conventions 
 
 ## Design philosophy
 
-Skills are independent; each invocable without the others; but share conventions: `.claude/skill-context.md` for per-repo config, `~/.claude/techne.toml` for user-level config, the dev-runner log archive at `logs/dev-*.log`. Audits are read-only, and skills that edit show their plan, report or diff before changing anything, so every change to the repo has a human approval in front of it. See [Conventions](conventions.md) for the standard file locations and adoption path.
+Skills are independent; each invocable without the others; but share conventions: `.claude/skill-context.md` for per-repo config, `~/.claude/techne.toml` for user-level config, the dev-runner log archive at `logs/dev-*.log`. Audits are read-only. Skills that edit report what they changed. `docsync`, `logging` and `ci-audit` apply some fixes without asking first: see [Solo and team repos](conventions.md#solo-and-team-repos). See [Conventions](conventions.md) for the standard file locations and adoption path.
 
 ## Stale-assumption audit
 

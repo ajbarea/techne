@@ -89,7 +89,7 @@ Drafts made through the Gmail API do not get the signature Gmail's composer inse
   ```
 
   It blocks Claude's file tools and the shell reads Claude Code recognizes (`cat`, `head`, `tail`, `sed`, redirects). It does not block `grep -r` run inside the folder or a script that opens the files itself. For an OS-level boundary, [enable the sandbox](https://code.claude.com/docs/en/sandboxing).
-- **Audit log.** `~/.config/epistole/audit.jsonl` (mode 0600) records each draft, update and send, including ones whose outcome is unknown, with time, account, recipients, subject and attachment names. It never holds message bodies.
+- **Audit log.** `~/.config/epistole/audit.jsonl` (mode 0600) records each draft, update and send, including ones whose outcome is unknown, with time, account, recipients, subject and attachment names. It never holds message bodies. epistole only adds lines, but a program running as you can change the file, so it is a record, not proof.
 
 ## Tokens and removal
 

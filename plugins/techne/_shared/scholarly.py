@@ -15,7 +15,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
+import unicodedata
 import urllib.parse
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
@@ -28,11 +30,31 @@ TOOL = "techne-scholarly"
 ATOM = "{http://www.w3.org/2005/Atom}"
 OPENALEX_SELECT = "id,doi,title,publication_year,abstract_inverted_index,primary_location"
 
+# research(2026-12): the grammar is the arXiv API manual's, 5.1 "Details of Query Construction":
+# a field prefix per term, terms joined by AND, OR or ANDNOT, a phrase in double quotes.
+# The manual does not say that arXiv leaves these words out of its index, so that one of them
+# joined with AND returns nothing. Each was tried live on 2026-12-26 as
+# `all:learning AND all:<word>`: 0 to 532 papers, where "from" returned 303,047. "a" is indexed
+# and says nothing.
+ARXIV_STOP_WORDS = frozenset(
+    "a an and are as at be but by for if in into is it no not of on or such that the their then "
+    "there these they this to was will with".split()
+)
+# The query that leaves each word out in turn grows with the square of the word count. arXiv
+# answered one of 12 words (2,109 characters) on 2026-12-26; nothing longer was tried.
+ARXIV_RELAX_MAX = 12
+_ARXIV_WORD = r"[^\W_][\w.'-]*"
+_ARXIV_QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2019": "'"})
+
 Fetch = Callable[[str, dict[str, str]], bytes]
 
 
 class ScholarlyError(Exception):
     """A source answered with something other than a usable result."""
+
+
+class QueryError(ScholarlyError):
+    """This query cannot be answered as written; the source can still answer another one."""
 
 
 def _get(url: str, headers: dict[str, str]) -> bytes:
@@ -42,7 +64,8 @@ def _get(url: str, headers: dict[str, str]) -> bytes:
             url, tool=TOOL, headers=headers, mailto=os.environ.get("OPENALEX_MAILTO") or None
         )
     except polite_http.PoliteError as exc:
-        raise ScholarlyError(str(exc)) from exc
+        refused = isinstance(exc, polite_http.HttpStatus) and exc.status in (400, 414)
+        raise (QueryError if refused else ScholarlyError)(str(exc)) from exc
 
 
 def _json(body: bytes) -> dict:
@@ -196,15 +219,75 @@ def s2_search(query: str, *, api_key: str, limit: int = 8, fetch: Fetch = _get) 
     return out
 
 
-def arxiv_search(query: str, *, limit: int = 8, fetch: Fetch = _get) -> list[dict]:
-    terms = urllib.parse.quote(f'"{query}"')
-    url = f"https://export.arxiv.org/api/query?search_query=all:{terms}&max_results={limit}"
+def _arxiv_terms(query: str) -> tuple[dict[str, bool], list[str]]:
+    """The terms QUERY asks for, each with whether it is a single word, and the words left out.
+
+    QUERY is plain text: words and "quoted phrases". Operators and field prefixes are ordinary
+    words. A hyphenated word is sent as a phrase, since arXiv reads `zero-knowledge` as two words
+    anywhere.
+    """
+    terms: dict[str, bool] = {}
+    left_out: list[str] = []
+    query = unicodedata.normalize("NFKC", query).translate(_ARXIV_QUOTES)
+    for quoted, word in re.findall(rf'"([^"]*)"|({_ARXIV_WORD})', query):
+        text = " ".join(w.rstrip(".'-") for w in re.findall(_ARXIV_WORD, quoted or word))
+        if not text:
+            continue
+        if all(part.lower() in ARXIV_STOP_WORDS for part in re.split(r"[\s-]+", text)):
+            left_out.append(text)
+        else:
+            terms.setdefault(
+                f'all:"{text}"' if quoted or "-" in text else f"all:{text}", not quoted
+            )
+    return terms, list(dict.fromkeys(left_out))
+
+
+def arxiv_left_out(query: str) -> list[str]:
+    """The words of QUERY that arXiv does not index, so arxiv_search does not ask for them."""
+    return _arxiv_terms(query)[1]
+
+
+def _arxiv_entries(search_query: str, limit: int, fetch: Fetch) -> list[ET.Element]:
+    params = {
+        "search_query": search_query,
+        "max_results": str(limit),
+        "sortBy": "relevance",
+        "sortOrder": "descending",
+    }
+    url = "https://export.arxiv.org/api/query?" + urllib.parse.urlencode(
+        params, quote_via=urllib.parse.quote, safe=":"
+    )
     try:
-        root = ET.fromstring(fetch(url, {}))
+        return ET.fromstring(fetch(url, {})).findall(f"{ATOM}entry")
     except ET.ParseError as exc:
         raise ScholarlyError("arXiv response was not Atom XML") from exc
+
+
+def arxiv_search(query: str, *, limit: int = 8, fetch: Fetch = _get) -> list[dict]:
+    """Papers that hold every word and "quoted phrase" of QUERY, most relevant first.
+
+    When no paper has them all, one more request takes papers that lack one of the words. Each
+    of those records carries `match: relaxed`. stderr names that, and any word left out because
+    arXiv does not index it.
+    """
+    terms, left_out = _arxiv_terms(query)
+    if left_out:
+        print(f"arxiv: left out {', '.join(left_out)}", file=sys.stderr)
+    if not terms:
+        raise QueryError("no word to search for")
+    entries = _arxiv_entries(" AND ".join(terms), limit, fetch)
+    words = [term for term, is_word in terms.items() if is_word]
+    relaxed = not entries and bool(words) and 3 <= len(terms) <= ARXIV_RELAX_MAX
+    if relaxed:
+        shorter = (" AND ".join(t for t in terms if t != word) for word in words)
+        entries = _arxiv_entries(" OR ".join(f"({one})" for one in shorter), limit, fetch)
+        if entries:
+            print(
+                f"arxiv: no paper has every word of {query!r}; these have one word left out",
+                file=sys.stderr,
+            )
     out = []
-    for entry in root.findall(f"{ATOM}entry"):
+    for entry in entries:
         link = entry.findtext(f"{ATOM}id", "")
         arxiv_id = link.rsplit("/abs/", 1)[-1]
         out.append(
@@ -218,6 +301,8 @@ def arxiv_search(query: str, *, limit: int = 8, fetch: Fetch = _get) -> list[dic
                 None,
             )
         )
+    if relaxed:
+        out = [{**record, "match": "relaxed"} for record in out]
     return out
 
 
