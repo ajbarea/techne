@@ -1,8 +1,10 @@
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from conftest import ROOT
 from schole import d2l
 
 NY = ZoneInfo("America/New_York")
@@ -201,6 +203,21 @@ def test_submission_state_cases():
     assert d2l.submission_state(rows, "HW 2", 200) == "NOROW"
     assert d2l.submission_state(rows, "", 200) == "NOROW"
     assert d2l.submission_state(None, "HW 1", 500) == "LISTFAIL 500"
+    unread = d2l.rows("<table><tr><td><a>HW 3</a></td><td>In review</td></tr></table>")
+    assert d2l.submission_state(unread, "HW 3", 200) == "state unknown"
+
+
+@pytest.mark.parametrize("kind", ["DUE", "PASTDUE"])
+@pytest.mark.parametrize(
+    "doc", ["plugins/schole/skills/courses/SKILL.md", "docs/plugins/schole.md"]
+)
+def test_every_state_a_due_line_can_end_in_is_documented(kind, doc):
+    text = (ROOT / doc).read_text(encoding="utf-8")
+    entry = re.search(rf"`{kind} <course>.*?(?=\n- |\n\|)", text, re.S)
+    assert entry, f"{doc} does not describe {kind}"
+    said = " ".join(entry[0].split())
+    states = ["NOT SUBMITTED", "<n> submitted", "NOROW", "LISTFAIL <status>", "state unknown"]
+    assert [s for s in states if s not in said] == []
 
 
 def test_clean_strips_controls_and_caps():

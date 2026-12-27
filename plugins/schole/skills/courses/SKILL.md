@@ -21,10 +21,10 @@ The output starts with the site and window, then:
 - `ANNOUNCE <course> :: <title> :: <time> :: <start of the body>`
 - `CONTENT <course> :: <title> :: <time> :: UNREAD|seen`
 - `DUE <course> :: <assignment> :: <due time> :: NOT SUBMITTED | <n> submitted | NOROW |
-  LISTFAIL <status>`, due within two weeks.
+  LISTFAIL <status> | state unknown`, due within two weeks.
 - `PASTDUE <course> :: <assignment> :: <due time> :: NOT SUBMITTED | <n> submitted | NOROW |
-  LISTFAIL <status>`, which came due inside the window. `NOROW` and `LISTFAIL` mean the state
-  could not be checked: report "could not check", never "missed".
+  LISTFAIL <status> | state unknown`, which came due inside the window. `NOROW`, `LISTFAIL` and
+  `state unknown` mean the state could not be checked: report "could not check", never "missed".
 - `SKIP <course> :: <assignment> :: <reason>`: work the user has decided not to do (the skip
   list in `schole.toml`, or a title tagged optional). Never list it as
   due, never add it to a to-do list or reminder, and never suggest doing it.
@@ -33,7 +33,7 @@ The output starts with the site and window, then:
 `ITEM <course> :: <kind> :: <name> :: due <time> | due date missing | on <time> :: <state>`, with a
 trailing `NEW` or `NEW (changed)` when it applies, and `SKIP <course> :: <kind> :: <name> ::
 <reason>` for an item the user skips, read like the sweep's `SKIP`. `NOT SUBMITTED` and
-`NOT ATTEMPTED` are still to do; `posts not checked`, `attempts unknown`, `NOROW` and
+`NOT ATTEMPTED` are still to do; `posts not checked`, `attempts unknown`, `state unknown`, `NOROW` and
 `calendar event` mean the state is not known: say "could not check", never "done" or "missed".
 
 Exit 3 with `needs login` means the site session expired: tell the user to run
