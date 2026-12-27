@@ -35,7 +35,7 @@ The other lines check what the options that are on need.
 | Check | Matters when |
 |---|---|
 | `hooks-file` | Any option is on. Compares every file in the plugin's `hooks/` folder with the digest this version ships, so it also covers the guard mod and the hooks the doctor does not run. A line ending is no difference. |
-| `hooks-on` | Any option is on. Looks in every place that [can switch the hooks off](#what-can-switch-the-hooks-off). |
+| `hooks-on` | Any option is on. Says whether every flag, variable and setting of the session [is known](#what-ready-needs) to leave the hooks alone. |
 | `installed` | Any option is on. Checks that `claude plugin list` shows one enabled phylax, and that its hooks are those the doctor tested. |
 | `mod` | A git guard is on (`block_attribution_trailers`, `block_commits_md`, `warn_main_checkout_commit`, `block_secrets` or `block_long_bodies`). Claude Code 2.1.287 or later runs the guards from a mod, and 2.1.288 fixed that mod breaking Bash in worktree subagents. Older versions run them from the command hook, so this line is optional. It also says when the tested copy has no mod. |
 | `fail-closed` | A guard that refuses is on. Claude Code 2.1.295 or later refuses the call when the guard itself crashes; older versions may let it run, so this line is optional. |
@@ -48,21 +48,20 @@ The other lines check what the options that are on need.
 | `budget` | `budget_mode` is on: the level it reads now and the usage file, whether this session is routed by it (background, interactive or opted in), and any running `/phylax:budget off` pause; or the status line step to add when no snapshot exists yet. |
 | `denied-calls` | A guard that refuses is on: how many calls it refused in the last 7 days, and the log's path. |
 
-## What can switch the hooks off
+## What `ready` needs
 
-The doctor says `ready` only for a plain setup: one phylax is enabled, no place below switches hooks off, and Claude Code can use every settings file whole. Anything else is `not proven`, with one next step.
+The doctor says `ready` only when it knows every part of your session: its start flags, its `CLAUDE*` variables, each key in its settings and its plugins. [A short list](https://github.com/ajbarea/techne/blob/main/plugins/phylax/skills/setup/scripts/harmless.py) names the parts that leave the hooks alone, each group with the reason. Anything else is `not proven`, with its name and one next step. That does not mean it is harmful: a part that is new to the doctor counts too.
 
-It does not work out which setting wins. A switch that is on in one place is `not proven`, even when another place says off.
+A session started with `claude`, `claude --continue`, `claude --resume ID` or `claude --model NAME` can be `ready`.
 
-It asks Claude Code itself which plugins are enabled (`claude plugin list`) and which settings files it cannot use whole (`claude doctor`). The rest it reads.
+The doctor does not work out which setting wins. It asks Claude Code itself which plugins are enabled (`claude plugin list`) and which settings files it cannot use whole (`claude doctor`). It asks the program your session runs, which can differ from the `claude` on PATH.
 
-| Place or key | What the doctor does |
+| What | What the doctor does |
 |---|---|
-| `disableAllHooks` | Looks for it in every place below. |
-| `allowManagedHooksOnly` | Looks for it in every place below. |
-| `disableCommandPluginSources` | Looks for it in every place below. |
-| `policyHelper` | Looks for it in every place below. A program makes these settings, so the doctor cannot read them. |
-| `CLAUDE_CODE_SIMPLE`, `CLAUDE_CODE_SAFE_MODE` | Looks for them in the environment and in every place below. |
+| Start flags | Compares each with the list. |
+| `CLAUDE*` variables | Compares each with the list: those the session started with, those in this command and those in `env` settings. |
+| Keys in the settings | Compares each with the list, in every place below. `disableAllHooks` and `allowManagedHooksOnly` pass only when they are `false`. |
+| `--settings` | Reads the text or the file, and gives it to Claude Code too. A relative path is `not proven`. |
 | Managed settings files | Reads `managed-settings.json` and the files in `managed-settings.d`. |
 | Settings sent from claude.ai | Reads the copy Claude Code saves. |
 | macOS configuration profile | Reads the one for the machine and the one for you. |
@@ -71,16 +70,14 @@ It asks Claude Code itself which plugins are enabled (`claude plugin list`) and 
 | Project settings, shared and local | Reads both files in the current folder, in the one the session started in, and in each folder above. |
 | The main checkout's settings, in a worktree | Reads both files there, wherever the worktree is. |
 | A settings file that is not read whole | Names the file. Claude Code ignores a whole file for one value of a wrong type. |
-| `--settings` | Reads the text or the file. A relative path is `not proven`. |
-| `--setting-sources`, `--restricted`, `--plugin-dir` | Gives them to `claude plugin list`, so its answer is about this session. |
-| `--bare`, `--safe-mode`, `--plugin-url`, `--add-dir`, `-p` | Finds them in the session's flags. |
-| `CLAUDE_CODE_SHELL_PREFIX` | Starts each hook through it, as Claude Code does. |
+| A plugin that settings enable and Claude Code does not list | Names it. Such a plugin can still load when a session starts. |
+| A phylax from claude.ai | Finds it among the plugins Claude Code copied from your account. |
 | More than one phylax | Names them. Claude Code runs the hooks of only one plugin of a name, and the name in the plugin's own manifest counts. |
 | A phylax that is off or not installed | Reads `claude plugin list`. |
 | A project's own phylax, before you trust the folder | Finds it in `claude plugin list`. |
 | An app that starts the session | Finds an editor, the desktop app or an SDK program, which can pass settings of its own. |
-| A background session | Finds it. It can take over flags from another session. |
-| A session whose flags cannot be read | Says so, also when the doctor runs outside a session. macOS and Windows show no exact values, so there `--settings`, `--setting-sources` and `--plugin-dir` are `not proven`. |
+| The session's own process | Checks that it is Claude Code and reads its flags. macOS and Windows show no exact values, so there `--settings`, and any word that starts with `-` and is not on the list, is `not proven`. |
+| `CLAUDE_CODE_SHELL_PREFIX` | Starts each hook through it, as Claude Code does. |
 
 ## What it cannot see
 

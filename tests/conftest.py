@@ -218,8 +218,10 @@ def run_doctor(
     home: pathlib.Path,
     cwd: pathlib.Path | None = None,
     env: Mapping[str, str] | None = None,
+    proc: pathlib.Path | None = None,
 ) -> subprocess.CompletedProcess:
-    """Run a doctor the way the setup skill does: on the system python3, in a bare env."""
+    """Run a doctor the way the setup skill does: on the system python3, in a bare env. phylax's
+    looks for its session in PROC, a stand-in for /proc made by claude_session()."""
     base = {
         "PATH": path,
         "HOME": str(home),
@@ -228,8 +230,19 @@ def run_doctor(
         "TECHNE_DOCTOR_WSL": "0",
         "PLAYWRIGHT_BROWSERS_PATH": str(home / "ms-playwright"),
     }
+    start = [str(script)]
+    if proc:
+        folders = [str(script.parent), str(script.parents[3] / "_shared")]
+        # Whether later imports write caches is again up to the doctor.
+        code = (
+            f"import runpy, sys; sys.path[:0] = {folders}; sys.dont_write_bytecode = True;"
+            f" import installed, pathlib; installed.PROC = pathlib.Path({str(proc)!r});"
+            " sys.dont_write_bytecode = False; del sys.argv[0];"
+            " runpy.run_path(sys.argv[0], run_name='__main__')"
+        )
+        start = ["-c", code, str(script)]
     return subprocess.run(
-        [HOOK_PYTHON, str(script), *args],
+        [HOOK_PYTHON, *start, *args],
         cwd=cwd or home,
         env={**base, **(env or {})},
         capture_output=True,
@@ -238,18 +251,21 @@ def run_doctor(
     )
 
 
-_SESSIONS: list[subprocess.Popen] = []
-
-
-@functools.lru_cache(maxsize=1)
-def claude_session() -> Mapping[str, str]:
-    """What a hook or a Bash command gets from the Claude Code session it runs in: a live process,
-    started with no flags in the root folder, that stands in for `claude`."""
-    argv = ["claude", "-c", "import sys; sys.stdin.read()"]
-    # Its stdin closes with this test process, which ends it.
-    proc = subprocess.Popen(argv, executable=sys.executable, stdin=subprocess.PIPE, cwd=os.sep)
-    _SESSIONS.append(proc)
-    return {"CLAUDE_PID": str(proc.pid), "CLAUDE_CODE_ENTRYPOINT": "cli"}
+def claude_session(proc: pathlib.Path, stub: str, *flags: str, **env: str) -> Mapping[str, str]:
+    """What a Bash command gets from the Claude Code session it runs in. The session is described in
+    PROC as in Linux's /proc: it was started with FLAGS and ENV, and its program is STUB."""
+    program, folder = proc.with_name(f"{proc.name}-claude"), proc / "42"
+    folder.mkdir(parents=True, exist_ok=True)
+    program.write_text(f"#!/bin/sh\n{stub}\n")
+    program.chmod(0o755)
+    for name, words in (
+        ("cmdline", ["claude", *flags]),
+        ("environ", [f"{k}={v}" for k, v in env.items()]),
+    ):
+        (folder / name).write_bytes(b"".join(os.fsencode(word) + b"\0" for word in words))
+    if not (folder / "exe").is_symlink():
+        (folder / "exe").symlink_to(program)
+    return {**env, "CLAUDE_PID": "42", "CLAUDE_CODE_ENTRYPOINT": "cli"}
 
 
 def claude_stub(

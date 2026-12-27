@@ -42,9 +42,10 @@ OPTIONS = (
     "budget_mode",
 )
 INSTALLED = [{"id": "phylax@techne", "enabled": True, "installPath": str(PLUGIN)}]
+CLAUDE = claude_stub(INSTALLED)
 STUBS = {
     "python3": f'exec {shlex.quote(HOOK_PYTHON)} "$@"',  # the hooks run on it
-    "claude": claude_stub(INSTALLED),
+    "claude": CLAUDE,
     "tmux": "echo 'tmux 3.4'",
     "gitleaks": "echo 8.30.1",
 }
@@ -70,13 +71,15 @@ def env(tmp_path):
 
 
 def doctor(tmp_path, argv, env, stubs=STUBS, links=("git",), extra=None):
+    system = tmp_path / "system"
     proc = run_doctor(
         DOCTOR,
         *argv,
         f"project={tmp_path}",
         path=stub_dir(tmp_path, stubs, (*links, "cat", "grep")),  # what the hooks' shell runs
         home=tmp_path,
-        env={**env, **claude_session(), **(extra or {})},
+        env={**env, **claude_session(system, CLAUDE), **(extra or {})},
+        proc=system,
     )
     return proc, doctor_lines(proc)
 
@@ -192,8 +195,8 @@ def test_old_claude_code_falls_back_to_the_command_hook(tmp_path, env):
     no_claude = {k: v for k, v in STUBS.items() if k != "claude"}
     proc, found = doctor(tmp_path, args(block_attribution_trailers=True), env, stubs=no_claude)
     assert found["mod"][0] == "optional"
-    # Without the claude command nothing says which copy of phylax sessions run.
-    assert proc.returncode == 1 and found["installed"][0] == "missing"
+    # The program this session runs says which copy of phylax it has, so PATH does not matter.
+    assert proc.returncode == 0 and found["installed"][0] == "ok"
 
 
 @pytest.mark.parametrize(

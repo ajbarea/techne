@@ -49,10 +49,11 @@ def check(
 ):
     """Run PLUGIN's doctor with OPTIONS on, as a machine with TOOLS on PATH."""
     row = {"id": "phylax@techne", "enabled": True, "installPath": str(plugin)}
-    stubs = {"claude": claude_stub([row] if listed is None else listed), "tmux": "echo 'tmux 3.4'"}
+    claude = claude_stub([row] if listed is None else listed)
+    stubs = {"claude": claude, "tmux": "echo 'tmux 3.4'"}
     if python:
         stubs["python3"] = python
-    proc, runtime = home / "proc", home / "run"
+    proc, runtime, system = home / "proc", home / "run", home / "stub-system" / "proc"
     for folder in (proc, runtime):
         folder.mkdir(exist_ok=True)
     base = {
@@ -60,7 +61,7 @@ def check(
         "XDG_RUNTIME_DIR": str(runtime),
         "TMUX_PANE": "%3",
         "GIT_CEILING_DIRECTORIES": str(home.parent),
-        **claude_session(),
+        **claude_session(system, claude),
     }
     done = run_doctor(
         plugin / SCRIPTS / "doctor.py",
@@ -70,6 +71,7 @@ def check(
         path=stub_dir(home, stubs, tools),
         home=home,
         env={**base, **(env or {})},
+        proc=system,
     )
     return done, doctor_lines(done)
 
@@ -94,7 +96,9 @@ def overwrite(plugin: pathlib.Path, text: str) -> None:
 
 
 def files(folder: pathlib.Path) -> dict[str, bytes]:
-    found = (p for p in folder.rglob("*") if p.is_file() and "stub-bin" not in p.parts)
+    """The files in FOLDER, without the stand-ins that check() puts there."""
+    stubs = {"stub-bin", "stub-system"}
+    found = (p for p in folder.rglob("*") if p.is_file() and not stubs & {*p.parts})
     return {p.relative_to(folder).as_posix(): p.read_bytes() for p in found}
 
 
@@ -587,7 +591,7 @@ def test_the_made_up_key_is_sent_nowhere_unless_asked(tmp_path, plugin):
 
     def run(*more):
         listed = [{"id": "phylax@techne", "enabled": True, "installPath": str(plugin)}]
-        stubs = {"claude": claude_stub(listed), "python3": PYTHON, "ggshield": GGSHIELD}
+        stubs, system = {"python3": PYTHON, "ggshield": GGSHIELD}, tmp_path / "system"
         done = run_doctor(
             plugin / SCRIPTS / "doctor.py",
             "block_secrets=true",
@@ -595,7 +599,8 @@ def test_the_made_up_key_is_sent_nowhere_unless_asked(tmp_path, plugin):
             *more,
             path=stub_dir(tools, stubs, TOOLS),
             home=tmp_path,
-            env={**env, **claude_session()},
+            env={**env, **claude_session(system, claude_stub(listed))},
+            proc=system,
         )
         return done, doctor_lines(done)
 
