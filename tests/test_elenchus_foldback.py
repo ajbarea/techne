@@ -532,6 +532,8 @@ for failure in "$XDG_STATE_HOME"/elenchus/curate-*/failure.txt; do
     [ -f "$failure" ] && cp "$failure" "$STUB_DIR/failure-$n"
 done
 edit="$(cut -d' ' -f"$n" <<<"$STUB_SESSIONS")"
+# A session that writes the finding about talks, by name when it is told it may.
+if [ "$edit" = told ]; then [[ "$*" == *talks* ]] && edit=unlisted || edit=good; fi
 case "$edit" in
 undo) git checkout -q -- {CATALOG} ;;
 stray) echo x >stray.txt ;;
@@ -613,10 +615,10 @@ def test_the_session_may_name_only_what_the_catalog_test_accepts(checked):
     name it and the test then refused the edit (2026-12-27)."""
     (listed,) = [checked["stub"] / "seed" / LIST]
     assert "talks" not in listed.read_text().split()
-    assert fold(checked, "good", STUB_PUBLIC="techne pharos talks").returncode == 0, log(checked)
+    assert fold(checked, "told", STUB_PUBLIC="techne pharos talks").returncode == 0, log(checked)
     asked = ran(checked, "claude")
     assert "as `name#PR`: pharos, techne." in asked and "talks" not in asked
-    assert pushed(checked)
+    assert sessions_run(checked) == 1 and pushed(checked)
 
 
 @pytest.mark.parametrize("public", ["techne", ""])
