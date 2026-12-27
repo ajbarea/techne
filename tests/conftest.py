@@ -252,13 +252,23 @@ def claude_session() -> Mapping[str, str]:
     return {"CLAUDE_PID": str(proc.pid), "CLAUDE_CODE_ENTRYPOINT": "cli"}
 
 
-def claude_stub(plugins: list[dict] | None, version: str = "2.1.296") -> str:
-    """A stand-in for the claude command, whose `plugin list --json` names PLUGINS."""
+def claude_stub(
+    plugins: list[dict] | None, version: str = "2.1.296", invalid: Iterable[str] = ()
+) -> str:
+    """A stand-in for the claude command, whose `plugin list --json` names PLUGINS and whose
+    `doctor` names the INVALID settings, or the bad file the setup doctor makes to try it."""
     listed = shlex.quote(json.dumps(plugins))
-    return (
-        f'case "$*" in "plugin list --json") echo {listed} ;; *) echo "{version} (Claude Code)" ;;'
-        " esac"
-    )
+    head = "Claude Code doctor\n\nInvalid settings\n"
+    bad = shlex.quote(head + "".join(f"- {line}\n" for line in invalid) + "\nend")
+    own = shlex.quote(head + "- settings.json \u203a disableAllHooks: Expected boolean\n\nend")
+    return f"""case "$*" in
+*"plugin list --json") printf '%s\\n' {listed} ;;
+*doctor)
+  line= file=$CLAUDE_CONFIG_DIR/settings.json
+  [ ! -f "$file" ] || IFS= read -r line < "$file"
+  case $line in *'"a text"'*) printf '%s\\n' {own} ;; *) printf '%s\\n' {bad} ;; esac ;;
+*) echo "{version} (Claude Code)" ;;
+esac"""
 
 
 def doctor_lines(proc: subprocess.CompletedProcess) -> dict[str, tuple[str, str]]:

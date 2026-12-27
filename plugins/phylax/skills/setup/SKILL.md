@@ -27,5 +27,6 @@ python3 "${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts/doctor.py" \
   'budget_frugal_used=${user_config.budget_frugal_used}' \
   'budget_state_file=${user_config.budget_state_file}' \
   'email_timezone=${user_config.email_timezone}' \
-  'plugin_data=${CLAUDE_PLUGIN_DATA}'
+  'plugin_data=${CLAUDE_PLUGIN_DATA}' \
+  'project=${CLAUDE_PROJECT_DIR}'
 ```

@@ -42,7 +42,9 @@ OPTIONS = (
     "restart_on_update",
     "budget_mode",
 )
-# Budget mode's numbers and paths, passed through as text; plugin_data is ${CLAUDE_PLUGIN_DATA}.
+# Budget mode's numbers and paths, passed through as text, and two that are no option of the
+# user's: ${CLAUDE_PLUGIN_DATA} and ${CLAUDE_PROJECT_DIR}, the folder the session started in.
+OWN = ("plugin_data", "project")
 VALUES = (
     "budget_lean_pace",
     "budget_lean_used",
@@ -50,7 +52,7 @@ VALUES = (
     "budget_frugal_used",
     "budget_state_file",
     "email_timezone",
-    "plugin_data",
+    *OWN,
 )
 # The git guards: they need git and may run from the mod.
 GUARDS = (
@@ -73,9 +75,9 @@ RESTART_OFF = "restart_on_update is off"
 RESTART_LINES = ("proc", "launcher", "claude", "state-dir")
 NOT_SEEN = (
     "this check starts the hooks itself, so it cannot see whether Claude Code obeys them in this"
-    " session, or the guard mod at work; the hooks for Antigravity and for the restart itself are"
-    " compared with the shipped ones, not run; a few calls do not prove that a guard catches every"
-    " form of a command"
+    " session, the guard mod at work, or what a folder added with /add-dir switches on; the hooks"
+    " for Antigravity and for the restart itself are compared with the shipped ones, not run; a few"
+    " calls do not prove that a guard catches every form of a command"
 )
 NOT_WORKING = (
     "fix: clear the other missing lines first; if this one stays, reinstall phylax with /plugin,"
@@ -137,7 +139,7 @@ def option_lines(
 ) -> list[d.Check]:
     """A line for each option. Those that are on are tested, all at once."""
     on = [key for key in OPTIONS if options[key] is True]
-    given = {k: v for k, v in (values or parse_values(())).items() if k != "plugin_data"}
+    given = {k: v for k, v in (values or parse_values(())).items() if k not in OWN}
     results = probes.run(PLUGIN, on, given, ggshield)
     if "block_secrets" in results and uses_ggshield() and not ggshield:
         result = results["block_secrets"]
@@ -273,7 +275,7 @@ def budget_module():
 def budget(values: dict[str, str]) -> d.Check:
     """The level budget mode reads now and the file it read, or what to do about the file."""
     module = budget_module()
-    env = {f"CLAUDE_PLUGIN_OPTION_{k.upper()}": v for k, v in values.items() if k != "plugin_data"}
+    env = {f"CLAUDE_PLUGIN_OPTION_{k.upper()}": v for k, v in values.items() if k not in OWN}
     if os.environ.get("CLAUDE_CONFIG_DIR"):
         env["CLAUDE_CONFIG_DIR"] = os.environ["CLAUDE_CONFIG_DIR"]
     reading = module.level(env, time.time())
@@ -451,9 +453,10 @@ def checks(
     works = {check.name for check in found if check.status == d.OK}
     if any(options[key] is True for key in OPTIONS):
         found.append(d.guarded("hooks-file", True, hooks_file))
-        reach = functools.lru_cache(maxsize=1)(lambda: host.reach(Path.cwd(), platform.wsl))
-        found.append(d.guarded(host.HOOKS_ON, True, lambda: host.hooks_on(reach(), Path.cwd())))
-        found.append(d.guarded(host.INSTALLED, True, lambda: host.installed(PLUGIN, reach())))
+        project = (values or parse_values(()))["project"]
+        seen = functools.lru_cache(maxsize=1)(lambda: host.look(Path.cwd(), project))
+        found.append(d.guarded(host.HOOKS_ON, True, lambda: host.hooks_on(seen())))
+        found.append(d.guarded(host.INSTALLED, True, lambda: host.installed(PLUGIN, seen())))
     else:
         found += [
             d.Check(d.NA, name, "every option is off")

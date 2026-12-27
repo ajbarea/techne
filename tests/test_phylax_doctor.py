@@ -73,6 +73,7 @@ def doctor(tmp_path, argv, env, stubs=STUBS, links=("git",), extra=None):
     proc = run_doctor(
         DOCTOR,
         *argv,
+        f"project={tmp_path}",
         path=stub_dir(tmp_path, stubs, (*links, "cat", "grep")),  # what the hooks' shell runs
         home=tmp_path,
         env={**env, **claude_session(), **(extra or {})},
