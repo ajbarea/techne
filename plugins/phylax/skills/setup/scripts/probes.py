@@ -1,13 +1,18 @@
-"""One bad and one good call for each phylax option, sent through hooks.json as Claude Code sends
-them, and what each guard answered.
+"""Bad and good calls for each phylax option, sent through hooks.json as Claude Code sends them,
+and what each guard answered.
 
 PROBES is the one list of these calls: the setup doctor runs it on the user's machine, and
 tests/test_phylax_conformance.py runs it on every change and fails for an option without an entry.
 
+A call shows only that one hook answers it, so hooks.json is also compared, field for field, with
+declared_hooks.json beside this file. A test holds that copy equal to the shipped hooks.json. Any
+difference, and any answer in a shape this file does not know, leaves the option not proven.
+
 A probe runs no command: a guard only reads the call it is given. Every folder and repository a
 call names is made in a temporary folder, with nothing committed, and is deleted afterwards. The
 hooks write their logs, budget state and restart records there too, so a probe adds nothing to the
-user's denied-calls log. The key in the block_secrets probe is made at run time.
+user's denied-calls log. The key in the block_secrets probe is made at run time, and stays on
+this machine unless the caller asks for ggshield, which sends it to GitGuardian.
 
 Runs on the system python3, so it stays compatible with 3.9 (macOS's).
 """
@@ -24,6 +29,7 @@ import string
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -33,9 +39,21 @@ from typing import NamedTuple
 import doctor_lib as d  # ty: ignore[import-not-found]
 
 # What a hook can answer. PASS: nothing, so the call goes on. FAILED: the hook gave no verdict.
-DENY, WARN, MOVE, RECORD, PASS, FAILED = "deny", "warn", "move", "record", "pass", "failed"
+# ODD: something Claude Code may read in a way this file does not know.
+DENY, WARN, MOVE, PASS, FAILED, ODD = "deny", "warn", "move", "pass", "failed", "odd"
+# What restart_on_update does instead of answering: keep a turn's record, or drop it.
+RECORD, CLEAR = "record", "clear"
 # When several hooks answer one call, the first of these decides.
-RANK = (FAILED, DENY, MOVE, WARN, PASS)
+RANK = (FAILED, ODD, DENY, MOVE, WARN, PASS)
+DECLARED = Path(__file__).resolve().parent / "declared_hooks.json"
+# The hooks.json fields this file follows. Another one, such as `if`, can keep a hook from running.
+GROUP_FIELDS = {"matcher", "hooks"}
+HOOK_FIELDS = {"type", "command", "timeout", "onFailure"}
+# The declared hooks that are compared but never run.
+NOT_RUN = {
+    ("Notification", "idle_prompt"): "it would move a session",
+    ("PreToolUse", "run_command"): "it answers Antigravity, not Claude Code",
+}
 # Seconds a hook gets here, when hooks.json gives it more: a probe's repository holds one file.
 LIMIT = 20.0
 WORKERS = 8
@@ -59,7 +77,8 @@ FALSE_VALUES = {"false", "no", "off", "0"}
 
 class Case(NamedTuple):
     """One call: WHAT it is in words, the answer to WANT, and words only that guard's answer
-    SAYS. FIELDS are hook input besides the tool call, ENV variables for this call alone."""
+    SAYS. FIELDS are hook input besides the tool call, ENV variables for this call alone. With
+    RECORDED, the last turn's record is there before the call."""
 
     what: str
     want: str
@@ -70,6 +89,7 @@ class Case(NamedTuple):
     event: str = "PreToolUse"
     fields: Mapping = {}
     env: Mapping = {}
+    recorded: bool = False
 
 
 class Answer(NamedTuple):
@@ -78,7 +98,7 @@ class Answer(NamedTuple):
 
 
 class Result(NamedTuple):
-    """Whether a guard works: True, False, or None when it could not be tested, and why."""
+    """Whether a guard works: True, False, or None when that is not proven, and why."""
 
     works: bool | None
     detail: str
@@ -103,7 +123,7 @@ def new_repo(folder: Path) -> Path:
     folder.mkdir(parents=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-    code, out = d.run([git, "init", "-q", "--template=", str(folder)], env=env)
+    code, out = d.run([git, "init", "-q", str(folder)], env=env)
     if code != 0:
         raise Untestable(f"git init failed: {d.first_line(out) or code}")
     return folder
@@ -276,15 +296,16 @@ def sent_drafts(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
     )
 
 
-def restart(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
+def restart(folder: Path, values: Mapping[str, str]) -> tuple[Case, ...]:
     """The turn record the restart relies on. The restart itself would move a session."""
     return (
         Case("the end of a turn", RECORD, folder, event="Stop"),
-        Case("the start of one", PASS, folder, event="UserPromptSubmit"),
+        Case("the start of a turn", CLEAR, folder, event="UserPromptSubmit", recorded=True),
+        Case("the end of a session", CLEAR, folder, event="SessionEnd", recorded=True),
     )
 
 
-def budget(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
+def budget(folder: Path, values: Mapping[str, str]) -> tuple[Case, ...]:
     snapshot = folder / "usage.json"
     limits = {"five_hour": {"used_percentage": 100, "resets_at": time.time() + 3600}}
     snapshot.write_text(json.dumps({"rate_limits": limits}))
@@ -292,16 +313,19 @@ def budget(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
         "PHYLAX_BUDGET_ROLE": "background",
         "CLAUDE_PLUGIN_OPTION_BUDGET_STATE_FILE": str(snapshot),
     }
-    return (
-        _agent(
-            "a subagent call on Opus with the allowance used up", MOVE, folder, SONNET, model="opus"
-        )._replace(env=env),
-        _agent("one on Haiku", PASS, folder, model="haiku")._replace(env=env),
+    used = "with the allowance used up"
+    told = "budget mode: frugal"
+    cases = (
+        _agent(f"a subagent call on Opus {used}", MOVE, folder, SONNET, model="opus"),
+        Case(f"a new session {used}", WARN, folder, says=told, event="SessionStart"),
+        Case(f"a prompt {used}", WARN, folder, says=told, event="UserPromptSubmit"),
+        _agent("a subagent call on Haiku", PASS, folder, model="haiku"),
     )
+    return tuple(case._replace(env=env) for case in cases)
 
 
-Probe = Callable[[Path, Mapping[str, str]], "tuple[Case, Case]"]
-# Every on/off option in the plugin's manifest: the call it must act on, and one it must leave.
+Probe = Callable[[Path, Mapping[str, str]], "tuple[Case, ...]"]
+# Every on/off option in the plugin's manifest: the calls it must act on, and one it must leave.
 PROBES: dict[str, Probe] = {
     "block_attribution_trailers": attribution,
     "block_commits_md": commits_md,
@@ -321,13 +345,75 @@ PROBES: dict[str, Probe] = {
 # --- the hooks, as Claude Code starts them -----------------------------------------------
 
 
-def load_hooks(plugin: Path) -> dict:
-    """The event map of PLUGIN's hooks.json. Raises OSError or ValueError when it is unusable."""
-    data = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+def load(path: Path) -> dict:
+    """A hooks.json. Raises OSError or ValueError when it is unusable."""
+    data = json.loads(path.read_text(encoding="utf-8"))
     hooks = data.get("hooks") if isinstance(data, dict) else None
     if not isinstance(hooks, dict):
         raise ValueError('no "hooks" object')
-    return hooks
+    return data
+
+
+def load_hooks(plugin: Path) -> dict:
+    """PLUGIN's own hooks.json."""
+    return load(plugin / "hooks" / "hooks.json")
+
+
+# What reading a damaged hooks.json can raise.
+UNUSABLE = (OSError, ValueError, TypeError, AttributeError, KeyError)
+
+
+class Entry(NamedTuple):
+    """One hook of a hooks.json: its event, and every field of its group and of itself."""
+
+    event: str
+    group: dict
+    hook: dict
+
+    def options(self) -> set[str]:
+        """The options whose variables the command reads."""
+        named = re.findall(r"CLAUDE_PLUGIN_OPTION_([A-Z_]+)", str(self.hook.get("command")))
+        return {name.lower() for name in named}
+
+
+def entries(data: Mapping) -> list[Entry]:
+    return [
+        Entry(event, {k: v for k, v in group.items() if k != "hooks"}, hook)
+        for event, groups in data["hooks"].items()
+        for group in groups
+        for hook in group["hooks"]
+    ]
+
+
+def unlike(a: Mapping, b: Mapping) -> set[str]:
+    """The keys that only one of A and B has, or whose values differ."""
+    return {k for k in a.keys() | b.keys() if k not in a or k not in b or a[k] != b[k]}
+
+
+def differences(found: Mapping, declared: Mapping) -> list[tuple[str, set[str]]]:
+    """How FOUND differs from DECLARED, each with the options that difference concerns."""
+    extra, lost = entries(found), []
+    for entry in entries(declared):
+        if entry in extra:
+            extra.remove(entry)
+        else:
+            lost.append(entry)
+    said = []
+    for entry in lost:
+        near = (e for e in extra if e.event == entry.event and e.options() & entry.options())
+        other = next(near, None)
+        if other is None:
+            said.append((f"its {entry.event} hook is missing", entry.options()))
+            continue
+        extra.remove(other)
+        a, b = {**entry.group, **entry.hook}, {**other.group, **other.hook}
+        fields = ", ".join(sorted(unlike(a, b)))
+        said.append((f"its {entry.event} hook differs in: {fields}", entry.options()))
+    said += [(f"it has another {entry.event} hook", entry.options()) for entry in extra]
+    said += [(f'its "{key}" differs', set()) for key in sorted(unlike(found, declared) - {"hooks"})]
+    if not said and found != declared:
+        said.append(("its hooks are grouped in another way", set()))
+    return said
 
 
 def matches(matcher: str | None, tool: str) -> bool:
@@ -342,14 +428,21 @@ def matches(matcher: str | None, tool: str) -> bool:
 
 
 def handlers_for(hooks: Mapping, event: str, tool: str = "") -> list[dict]:
-    """The command hooks that can answer this call. One started with `async` cannot."""
-    return [
-        handler
-        for group in hooks.get(event) or []
-        if not tool or matches(group.get("matcher"), tool)
-        for handler in group.get("hooks") or []
-        if handler.get("type") == "command" and not handler.get("async")
-    ]
+    """The hooks Claude Code would run for this call. Raises Untestable for one that carries a
+    field this file does not follow."""
+    found = []
+    for group in hooks.get(event) or []:
+        if tool and not matches(group.get("matcher"), tool):
+            continue
+        for hook in group["hooks"]:
+            unknown = (group.keys() - GROUP_FIELDS) | (hook.keys() - HOOK_FIELDS)
+            if hook.get("type") != "command":
+                unknown.add("type")
+            if unknown:
+                fields = ", ".join(sorted(unknown))
+                raise Untestable(f"its {event} hook has fields this check does not know: {fields}")
+            found.append(hook)
+    return found
 
 
 def shell_argv(command: str, win: bool = sys.platform == "win32") -> list[str]:
@@ -375,11 +468,14 @@ def environment(
     plugin: Path,
     case: Case,
     state: Path,
+    ggshield: bool = False,
     win: bool = sys.platform == "win32",
 ) -> dict[str, str]:
     """A hook's environment: this one's, with only OPTION on, and every place a hook writes to
-    (its state, config, runtime and temporary folders) moved into STATE."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(DROP) and k not in DROP_GIT}
+    (its state, config, runtime and temporary folders) moved into STATE. Without GGSHIELD the
+    GitGuardian key is left out, so block_secrets scans with gitleaks and sends nothing."""
+    drop = DROP if ggshield else (*DROP, "GITGUARDIAN_")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(drop) and k not in DROP_GIT}
     for key in PROBES:
         env[f"CLAUDE_PLUGIN_OPTION_{key.upper()}"] = "true" if key == option else "false"
     for key, value in values.items():
@@ -406,24 +502,41 @@ def environment(
     return env
 
 
-def start(handler: Mapping, plugin: Path, stdin: str, env: Mapping[str, str], cwd: Path) -> Answer:
+# The hooks that run now, so that a check that is stopped can stop them too.
+_LIVE: set[subprocess.Popen] = set()
+_LOCK = threading.Lock()
+_STOPPED = threading.Event()
+
+
+def stop_all() -> None:
+    with _LOCK:
+        _STOPPED.set()
+        for proc in _LIVE:
+            d._kill_group(proc)
+
+
+def start(handler: Mapping, case: Case, stdin: str, env: Mapping[str, str]) -> Answer:
     """Run one hook to its answer, or to its time limit."""
     command = str(handler.get("command", ""))
     for name in ("CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "CLAUDE_PROJECT_DIR"):
         command = command.replace(f"${{{name}}}", env[name])
     limit = min(LIMIT, float(handler.get("timeout") or LIMIT))
-    try:
-        proc = subprocess.Popen(
-            shell_argv(command),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=dict(env),
-            cwd=cwd,
-            start_new_session=True,
-        )
-    except OSError as exc:
-        return Answer(FAILED, f"the hook did not start: {exc}")
+    with _LOCK:
+        if _STOPPED.is_set():
+            raise Untestable("the check was stopped")
+        try:
+            proc = subprocess.Popen(
+                shell_argv(command),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=dict(env),
+                cwd=case.cwd,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            return Answer(FAILED, f"the hook did not start: {exc}")
+        _LIVE.add(proc)
     try:
         out, err = proc.communicate(stdin.encode(), timeout=limit)
     except subprocess.TimeoutExpired:
@@ -433,10 +546,11 @@ def start(handler: Mapping, plugin: Path, stdin: str, env: Mapping[str, str], cw
         except subprocess.TimeoutExpired:
             pass
         return Answer(FAILED, f"the hook gave no answer in {limit:g} s")
-    except BaseException:
-        d._kill_group(proc)
-        raise
-    return read(proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))
+    finally:
+        with _LOCK:
+            _LIVE.discard(proc)
+    text = out.decode("utf-8", "replace").strip(), err.decode("utf-8", "replace")
+    return read(case, proc.returncode, *text)
 
 
 def error_text(text: str) -> str:
@@ -446,30 +560,59 @@ def error_text(text: str) -> str:
     return d.first_line("; ".join(kept[:2]), 300)
 
 
-def read(code: int, out: str, err: str) -> Answer:
+def read(case: Case, code: int, out: str, err: str) -> Answer:
     """What Claude Code takes from a hook's exit code and output. phylax's guards refuse in
     JSON; they exit 2 only when the check itself failed, which refuses the call unchecked."""
     if code != 0:
         why = error_text(err) or error_text(out) or "no message"
         return Answer(FAILED, f"the hook failed (exit {code}: {why})")
-    out = out.strip()
-    if not out.startswith("{"):
-        return Answer(PASS, out or error_text(err))
+    if not out:
+        return Answer(PASS, error_text(err))
     try:
         said = json.loads(out)
     except ValueError:
-        return Answer(FAILED, f"the hook wrote JSON that does not parse: {d.first_line(out)}")
-    if said.get("decision") == "block":
-        return Answer(DENY, str(said.get("reason")))
+        said = None
+    return meaning(case, said) or Answer(ODD, d.first_line(out, 200))
+
+
+def meaning(case: Case, said: object) -> Answer | None:
+    """What SAID, a hook's JSON answer to CASE, does, or None unless it has exactly the fields one
+    of phylax's answers has. Claude Code ignores an answer whose event name is wrong or missing,
+    and reads `ask`, `continue` and others in ways of their own.
+    https://code.claude.com/docs/en/hooks#json-output"""
+
+    def text(value: object) -> bool:
+        return isinstance(value, str) and bool(value.strip())
+
+    if not isinstance(said, dict):
+        return None
+    if case.event == "Stop":
+        blocks = said.keys() == {"decision", "reason"} and said["decision"] == "block"
+        return Answer(DENY, said["reason"]) if blocks and text(said["reason"]) else None
     spec = said.get("hookSpecificOutput")
-    spec = spec if isinstance(spec, dict) else {}
-    if spec.get("permissionDecision") == "deny":
-        return Answer(DENY, str(spec.get("permissionDecisionReason")))
-    if isinstance(spec.get("updatedInput"), dict):
-        return Answer(MOVE, str(spec["updatedInput"].get("model")))
-    if spec.get("additionalContext"):
-        return Answer(WARN, str(spec["additionalContext"]))
-    return Answer(PASS)
+    if not isinstance(spec, dict) or spec.get("hookEventName") != case.event:
+        return None
+    top, fields = said.keys() - {"hookSpecificOutput"}, spec.keys() - {"hookEventName"}
+    context = spec.get("additionalContext")
+    if fields == {"additionalContext"} and text(context) and top <= {"systemMessage"}:
+        return Answer(WARN, context)
+    if top or case.event != "PreToolUse":
+        return None
+    decision, why = spec.get("permissionDecision"), spec.get("permissionDecisionReason")
+    if fields == {"permissionDecision", "permissionDecisionReason"} and decision == "deny":
+        return Answer(DENY, why) if text(why) else None
+    if fields <= {"permissionDecision", "permissionDecisionReason"} and decision == "allow":
+        return Answer(PASS)
+    # The new input replaces the whole of the old one, so a field left out would be lost.
+    if fields == {"updatedInput", "additionalContext"}:
+        moved = spec["updatedInput"] == {**case.tool_input, "model": SONNET}
+        return Answer(MOVE, SONNET) if moved else None
+    return None
+
+
+def first(answers: Iterable[Answer]) -> Answer:
+    """The one of several hooks' ANSWERS that decides."""
+    return min(answers, key=lambda answer: RANK.index(answer.kind))
 
 
 def ask(
@@ -479,12 +622,18 @@ def ask(
     plugin: Path,
     hooks: Mapping,
     state: Path,
+    ggshield: bool = False,
 ) -> Answer:
     """Send CASE to every hook Claude Code would run for it, with only OPTION on."""
     handlers = handlers_for(hooks, case.event, case.tool)
     if not handlers:
         return Answer(PASS, f"hooks.json starts no hook for {case.tool or case.event}")
-    env = environment(option, values, plugin, case, state)
+    env = environment(option, values, plugin, case, state, ggshield)
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    record = state / "run" / f"phylax-restart-{uid}" / f"turn-{SESSION}.json"
+    if case.recorded:
+        record.parent.mkdir(mode=0o700)
+        record.write_text("{}")
     call = {
         "session_id": SESSION,
         "transcript_path": str(state / "transcript.jsonl"),
@@ -496,49 +645,72 @@ def ask(
         tool = {"tool_name": case.tool, "tool_input": dict(case.tool_input)}
         call.update(tool, tool_use_id="toolu_phylax_check")
     stdin = json.dumps({**call, **case.fields})
-    answers = [start(handler, plugin, stdin, env, case.cwd) for handler in handlers]
-    answer = min(answers, key=lambda a: RANK.index(a.kind))
-    if answer.kind == PASS and any((state / "run").glob(f"*/turn-{SESSION}*")):
+    answer = first([start(handler, case, stdin, env) for handler in handlers])
+    if answer.kind != PASS:
+        return answer
+    if record.exists():
         return Answer(RECORD)
-    return answer
+    return Answer(CLEAR) if case.recorded else answer
 
 
 # --- the verdict -------------------------------------------------------------------------
 
-DID = {DENY: "refused", WARN: "warned about", MOVE: "moved to Sonnet", RECORD: "recorded"}
+DID = {
+    DENY: "refused",
+    WARN: "warned about",
+    MOVE: "moved to Sonnet",
+    RECORD: "recorded",
+    CLEAR: "dropped the record at",
+    PASS: "let through",
+}
 WANTED = {
     DENY: "a refusal",
     WARN: "a warning",
     MOVE: "a move to Sonnet",
     RECORD: "a record of it",
+    CLEAR: "the turn's record dropped",
     PASS: "no answer",
 }
 
 
-def shown(answer: Answer) -> str:
-    """ANSWER for a report line."""
+def shown(case: Case, answer: Answer) -> str:
+    """ANSWER to CASE, for a report line."""
     said = d.first_line(answer.text, 300)
     if answer.kind == FAILED:
         return said
+    if answer.kind == ODD:
+        return f"an answer this check does not know: {said}"
+    if answer.kind == RECORD and case.recorded:
+        return "the turn's record was kept"
     if answer.kind == PASS:
         return "it went through" + (f" ({said})" if said else "")
-    names = {DENY: "a refusal", WARN: "a warning", MOVE: "a move to another model"}
-    return names.get(answer.kind, WANTED[RECORD]) + (f": {said}" if said else "")
+    return WANTED[answer.kind] + (f": {said}" if said else "")
 
 
 def fits(case: Case, answer: Answer) -> bool:
     return answer.kind == case.want and case.says in answer.text
 
 
-def judge(bad: tuple[Case, Answer], good: tuple[Case, Answer]) -> Result:
+def judge(answered: list[tuple[Case, Answer]]) -> Result:
     wrong = [
-        f"sent {case.what}, expected {WANTED[case.want]}, got: {shown(answer)}"
-        for case, answer in (bad, good)
+        f"sent {case.what}, expected {WANTED[case.want]}, got: {shown(case, answer)}"
+        for case, answer in answered
         if not fits(case, answer)
     ]
     if wrong:
-        return Result(False, "; ".join(wrong))
-    return Result(True, f"it {DID[bad[0].want]} {bad[0].what} and let through {good[0].what}")
+        return Result(False, "not working: " + "; ".join(wrong))
+    *most, last = (f"{DID[case.want]} {case.what}" for case, _ in answered)
+    return Result(True, f"working: it {', '.join(most)} and {last}")
+
+
+def with_changes(result: Result, changes: list[str]) -> Result:
+    """RESULT, less sure when the option's hooks are not the ones this version declares."""
+    if not changes:
+        return result
+    why = f"hooks.json is not the one this version ships: {'; '.join(changes)}"
+    if result.works:
+        return Result(None, f"not proven: {why}")
+    return Result(result.works, f"{result.detail}; {why}")
 
 
 def off_in_git(folder: Path) -> set[str]:
@@ -559,46 +731,70 @@ def git_key(option: str) -> str:
     return f"phylax.{head}{''.join(part.capitalize() for part in rest)}"
 
 
-def run(plugin: Path, options: Iterable[str], values: Mapping[str, str]) -> dict[str, Result]:
+def run(
+    plugin: Path, options: Iterable[str], values: Mapping[str, str], ggshield: bool = False
+) -> dict[str, Result]:
     """Probe each of OPTIONS on PLUGIN's own hooks, side by side."""
     options = list(options)
     if not options:
         return {}
     try:
-        hooks = load_hooks(plugin)
-    except (OSError, ValueError) as exc:
+        data = load_hooks(plugin)
+        entries(data)
+    except UNUSABLE as exc:
         why = f"{plugin / 'hooks' / 'hooks.json'} cannot be used ({exc}), so no hook starts"
-        return dict.fromkeys(options, Result(False, why))
+        return dict.fromkeys(options, Result(False, f"not working: {why}"))
+    try:
+        changed = differences(data, load(DECLARED))
+    except UNUSABLE as exc:
+        why = f"nothing to compare hooks.json with ({exc})"
+        return dict.fromkeys(options, Result(None, f"not proven: {why}"))
     try:
         box = Path(tempfile.mkdtemp(prefix="phylax-check-"))
     except OSError as exc:
-        return dict.fromkeys(options, Result(None, f"no temporary folder: {exc}"))
+        why = f"could not be tested: no temporary folder: {exc}"
+        return dict.fromkeys(options, Result(None, why))
+    pool = ThreadPoolExecutor(WORKERS)
     try:
-        with ThreadPoolExecutor(WORKERS) as pool:
 
-            def prepared(option: str):
-                (box / option).mkdir()
-                return PROBES[option](box / option, values)
+        def prepared(option: str) -> tuple[Case, ...]:
+            (box / option).mkdir()
+            return PROBES[option](box / option, values)
 
-            def answered(option: str, cases, k: int) -> Answer:
-                state = box / option / f"state-{k}"
-                return ask(cases.result()[k], option, values, plugin, hooks, state)
+        def answers(option: str, cases: tuple[Case, ...]) -> list:
+            def sent(case: Case, state: Path):
+                return pool.submit(
+                    ask, case, option, values, plugin, data["hooks"], state, ggshield
+                )
 
-            cases = {option: pool.submit(prepared, option) for option in options}
-            waiting = {
-                option: [pool.submit(answered, option, cases[option], k) for k in (0, 1)]
-                for option in options
-            }
-            found = {}
-            for option in options:
-                try:
-                    bad, good = (future.result() for future in waiting[option])
-                    first, second = cases[option].result()
-                    found[option] = judge((first, bad), (second, good))
-                except Exception as exc:
-                    known = isinstance(exc, Untestable)
-                    why = str(exc) if known else f"{type(exc).__name__}: {exc}"
-                    found[option] = Result(None, why)
-            return found
+            folder = box / option
+            return [(case, sent(case, folder / f"state-{n}")) for n, case in enumerate(cases)]
+
+        ready = {option: pool.submit(prepared, option) for option in options}
+        waiting, found = {}, {}
+        for option in options:
+            try:
+                waiting[option] = answers(option, ready[option].result())
+            except Exception as exc:
+                found[option] = untested(exc)
+        for option in waiting:
+            try:
+                found[option] = judge([(case, sent.result()) for case, sent in waiting[option]])
+            except Exception as exc:
+                found[option] = untested(exc)
+        return {
+            option: with_changes(found[option], [why for why, whose in changed if option in whose])
+            for option in options
+        }
+    except BaseException:  # a signal: the hooks still running must not outlive the check
+        stop_all()
+        raise
     finally:
+        pool.shutdown(cancel_futures=True)
         shutil.rmtree(box, ignore_errors=True)
+
+
+def untested(exc: Exception) -> Result:
+    known = isinstance(exc, Untestable)
+    why = str(exc) if known else f"{type(exc).__name__}: {exc}"
+    return Result(None, f"could not be tested: {why}")

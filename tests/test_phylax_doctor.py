@@ -86,8 +86,10 @@ def test_all_off_is_ready_and_checks_nothing_else(tmp_path, env):
     assert proc.returncode == 0
     assert all(found[k][0] == "n/a" for k in OPTIONS)
     for name in (
+        "hooks-file",
         "hooks-on",
         "installed",
+        "ggshield",
         "mod",
         "fail-closed",
         "python3",
@@ -124,8 +126,10 @@ def test_a_value_the_hooks_do_not_read_as_true_is_named_and_off(tmp_path, env, o
     assert status == "n/a" and detail.startswith(f"set to {value!r}") and "so off" in detail
     # Nothing the option needs is checked, since it is off.
     for name in (
+        "hooks-file",
         "hooks-on",
         "installed",
+        "ggshield",
         "mod",
         "fail-closed",
         "python3",

@@ -30,7 +30,7 @@ Claude Code 2.1.288 or later for the guard mod. On 2.1.287 the mod runs but brea
 
 ## Set up
 
-Switch the options you want on in `/config`, under the phylax plugin's options. Then run `/reload-plugins` and `/phylax:setup`. It sends each option that is on one bad and one good call and checks both answers. `ok` means on and working; `missing` means on but not working, with what was sent and what came back; `n/a` means off. It also checks what the options need, whether a settings file stops hooks, and whether new sessions run the copy it tested. It cannot see whether Claude Code obeys the hooks in your session ([what it cannot see](../skills/phylax-setup.md#what-it-cannot-see)). The last line is `result: ready`, or `result: missing` with the names of the required checks that failed. Claude follows the [setup runbook](https://github.com/ajbarea/techne/blob/main/plugins/phylax/AGENTS.md).
+Switch the options you want on in `/config`, under the phylax plugin's options. Then run `/reload-plugins` and `/phylax:setup`. It sends each option that is on bad and good calls, checks every answer, and compares `hooks.json` with the one this version ships. `ok` means on and working; `missing` means on but not working or not proven, with the reason; `n/a` means off. It also checks what the options need, whether a settings file stops hooks, and whether new sessions run the copy it tested. It cannot see whether Claude Code obeys the hooks in your session ([what it cannot see](../skills/phylax-setup.md#what-it-cannot-see)). The last line is `result: ready`, or `result: missing` with the names of the required checks that failed. Claude follows the [setup runbook](https://github.com/ajbarea/techne/blob/main/plugins/phylax/AGENTS.md).
 
 ## Skills
 

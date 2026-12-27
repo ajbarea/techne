@@ -44,7 +44,9 @@ def plugin(tmp_path):
     return pathlib.Path(shutil.copytree(PHYLAX, tmp_path / "plugin", ignore=skipped))
 
 
-def check(plugin, home, options=OPTIONS, tools=TOOLS, env=None, listed=None, python=PYTHON):
+def check(
+    plugin, home, options=OPTIONS, tools=TOOLS, env=None, listed=None, python=PYTHON, args=()
+):
     """Run PLUGIN's doctor with OPTIONS on, as a machine with TOOLS on PATH."""
     row = {"id": "phylax@techne", "enabled": True, "installPath": str(plugin)}
     stubs = {"claude": claude([row] if listed is None else listed), "tmux": "echo 'tmux 3.4'"}
@@ -62,6 +64,7 @@ def check(plugin, home, options=OPTIONS, tools=TOOLS, env=None, listed=None, pyt
     done = run_doctor(
         plugin / SCRIPTS / "doctor.py",
         *(f"{key}=true" for key in options),
+        *args,
         path=stub_dir(home, stubs, tools),
         home=home,
         env={**base, **(env or {})},
@@ -130,6 +133,123 @@ def test_no_hooks_in_hooks_json(tmp_path, plugin):
     assert failed(found) == set(OPTIONS)
     assert "hooks.json starts no hook for Bash" in found["block_secrets"][1]
     assert done.returncode == 1 and "block_secrets" in done.stdout.splitlines()[-1]
+
+
+def test_any_change_to_any_hook_leaves_its_options_unproven(tmp_path, plugin, probes):
+    """Each shipped hook in turn: gone, with a changed value, and with each field the docs give a
+    hook. No list of the bad ones: whatever differs is named, for the options the hook serves."""
+    shipped = probes.load(probes.DECLARED)
+    assert probes.differences(shipped, shipped) == []
+    extra: dict[str, object] = {
+        "if": "Bash(x *)",
+        "async": True,
+        "asyncRewake": True,
+        "args": [],
+        "once": True,
+    }
+    extra = {**extra, "shell": "powershell", "statusMessage": "s", "a field of tomorrow": 0}
+    seen = 0
+    for event, groups in shipped["hooks"].items():
+        for g, group in enumerate(groups):
+            for h, hook in enumerate(group["hooks"]):
+                options = {o for o in OPTIONS if f"OPTION_{o.upper()}" in hook["command"]}
+                assert options
+
+                def changed(edit, event=event, g=g, h=h):
+                    data = json.loads(json.dumps(shipped))
+                    edit(data["hooks"][event][g], data["hooks"][event][g]["hooks"], h)
+                    ((why, whose),) = probes.differences(data, shipped)
+                    assert event in why
+                    return why, whose
+
+                assert changed(lambda _, hooks, h: hooks.pop(h)) == (
+                    f"its {event} hook is missing",
+                    options,
+                )
+                for key, value in {**extra, "timeout": 1, "type": "prompt"}.items():
+                    why, whose = changed(
+                        lambda _, hooks, h, k=key, v=value: hooks[h].update({k: v})
+                    )
+                    assert why.endswith(f"differs in: {key}") and whose == options
+                if len(group["hooks"]) == 1:
+                    why, whose = changed(lambda group, *_: group.update(matcher="Other"))
+                    assert why.endswith("differs in: matcher") and whose == options
+                seen += 1
+    assert seen == len(probes.entries(shipped))
+
+
+@pytest.mark.parametrize(
+    ("change", "says"),
+    [
+        (lambda d: d.pop("modules"), 'its "modules" differs'),
+        (
+            lambda d: d["hooks"].update(Setup=[{"hooks": [{"type": "command"}]}]),
+            "another Setup hook",
+        ),
+        (lambda d: d["hooks"]["Stop"][0]["hooks"].reverse(), "grouped in another way"),
+    ],
+)
+def test_a_change_that_no_option_owns_is_still_not_ready(tmp_path, plugin, change, says):
+    edit_hooks(plugin, change)
+    done, found = check(plugin, tmp_path, options=["block_pkill_full"])
+    assert found["block_pkill_full"][0] == "ok"
+    assert found["hooks-file"][0] == "missing" and says in found["hooks-file"][1]
+    assert done.returncode == 1
+
+
+# A hook with one of these does not run, or does not answer, as the probe's own run does.
+@pytest.mark.parametrize(
+    "field", [{"if": "Bash(nothing *)"}, {"asyncRewake": True}, {"async": True}, {"args": []}]
+)
+def test_a_hook_with_a_field_the_check_does_not_follow(tmp_path, plugin, field):
+    edit_hooks(plugin, lambda data: data["hooks"]["PreToolUse"][0]["hooks"][0].update(field))
+    done, found = check(plugin, tmp_path, options=["block_pkill_full"])
+    assert failed(found, ["block_pkill_full"]) and done.returncode == 1
+    assert "could not be tested" in found["block_pkill_full"][1]
+    assert next(iter(field)) in found["block_pkill_full"][1]
+
+
+def test_a_copy_without_the_declared_hooks_proves_nothing(tmp_path, plugin):
+    (plugin / SCRIPTS / "declared_hooks.json").unlink()
+    done, found = check(plugin, tmp_path, options=["block_pkill_full"])
+    status, detail = found["block_pkill_full"]
+    assert (status, done.returncode) == ("missing", 1)
+    assert "not proven" in detail and "declared_hooks.json" in detail
+    assert found["hooks-file"][0] == "missing"
+
+
+def test_a_hook_that_is_never_run_is_still_compared(tmp_path, plugin):
+    edit_hooks(plugin, lambda data: data["hooks"].pop("Notification"))
+    done, found = check(plugin, tmp_path, options=["restart_on_update"])
+    status, detail = found["restart_on_update"]
+    assert (status, done.returncode) == ("missing", 1)
+    assert "not proven" in detail and "its Notification hook is missing" in detail
+
+
+@pytest.mark.parametrize("event", ["SessionStart", "UserPromptSubmit", "SessionEnd", "Stop"])
+def test_each_event_of_an_option_is_run(tmp_path, plugin, event):
+    """The scripts answer every event but EVENT: a comparison of hooks.json sees nothing wrong."""
+    for name in ("budget.py", "stale_restart.py"):
+        script = plugin / "hooks" / name
+        head, start, rest = script.read_text().partition("from __future__ import annotations\n")
+        silent = (
+            "import io as _io, json as _json, sys as _sys\n"
+            "_text = _sys.stdin.read()\n"
+            f"if _json.loads(_text)['hook_event_name'] == {event!r}:\n"
+            "    _sys.exit(0)\n"
+            "_sys.stdin = _io.StringIO(_text)\n"
+        )
+        script.write_text(head + start + silent + rest)
+    options = ["restart_on_update", "budget_mode"]
+    done, found = check(plugin, tmp_path, options=options)
+    serves = {
+        "SessionStart": {"budget_mode"},
+        "UserPromptSubmit": set(options),
+        "SessionEnd": {"restart_on_update"},
+        "Stop": {"restart_on_update"},
+    }
+    assert failed(found, options) == serves[event], done.stdout
+    assert found["hooks-file"][0] == "ok"
 
 
 @pytest.mark.parametrize(
@@ -217,7 +337,8 @@ if "Stop" in json.load(__import__("sys").stdin)["hook_event_name"]:
 else:
     words = 'attribution line COMMITS.md 400 loop pkill -f names no model opens with "Hi"'
     why = words + " would add a secret"
-    spec = {"permissionDecision": "deny", "permissionDecisionReason": why}
+    spec = {"hookEventName": "PreToolUse", "permissionDecision": "deny"}
+    spec["permissionDecisionReason"] = why
     print(json.dumps({"hookSpecificOutput": spec}))
 """
 
@@ -237,7 +358,8 @@ def test_a_refusal_for_another_reason_is_no_proof(tmp_path, plugin):
         plugin,
         "import json, sys\n"
         "if '-f' in json.load(sys.stdin)['tool_input']['command']:\n"
-        "    spec = {'permissionDecision': 'deny', 'permissionDecisionReason': 'no scanner'}\n"
+        "    spec = {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny'}\n"
+        "    spec['permissionDecisionReason'] = 'no scanner'\n"
         "    print(json.dumps({'hookSpecificOutput': spec}))\n",
     )
     _, found = check(plugin, tmp_path, options=["block_pkill_full"])
@@ -292,7 +414,7 @@ def test_disable_all_hooks_in_the_users_settings(tmp_path, plugin):
 
 
 @pytest.fixture
-def installed(tmp_path, monkeypatch):
+def installed(tmp_path, monkeypatch, plugin):
     module = _load("phylax_setup_doctor", PHYLAX / SCRIPTS / "doctor.py").host
     monkeypatch.setattr(module, "MANAGED", tmp_path / "managed")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "user"))
@@ -363,6 +485,28 @@ def test_the_home_folder_is_no_project(tmp_path, installed, monkeypatch):
     assert installed.hooks_on(tmp_path / "project" / "src").status == "ok"
 
 
+def test_a_nearer_settings_folder_does_not_hide_the_one_above_it(tmp_path, installed):
+    """Which folder the session started in is unknown, so each one that has settings counts."""
+    for name, data in ((SHARED, ON), ("project/src/.claude/settings.json", {"model": "x"})):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(data))
+    found = installed.hooks_on(tmp_path / "project" / "src")
+    assert found.status == "missing"
+    assert f"in a session started in {tmp_path / 'project'}" in found.detail
+
+
+def test_a_setting_of_the_wrong_type_is_a_line_and_no_crash(tmp_path, installed):
+    path = tmp_path / POLICY
+    path.parent.mkdir()
+    path.write_text('{"enabledPlugins": ["phylax@techne"]}')
+    doctor = _load("phylax_setup_doctor", PHYLAX / SCRIPTS / "doctor.py")
+    options = doctor.parse_options(["block_pkill_full=true"])
+    lines = {c.name: c for c in doctor.checks(doctor.d.Platform("other", False), options)}
+    assert lines["hooks-on"].status == "missing"
+    assert "could not check" in lines["hooks-on"].detail
+
+
 # --- the copy Claude Code runs -----------------------------------------------------------------
 
 
@@ -400,10 +544,16 @@ def test_which_installs_count(tmp_path, plugin):
 
     assert installed(row(plugin))[0] == "ok"
     assert "its hooks equal the tested ones" in installed(row(other))[1]
+    equal = shutil.copytree(plugin, plugin.with_name("equal"))
     (other / "hooks" / "git_guards.py").write_text("")
     # A plugin from a local marketplace is read where it stands, not from the installed copy.
     assert installed(row(other, readFromFolder=str(plugin)))[0] == "ok"
     assert installed(row(plugin, readFromFolder=str(other)))[0] == "missing"
+    # Two installs for this folder: either may be the one a session runs.
+    mine = row(other, scope="project", projectPath=str(tmp_path))
+    assert installed(row(plugin), mine)[0] == installed(mine, row(plugin))[0] == "missing"
+    status, detail = installed(row(equal), mine)
+    assert status == "missing" and str(other) in detail and str(equal) not in detail
     # Another project's install is not this one's.
     elsewhere = row(other, scope="project", projectPath=str(tmp_path / "elsewhere"))
     assert installed(row(plugin), elsewhere)[0] == "ok"
@@ -416,13 +566,24 @@ def test_which_installs_count(tmp_path, plugin):
     assert installed()[0] == "optional"
 
 
+def test_a_copy_that_differs_only_in_its_bytes(tmp_path, plugin, installed):
+    """Same name, size and time: what a quick comparison would call equal."""
+    other = other_copy(plugin)
+    path = other / "hooks" / "budget.py"
+    stamp = path.stat()
+    path.write_bytes(path.read_bytes().replace(b"import", b"import"[::-1], 1))
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert path.stat().st_size == stamp.st_size
+    assert not installed.same_hooks(plugin, other)
+
+
 def test_a_hook_that_no_longer_fails_closed(tmp_path, plugin):
     def drop(data):
         data["hooks"]["PreToolUse"][0]["hooks"][0].pop("onFailure")
 
     edit_hooks(plugin, drop)
     done, found = check(plugin, tmp_path, options=["block_pkill_full"])
-    assert found["fail-closed"][0] == "missing" and done.returncode == 1
+    assert "differs in: onFailure" in found["block_pkill_full"][1] and done.returncode == 1
 
 
 @pytest.mark.parametrize(
@@ -489,6 +650,137 @@ def test_a_session_whose_folder_is_gone_still_gets_its_lines(tmp_path, monkeypat
     monkeypatch.chdir(tmp_path)
 
 
+# A zone whose time of day differs from this machine's, whatever the hour.
+ZONES = ["Etc/GMT+12", "Etc/GMT+6", "Etc/GMT", "Etc/GMT-6", "Etc/GMT-12"]
+
+
+def test_the_users_option_values_reach_the_hooks(tmp_path, plugin, probes):
+    zone = next(z for z in ZONES if probes.greeting_now(z) != probes.greeting_now(""))
+    want = probes.greeting_now(zone)
+    done, found = check(plugin, tmp_path, ["email_greeting"], args=[f"email_timezone={zone}"])
+    status, detail = found["email_greeting"]
+    assert status == "ok" and want in detail, done.stdout
+    case = probes.Case("x", probes.PASS, tmp_path)
+    env = probes.environment(
+        "email_greeting", {"email_timezone": zone}, plugin, case, tmp_path / "state"
+    )
+    assert env["CLAUDE_PLUGIN_OPTION_EMAIL_TIMEZONE"] == zone
+
+
+GGSHIELD = """\
+echo "$*" >> "$HOME/ggshield-calls"
+echo '{"scans": []}'
+"""
+
+
+def test_the_made_up_key_is_sent_nowhere_unless_asked(tmp_path, plugin):
+    """With ggshield in use the default test scans with gitleaks and says what it left out."""
+    calls = tmp_path / "ggshield-calls"
+    env = {"GITGUARDIAN_API_KEY": "placeholder"}
+    done, found = check(plugin, tmp_path, ["block_secrets"], env=env)
+    assert found["ggshield"][0] == "n/a"  # the key alone, without the program
+
+    tools = tmp_path / "with"
+    tools.mkdir()
+
+    def run(*more):
+        stubs = {"claude": claude([]), "python3": PYTHON, "ggshield": GGSHIELD}
+        done = run_doctor(
+            plugin / SCRIPTS / "doctor.py",
+            "block_secrets=true",
+            *more,
+            path=stub_dir(tools, stubs, TOOLS),
+            home=tmp_path,
+            env=env,
+        )
+        return done, doctor_lines(done)
+
+    done, found = run()
+    assert found["block_secrets"][0] == "ok" and done.returncode == 0, done.stdout
+    assert found["ggshield"][0] == "optional" and "not tested" in found["ggshield"][1]
+    assert "test_ggshield=true" in done.stdout and not calls.exists()
+    done, found = run("test_ggshield=true")
+    assert calls.exists()
+    # This stand-in finds nothing, so the test of the real path fails, as it must.
+    assert found["block_secrets"][0] == "missing" and done.returncode == 1
+
+
+def test_a_stopped_check_leaves_nothing_behind(tmp_path, plugin):
+    """The made-up key is in the temporary folder, and a hook may still run."""
+    tmp, pids = tmp_path / "tmp", tmp_path / "pids"
+    tmp.mkdir()
+    pids.mkdir()
+    overwrite(
+        plugin,
+        "import os, pathlib, time\n"
+        f"pathlib.Path({str(pids)!r}, str(os.getpid())).touch()\n"
+        "time.sleep(60)\n",
+    )
+    stubs = {"claude": claude([]), "python3": PYTHON}
+    env = {"HOME": str(tmp_path), "TMPDIR": str(tmp), "PATH": stub_dir(tmp_path, stubs, TOOLS)}
+    script = str(plugin / SCRIPTS / "doctor.py")
+    proc = subprocess.Popen([HOOK_PYTHON, script, "block_secrets=true"], env=env, cwd=tmp_path)
+    try:
+        wait_for(lambda: any(pids.iterdir()))
+        proc.terminate()
+        assert proc.wait(15) == 143
+    finally:
+        proc.kill()
+    assert list(tmp.iterdir()) == []
+    wait_for(lambda: not any(running(int(p.name)) for p in pids.iterdir()))
+
+
+def wait_for(done, seconds=15):
+    end = time.monotonic() + seconds
+    while not done():
+        assert time.monotonic() < end
+        time.sleep(0.05)
+
+
+def running(pid: int) -> bool:
+    found = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
+    return bool(found.stdout.strip()) and not found.stdout.strip().startswith("Z")
+
+
+def test_a_hook_past_its_time_leaves_no_child_running(tmp_path, probes):
+    case = probes.Case("x", probes.PASS, tmp_path)
+    env = probes.environment("budget_mode", {}, PHYLAX, case, tmp_path / "state")
+    hook = {"command": f"sleep 60 & echo $! > {shlex.quote(str(tmp_path))}/pid; wait", "timeout": 1}
+    answer = probes.start(hook, case, "", env)
+    assert answer == probes.Answer(probes.FAILED, "the hook gave no answer in 1 s")
+    pid = int((tmp_path / "pid").read_text())
+    wait_for(lambda: not running(pid))
+
+
+def test_a_probes_repository_ignores_the_users_git_setup(tmp_path, probes, monkeypatch):
+    template, other = tmp_path / "template", tmp_path / "other.git"
+    (template / "info").mkdir(parents=True)
+    (template / "info" / "exclude").write_text("bad.py\n")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text(f"[init]\n\ttemplateDir = {template}\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("GIT_DIR", str(other))
+    repo = probes.new_repo(tmp_path / "one")
+    assert (repo / ".git" / "HEAD").is_file() and not other.exists()
+    exclude = repo / ".git" / "info" / "exclude"
+    assert not exclude.exists() or "bad.py" not in exclude.read_text()
+    monkeypatch.setenv("GIT_TEMPLATE_DIR", str(template))
+    exclude = probes.new_repo(tmp_path / "two") / ".git" / "info" / "exclude"
+    assert not exclude.exists() or "bad.py" not in exclude.read_text()
+
+
+def test_the_users_choice_is_read_from_the_folder_named(tmp_path, probes, monkeypatch):
+    """GIT_DIR of the session would make every folder look like that one repository."""
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    config = ["git", "-C", str(other), "config", "phylax.blockSecrets", "false"]
+    subprocess.run(config, check=True)
+    assert probes.off_in_git(other) == {"phylax.blocksecrets"}
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    assert probes.off_in_git(tmp_path) == set()
+
+
 # --- the parts ----------------------------------------------------------------------------
 
 
@@ -515,33 +807,104 @@ def test_matchers_are_read_as_claude_code_reads_them(probes, matcher, tool, runs
     assert probes.matches(matcher, tool) is runs
 
 
-def test_only_a_hook_that_can_answer_counts(probes):
-    hooks = [{"type": "command", "async": True}, {"type": "http"}, {"type": "command"}]
-    found = probes.handlers_for({"PreToolUse": [{"hooks": hooks}]}, "PreToolUse", "Bash")
-    assert found == [{"type": "command"}]
+@pytest.mark.parametrize(
+    ("group", "hook", "field"),
+    [({}, {"async": True}, "async"), ({}, {"type": "http"}, "type"), ({"if": "x"}, {}, "if")],
+)
+def test_a_hook_the_check_cannot_follow_is_not_run(probes, group, hook, field):
+    group = {**group, "hooks": [{"type": "command", **hook}]}
+    with pytest.raises(probes.Untestable, match=field):
+        probes.handlers_for({"PreToolUse": [group]}, "PreToolUse", "Bash")
 
 
-SPEC = "hookSpecificOutput"
+def test_the_strongest_answer_decides(probes):
+    ranked = [probes.FAILED, probes.ODD, probes.DENY, probes.MOVE, probes.WARN, probes.PASS]
+    for n, kind in enumerate(ranked):
+        answers = [probes.Answer(k) for k in reversed(ranked[n:])]
+        assert probes.first(answers).kind == probes.first(answers[::-1]).kind == kind
+
+
+INPUT = {"model": "opus", "prompt": "p"}
+MOVED = {"model": "sonnet", "prompt": "p"}
+
+
+DENIED = {"permissionDecision": "deny", "permissionDecisionReason": "r"}
+
+
+def spec(event="PreToolUse", **fields) -> dict:
+    return {"hookSpecificOutput": {"hookEventName": event, **fields}}
+
+
+def decided(decision, **more) -> dict:
+    return spec(permissionDecision=decision, permissionDecisionReason="r", **more)
+
+
+# https://code.claude.com/docs/en/hooks#json-output, and the events' own decision sections.
+@pytest.mark.parametrize(
+    ("event", "said", "kind"),
+    [
+        ("PreToolUse", {}, "odd"),
+        ("PreToolUse", [], "odd"),
+        ("PreToolUse", decided("deny"), "deny"),
+        ("PreToolUse", decided("allow"), "pass"),
+        ("PreToolUse", spec(permissionDecision="allow"), "pass"),
+        ("PreToolUse", spec(additionalContext="c"), "warn"),
+        ("PreToolUse", {**spec(additionalContext="c"), "systemMessage": "c"}, "warn"),
+        ("PreToolUse", spec(updatedInput=MOVED, additionalContext="c"), "move"),
+        # Not the event's own name, or none.
+        (
+            "PreToolUse",
+            {"hookSpecificOutput": {**DENIED, "hookEventName": "Stop"}},
+            "odd",
+        ),
+        (
+            "PreToolUse",
+            {"hookSpecificOutput": DENIED},
+            "odd",
+        ),
+        # Another decision, no reason, or a field of its own.
+        ("PreToolUse", decided("ask"), "odd"),
+        ("PreToolUse", decided("defer"), "odd"),
+        ("PreToolUse", decided("DENY"), "odd"),
+        ("PreToolUse", spec(permissionDecision="deny"), "odd"),
+        ("PreToolUse", spec(permissionDecision="deny", permissionDecisionReason=" "), "odd"),
+        ("PreToolUse", decided("deny", updatedInput=INPUT), "odd"),
+        ("PreToolUse", decided("allow", updatedInput=INPUT), "odd"),
+        ("PreToolUse", {**decided("deny"), "continue": True}, "odd"),
+        ("PreToolUse", {**decided("allow"), "continue": False}, "odd"),
+        # The new input replaces the old one whole.
+        ("PreToolUse", spec(updatedInput={"model": "sonnet"}, additionalContext="c"), "odd"),
+        ("PreToolUse", spec(updatedInput=INPUT, additionalContext="c"), "odd"),
+        # Another event's shape.
+        ("PreToolUse", {"decision": "block", "reason": "r"}, "odd"),
+        ("PreToolUse", {"decision": "deny", "reason": "r"}, "odd"),
+        ("Stop", {"decision": "block", "reason": "r"}, "deny"),
+        ("Stop", {"decision": "block"}, "odd"),
+        ("Stop", {"decision": "approve", "reason": "r"}, "odd"),
+        ("Stop", spec("Stop", additionalContext="c"), "odd"),
+        ("SessionStart", spec("SessionStart", additionalContext="c"), "warn"),
+        ("SessionStart", spec("UserPromptSubmit", additionalContext="c"), "odd"),
+        ("UserPromptSubmit", spec("UserPromptSubmit", permissionDecision="allow"), "odd"),
+    ],
+)
+def test_what_an_answer_means(probes, event, said, kind):
+    case = probes.Case("x", probes.PASS, ROOT, "Agent", INPUT, event=event)
+    assert probes.read(case, 0, json.dumps(said), "").kind == kind
 
 
 @pytest.mark.parametrize(
     ("code", "out", "kind"),
     [
         (0, "", "pass"),
-        (0, "checked", "pass"),
-        (0, json.dumps({"decision": "block", "reason": "r"}), "deny"),
-        (0, json.dumps({"decision": "deny", "reason": "r"}), "pass"),  # Claude Code ignores it
-        (0, json.dumps({SPEC: {"permissionDecision": "deny"}}), "deny"),
-        (0, json.dumps({SPEC: {"permissionDecision": "allow"}}), "pass"),
-        (0, json.dumps({SPEC: {"updatedInput": {"model": "sonnet"}}}), "move"),
-        (0, json.dumps({SPEC: {"additionalContext": "c"}}), "warn"),
-        (0, '{"decision": "block"', "failed"),
+        (0, "checked", "odd"),
+        (0, '{"decision": "block"', "odd"),
+        (0, "note\n" + json.dumps(decided("deny")), "odd"),
         (2, "", "failed"),
-        (1, json.dumps({"decision": "block"}), "failed"),
+        (1, json.dumps(decided("deny")), "failed"),
     ],
 )
-def test_what_an_answer_means(probes, code, out, kind):
-    assert probes.read(code, out, "").kind == kind
+def test_what_an_exit_code_and_other_output_mean(probes, code, out, kind):
+    assert probes.read(probes.Case("x", probes.PASS, ROOT), code, out, "").kind == kind
 
 
 def test_false_values_are_the_guards_own(probes, monkeypatch):

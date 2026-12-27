@@ -12,11 +12,14 @@ This is the setup guide for phylax, written for an agent guiding a user. Every p
 
 ## 1. Run the doctor
 
-The first lines are the options, one per option. For each option that is on, the doctor starts the hook as `hooks/hooks.json` does and sends it one call it must act on and one it must leave alone. No command in these calls is run.
+The first lines are the options, one per option. For each option that is on, the doctor starts the hook as `hooks/hooks.json` does and sends it at least one call it must act on and one it must leave alone. No command in these calls is run. It also compares `hooks.json` with the copy this version ships.
 
-- `ok ... on and working` means both answers were right.
+Nothing leaves the machine by default. When `GITGUARDIAN_API_KEY` is set and `ggshield` is installed, ggshield scans the user's commits, but the doctor tests `block_secrets` with gitleaks and prints `optional ggshield: not tested`. To test ggshield, add `test_ggshield=true` to the doctor command. That sends a made-up key to GitGuardian, so ask the user first.
+
+- `ok ... on and working` means every answer was right.
 - `missing ... on, but not working` names what was sent, what was expected and what came back.
 - `missing ... could not be tested` gives the reason.
+- `missing ... not proven` means the answers were right, but the option's hooks are not the ones this version ships.
 - `n/a` means off, not set (which is off), or switched off for every repo in the user's git config.
 
 The lines after them check what the options need. A `missing` or `optional` line is followed by `fix:` lines. The last line is `result: ready`, or `result: missing` with the names of the required checks that failed. The doctor exits 0 when nothing required is missing.
@@ -49,12 +52,14 @@ The user switches them on in `/config`. Then they run `/reload-plugins`, and you
 | Check | When it matters | What to do |
 | --- | --- | --- |
 | an option's own line | the option is on | Fix the other `missing` lines first: a guard fails while `python3`, `git` or `gitleaks` is missing. If the line stays, the installed copy is broken. The user reinstalls phylax in `/plugin`, then runs `/reload-plugins`. |
+| `hooks-file` | any option is on | `hooks/hooks.json` is not the file this version ships, and the line names each difference. The user reinstalls phylax in `/plugin`, then runs `/reload-plugins`. |
 | `hooks-on` | any option is on | `disableAllHooks`, or an organization's `allowManagedHooksOnly`, stops every phylax hook, or a settings file could not be read. Name the file. The user decides whether to change it. |
-| `installed` | any option is on | The doctor tested one copy of phylax and new sessions run another, whose hooks differ. The user runs `/reload-plugins`, then you run the setup skill again. `optional` means `claude plugin list` did not say which copy runs. |
+| `installed` | any option is on | The doctor tested one copy of phylax and new sessions can run another, whose hooks differ. The user runs `/reload-plugins`, then you run the setup skill again. `optional` means `claude plugin list` did not say which copy runs. |
 | `mod` | a guard is on | Claude Code 2.1.287 or later runs the guards from a mod, and 2.1.288 fixed that mod breaking Bash in worktree subagents. An older version still runs them from the command hook, so this line is optional, as it is when the tested copy has no mod. The doctor does not run the mod. Run the fix line after the user approves; `claude update` moves to the newest version, and the mod loads after the user restarts Claude Code. |
-| `fail-closed` | a refusing guard is on | Claude Code 2.1.295 or later honours the hooks' `onFailure`, so a guard that crashes or times out refuses the call. An older version lets that call run, so this line is optional. Run the fix line after the user approves; `claude update` moves to the newest version. `missing` means a hook in `hooks.json` lost its `onFailure`: the user reinstalls phylax. |
+| `fail-closed` | a refusing guard is on | Claude Code 2.1.295 or later honours the hooks' `onFailure`, so a guard that crashes or times out refuses the call. An older version lets that call run, so this line is optional. Run the fix line after the user approves; `claude update` moves to the newest version. |
 | `python3` | any option is on | The hooks run on the system python3, 3.9 or newer. The user runs a `sudo` or `xcode-select --install` line with `!`. Run the `uv python install --default 3.12 && uv python update-shell` line after the user approves. |
 | `git` | a guard is on | The user runs the fix line with `!`. |
+| `ggshield` | block_secrets is on | `optional` when ggshield scans the user's commits and was not tested. See step 1. |
 | `proc` | restart_on_update is on | macOS and native Windows have no `/proc`. The user switches the option off there. |
 | `launcher` | restart_on_update is on | The restart works only in a session running inside tmux, or inside Windows Terminal under WSL. If tmux is missing, the user runs the install line with `!`. Then the user starts Claude Code inside tmux with `tmux new-session claude`, or under WSL opens it in Windows Terminal. |
 | `claude` | restart_on_update is on | The restart starts the `claude` on PATH. Run the fix line after the user approves. |

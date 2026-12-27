@@ -22,23 +22,27 @@ The skill runs a doctor script, then follows the [setup runbook](https://github.
 
 ## What it checks
 
-For each option that is on, the doctor starts the hook as `hooks.json` does and sends it two made-up calls: one it must act on, and one it must leave alone. The option is `ok` only when both answers are right. Otherwise the line says what was sent, what was expected and what came back, or why it could not be tested. `n/a` is off, by `/config` or by your git config for every repo.
+For each option that is on, the doctor starts the hook as `hooks.json` does and sends it made-up calls: at least one it must act on, and one it must leave alone. The option is `ok` only when every answer is right and its hooks are the ones this version of phylax ships. Otherwise the line says what was sent, what was expected and what came back, or why it could not be tested. `n/a` is off, by `/config` or by your git config for every repo.
 
-The calls are harmless. No command in them is run, the repositories they name are made in a temporary folder that is deleted afterwards, and nothing is added to your denied-calls log. The key in the `block_secrets` call is made up each time. If you use `ggshield`, it goes to GitGuardian as a commit's text would.
+The calls are harmless. No command in them is run, the repositories they name are made in a temporary folder that is deleted afterwards, and nothing is added to your denied-calls log. The key in the `block_secrets` call is made up each time and stays on your machine.
 
-For `restart_on_update` the doctor tests only that the end and the start of a turn are recorded; it does not move a session.
+If `ggshield` scans your commits, the doctor tests `block_secrets` with gitleaks instead and says that ggshield was not tested. To test it, ask Claude to run the doctor with `test_ggshield=true`, which sends the made-up key to GitGuardian.
+
+For `restart_on_update` the doctor tests only the record of a turn: written when the turn ends, dropped when the next one starts or the session ends. It does not move a session.
 
 The other lines check what the options that are on need.
 
 | Check | Matters when |
 |---|---|
+| `hooks-file` | Any option is on. Compares every field of `hooks.json` with the copy this version ships, so it also covers the hooks the doctor does not run. |
 | `hooks-on` | Any option is on. Finds `disableAllHooks` in the managed, project and user settings files, and `allowManagedHooksOnly` in the managed ones. Either stops phylax's hooks. A phylax that your organization forces on is spared, except by its own `disableAllHooks`. |
-| `installed` | Any option is on. Compares the tested plugin folder with the one `claude plugin list` says new sessions run. |
+| `installed` | Any option is on. Compares the tested plugin folder with each one `claude plugin list` says new sessions here can run. |
 | `mod` | A git guard is on (`block_attribution_trailers`, `block_commits_md`, `warn_main_checkout_commit`, `block_secrets` or `block_long_bodies`). Claude Code 2.1.287 or later runs the guards from a mod, and 2.1.288 fixed that mod breaking Bash in worktree subagents. Older versions run them from the command hook, so this line is optional. It also says when the tested copy has no mod. |
-| `fail-closed` | A guard that refuses is on. Claude Code 2.1.295 or later refuses the call when the guard itself crashes; older versions may let it run, so this line is optional. It is `missing` when a hook in `hooks.json` no longer asks for that. |
+| `fail-closed` | A guard that refuses is on. Claude Code 2.1.295 or later refuses the call when the guard itself crashes; older versions may let it run, so this line is optional. |
 | `python3` | Any option is on. 3.9 or newer. |
 | `git` | A git guard is on. |
 | `gitleaks` | `block_secrets` is on. 8.19 or newer. |
+| `ggshield` | `block_secrets` is on. `optional` when ggshield scans your commits and was not tested. |
 | `proc`, `launcher`, `claude`, `state-dir` | `restart_on_update` is on: `/proc`, tmux or Windows Terminal, the `claude` on PATH, and a private state folder. |
 | `email-timezone` | `email_greeting` is on: the time zone it reads the clock in, and whether this system knows it. |
 | `budget` | `budget_mode` is on: the level it reads now and the usage file, whether this session is routed by it (background, interactive or opted in), and any running `/phylax:budget off` pause; or the status line step to add when no snapshot exists yet. |
@@ -46,7 +50,7 @@ The other lines check what the options that are on need.
 
 ## What it cannot see
 
-The doctor starts the hooks itself. So `ready` does not prove that Claude Code obeys them in your session. It also does not run the guard mod, and it cannot see a setting given with `--settings`, by claude.ai or by a device policy. The `not-seen` line says so each time. Two calls also do not prove that a guard catches every form of a command; the plugin's own tests cover more.
+The doctor starts the hooks itself. So `ready` does not prove that Claude Code obeys them in your session. It also does not run the guard mod, and it cannot see a setting given with `--settings`, by claude.ai or by a device policy. The hook for the restart itself and the one for Antigravity are compared with the shipped ones, not run. The `not-seen` line says so each time. A few calls also do not prove that a guard catches every form of a command; the plugin's own tests cover more.
 
 ## Output
 

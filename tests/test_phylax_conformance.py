@@ -57,8 +57,40 @@ def test_every_option_has_a_probe(probes):
     """A new option fails here until the setup doctor can show that it works."""
     listed = table_options()
     assert listed, "the Guards table was not found"
-    assert set(listed) <= set(probes.PROBES)
+    # These two guard nothing, so each has a section of its own instead of a row.
+    sections = {"restart_on_update": "Restart on update", "budget_mode": "Budget mode"}
+    assert all(f"\n## {title}\n" in DOCS.read_text() for title in sections.values())
+    assert set(listed) == set(probes.PROBES) - set(sections)
     assert list(probes.PROBES) == boolean_options()
+
+
+def test_the_declared_hooks_are_the_shipped_ones(probes):
+    """The doctor compares an install with this copy: `cp plugins/phylax/hooks/hooks.json
+    plugins/phylax/skills/setup/scripts/declared_hooks.json` after a change to the hooks."""
+    assert probes.DECLARED.read_bytes() == (PHYLAX / "hooks" / "hooks.json").read_bytes()
+
+
+def test_every_hook_of_an_option_is_run_or_named_as_not_run(tmp_path, probes):
+    """A new event, matcher or field in hooks.json fails here until the doctor follows it."""
+    entries = probes.entries(probes.load(probes.DECLARED))
+    assert entries
+    unseen = set(probes.NOT_RUN)
+    for option, probe in probes.PROBES.items():
+        folder = tmp_path / option
+        folder.mkdir()
+        cases = probe(folder, {})
+        mine = [entry for entry in entries if option in entry.options()]
+        assert mine, option
+        for entry in mine:
+            matcher = entry.group.get("matcher")
+            key = (entry.event, matcher)
+            sent = [c for c in cases if c.event == entry.event and probes.matches(matcher, c.tool)]
+            assert bool(sent) != (key in probes.NOT_RUN), (option, key)
+            unseen.discard(key)
+    assert not unseen, "NOT_RUN names a hook that hooks.json does not have"
+    for entry in entries:
+        assert entry.group.keys() <= probes.GROUP_FIELDS and entry.hook.keys() <= probes.HOOK_FIELDS
+        assert entry.options() & set(probes.PROBES), entry
 
 
 @pytest.mark.parametrize("option", boolean_options())
@@ -66,10 +98,12 @@ def test_each_option_acts_on_the_bad_call_only_and_only_while_on(tmp_path, probe
     found = probes.run(PHYLAX, [option], {})[option]
     assert found.works is True, found.detail
     (tmp_path / "calls").mkdir()
-    hooks = probes.load_hooks(PHYLAX)
+    hooks = probes.load_hooks(PHYLAX)["hooks"]
     for n, case in enumerate(probes.PROBES[option](tmp_path / "calls", {})):
         answer = probes.ask(case, "", {}, PHYLAX, hooks, tmp_path / f"off-{n}")
-        assert answer == probes.Answer(probes.PASS), (case.what, answer)
+        # With the option off nothing answers, and a turn's record stays as it was.
+        kind = probes.RECORD if case.recorded else probes.PASS
+        assert answer == probes.Answer(kind), (case.what, answer)
 
 
 # --- fail closed --------------------------------------------------------------------------

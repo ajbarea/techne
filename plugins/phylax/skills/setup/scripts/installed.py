@@ -2,8 +2,10 @@
 installed, and whether a settings file stops plugin hooks.
 
 A settings file is read as Claude Code reads it, highest level first: managed, project local,
-shared project, user. What no file on this machine shows (a `--settings` flag, settings sent by
-claude.ai, an MDM profile or the Windows registry) is outside this check, and the doctor says so.
+shared project, user. The project is the folder the session started in, which no file names, so
+every folder from here up that has settings is read as if it were that one. What no file on this
+machine shows (a `--settings` flag, settings sent by claude.ai, an MDM profile or the Windows
+registry) is outside this check, and the doctor says so.
 https://code.claude.com/docs/en/settings#settings-precedence
 
 Runs on the system python3, so it stays compatible with 3.9 (macOS's).
@@ -39,37 +41,34 @@ class Settings(NamedTuple):
     data: Mapping
 
 
-def project_folder(start: Path) -> Path | None:
-    """The nearest folder from START up, below the home folder, with settings of its own."""
-    home = Path.home()
-    for folder in (start, *start.parents):
-        if folder == home:
-            return None
-        for name in ("settings.local.json", "settings.json"):
-            if (folder / ".claude" / name).is_file():
-                return folder
-    return None
+PROJECT_FILES = ("settings.local.json", "settings.json")
 
 
-def settings_files(start: Path) -> list[tuple[Path, bool]]:
-    """(file, managed) for each settings file Claude Code would read in START, highest first."""
+def project_folders(start: Path) -> list[Path]:
+    """The folders from START up, below the home folder, with settings of their own."""
+    folders = (start, *start.parents)
+    if Path.home() in folders:
+        folders = folders[: folders.index(Path.home())]
+    return [f for f in folders if any((f / ".claude" / n).is_file() for n in PROJECT_FILES)]
+
+
+def settings_files(project: Path | None) -> list[tuple[Path, bool]]:
+    """(file, managed) for each settings file of a session started in PROJECT, highest first."""
     try:
         parts = sorted((MANAGED / "managed-settings.d").glob("[!.]*.json"), reverse=True)
     except OSError:
         parts = []
     found = [(path, True) for path in (*parts, MANAGED / "managed-settings.json")]
-    project = project_folder(start)
     if project:
-        names = ("settings.local.json", "settings.json")
-        found += [(project / ".claude" / name, False) for name in names]
+        found += [(project / ".claude" / name, False) for name in PROJECT_FILES]
     config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
     return [*found, (Path(config) / "settings.json", False)]
 
 
-def read_settings(start: Path) -> tuple[list[Settings], list[str]]:
+def read_settings(project: Path | None) -> tuple[list[Settings], list[str]]:
     """Each settings file that exists, and the ones that could not be read, with why."""
     found, unread = [], []
-    for path, managed in settings_files(start):
+    for path, managed in settings_files(project):
         try:
             data = json.loads(path.read_text(encoding="utf-8-sig"))
             if not isinstance(data, dict):
@@ -110,11 +109,16 @@ def stopped_by(levels: list[Settings]) -> str | None:
 
 
 def hooks_on(start: Path) -> d.Check:
-    levels, unread = read_settings(start)
-    why = stopped_by(levels)
-    if why:
-        detail = f"{why}, so Claude Code does not run phylax's hooks"
-        return d.Check(d.MISSING, HOOKS_ON, detail, ("fix: ask the user whether to turn it off",))
+    unread: list[str] = []
+    for project in project_folders(start) or [None]:
+        levels, bad = read_settings(project)
+        unread += [path for path in bad if path not in unread]
+        why = stopped_by(levels)
+        if why:
+            where = f" in a session started in {project}" if project else ""
+            detail = f"{why}, so Claude Code does not run phylax's hooks{where}"
+            fix = "fix: ask the user whether to turn it off"
+            return d.Check(d.MISSING, HOOKS_ON, detail, (fix,))
     if unread:
         detail = f"cannot tell whether the hooks are switched off: cannot read {', '.join(unread)}"
         return d.Check(d.MISSING, HOOKS_ON, detail)
@@ -180,12 +184,14 @@ def installed(plugin: Path, start: Path) -> d.Check:
     if broken:
         detail = f"Claude Code could not load phylax whole: {'; '.join(broken)}"
         return d.Check(d.MISSING, INSTALLED, detail, (REINSTALL,))
-    folders = [folder_of(r) for r in on]
-    if any(same_folder(f, plugin) for f in folders):
+    # With several installs for this folder, no field says which one a session runs.
+    elsewhere = [f for f in map(folder_of, on) if not same_folder(f, plugin)]
+    if not elsewhere:
         return d.Check(d.OK, INSTALLED, f"Claude Code runs the tested folder, {plugin}")
-    others = ", ".join(str(f) for f in folders)
-    if all(same_hooks(f, plugin) for f in folders):
+    differ = [f for f in elsewhere if not same_hooks(f, plugin)]
+    others = ", ".join(str(f) for f in differ or elsewhere)
+    if not differ:
         detail = f"Claude Code has {others} installed; its hooks equal the tested ones in {plugin}"
         return d.Check(d.OK, INSTALLED, detail)
-    detail = f"this tested {plugin}, but new sessions run {others}, whose hooks differ"
+    detail = f"this tested {plugin}, but new sessions can run {others}, whose hooks differ"
     return d.Check(d.MISSING, INSTALLED, detail, (RELOAD,))

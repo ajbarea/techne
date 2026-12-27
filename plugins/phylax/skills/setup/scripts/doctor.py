@@ -4,6 +4,7 @@ call (probes.py), and check what each one needs, with the fix for each gap.
 
 Runs on the system python3 (3.9 or newer, standard library only) and installs nothing.
 Usage: python3 doctor.py KEY=VALUE ...  (the setup skill passes each option's value)
+       test_ggshield=true  also test ggshield, which sends the made-up key to GitGuardian
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import functools
 import json
 import os
 import shlex
+import signal
 import stat
 import sys
 import time
@@ -65,13 +67,15 @@ MOD_ADDED = (2, 1, 287)
 MOD_MINIMUM = (2, 1, 288)
 # 2.1.295 added a hook's onFailure, which phylax sets so a guard that crashes refuses the call.
 FAIL_CLOSED_ADDED = (2, 1, 295)
+TEST_GGSHIELD = "test_ggshield=true"
 HOOK_FALLBACK = "the command hook runs the guards on any version"
 RESTART_OFF = "restart_on_update is off"
 RESTART_LINES = ("proc", "launcher", "claude", "state-dir")
 NOT_SEEN = (
     "this check starts the hooks itself, so it cannot see whether Claude Code obeys them in this"
     " session, the guard mod at work, or a setting given with --settings, by claude.ai or by a"
-    " device policy"
+    " device policy; the hooks for Antigravity and for the restart itself are compared with the"
+    " shipped ones, not run"
 )
 NOT_WORKING = (
     "fix: clear the other missing lines first; if this one stays, reinstall phylax with /plugin,"
@@ -122,21 +126,19 @@ def proven(key: str, result: probes.Result, off: tuple[set[str], set[str]]) -> d
     if everywhere:
         detail = f"on in /config, but the user's git config sets {name} to false for every repo"
         return d.Check(d.NA, key, detail)
-    if result.works is None:
-        return d.Check(d.MISSING, key, f"on, but could not be tested: {result.detail}")
     if not result.works:
-        return d.Check(d.MISSING, key, f"on, but not working: {result.detail}", (NOT_WORKING,))
+        return d.Check(d.MISSING, key, f"on, but {result.detail}", (NOT_WORKING,))
     note = f"; switched off in this repo by its git config ({name})" if here else ""
-    return d.Check(d.OK, key, f"on and working: {result.detail}{note}")
+    return d.Check(d.OK, key, f"on and {result.detail}{note}")
 
 
 def option_lines(
-    options: dict[str, bool | str | None], values: dict[str, str] | None
+    options: dict[str, bool | str | None], values: dict[str, str] | None, ggshield: bool = False
 ) -> list[d.Check]:
     """A line for each option. Those that are on are tested, all at once."""
     on = [key for key in OPTIONS if options[key] is True]
     given = {k: v for k, v in (values or parse_values(())).items() if k != "plugin_data"}
-    results = probes.run(PLUGIN, on, given)
+    results = probes.run(PLUGIN, on, given, ggshield)
     off = (set(), set())
     if any(key in GUARDS for key in on):
         off = (probes.off_in_git(Path(os.path.abspath(os.sep))), probes.off_in_git(Path(".")))
@@ -144,6 +146,31 @@ def option_lines(
         proven(key, results[key], off) if key in results else option_line(key, options[key])
         for key in OPTIONS
     ]
+
+
+def hooks_file() -> d.Check:
+    """Whether hooks.json is the one this version declares, for the hooks no probe runs too."""
+    changed = probes.differences(probes.load_hooks(PLUGIN), probes.load(probes.DECLARED))
+    if not changed:
+        return d.Check(d.OK, "hooks-file", "hooks.json is the one this version ships")
+    detail = f"hooks.json is not the one this version ships: {'; '.join(why for why, _ in changed)}"
+    return d.Check(d.MISSING, "hooks-file", detail, (host.REINSTALL,))
+
+
+def ggshield_line(asked: bool) -> d.Check:
+    """block_secrets scans commits with ggshield when it can (secret_scan.py). A test of that sends
+    the made-up key to GitGuardian, so it runs only when ASKED."""
+    if not (os.environ.get("GITGUARDIAN_API_KEY") and d.which("ggshield")):
+        return d.Check(d.NA, "ggshield", "not in use, so gitleaks scans every commit")
+    if asked:
+        detail = "tested on the block_secrets line, in place of gitleaks"
+        return d.Check(d.NA, "ggshield", detail)
+    detail = (
+        "not tested: it scans your commits, and a test would send a made-up key to GitGuardian;"
+        " block_secrets was tested with gitleaks"
+    )
+    fix = f"fix: to send it, run this doctor again with {TEST_GGSHIELD} added"
+    return d.Check(d.OPTIONAL, "ggshield", detail, (fix,))
 
 
 @functools.lru_cache(maxsize=1)
@@ -160,24 +187,10 @@ def claude_version() -> tuple[tuple[int, ...] | None, str]:
     return version, ""
 
 
-def hooks_fail_closed() -> bool:
-    """Whether each PreToolUse hook that can refuse says so with onFailure. budget.py cannot."""
-    try:
-        groups = probes.load_hooks(PLUGIN).get("PreToolUse") or []
-    except (OSError, ValueError):
-        return True  # the option lines report a file that cannot be used
-    handlers = [h for group in groups for h in group.get("hooks") or []]
-    refusing = [h for h in handlers if "/hooks/budget.py" not in str(h.get("command"))]
-    return all(h.get("onFailure") == "block" for h in refusing)
-
-
 def fail_closed(platform: d.Platform, refusing_on: bool) -> d.Check:
     """Whether this Claude Code honours the guards' onFailure, so a broken guard refuses."""
     if not refusing_on:
         return d.Check(d.NA, "fail-closed", "no refusing guard is on")
-    if not hooks_fail_closed():
-        detail = "a guard's hook in hooks.json has no onFailure, so its crash lets the call run"
-        return d.Check(d.MISSING, "fail-closed", detail, (host.REINSTALL,))
     version, why = claude_version()
     if version is None:
         return d.Check(d.OPTIONAL, "fail-closed", f"{why}; a guard that crashes may let calls run")
@@ -412,6 +425,7 @@ def checks(
     platform: d.Platform,
     options: dict[str, bool | str | None],
     values: dict[str, str] | None = None,
+    ggshield: bool = False,
 ) -> list[d.Check]:
     guards_on = any(options[key] is True for key in GUARDS)
     model_on = options["require_subagent_model"] is True
@@ -421,15 +435,17 @@ def checks(
     restart_on = options["restart_on_update"] is True
     budget_on = options["budget_mode"] is True
     shapes_on = any(options[key] is True for key in SHAPES)
-    found = option_lines(options, values)
+    found = option_lines(options, values, ggshield)
     # These lines read the hook's own module, which could hang or end this check if it is broken.
     works = {check.name for check in found if check.status == d.OK}
     if any(options[key] is True for key in OPTIONS):
+        found.append(d.guarded("hooks-file", True, hooks_file))
         found.append(d.guarded(host.HOOKS_ON, True, lambda: host.hooks_on(Path.cwd())))
         found.append(d.guarded(host.INSTALLED, True, lambda: host.installed(PLUGIN, Path.cwd())))
     else:
         found += [
-            d.Check(d.NA, name, "every option is off") for name in (host.HOOKS_ON, host.INSTALLED)
+            d.Check(d.NA, name, "every option is off")
+            for name in ("hooks-file", host.HOOKS_ON, host.INSTALLED)
         ]
     found.append(d.guarded("mod", False, lambda: mod(platform, guards_on)))
     blocking_on = any(options[key] is True for key in GUARDS if key != "warn_main_checkout_commit")
@@ -465,6 +481,10 @@ def checks(
         )
     else:
         found.append(d.Check(d.NA, "gitleaks", "block_secrets is off"))
+    if options["block_secrets"] is True:
+        found.append(ggshield_line(ggshield))
+    else:
+        found.append(d.Check(d.NA, "ggshield", "block_secrets is off"))
     if restart_on and "restart_on_update" not in works:
         skipped = "not checked, since restart_on_update does not work"
         found += [d.Check(d.NA, name, skipped) for name in RESTART_LINES]
@@ -496,8 +516,18 @@ def checks(
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    return d.report(checks(d.detect_platform(), parse_options(args), parse_values(args)))
+    options, values = parse_options(args), parse_values(args)
+    return d.report(checks(d.detect_platform(), options, values, TEST_GGSHIELD in args))
+
+
+def end(signum: int, frame: object) -> None:
+    signal.signal(signum, signal.SIG_IGN)  # a second one must not cut the clean-up short
+    sys.exit(128 + signum)
 
 
 if __name__ == "__main__":
+    # A stopped check still deletes its temporary folder: SystemExit runs the clean-up.
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name) and signal.getsignal(getattr(signal, name)) != signal.SIG_IGN:
+            signal.signal(getattr(signal, name), end)
     sys.exit(main())
