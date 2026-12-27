@@ -347,7 +347,17 @@ def test_the_failure_line_stays_short(board: GhStub):
     urls = [f"https://github.com/ajbarea/repository-with-a-long-name/issues/{n}" for n in range(40)]
     proc = run_hook(board, "gh issue create -t t", "\n".join(urls) + "\n")
     line = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
-    assert len(line) < 300 and "40" in line and urls[0] in line
+    assert len(line) < 300 and "40 URLs" in line and urls[0] in line
+    assert len(board.calls()) == 1  # a missing scope fails every later call too
+
+
+@files
+def test_a_failure_of_one_url_does_not_stop_the_next(board: GhStub):
+    board.rules([{"match": ["*/1"], "stderr": "no such issue\n", "exit": 1}, *board_rules()])
+    out = "".join(f"https://github.com/ajbarea/techne/issues/{n}\n" for n in (1, 2))
+    proc = run_hook(board, "gh issue create -t t", out)
+    assert "no such issue" in proc.stdout and "issues/1 (" in proc.stdout
+    assert edits(board) == [("PVTI_2", "o_issue")]
 
 
 def test_below_3_11_the_hook_does_nothing(board: GhStub):
