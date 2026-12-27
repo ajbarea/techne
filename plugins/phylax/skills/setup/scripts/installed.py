@@ -113,7 +113,7 @@ def hooks_on(start: Path) -> d.Check:
     levels, unread = read_settings(start)
     why = stopped_by(levels)
     if why:
-        detail = f"{why}, so Claude Code does not run phylax's hooks and its guards stop nothing"
+        detail = f"{why}, so Claude Code does not run phylax's hooks"
         return d.Check(d.MISSING, HOOKS_ON, detail, ("fix: ask the user whether to turn it off",))
     if unread:
         detail = f"cannot tell whether the hooks are switched off: cannot read {', '.join(unread)}"
