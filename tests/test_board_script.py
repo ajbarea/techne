@@ -11,6 +11,7 @@ import datetime as dt
 import json
 import subprocess
 import sys
+import types
 
 import pytest
 from conftest import BOARD_SCRIPT, BOARD_TOML, GhStub, board_rules
@@ -480,3 +481,93 @@ def test_init_names_a_config_error_instead_of_asking_for_github_user(bd, tmp_pat
     monkeypatch.setenv("HOME", str(tmp_path))
     with pytest.raises(bd.pb.BoardError, match=r"is not valid TOML.*pass --owner"):
         bd.configured_owner()
+
+
+BOARD_IDS = {"project_id": "PVT_7", "field_id": "F", "options": {"Merged": "o_merged"}}
+
+
+@pytest.fixture
+def asked(pb, monkeypatch: pytest.MonkeyPatch):
+    """project_board with its gh replaced: ANSWERS holds what each call prints, or raises, in
+    turn, and CALLS what each was given."""
+
+    fake = types.SimpleNamespace(answers=[], calls=[])
+
+    def gh(args, budget, stdin=None, cap=pb.GH_TIMEOUT):
+        fake.calls.append((args, cap))
+        answer = fake.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(pb, "gh", gh)
+    monkeypatch.setattr(pb, "board_ids", lambda *a, **k: pb.BoardIds(**BOARD_IDS))
+    return fake
+
+
+def test_the_membership_queries_are_sent_as_plain_strings(pb, asked):
+    """gh's -F would read a value as a number, a boolean or a file; -f sends it as it is."""
+    board, budget = pb.Board("ajbarea", 7), pb.Budget(60)
+    asked.answers = [
+        json.dumps({"data": {"nodes": [node("Live", "PVTI_1")]}}),
+        json.dumps({"data": {"resource": node("Live", "PVTI_1")}}),
+    ]
+    assert pb.items_on_board(board, ["N_1"], budget, 33.0) == {
+        "N_1": pb.Item("PVTI_1", "Live", False)
+    }
+    assert pb.on_board(board, "https://x/1", budget) is True
+    send = ["api", "graphql", "-f"]
+    assert asked.calls == [
+        ([*send, f"query={pb.MEMBERSHIPS}", "-f", "ids[]=N_1"], 33.0),
+        ([*send, f"query={pb.MEMBERSHIP}", "-f", "url=https://x/1"], pb.GH_TIMEOUT),
+    ]
+
+
+def test_an_item_on_too_many_projects_is_named(pb, asked):
+    board, budget = pb.Board("ajbarea", 7), pb.Budget(60)
+    asked.answers = [
+        json.dumps({"data": {"nodes": [node(more=True)]}}),
+        json.dumps({"data": {"resource": node(more=True)}}),
+    ]
+    why = "is on more projects than GitHub lists at once"
+    with pytest.raises(pb.BoardError) as by_id:
+        pb.items_on_board(board, ["N_1"], budget, 33.0)
+    assert str(by_id.value) == f"the issue or PR with ID N_1 {why}"
+    with pytest.raises(pb.BoardError) as by_url:
+        pb.on_board(board, "https://x/1", budget)
+    assert str(by_url.value) == f"https://x/1 {why}"
+
+
+@pytest.mark.parametrize("printed", ["", "[]"])
+def test_a_graphql_answer_that_is_no_object_is_refused(pb, asked, printed: str):
+    asked.answers = [printed]
+    with pytest.raises(pb.BoardError) as exc:
+        pb.graphql("{ x }", [], pb.Budget(60))
+    assert str(exc.value) == "`gh api graphql` printed no JSON"
+
+
+def test_set_status_tries_again_only_when_new_ids_could_help(pb, asked):
+    board, budget = pb.Board("ajbarea", 7), pb.Budget(60)
+    asked.answers = [pb.BoardError("no such option"), "{}"]
+    pb.set_status(board, "PVTI_1", "Merged", budget)
+    assert len(asked.calls) == 2
+    for final in (pb.BoardError(pb.SCOPE_FIX), pb.RateLimited("rate limit")):
+        asked.calls.clear()
+        asked.answers = [final, "{}"]
+        with pytest.raises(pb.BoardError):
+            pb.set_status(board, "PVTI_1", "Merged", budget)
+        assert len(asked.calls) == 1
+
+
+def test_the_reset_time_is_asked_from_graphql(pb, monkeypatch: pytest.MonkeyPatch):
+    calls = []
+    answers = ['{"data": {"rateLimit": {"resetAt": "T"}}}', "", '{"data": null}']
+
+    def run_gh(args, budget, stdin, cap):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, answers.pop(0), "")
+
+    monkeypatch.setattr(pb, "_run_gh", run_gh)
+    said = [pb.limit_reset(pb.Budget(60)) for _ in range(3)]
+    assert said == ["it resets at T", *["GitHub did not say when it resets"] * 2]
+    assert calls == [["api", "graphql", "-f", "query={ rateLimit { resetAt } }"]] * 3
