@@ -126,7 +126,7 @@ Persistent=true
 WantedBy=timers.target
 ```
 
-The job logs to `~/.local/state/elenchus/foldback.log`, and a run that fails also prints the end of that log to the journal. It needs `gh` signed in, `uv` and `claude`. A systemd user service does not get your shell's `PATH` ([systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#%24PATH)), so the job looks for each program in its own `PATH`, in `~/.local/bin`, under nvm (the newest Node that has it), and then asks your login shell. When one is missing it stops before it does anything, and names it.
+The job logs to `~/.local/state/elenchus/foldback.log`, and a run that fails also prints the end of that log to the journal. It needs `gh` signed in, `uv` and `claude`. A systemd user service does not get your shell's `PATH` ([systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#%24PATH)), so the job looks for each program in its own `PATH`, in `~/.local/bin`, under nvm (the newest Node that has it), and then asks your login shell. It uses a program only when nobody but you or root can write to it or its folder, and names one it refuses. When one is missing it stops before it does anything, and names it.
 
 ## Configuration
 
