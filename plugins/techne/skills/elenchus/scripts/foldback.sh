@@ -23,14 +23,22 @@ exec 3>&2 >>"$log" 2>&1 # 3 is the journal, when a timer runs this
 wt="" # the worktree to remove at the end, once there is one
 on_exit() {
     rc=$?
-    if [ -n "$wt" ]; then cleanup; fi
     if [ "$rc" != 0 ]; then
         { echo "elenchus-foldback: failed ($rc); the end of $log:"; tail -n 5 "$log"; } >&3
     fi
+    if [ -n "$wt" ]; then cleanup >&3 2>&1; fi # last: a step of it that fails ends the script
 }
 trap on_exit EXIT
 exec 9>"$state/foldback.lock"
-flock -n 9 || { echo "== $(date -Is) another fold-back is running: stop"; exit 0; }
+flock -n -E 75 9 || {
+    rc=$?
+    if [ "$rc" = 75 ]; then
+        echo "== $(date -Is) another fold-back is running: stop"
+        exit 0
+    fi
+    echo "cannot lock $state/foldback.lock: flock failed ($rc)" >&2
+    exit 1
+}
 echo "== $(date -Is) fold-back starts"
 here="$(dirname "${BASH_SOURCE[0]}")" # on its own line: inside `cd "$(...)"` a failure is lost
 here="$(cd "$here" && pwd)"

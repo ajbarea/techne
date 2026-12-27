@@ -59,14 +59,17 @@ def run(payload: dict) -> str | None:
     urls = pb.created_urls(tool_output(payload.get("tool_response")), board.owner)
     budget = pb.Budget(BUDGET_SECONDS)
     failed: dict[str, list[str]] = {}
+    stop = ""
     for url, status in urls:
-        if pb.SCOPE_FIX in failed:  # every later call fails the same way
-            failed[pb.SCOPE_FIX].append(url)
+        if stop:  # every later call fails the same way
+            failed[stop].append(url)
             continue
         try:
             pb.file_new_item(board, url, status, budget)
         except pb.BoardError as exc:
             failed.setdefault(str(exc), []).append(url)
+            if str(exc) == pb.SCOPE_FIX or isinstance(exc, pb.RateLimited):
+                stop = str(exc)
     if not failed:
         return None
     parts = []

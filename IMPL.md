@@ -3,8 +3,8 @@
 Branch `fix/dead-jobs`, one PR to techne.
 
 - Done: `board.py sync` looks up the items it found (`pb.items_on_board`) instead of listing the board, refuses a cut-off listing, writes at most 80 times a run, stops at GitHub's rate limits, reads the board's IDs fresh each run, and looks back to its last good run (60 days at most); `show` and `init` page through the board with a one-point query. `foldback.sh` finds `claude` and `uv` outside systemd's PATH, names a missing program before it does anything, and prints a failed run's reason to the journal. `ledger.py` names the malformed lines.
-- Review round 1 (4 should-fix, 3 nits) is fixed in the commits after 796252bb.
-- Next: CI green, review round 2, merge, plugin update on the machine with the timers.
+- Review rounds 1 and 2 are fixed.
+- Next: CI green, one verify pass, merge, plugin update on the machine with the timers.
 - Verify: `uv run pytest -q tests/test_board_script.py tests/test_board_hook.py tests/test_elenchus_foldback.py tests/test_elenchus_ledger.py`; then one timer-started run of each unit.
 - Not wired here: `~/.config/systemd/user/techne-board-sync.service` runs the plugin folder with the newest mtime, not the installed one in `installed_plugins.json`.
 - Proposed, off: GitHub's own auto-archive workflow for finished items (in the PR).

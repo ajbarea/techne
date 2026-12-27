@@ -49,6 +49,13 @@ UV = '#!/bin/bash\necho "$*" >>"$STUB_DIR/uv-ran"\n'
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
+# The user's shell, without the machine's own /etc/profile: that may put claude on PATH.
+LOGIN_SHELL = """#!/bin/bash
+[ "$1" = -lic ] || exit 9
+exec /bin/bash --noprofile --rcfile "$HOME/.bash_profile" -ic "$2"
+"""
+
+
 def program(path: pathlib.Path, text: str) -> pathlib.Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
@@ -60,8 +67,19 @@ def git(cwd: pathlib.Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
+@pytest.fixture(scope="session")
+def system(tmp_path_factory) -> pathlib.Path:
+    """The machine's system programs, without a claude or uv it may have there."""
+    tools = tmp_path_factory.mktemp("system")
+    for folder in SYSTEM_PATH.split(":"):
+        for source in pathlib.Path(folder).glob("*"):
+            if source.name not in ("claude", "uv") and not (tools / source.name).is_symlink():
+                (tools / source.name).symlink_to(source)
+    return tools
+
+
 @pytest.fixture
-def world(tmp_path):
+def world(tmp_path, system):
     origin = tmp_path / "origin.git"
     seed = tmp_path / "seed"
     (seed / CATALOG).parent.mkdir(parents=True)
@@ -78,7 +96,8 @@ def world(tmp_path):
     program(home / ".local" / "bin" / "claude", CLAUDE)
     state = tmp_path / "state"
     return {"repo": repo, "bin": bin_dir, "state": state, "dir": state / "elenchus",
-            "home": home, "stub": tmp_path}  # fmt: skip
+            "home": home, "stub": tmp_path, "system": system,
+            "shell": program(tmp_path / "login-shell", LOGIN_SHELL)}  # fmt: skip
 
 
 def run(world, **env) -> subprocess.CompletedProcess:
@@ -87,9 +106,9 @@ def run(world, **env) -> subprocess.CompletedProcess:
     full = {
         "HOME": str(world["home"]),
         "LANG": "C.UTF-8",
-        "PATH": f"{world['bin']}:{SYSTEM_PATH}",
+        "PATH": f"{world['bin']}:{world['system']}",
         "PYTHONDONTWRITEBYTECODE": "1",
-        "SHELL": "/bin/bash",
+        "SHELL": str(world["shell"]),
         "STUB_DIR": str(world["stub"]),
         "XDG_STATE_HOME": str(world["state"]),
         **env,
@@ -250,8 +269,8 @@ def test_a_missing_program_is_named_before_anything_is_done(world, missing):
     proc = run(world)
     assert proc.returncode == 1
     assert f"cannot find {missing}" in log(world)
-    for place in (SYSTEM_PATH, ".local/bin", ".nvm/versions/node", "/bin/bash"):
-        assert place in log(world)
+    for place in (world["system"], ".local/bin", ".nvm/versions/node", world["shell"]):
+        assert str(place) in log(world)
     assert f"cannot find {missing}" in proc.stderr  # and in the journal
     assert not (world["stub"] / "created").exists()
     assert not (world["repo"] / ".claude" / "worktrees").exists()
@@ -269,6 +288,19 @@ def test_a_failed_run_says_why_in_the_journal_and_removes_its_worktree(world):
     assert proc.returncode == 1
     assert "not signed in" in proc.stderr and "curation session failed" in proc.stderr
     assert not list((world["repo"] / ".claude" / "worktrees").glob("*"))
+
+
+def test_a_cleanup_that_fails_does_not_hide_why_the_run_failed(world):
+    program(
+        world["home"] / ".local" / "bin" / "claude", "#!/bin/bash\necho not signed in\nexit 1\n"
+    )
+    program(world["bin"] / "rm", "#!/bin/bash\necho cannot remove >&2\nexit 1\n")
+    seed_state(world)
+    finding(world)
+    proc = run(world)
+    assert proc.returncode == 1
+    assert "not signed in" in proc.stderr and "curation session failed" in proc.stderr
+    assert "cannot remove" in proc.stderr
 
 
 def test_a_shell_that_hangs_does_not_hang_the_run(world):
@@ -380,6 +412,14 @@ def test_a_script_that_cannot_find_its_own_folder_stops_and_logs_why(world):
     assert "dirname: command not found" in log(world)
     assert "dirname: command not found" in proc.stderr
     assert not list(world["dir"].glob("plan-*.json"))
+
+
+def test_a_missing_flock_is_not_taken_for_another_run(world):
+    seed_state(world)
+    proc = run(world, PATH=tools_without(world, "flock"))
+    assert proc.returncode == 1
+    assert "cannot lock" in proc.stderr and "(127)" in proc.stderr
+    assert "another fold-back is running" not in log(world)
 
 
 def test_a_state_folder_that_cannot_be_made_reaches_the_journal(world):

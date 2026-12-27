@@ -156,16 +156,18 @@ def render(items: list[dict], owner: str) -> str:
 
 
 def plan_sync(
-    on_board: dict[str, pb.Item], found: list[Found]
+    on_board: dict[str, pb.Item], found: list[Found], open_ids: set[str]
 ) -> tuple[list[tuple[Found, str | None]], dict[str, int]]:
     """Which of FOUND to add or move, given the ones ON_BOARD ({node id: item}).
 
-    Returns ([(found, item id or None to add)], counts). A Live or archived item never moves."""
+    Returns ([(found, item id or None to add)], counts). A Live or archived item never moves.
+    A row whose issue or PR was merged, closed or reopened since it was listed is passed over:
+    another row holds it under its new state, now or at the next sync."""
     counts = {"add": 0, "move": 0, "unchanged": 0, "live": 0, "archived": 0}
     actions: list[tuple[Found, str | None]] = []
     seen: set[str] = set()
     for row in found:
-        if row.id in seen:
+        if row.id in seen or (row.status != "Merged") != (row.id in open_ids):
             continue
         seen.add(row.id)
         item = on_board.get(row.id)
@@ -194,6 +196,13 @@ def gh_rows(args: list[str], limit: int, budget: pb.Budget) -> list[dict]:
             f"`gh {' '.join(args[:2])}` stopped at {limit} rows, so some may be missing"
         )
     return rows
+
+
+def days(text: str) -> int:
+    """The --days of a sync; a much larger number reaches back before the first date there is."""
+    if not 0 <= int(text) <= 3650:
+        raise argparse.ArgumentTypeError(f"{text} is not between 0 and 3650")
+    return int(text)
 
 
 def last_sync_file(board: pb.Board) -> Path:
@@ -312,10 +321,10 @@ def cmd_sync(board: pb.Board, args: argparse.Namespace) -> int:
     # Ask about the items found, not for the whole board: its size then costs nothing, and an
     # item is absent only when GitHub says so, under a project ID read for this run.
     ids = pb.board_ids(board, budget, refresh=True)
-    on_board = pb.items_on_board(
+    on_board, open_ids = pb.items_on_board(
         ids, list(dict.fromkeys(row.id for row in found)), budget, LIST_TIMEOUT
     )
-    actions, counts = plan_sync(on_board, found)
+    actions, counts = plan_sync(on_board, found, open_ids)
     done, failed, left = write_all(board, ids, actions, budget)
     failures += failed
     if not failures and not left:
@@ -458,7 +467,7 @@ def parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
     sub.add_parser("show", help="the board grouped by Status")
     sync = sub.add_parser("sync", help="add recent issues and PRs, move changed ones")
-    sync.add_argument("--days", type=int, default=14)
+    sync.add_argument("--days", type=days, default=14)
     idea = sub.add_parser("idea", help="add a draft item with Status Idea")
     idea.add_argument("title")
     idea.add_argument("--body", default="")

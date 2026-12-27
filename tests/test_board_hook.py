@@ -328,6 +328,20 @@ def test_config_tomllib_rejects_is_never_read(gh_stub: GhStub, toml: str):
 
 
 @files
+def test_the_hook_stops_at_the_first_rate_limit(board: GhStub):
+    """Each further call would be refused too, and would ask once more when the limit resets."""
+    reset = {"match": ["api", "graphql", "query={ rateLimit { resetAt } }"],
+             "stdout": '{"data": {"rateLimit": {"resetAt": "T"}}}'}  # fmt: skip
+    spent = {"match": [], "stderr": "API rate limit already exceeded\n", "exit": 1}
+    board.rules([reset, spent])
+    urls = [f"https://github.com/ajbarea/techne/issues/{n}" for n in range(1, 6)]
+    proc = run_hook(board, "gh issue create -t t", "\n".join(urls) + "\n")
+    line = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert f"could not add 5 URLs (first: {urls[0]})" in line and "it resets at T" in line
+    assert len(board.calls()) == 2
+
+
+@files
 def test_the_failure_line_stays_short(board: GhStub):
     board.rules([{"match": [], "stderr": SCOPE_ERR, "exit": 1}])
     urls = [f"https://github.com/ajbarea/repository-with-a-long-name/issues/{n}" for n in range(40)]

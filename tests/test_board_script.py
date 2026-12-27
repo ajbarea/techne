@@ -84,8 +84,12 @@ def node(status: str | None = None, item_id: str = "", archived: bool = False, m
     return {"projectItems": {"pageInfo": {"hasNextPage": more}, "nodes": nodes}}
 
 
-def membership(nodes: list, first: str) -> dict:
-    """The answer to the membership query whose ids include FIRST."""
+def membership(nodes: list, first: str, done_from: int = 10**6) -> dict:
+    """The answer to the membership query whose ids include FIRST. The nodes are open up to
+    number DONE_FROM and merged from there on, unless a node says its own state."""
+    nodes = [n if not n or "issueState" in n
+             else {"pullState": "OPEN" if i < done_from else "MERGED", **n}
+             for i, n in enumerate(nodes, 1)]  # fmt: skip
     return {"match": ["api", "graphql", f"ids[]={first}"],
             "stdout": json.dumps({"data": {"nodes": nodes}})}  # fmt: skip
 
@@ -191,7 +195,7 @@ def test_plan_sync_never_moves_live_and_adds_only_what_it_should(bd):
         found(8, "Issue"),  # added
         found(9, "Merged", False),  # closed, not on the board: left off
     ]
-    actions, counts = bd.plan_sync(on_board, rows)
+    actions, counts = bd.plan_sync(on_board, rows, {"N_2", "N_4", "N_8"})
     assert actions == [(rows[2], "PVTI_3"), (rows[5], None)]
     assert counts == {"add": 1, "move": 1, "unchanged": 1, "live": 1, "archived": 1}
 
@@ -222,7 +226,7 @@ def test_sync_reads_only_recent_repos_and_reports_counts(board: GhStub):
         [
             {"match": ["repo", "list"], "stdout": json.dumps(repos)},
             *lists[1:],
-            membership(nodes, "N_1"),
+            membership(nodes, "N_1", done_from=4),
             *board_rules(),
         ]
     )
@@ -241,12 +245,58 @@ def test_sync_reads_only_recent_repos_and_reports_counts(board: GhStub):
     assert any(f"merged:>={since}" in a for a in board.argvs())
 
 
+@pytest.mark.parametrize(
+    ("listed", "status", "state", "edit"),
+    [
+        # Merged while the listings were read: the open one still holds it.
+        ({"open_prs": "pull", "merged_prs": "pull"}, "Merged", {"pullState": "MERGED"}, None),
+        ({"open_prs": "pull", "merged_prs": "pull"}, "In PR", {"pullState": "MERGED"}, "o_merged"),
+        # Merged or closed after its listing and before the write.
+        ({"open_prs": "pull"}, "Merged", {"pullState": "MERGED"}, None),
+        ({"open_prs": "pull"}, None, {"pullState": "MERGED"}, None),
+        ({"open_issues": "issues"}, "Merged", {"issueState": "CLOSED"}, None),
+        # Reopened: a real move back, and never a move on from an old listing.
+        ({"open_issues": "issues"}, "Merged", {"issueState": "OPEN"}, "o_issue"),
+        ({"open_issues": "issues", "closed_issues": "issues"}, "Merged", {"issueState": "OPEN"},
+         "o_issue"),
+        ({"closed_issues": "issues"}, "Issue", {"issueState": "OPEN"}, None),
+    ],
+)  # fmt: skip
+def test_sync_goes_by_the_state_at_the_lookup(board: GhStub, listed, status, state, edit):
+    rows = techne_rules(**{name: [(kind, 1)] for name, kind in listed.items()})
+    nodes = [node(status, "PVTI_1" if status else "") | state]
+    board.rules([*rows, membership(nodes, "N_1"), *board_rules()])
+    proc = run(board, "sync")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert edits(board) == ([("PVTI_1", edit)] if edit else [])
+    assert "added 0" in proc.stdout
+
+
+@pytest.mark.parametrize("days", ["99999999", "3651", "-1", "x"])
+def test_sync_refuses_days_it_cannot_look_back(board: GhStub, days: str):
+    proc = run(board, "sync", "--days", days)
+    assert proc.returncode == 2 and "argument --days" in proc.stderr
+    assert board.calls() == []
+
+
+def test_sync_stops_at_the_first_repo_when_github_answers_429(board: GhStub):
+    rows = techne_rules()
+    repo = json.loads(rows[0]["stdout"])[0]
+    rows[0]["stdout"] = json.dumps([repo | {"name": f"r{n}"} for n in range(10)])
+    why = "HTTP 429: Too Many Requests (https://api.github.com/graphql)\n"
+    busy = {"match": ["issue", "list"], "stderr": why, "exit": 1}
+    board.rules([busy, *rows, *board_rules()])
+    proc = run(board, "sync")
+    assert proc.returncode == 1 and "wait up to an hour" in proc.stderr
+    assert sum(a[:2] == ["issue", "list"] for a in board.argvs()) == 1
+
+
 def test_sync_works_on_a_board_of_any_size(board: GhStub):
     """The board holds 2,241 items (#640): sync asks about the items it found, so the size of
     the board does not matter, and a Live item stays Live."""
     rows = techne_rules(open_issues=[("issues", 1)], merged_prs=[("pull", 2), ("pull", 3)])
     nodes = [node(), node("In PR", "PVTI_2"), node("Live", "PVTI_3")]
-    board.rules([CAPPED, *rows, membership(nodes, "N_1"), *board_rules()])
+    board.rules([CAPPED, *rows, membership(nodes, "N_1", done_from=2), *board_rules()])
     proc = run(board, "sync")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "added 1, moved 1, unchanged 0, kept on Live 1" in proc.stdout
@@ -273,7 +323,7 @@ def test_sync_spreads_a_backlog_over_runs(board: GhStub):
     rows = techne_rules(open_issues=[("issues", 1), ("issues", 2)],
                         merged_prs=[("pull", n) for n in range(3, 82)])  # fmt: skip
     first = [node(), node(), *(node("In PR", f"PVTI_{n}") for n in range(3, 82))]
-    board.rules([*rows, membership(first, "N_1"), *board_rules()])
+    board.rules([*rows, membership(first, "N_1", done_from=3), *board_rules()])
     proc = run(board, "sync")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "added 0, moved 79" in proc.stdout
@@ -324,7 +374,7 @@ def test_sync_stops_writing_when_github_limits_the_rate(board: GhStub, why, head
     nodes = [node("In PR", f"PVTI_{n}") for n in (1, 2, 3)]
     limited = {"match": ["api", "graphql", "field=F_STATUS"], "exit": 1, "stderr": why,
                "headers": headers}  # fmt: skip
-    board.rules([*rows, membership(nodes, "N_1"), RESET, limited, *board_rules()])
+    board.rules([*rows, membership(nodes, "N_1", done_from=1), RESET, limited, *board_rules()])
     proc = run(board, "sync")
     assert proc.returncode == 1
     assert "moved 0" in proc.stdout and "failed 1" in proc.stdout
@@ -338,7 +388,7 @@ def test_sync_stops_after_the_same_failure_five_times(board: GhStub):
     rows = techne_rules(merged_prs=[("pull", n) for n in range(1, 10)])
     nodes = [node("In PR", f"PVTI_{n}") for n in range(1, 10)]
     refused = {"match": ["api", "graphql", "field=F_STATUS"], "exit": 1, "stderr": "slow down\n"}
-    board.rules([*rows, membership(nodes, "N_1"), refused, *board_rules()])
+    board.rules([*rows, membership(nodes, "N_1", done_from=1), refused, *board_rules()])
     proc = run(board, "sync")
     assert proc.returncode == 1
     assert "failed 5" in proc.stdout and "left for the next run: 4" in proc.stdout
@@ -350,7 +400,7 @@ def test_sync_goes_on_when_the_same_failure_is_not_in_a_row(board: GhStub):
     nodes = [node("In PR", f"PVTI_{n}") for n in range(1, 14)]
     bad = [{"match": ["api", "graphql", f"item=PVTI_{n}"], "exit": 1, "stderr": "no\n"}
            for n in range(1, 14, 2)]  # fmt: skip
-    board.rules([*rows, membership(nodes, "N_1"), *bad, *board_rules()])
+    board.rules([*rows, membership(nodes, "N_1", done_from=1), *bad, *board_rules()])
     proc = run(board, "sync")
     assert "moved 6" in proc.stdout and "failed 7" in proc.stdout
 
@@ -360,7 +410,7 @@ def test_sync_goes_on_after_failures_that_differ(board: GhStub):
     nodes = [node("In PR", f"PVTI_{n}") for n in range(1, 10)]
     bad = [{"match": ["api", "graphql", f"item=PVTI_{n}"], "exit": 1, "stderr": f"no {n}\n"}
            for n in range(1, 8)]  # fmt: skip
-    board.rules([*rows, membership(nodes, "N_1"), *bad, *board_rules()])
+    board.rules([*rows, membership(nodes, "N_1", done_from=1), *bad, *board_rules()])
     proc = run(board, "sync")
     assert proc.returncode == 1 and "moved 2" in proc.stdout and "failed 7" in proc.stdout
 
@@ -387,7 +437,7 @@ def test_sync_does_not_trust_a_cached_project_id(board: GhStub):
     cache.parent.chmod(0o500)  # and the cache cannot be corrected on disk
     rows = techne_rules(merged_prs=[("pull", 1), ("pull", 2)])
     nodes = [node("Live", "PVTI_1"), node("In PR", "PVTI_2")]
-    board.rules([*rows, membership(nodes, "N_1"), *board_rules()])
+    board.rules([*rows, membership(nodes, "N_1", done_from=1), *board_rules()])
     try:
         proc = run(board, "sync")
     finally:
@@ -459,7 +509,7 @@ def test_a_sync_that_did_not_finish_is_not_the_last_good_one(board: GhStub, unfi
     nodes = [node("In PR", f"PVTI_{n}") for n in range(1, count + 1)]
     bad = {"match": ["api", "graphql", "item=PVTI_1"], "exit": 1, "stderr": "no\n"}
     extra = [bad] if unfinished == "failed" else []
-    board.rules([*rows, membership(nodes, "N_1"), *extra, *board_rules()])
+    board.rules([*rows, membership(nodes, "N_1", done_from=1), *extra, *board_rules()])
     run(board, "sync")
     assert last_file(board).read_text() == old
 
@@ -475,7 +525,7 @@ def test_sync_says_when_it_cannot_remember_the_run(board: GhStub):
 def test_sync_leaves_archived_items_alone_and_names_the_open_ones(board: GhStub):
     rows = techne_rules(open_issues=[("issues", 1)], merged_prs=[("pull", 2)])
     nodes = [node("Merged", "PVTI_1", archived=True), node("Live", "PVTI_2", archived=True)]
-    board.rules([*rows, membership(nodes, "N_1"), *board_rules()])
+    board.rules([*rows, membership(nodes, "N_1", done_from=2), *board_rules()])
     proc = run(board, "sync")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "archived 2" in proc.stdout.splitlines()[0]
@@ -531,7 +581,7 @@ def test_sync_reads_only_the_prs_of_a_repo_without_issues(board: GhStub):
     rows[0]["stdout"] = json.dumps([repo])
     off = {"match": ["issue", "list"], "stderr": "the repository has disabled issues\n", "exit": 1}
     nodes = [node("Issue", "PVTI_1"), node("In PR", "PVTI_2")]
-    board.rules([off, *rows, membership(nodes, "N_1"), *board_rules()])
+    board.rules([off, *rows, membership(nodes, "N_1", done_from=2), *board_rules()])
     proc = run(board, "sync")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert sorted(edits(board)) == [("PVTI_1", "o_pr"), ("PVTI_2", "o_merged")]
@@ -670,15 +720,19 @@ BOARD_IDS = {"project_id": "PVT_7", "field_id": "F", "options": {"Merged": "o_me
 @pytest.fixture
 def asked(pb, monkeypatch: pytest.MonkeyPatch):
     """project_board with its process call replaced: ANSWERS holds what each call prints, or a
-    refusal's (stderr, headers), in turn; CALLS what each was given."""
+    refusal's (stderr, headers, perhaps the HTTP status), in turn; CALLS what each was given."""
     fake = types.SimpleNamespace(answers=[], calls=[])
 
     def run_gh(args, budget, stdin, cap):
         fake.calls.append((args, cap))
         answer = fake.answers.pop(0)
-        body, err, headers = (answer, "", {}) if isinstance(answer, str) else ("", *answer)
+        body, err, headers, *status = (answer, "", {}) if isinstance(answer, str) else ("", *answer)
         head = "".join(f"{k}: {v}\n" for k, v in headers.items())
-        out = f"HTTP/2.0 200 OK\n{head}\n{body}" if "--include" in args else body
+        out = (
+            f"HTTP/2.0 {status[0] if status else '200 OK'}\n{head}\n{body}"
+            if "--include" in args
+            else body
+        )
         return subprocess.CompletedProcess(args, 1 if err else 0, out, err)
 
     monkeypatch.setattr(pb, "_run_gh", run_gh)
@@ -693,13 +747,12 @@ def test_the_queries_are_sent_as_plain_strings(pb, asked):
     """gh's -F would read a value as a number, a boolean or a file; -f sends it as it is."""
     ids, budget = pb.BoardIds(**BOARD_IDS), pb.Budget(60)
     asked.answers = [
-        json.dumps({"data": {"nodes": [node("Live", "PVTI_1")]}}),
+        json.dumps({"data": {"nodes": [node("Live", "PVTI_1") | {"issueState": "OPEN"}]}}),
         json.dumps({"data": {"resource": node("Live", "PVTI_1")}}),
         json.dumps({"data": {"addProjectV2ItemById": {"item": {"id": "PVTI_2"}}}}),
     ]
-    assert pb.items_on_board(ids, ["N_1"], budget, 33.0) == {
-        "N_1": pb.Item("PVTI_1", "Live", False)
-    }
+    items = {"N_1": pb.Item("PVTI_1", "Live", False)}
+    assert pb.items_on_board(ids, ["N_1"], budget, 33.0) == (items, {"N_1"})
     assert pb.on_board(pb.Board("ajbarea", 7), "https://x/1", budget) is True
     assert pb.add_node(ids, "N_2", budget) == "PVTI_2"
     assert asked.calls == [
@@ -761,6 +814,10 @@ def test_a_graphql_answer_that_is_no_object_is_refused(pb, asked, printed: str):
          "Try later (GitHub asks to wait until Fri, 01 Jan 2027 00:05:00 GMT)"),
         ("Was Submitted Too Quickly", {},
          "Was Submitted Too Quickly (GitHub gave no time: wait up to an hour)"),
+        ("non-200 OK status code: 429 Too Many Requests", {},
+         "non-200 OK status code: 429 Too Many Requests"
+         " (GitHub gave no time: wait up to an hour)"),
+        ("no issue 429 (HTTP 404)", {}, False),
     ],
 )  # fmt: skip
 def test_a_refusal_is_a_rate_limit_by_its_headers_first(pb, asked, why, headers, limited):
@@ -770,6 +827,13 @@ def test_a_refusal_is_a_rate_limit_by_its_headers_first(pb, asked, why, headers,
     assert isinstance(exc.value, pb.RateLimited) is bool(limited)
     assert str(exc.value) == (limited or why)
     assert len(asked.calls) == 1
+
+
+def test_a_refusal_with_status_429_is_a_rate_limit(pb, asked):
+    asked.answers = [("Try later", {"A": "b", "C": "d"}, "429 Too Many Requests")]
+    with pytest.raises(pb.RateLimited) as exc:
+        pb.graphql("{ x }", [], pb.Budget(60))
+    assert str(exc.value) == "Try later (GitHub gave no time: wait up to an hour)"
 
 
 def test_set_status_tries_again_only_when_new_ids_could_help(pb, asked):

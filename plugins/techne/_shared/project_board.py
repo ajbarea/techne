@@ -242,11 +242,13 @@ def gh(args: list[str], budget: Budget, stdin: str | None = None, cap: float = G
 # The limit on creating things sends no header and is in no list of GitHub's; gh's maintainers
 # say to look for its message (https://github.com/cli/cli/issues/4801).
 _SECONDARY = ("secondary rate limit", "submitted too quickly")
+_TOO_MANY = re.compile(r"(?:HTTP|status code:) 429\b")  # as gh prints the status of an answer
 
 
 def refusal(message: str, headers: dict[str, str], budget: Budget) -> BoardError:
     """The error for a call GitHub or gh refused. A rate limit is known by the headers GitHub
-    documents for it, and by its message where gh shows no headers or GitHub sends none."""
+    documents for it (":status" is the answer's own), and by its message where gh shows no
+    headers or GitHub sends none."""
     why = reason(message)
     wait = headers.get("retry-after")
     if wait:
@@ -257,10 +259,11 @@ def refusal(message: str, headers: dict[str, str], budget: Budget) -> BoardError
     if spent and reset and reset.isdigit():
         when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(reset)))
         return RateLimited(f"{why} (it resets at {when})")
-    if spent or any(words in message.lower() for words in _SECONDARY):
-        return RateLimited(f"{why} (GitHub gave no time: wait up to an hour)")
-    if "rate limit" in message.lower():
+    secondary = spent or any(words in message.lower() for words in _SECONDARY)
+    if "rate limit" in message.lower() and not secondary:
         return RateLimited(f"{why} ({limit_reset(budget)})")
+    if secondary or headers.get(":status") == "429" or _TOO_MANY.search(message):
+        return RateLimited(f"{why} (GitHub gave no time: wait up to an hour)")
     return BoardError(why)
 
 
@@ -434,7 +437,9 @@ _PROJECT_ITEMS = (
 )
 _ON_BOTH = f"... on Issue {{ {_PROJECT_ITEMS} }} ... on PullRequest {{ {_PROJECT_ITEMS} }}"
 MEMBERSHIP = f"query($url: URI!) {{ resource(url: $url) {{ {_ON_BOTH} }} }}"
-MEMBERSHIPS = f"query($ids: [ID!]!) {{ nodes(ids: $ids) {{ {_ON_BOTH} }} }}"
+# The two states are different types in GitHub's schema, so one name cannot hold both.
+_STATE = "... on Issue { issueState: state } ... on PullRequest { pullState: state }"
+MEMBERSHIPS = f"query($ids: [ID!]!) {{ nodes(ids: $ids) {{ {_STATE} {_ON_BOTH} }} }}"
 IDS_PER_QUERY = 100  # the most `nodes` takes
 
 
@@ -447,8 +452,10 @@ def graphql(query: str, fields: list[str], budget: Budget, cap: float = GH_TIMEO
     proc = _run_gh(args, budget, None, cap)
     head, _, body = proc.stdout.partition("\n\n")
     if proc.returncode != 0:
-        lines = (line.partition(":") for line in head.splitlines())
+        status, _, rest = head.partition("\n")
+        lines = (line.partition(":") for line in rest.splitlines())
         headers = {name.lower(): value.strip() for name, _, value in lines}
+        headers[":status"] = status.partition(" ")[2][:3]
         raise refusal(proc.stderr or body, headers, budget)
     try:
         return json.loads(body).get("data") or {}
@@ -478,12 +485,13 @@ def on_board(board: Board, url: str, budget: Budget) -> bool:
 
 def items_on_board(
     ids: BoardIds, node_ids: list[str], budget: Budget, cap: float
-) -> dict[str, Item]:
-    """{node ID: its item on the board} for the issues and PRs NODE_IDS, archived items included;
-    one that is not on the board is left out. It costs one API point per 100, whatever the size
-    of the board. Raises unless GitHub answered for every one. IDS must be fresh: under a wrong
-    project ID every item looks absent."""
+) -> tuple[dict[str, Item], set[str]]:
+    """({node ID: its item on the board}, the node IDs that are open) for the issues and PRs
+    NODE_IDS, archived items included; one not on the board has no item. It costs one API point
+    per 100, whatever the size of the board. Raises unless GitHub answered for every one. IDS
+    must be fresh: under a wrong project ID every item looks absent."""
     found: dict[str, Item] = {}
+    open_ids: set[str] = set()
     for start in range(0, len(node_ids), IDS_PER_QUERY):
         batch = node_ids[start : start + IDS_PER_QUERY]
         data = graphql(MEMBERSHIPS, [f"ids[]={i}" for i in batch], budget, cap)
@@ -498,7 +506,9 @@ def items_on_board(
             item = item_on(node, ids.project_id, f"the issue or PR with ID {node_id}")
             if item:
                 found[node_id] = item
-    return found
+            if "OPEN" in (node.get("issueState"), node.get("pullState")):
+                open_ids.add(node_id)
+    return found, open_ids
 
 
 def file_new_item(board: Board, url: str, status: str, budget: Budget) -> bool:
