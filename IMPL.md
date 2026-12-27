@@ -8,7 +8,7 @@ Branch `fix/empty-ref-699`, one PR to techne. `clean_finished_work` stays off; t
 
 ## Branch `fix/small-1226`: #338 and #518, PR #704
 
-- Done: catchup lists each reviewer's standing verdict in `open_prs`, whatever `reviewDecision` says (raw reviews, since GitHub's `latestReviews` drops a reviewer who was asked again); schole's DUE and PASTDUE states are tested and documented, `state unknown` included. `ready_to_merge` is decided in code from GitHub's word and the reviewers together, and a test answers the sweep through its own `QUERY`. The findings of review rounds 1 and 2 are fixed.
+- Done: catchup lists each reviewer's standing verdict in `open_prs`, whatever `reviewDecision` says (raw reviews, since GitHub's `latestReviews` drops a reviewer who was asked again); schole's DUE and PASTDUE states are tested and documented, `state unknown` included. `ready_to_merge` is decided in code from GitHub's word and the reviewers together, true only for the merge states GitHub documents as mergeable (`BEHIND` is not one); a test drops each part of `QUERY` in turn. The findings of review rounds 1 to 3 are fixed.
 - Next: a fresh review round, then merge. Verify: `uv run pytest tests/test_catchup_sweep.py tests/test_schole_d2l.py`.
 
 ## Before it: no path loses a commit, #687 and #693

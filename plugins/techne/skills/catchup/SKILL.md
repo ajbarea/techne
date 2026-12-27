@@ -60,8 +60,8 @@ has no more.
   parked inside another's working tree is where a team's real threads frequently live.
 - `mergeable_unresolved` — GitHub never settled these PRs' mergeability. Report them as
   unknown; never read an unsettled value as clean.
-- `reviews_partial` on an open PR — it has more reviews, threads or comments than one page,
-  so an older one may be missing from `reviewers` or `unresolved_threads`. Read that PR with `gh`
+- `reviews_partial` on an open PR — it has more reviews, review requests, threads or
+  comments than one page, so one may be missing from `reviewers` or `unresolved_threads`. Read that PR with `gh`
   before saying nothing is open on it.
 - `counts.pre_anchor_retained` — events aimed at the user that a later commit's anchor would
   have hidden. They carry `before_anchor: true`. Pushing is not reading, so report them as
@@ -97,9 +97,12 @@ Three buckets, each event in exactly one. When uncertain, choose the more urgent
 - An unresolved review thread on their PR (`unresolved_threads > 0`)
 - An item assigned to them with activity after the anchor
 - **Their own PR with `ready_to_merge: true`** — nobody else will chase this. Never call a PR
-  approved from an `APPROVED` in `reviewers`: the field also needs GitHub to allow the merge, a
+  approved from an `APPROVED` in `reviewers`: the field also needs GitHub to allow the merge now, a
   person's approval, and nothing outstanding. `null` means it could not be told; say so. Give
   `checks` when they are not `SUCCESS`, and read any `commented_since` comment first
+- `mergeStateStatus: BEHIND` on the user's PR that a person approved: say "update the branch",
+  never "merge it". GitHub can refuse the merge until then, and shows `BEHIND` even while a
+  required check fails, so give `checks` too
 - **`mergeable: CONFLICTING` on the user's PR** — someone else's merge broke it. Nobody said
   anything and no event was emitted, so it exists only in the standing state, and only the
   user can clear it

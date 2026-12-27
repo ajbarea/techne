@@ -44,7 +44,7 @@ Four surfaces, because a comment-only sweep misses the quiet events:
 
 It also reports standing state -- open PRs and open issues -- separately from events, because an item nobody answered produces no event at all. An issue you filed and nobody replied to is waiting on them just as much as a blocking review is, and it will never appear in a list of things that happened.
 
-For each open PR it lists every reviewer's last verdict, with its time, when they last commented after it (in a review or in the conversation), whether they were asked again, and whether they are a bot. GitHub's one-word `reviewDecision` is never read alone: it can be blank or `REVIEW_REQUIRED` while a reviewer asks for changes. Your own PR is reported as ready to merge only when GitHub allows the merge, a person approved it, no one asks for changes or was asked to look again, and no thread is open.
+For each open PR it lists every reviewer's last verdict, with its time, when they last commented after it (in a review or in the conversation), whether they were asked again, and whether they are a bot. GitHub's one-word `reviewDecision` is never read alone: it can be blank or `REVIEW_REQUIRED` while a reviewer asks for changes. Your own PR is reported as ready to merge only when GitHub allows the merge now, a person approved it, no one asks for changes or was asked to look again, and no thread is open. When the branch is behind its base, the report says to update the branch instead.
 
 The fourth is the one hand-runs forget. A teammate can merge four PRs and silently address five review items without writing a word.
 
@@ -65,7 +65,7 @@ The catch-up names the gap and stops there. Running the review itself is [`techn
 | `--max-events N` | Cap returned events (default 80). Anything mentioning you, or on an item you opened, is kept regardless. |
 | `--prs N` / `--issues N` | Widen the scan past the default 50 each. |
 
-The report states explicitly when a scan was truncated, a PR had more reviews, threads or comments than one page, events were omitted, state changes were collapsed, or the window was capped. A partial answer is always labelled as one.
+The report states explicitly when a scan was truncated, a PR had more reviews, review requests, threads or comments than one page, events were omitted, state changes were collapsed, or the window was capped. A partial answer is always labelled as one.
 
 ## What it will not do
 

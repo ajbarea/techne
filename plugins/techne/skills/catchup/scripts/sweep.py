@@ -70,9 +70,15 @@ IGNORE_DIRS = {
     "__pycache__",
 }
 
-# The mergeStateStatus values under which GitHub lets a PR merge, at most after an update.
-# UNKNOWN is not an answer; every other value stops the merge.
-MERGE_ALLOWED = {"BEHIND", "CLEAN", "HAS_HOOKS", "UNSTABLE"}
+# The only mergeStateStatus values GitHub documents as mergeable now, with its words from
+# https://docs.github.com/en/graphql/reference/pulls#enum-mergestatestatus. UNKNOWN is not an
+# answer; any other value, a new one included, is a no. BEHIND ("The head ref is out of date")
+# is refused under strict branch rules, and is shown even while a required check fails.
+MERGE_ALLOWED = {
+    "CLEAN",  # "Mergeable and passing commit status."
+    "HAS_HOOKS",  # "Mergeable with passing commit status and pre-receive hooks."
+    "UNSTABLE",  # "Mergeable with non-passing commit status."
+}
 
 # GitHub computes `mergeable` lazily, so the first query returns UNKNOWN and
 # the answer lands a second or two later.
@@ -105,6 +111,7 @@ query($owner:String!, $name:String!, $prs:Int!, $issues:Int!, $nested:Int!) {
         mergeable mergeStateStatus
         commits(last:1) { nodes { commit { statusCheckRollup { state } } } }
         reviewRequests(first:20) {
+          totalCount
           nodes {
             requestedReviewer {
               __typename
@@ -548,9 +555,9 @@ def _reviewers(pr):
 
 
 def _reviews_partial(pr):
-    """Whether a page left out an older review, thread or comment of this PR."""
-    pages = (pr["comments"], pr["reviews"], pr["verdicts"], pr["reviewThreads"])
-    return any(page["totalCount"] > len(page["nodes"]) for page in pages)
+    """Whether a page left out a review, review request, thread or comment of this PR."""
+    pages = ("comments", "reviews", "verdicts", "reviewThreads", "reviewRequests")
+    return any(pr[page]["totalCount"] > len(pr[page]["nodes"]) for page in pages)
 
 
 def _unresolved_threads(pr):
@@ -567,16 +574,18 @@ def _ready_to_merge(pr):
     """
     reviewers = _reviewers(pr)
     merge = pr.get("mergeStateStatus") or "UNKNOWN"
+    mergeable = pr.get("mergeable") or "UNKNOWN"
     if (
         pr["isDraft"]
         or pr.get("reviewDecision") not in (None, "APPROVED")
         or merge not in MERGE_ALLOWED | {"UNKNOWN"}
+        or mergeable not in ("MERGEABLE", "UNKNOWN")
         or not any(r["state"] == "APPROVED" and not r["bot"] for r in reviewers)
         or any(r["state"] == "CHANGES_REQUESTED" or r["re_requested"] for r in reviewers)
         or _unresolved_threads(pr)
     ):
         return False
-    return None if merge == "UNKNOWN" or _reviews_partial(pr) else True
+    return None if "UNKNOWN" in (merge, mergeable) or _reviews_partial(pr) else True
 
 
 def _tally_states(nodes):

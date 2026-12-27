@@ -7,6 +7,7 @@ follows guards a path that would produce one quietly.
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import shutil
@@ -14,7 +15,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import ROOT
+from conftest import ROOT, SWEEP_SCRIPT
 
 ME = "ajbarea"
 
@@ -279,11 +280,9 @@ def standing(sw, monkeypatch, capsys, given=(), threads=(), requested=(), **over
         "reviews": page(list(given)),
         "verdicts": page(verdicts),
         "reviewThreads": page(list(threads)),
-        "reviewRequests": {
-            "nodes": [
-                {"requestedReviewer": r if isinstance(r, dict) else {"login": r}} for r in requested
-            ]
-        },
+        "reviewRequests": page(
+            [{"requestedReviewer": r if isinstance(r, dict) else {"login": r}} for r in requested]
+        ),
         **over,
     }
     mine = {"createdAt": "2026-09-28T00:00:00Z", "author": {"login": ME}, "body": "done"}
@@ -396,7 +395,9 @@ def test_a_verdict_older_than_a_page_of_comments_still_stands(sw, monkeypatch, c
     assert pr["reviews_partial"] is True
 
 
-@pytest.mark.parametrize("surface", ["comments", "reviews", "verdicts", "reviewThreads"])
+@pytest.mark.parametrize(
+    "surface", ["comments", "reviews", "verdicts", "reviewThreads", "reviewRequests"]
+)
 def test_a_surface_longer_than_its_page_is_said_to_be_partial(sw, monkeypatch, capsys, surface):
     full = {"totalCount": 51, "nodes": []}
     pr = standing(sw, monkeypatch, capsys, **{surface: full})
@@ -404,7 +405,14 @@ def test_a_surface_longer_than_its_page_is_said_to_be_partial(sw, monkeypatch, c
 
 
 APPROVED = review("ann", "APPROVED", 1)
-MERGE_STATES = "BEHIND BLOCKED CLEAN DIRTY DRAFT HAS_HOOKS UNKNOWN UNSTABLE".split()
+# Every value of each, and one GitHub may add. Only the first group is documented as mergeable;
+# BEHIND is refused under strict branch rules, and hides a failing required check.
+MERGE_STATES = {
+    **dict.fromkeys(["CLEAN", "HAS_HOOKS", "UNSTABLE"], True),
+    **dict.fromkeys(["UNKNOWN", None], None),
+    **dict.fromkeys(["BEHIND", "BLOCKED", "DIRTY", "DRAFT", "SOMETHING_NEW"], False),
+}
+MERGEABLE = {"MERGEABLE": True, "UNKNOWN": None, None: None, "CONFLICTING": False}
 
 
 @pytest.mark.parametrize(
@@ -416,6 +424,7 @@ MERGE_STATES = "BEHIND BLOCKED CLEAN DIRTY DRAFT HAS_HOOKS UNKNOWN UNSTABLE".spl
         ({"given": [APPROVED], "requested": ["new"]}, True),  # GitHub's word says if it needs them
         ({"given": [APPROVED], "threads": [thread(True)]}, True),
         ({"given": [APPROVED], "comments": {"totalCount": 51, "nodes": []}}, None),
+        ({"given": [APPROVED], "reviewRequests": {"totalCount": 21, "nodes": []}}, None),
         ({}, False),
         ({"given": [review("ann", "COMMENTED", 1)]}, False),
         ({"given": [review("ann", "DISMISSED", 1)]}, False),
@@ -431,19 +440,15 @@ MERGE_STATES = "BEHIND BLOCKED CLEAN DIRTY DRAFT HAS_HOOKS UNKNOWN UNSTABLE".spl
 def test_ready_to_merge_needs_github_and_the_reviewers_to_agree(
     sw, monkeypatch, capsys, case, answer
 ):
-    """`answer` is for a PR GitHub lets merge; None means the sweep cannot tell."""
+    """`answer` is for a PR GitHub lets merge. One no is a no, else one unknown is unknown."""
+    monkeypatch.setattr(sw, "_settle_mergeable", lambda *_: [])
     got, want = {}, {}
-    for decision in DECISIONS:
-        for state in MERGE_STATES:
-            over = {**case, "reviewDecision": decision, "mergeStateStatus": state}
-            cell = (decision, state)
-            got[cell] = standing(sw, monkeypatch, capsys, **over)["ready_to_merge"]
-            if decision in ("REVIEW_REQUIRED", "CHANGES_REQUESTED"):
-                want[cell] = False
-            elif state in ("BLOCKED", "DIRTY", "DRAFT"):
-                want[cell] = False
-            else:
-                want[cell] = None if state == "UNKNOWN" and answer else answer
+    for cell in itertools.product(DECISIONS, MERGE_STATES, MERGEABLE):
+        decision, state, mergeable = cell
+        over = {"reviewDecision": decision, "mergeStateStatus": state, "mergeable": mergeable}
+        got[cell] = standing(sw, monkeypatch, capsys, **case, **over)["ready_to_merge"]
+        parts = [answer, decision in (None, "APPROVED"), MERGE_STATES[state], MERGEABLE[mergeable]]
+        want[cell] = False if False in parts else None if None in parts else True
     assert got == want
 
 
@@ -451,7 +456,8 @@ def test_ready_to_merge_needs_github_and_the_reviewers_to_agree(
 
 
 def parse_selection(tokens):
-    """[(alias, field, arguments, selection)] up to the closing brace, which it consumes."""
+    """[(alias, field, arguments, selection)] up to the closing brace, which it consumes. The
+    selection of a plain value is None."""
     fields = []
     while (alias := tokens.pop(0)) != "}":
         name, args = alias, []
@@ -464,7 +470,7 @@ def parse_selection(tokens):
         if tokens[0] == "(":
             while (token := tokens.pop(0)) != ")":
                 args.append(token)
-        inner = []
+        inner = None
         if tokens[0] == "{":
             tokens.pop(0)
             inner = parse_selection(tokens)
@@ -473,40 +479,73 @@ def parse_selection(tokens):
 
 
 def answer_query(selection, raw, variables):
-    """What GitHub returns for `selection`: only what it names. A list in `raw` is a connection."""
+    """What GitHub returns for `selection`: only what it names. A list in `raw` is a connection,
+    oldest first, and a field `raw` does not hold is null."""
     out = {}
     for alias, name, args, inner in selection:
         if alias == "...":
             if raw["__typename"] == name:
                 out |= answer_query(inner, raw, variables)
             continue
-        value = raw[name]
+        value = raw.get(name)
         paged = re.search(r"\b(first|last) : \$?(\w+)", args)
         if paged:
             if states := re.search(r"states : \[ ([^]]*) \]", args):
                 value = [v for v in value if v["state"] in states[1].split()]
+            if "direction : DESC" in args:
+                value = value[::-1]
             size = int(variables.get(paged[2], paged[2]))
             nodes = value[:size] if paged[1] == "first" else value[-size:]
             value = {"totalCount": len(value), "nodes": nodes}
-        if inner and isinstance(value, list):
+        if inner is not None and isinstance(value, list):
             value = [answer_query(inner, v, variables) for v in value]
-        elif inner and value is not None:
+        elif inner is not None and value is not None:
             value = answer_query(inner, value, variables)
         out[alias] = value
     return out
 
 
-def all_of(raw):
-    """`raw` as a payload with nothing left out but what is past a page."""
+def expected(raw, name=""):
+    """What the sweep should be given of `raw`, written out here rather than read from QUERY."""
     if isinstance(raw, list):
-        return page([all_of(v) for v in raw])
+        cuts = {
+            "pullRequests": raw[:0:-1],  # newest first, without the one past the scan
+            "issues": raw[:0:-1],
+            "commits": raw[-1:],
+            "assignees": raw[:10],
+            "reviewRequests": raw[:20],
+            "thread comments": raw[:50],
+        }
+        nodes = cuts.get(name, raw[-50:])
+        return {"totalCount": len(raw), "nodes": [expected(v) for v in nodes]}
     if not isinstance(raw, dict):
         return raw
-    out = {k: all_of(v) for k, v in raw.items()}
+    out = {k: expected(v, f"thread {k}" if "isResolved" in raw else k) for k, v in raw.items()}
     if "reviews" in raw:
         kept = [r for r in raw["reviews"] if r["state"] not in ("COMMENTED", "PENDING")]
-        out["verdicts"] = page(kept)
+        out["verdicts"] = expected(kept)
     return out
+
+
+def without_one(selection, path=""):
+    """(label, field, selection) for each field left out of `selection`, and each argument that
+    chooses what comes back turned round or left out."""
+    for i, (alias, name, args, inner) in enumerate(selection):
+        here = f"{path}/{name if alias == '...' else alias}"
+
+        def swap(*new, i=i):
+            return [*selection[:i], *new, *selection[i + 1 :]]
+
+        yield here, name, swap()
+        listed = re.search(r"states : \[ ([^]]*) \]", args)
+        turns = [("first :", "last :"), ("last :", "first :"), ("DESC", "ASC")]
+        turns += [(f" {state} ", " ") for state in (listed[1].split() if listed else [])]
+        for old, new in turns:
+            if old in args:
+                changed = (alias, name, args.replace(old, new), inner)
+                yield f"{here} with {new or 'no'} for {old}", None, swap(changed)
+        for label, field, less in without_one(inner or [], here):
+            yield label, field, swap((alias, name, args, less))
 
 
 def said(who, day, typename="User", **over):
@@ -514,19 +553,24 @@ def said(who, day, typename="User", **over):
     return {**entry, "body": f"{who} on {day}", **over}
 
 
-def test_the_query_asks_for_everything_the_sweep_reads(sw, monkeypatch, capsys):
-    user = {"__typename": "User", "login": "ann"}
-    people = [user, {"__typename": "Team", "slug": "core"}, {"__typename": "Bot", "login": "robot"}]
+def query_repo():
+    """A repo on which every part of QUERY shows, and the --prs and --issues that cut it short."""
+    ann, core = {"__typename": "User", "login": "ann"}, {"__typename": "Team", "slug": "core"}
+    robot = {"__typename": "Bot", "login": "robot"}
     talk = [said("eve", 1)] * 55 + [said("ann", 9)]
     inline = said("bob", 8, path="train.py", line=12)
-    pr = {
+    quiet = {
         **pr_node(author={"__typename": "User", "login": ME}, updatedAt="2026-09-20T00:00:00Z"),
         "isDraft": False,
         "reviewDecision": "APPROVED",
         "mergeable": "MERGEABLE",
-        "mergeStateStatus": "BLOCKED",
-        "commits": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}],
-        "reviewRequests": [{"requestedReviewer": r} for r in people],
+        "mergeStateStatus": "CLEAN",
+        **{k: [] for k in ("commits", "comments", "reviews", "reviewThreads", "reviewRequests")},
+    }
+    checks = [{"commit": {"statusCheckRollup": {"state": s}}} for s in ("SUCCESS", "FAILURE")]
+    busy = {
+        "commits": checks,
+        "reviewRequests": [{"requestedReviewer": r} for r in [ann, core, robot] + [core] * 18],
         "comments": talk,
         "reviews": [
             *[said("fay", 1, state="DISMISSED")] * 55,
@@ -538,49 +582,77 @@ def test_the_query_asks_for_everything_the_sweep_reads(sw, monkeypatch, capsys):
             said("robot", 5, "Bot", state="COMMENTED"),
         ],
         "reviewThreads": [{"isResolved": True, "comments": []}] * 55
-        + [{"isResolved": False, "comments": [inline]}],
+        + [{"isResolved": False, "comments": [inline] * 50 + [said("late", 9)]}],
     }
-    surfaces = ["commits", "comments", "reviews", "reviewThreads", "reviewRequests"]
-    quiet = {surface: [] for surface in surfaces}
-    merged = {**pr, **quiet, "number": 2, "state": "MERGED", "mergedAt": "2026-09-10T00:00:00Z"}
-    merged["mergedBy"] = user
-    closed = {**pr, **quiet, "number": 3, "state": "CLOSED", "closedAt": "2026-09-11T00:00:00Z"}
     issue = {
-        **item(4, "An issue", "https://example/4"),
-        "author": user,
-        "assignees": [user],
+        **item(5, "An issue", "https://example/5"),
+        "author": ann,
+        "assignees": [{"login": f"helper{n}"} for n in range(11)],
         "comments": talk,
         "createdAt": "2026-09-01T00:00:00Z",
         "updatedAt": "2026-09-09T00:00:00Z",
-        "closedAt": None,
     }
-    done = {**issue, "number": 5, "state": "CLOSED", "closedAt": "2026-09-12T00:00:00Z"}
+    merged = {"state": "MERGED", "mergedAt": "2026-09-10T00:00:00Z", "mergedBy": ann}
     raw = {
         "viewerPermission": "WRITE",
-        "pullRequests": [pr, merged, closed],
-        "issues": [issue, done],
+        "pullRequests": [  # the least recently updated first
+            {**quiet, "number": 9, "title": "Past the scan"},
+            quiet,  # nothing on it is partial, so every page's count is read
+            {**quiet, **busy, "number": 2},
+            {**quiet, **merged, "number": 3},
+            {**quiet, "number": 4, "state": "CLOSED", "closedAt": "2026-09-11T00:00:00Z"},
+        ],
+        "issues": [
+            {**issue, "number": 8, "title": "Past the scan"},
+            issue,
+            {**issue, "number": 6, "state": "CLOSED", "closedAt": "2026-09-12T00:00:00Z"},
+        ],
     }
+    return raw, ["--prs", "4", "--issues", "2"]
+
+
+def test_the_sweep_asks_for_everything_it_reads(sw, monkeypatch, capsys):
+    """QUERY must bring the report it should, and each part of it, left out in turn, must change
+    that report or stop the sweep: otherwise this repo does not show the part is there."""
+    raw, limits = query_repo()
+    edit = None  # the selection to answer in place of the sweep's own
 
     def run(cmd, **_):
-        """`gh`, answering the sweep's own query with its own variables."""
         if cmd[2] != "graphql":
             return ME if cmd[2] == "user" else "null"
         given = dict(arg.split("=", 1) for arg in cmd if "=" in arg)
-        head, _, body = given["query"].partition("{")
-        assert head.split("(")[0].strip() == "query"
-        selection = parse_selection(re.findall(r"\.\.\.|[$\w]+|[{}()\[\]:]", body))
+        selection = parsed(given["query"]) if edit is None else edit
         return json.dumps({"data": answer_query(selection, {"repository": raw}, given)})
 
+    def parsed(query):
+        body = re.sub(r"#.*", "", query).partition("{")[2]
+        return parse_selection(re.findall(r"\.\.\.|[$\w]+|[{}()\[\]:]", body))
+
     def swept():
-        sw.main()
+        try:
+            sw.main()
+        except (KeyError, TypeError, AttributeError, SystemExit) as exc:
+            capsys.readouterr()
+            return repr(exc)
         return json.loads(capsys.readouterr().out)
 
-    argv = ["sweep.py", "o/n", "--since", "2026-01-01T00:00:00Z", "--max-events", "999"]
+    argv = ["sweep.py", "o/n", "--since", "2026-01-01T00:00:00Z", "--max-events", "999", *limits]
     monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(sw, "run", run)
-    asked = swept()
-    monkeypatch.setattr(sw, "graphql", lambda *_: all_of(raw))
-    assert asked == swept()
+    whole = swept()
+    with monkeypatch.context() as patch:
+        patch.setattr(sw, "graphql", lambda *_: expected(raw))
+        assert whole == swept()
+    assert isinstance(whole, dict), whole
+
+    code = SWEEP_SCRIPT.read_text(encoding="utf-8").replace(sw.QUERY, "")
+    unnoticed = []
+    for label, field, less in without_one(parsed(sw.QUERY)):
+        edit = less
+        # A field whose name the code never quotes is asked for but not read, which is harmless.
+        if (field is None or f'"{field}"' in code) and swept() == whole:
+            unnoticed.append(label)
+    assert unnoticed == []
 
 
 # ---------------------------------------------------------- find_anchor --
