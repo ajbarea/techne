@@ -4,6 +4,7 @@ what counts as a verdict on a commit. Whole runs of the job are in test_elenchus
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -23,6 +24,7 @@ BEFORE = """<!-- budget: 90 words -->
 # What techne's files say, so what an edit may.
 TREE = """the exit code is lost when a deploy or a drain skips it, late or half written
 os.replace(tmp) and GIT_DIR, --force, 5GB; the gallery and a hidden thing, techne or pharos
+as in elsewhere#3
 """
 HELD = [
     "src/valves/poll_loop.py: `readValveState` hangs when VALVE_LIMIT is unset",
@@ -133,6 +135,7 @@ def test_an_edit_may_hold_what_is_public_already(world, added):
         ("a drain of Other Co", "the name other-co"),
         ("gallery#3", "the name gallery"),
         ("toolbox#3", "'toolbox#3'"),
+        ("elsewhere#3", "'elsewhere#3'"),  # also when a file of techne cites it
         ("1234567 drain", "'1234567'"),
         ("10.0.4.12", "'10.0.4.12'"),
         ("the drain gitleaks:allow", "a `gitleaks:allow` mark"),
@@ -146,6 +149,11 @@ def test_an_edit_may_hold_nothing_else(world, added, said):
 def test_a_name_the_catalog_already_has_as_a_word_is_not_a_fault_of_the_edit(world):
     plan(world, held=[], ladder={"a-b": {"prs": ["dict#9"]}})
     assert faults(world, "the drain") == []
+
+
+def test_a_repo_only_the_ladder_names_is_a_name_too(world):
+    plan(world, held=[], ladder={"a-b": {"prs": ["late-drain#9"]}})
+    assert faults(world, "a late drain") == ["the name late-drain"]
 
 
 def test_the_catalog_of_this_repo_breaks_no_rule_of_its_own(world):
@@ -289,20 +297,29 @@ def test_only_one_plain_commit_on_the_base_has_a_verdict(world, judged):
         judged(commit(world))
     git(repo, "reset", "-q", "--hard", base)
     (repo / "words.md").write_text("more\n")
+    git(repo, "commit", "-q", "-am", "the drain")  # one file, and not the catalog
+    with pytest.raises(ValueError, match="more than an edit of the catalog"):
+        judged(git(repo, "rev-parse", "HEAD"))
+    git(repo, "reset", "-q", "--soft", base)
     with pytest.raises(ValueError, match="more than an edit of the catalog"):
         judged(commit(world))
 
 
 def test_a_replaced_object_does_not_hide_what_is_pushed(world):
     """git reads a replacement in the object's place, and pushes the object."""
-    sha = commit(world, "in quench\n")
-    repo = world["repo"]
+    sha, repo = commit(world, "in quench\n"), world["repo"]
     good = pub.git(repo, "hash-object", "-w", "--stdin", data=(BEFORE + "the drain\n").encode())
     git(repo, "replace", git(repo, "rev-parse", f"{sha}:{pub.CATALOG}"), good.decode().strip())
-    out = run(world, "commit", "--commit", sha, "--branch", "x", "--title", "x", "--body", "x")
-    # The world has no scanner module, so a verdict never comes; the rule must have read quench.
-    assert out.returncode == 2 and "secret_scan" in out.stderr
-    assert b"quench" in pub.git(repo, "--no-replace-objects", "show", f"{sha}:{pub.CATALOG}")
+    (repo / "plugins" / "phylax").mkdir(parents=True)
+    (repo / "plugins" / "phylax" / "hooks").symlink_to(ROOT / "plugins" / "phylax" / "hooks")
+    program = world["tmp"] / "bin" / "gitleaks"
+    program.parent.mkdir()
+    program.write_text("#!/bin/bash\n")
+    program.chmod(0o755)
+    out = run(world, "commit", "--commit", sha, "--branch", "chore/catalog-fold-2026-12-27",
+              "--title", "the drain", "--body", "the drain",
+              env={**os.environ, "PATH": f"{program.parent}:{os.environ['PATH']}"})  # fmt: skip
+    assert out.stdout.strip() == "the catalog: line 7: 'quench'", out.stderr
 
 
 def test_a_scan_that_hangs_is_no_verdict(world, judged, monkeypatch):
