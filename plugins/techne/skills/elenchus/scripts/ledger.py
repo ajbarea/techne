@@ -32,6 +32,7 @@ SEVERITIES = ("Blocking", "Should-fix")
 CATALOG_SLUG = re.compile(r"^### (?:\d+\. )?([a-z0-9]+(?:-[a-z0-9]+)*): ", re.M)
 RETIRED = re.compile(r"^- \*\*Retired:\*\*", re.M)
 CHECKLIST_AT, MECHANICAL_AT = 2, 3
+MAX_INCIDENTS = 3  # what one catalog entry holds, by the catalog's own header
 UTC = dt.timezone.utc  # noqa: UP017  # dt.UTC needs 3.11; this runs on 3.9
 
 
@@ -242,6 +243,36 @@ def plan_repos(node: object) -> set[str]:
     return found
 
 
+def missed(args: argparse.Namespace) -> int:
+    """What the edited CATALOG leaves out of PLAN: how many PRs are older than the three newest
+    of their class, and which of those three, in public repos, the class does not cite."""
+    plan = json.loads(pathlib.Path(args.plan).read_text(encoding="utf-8"))
+    public = {p.strip().lower() for p in args.public.split(",")}
+    text = pathlib.Path(args.catalog).read_text(encoding="utf-8")
+    older, uncited = 0, []
+    for slug, items in plan["incidents"].items():
+        newest: dict[str, str] = {}  # `repo#PR`: the time of its last finding
+        for i in items:
+            if i["pr"].isdigit():
+                pr = f"{i['repo'].lower()}#{i['pr']}"
+                newest[pr] = max(i["ts"], newest.get(pr, ""))
+        ranked = sorted(newest, key=lambda pr: newest[pr], reverse=True)
+        older += len(ranked[MAX_INCIDENTS:])
+        entry = re.search(rf"^### (?:\d+\. )?{re.escape(slug)}: .*?(?=^### |\Z)", text, re.M | re.S)
+        cited = set(re.findall(r"[\w.-]+#\d+", entry.group(0).lower())) if entry else set()
+        uncited += [
+            f"{slug}: {pr}"
+            for pr in ranked[:MAX_INCIDENTS]
+            if pr.split("#")[0] in public and pr not in cited
+        ]
+    print(
+        f"A class keeps its {MAX_INCIDENTS} newest incidents. Older ones in this window,"
+        f" kept in the ledger only: {older}."
+        f" Of the newest, not cited: {'; '.join(uncited) or 'none'}."
+    )
+    return 0
+
+
 def scan(args: argparse.Namespace) -> int:
     """Non-public plan repos the catalog diff on stdin names, matched by the repo's own
     private-name scanner (check_private_names.py), so both read names and ordinary words
@@ -289,6 +320,10 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--since", help="ISO time; default 24 hours ago; no zone means UTC")
     f.add_argument("--until", help="ISO time the window ends (exclusive); default now")
     f.add_argument("--days", type=float, default=7)
+    m = sub.add_parser("missed", help="what an edited catalog leaves out of a plan")
+    m.add_argument("--plan", required=True)
+    m.add_argument("--catalog", required=True)
+    m.add_argument("--public", required=True, help="comma-separated public repo names")
     sc = sub.add_parser("scan", help="non-public plan repos a catalog diff on stdin names")
     sc.add_argument("--plan", required=True)
     sc.add_argument("--public", required=True, help="comma-separated public repo names")
@@ -296,7 +331,8 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--checker", required=True, help="the repo's scripts/check_private_names.py")
     sc.add_argument("--owner", required=True, help="the GitHub owner, for owner/name slugs")
     args = ap.parse_args(argv)
-    return {"append": append, "checklist": checklist, "fold": fold, "scan": scan}[args.cmd](args)
+    run = {"append": append, "checklist": checklist, "fold": fold, "missed": missed, "scan": scan}
+    return run[args.cmd](args)
 
 
 if __name__ == "__main__":

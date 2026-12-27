@@ -31,10 +31,16 @@ INCIDENT_RE = re.compile(r"^(?P<where>[^;():]+?) \((?P<date>20\d\d-\d\d(?:-\d\d)
 NONE_RECORDED = "none recorded."
 MAX_INCIDENTS = 3
 # The catalog ships in a public repo: an incident names one of these public repos, or
-# describes a private one ("a private rm-approval hook") without naming it.
-PUBLIC_REPOS = {"techne", "pharos", "sphragis", "klepsydra", "kourai"}
+# describes a private one ("a private rm-approval hook") without naming it. foldback.sh gives the
+# same list to the session that writes incidents, and stops when a repo on it is not public.
+PUBLIC_LIST = SKILL_DIR / "scripts" / "public-repos.txt"
+PUBLIC_REPOS = {
+    line
+    for line in PUBLIC_LIST.read_text(encoding="utf-8").splitlines()
+    if line[:1] not in ("#", "")
+}
 # Where an incident happened: a public repo with an optional PR, round and short label
-# ("techne#189 r1 to r18", "kourai a2a-sdk 1.0"), "a private ..." or a listed host.
+# ("techne#189 r1 to r18", "pharos a2a-sdk 1.0"), "a private ..." or a listed host.
 PUBLIC_WHERE_RE = re.compile(r"^(?P<repo>[a-z0-9-]+)(?:#\d+)?(?: r\d+(?: to r\d+)?)?(?: [\w.-]+)*$")
 HOSTS = {"a WSL workstation"}
 # A `name#N` reference anywhere in a class must name a public repo.
@@ -132,8 +138,16 @@ def test_catalog_has_classes(classes):
 
 
 def test_every_class_is_well_formed(classes):
-    for entry in classes:
-        assert problems(entry) == [], entry["slug"]
+    # Every problem at once: the fold-back's repair session gets this output, and one try.
+    found = [f"{entry['slug']}: {problem}" for entry in classes for problem in problems(entry)]
+    if found:
+        pytest.fail("\n".join(found), pytrace=False)
+
+
+def test_the_list_of_public_repos_holds_names_an_incident_can_carry():
+    assert PUBLIC_REPOS
+    for repo in PUBLIC_REPOS:
+        assert problems(_entry(**{**GOOD, "Incidents": f"{repo}#1 (2026-10): y."})) == [], repo
 
 
 def test_slugs_are_unique(classes):
@@ -202,7 +216,7 @@ def test_a_malformed_or_unpublishable_incident_is_a_problem(incidents):
     [
         "a private rm-approval hook r1 (2026-10-21): x",
         "pharos (2026-08): x; techne#189 r2 (2026-10-21): y",
-        "techne#189 r1 to r18 (2026-10-21): x; kourai a2a-sdk 1.0 (2026-04-29): y",
+        "techne#189 r1 to r18 (2026-10-21): x; pharos a2a-sdk 1.0 (2026-04-29): y",
         "a WSL workstation (2026-10-21): x; a private MCP server's CI (2026-07-04): y",
     ],
 )
@@ -234,7 +248,8 @@ def test_catalog_stays_within_its_declared_budget():
     text = CATALOG.read_text(encoding="utf-8")
     budget = BUDGET_RE.search(text)
     assert budget, "the catalog declares no word budget"
-    assert len(text.split()) <= int(budget.group(1))
+    words, most = len(text.split()), int(budget.group(1))
+    assert words <= most, f"the catalog has {words} words, {words - most} over its budget of {most}"
 
 
 @pytest.mark.parametrize("doc", [SKILL, DOCS_PAGE, CATALOG], ids=lambda p: p.name)

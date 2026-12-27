@@ -20,4 +20,5 @@ RestartSec=15min
 RestartPreventExitStatus=3 5
 Environment=SCHOLE_NEEDS_YOU=%h/briefing/needs-you.md
 Environment=SCHOLE_ALERTS=%h/.local/state/schole/alerts.jsonl
-ExecStart=/usr/bin/bash -lc 'exec "$(ls -td "$HOME"/.claude/plugins/cache/techne/schole/*/bin/schole-remind | head -1)"'
+# the installed version; in the plugin cache an older one can have the newer date
+ExecStart=/usr/bin/bash -lc 'at="$(python3 -c "import json, sys; print(json.load(sys.stdin)[sys.argv[1]][sys.argv[2]][0][sys.argv[3]])" plugins schole@techne installPath <"$HOME/.claude/plugins/installed_plugins.json")" && exec "$at/bin/schole-remind"'

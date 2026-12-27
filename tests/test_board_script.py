@@ -536,6 +536,14 @@ def test_sync_leaves_archived_items_alone_and_names_the_open_ones(board: GhStub)
     assert edits(board) == []
 
 
+def test_sync_says_nothing_of_an_archived_pr_merged_since_its_listing(board: GhStub):
+    nodes = [node("In PR", "PVTI_1", archived=True) | {"pullState": "MERGED"}]
+    board.rules([*techne_rules(open_prs=[("pull", 1)]), membership(nodes, "N_1"), *board_rules()])
+    proc = run(board, "sync")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stdout.splitlines()[1:] == [FIRST] and edits(board) == []
+
+
 @pytest.mark.parametrize(
     ("nodes", "why"),
     [

@@ -1,7 +1,8 @@
 """foldback.sh's window: it waits on an open fold PR, moves only when a fold PR merged, and
-writes nothing on a dry run. It finds claude and uv where systemd's PATH has neither, and names
-a missing one before it does anything else. Stand-ins for gh, claude and uv and a local repo take
-the place of the real ones, so no session starts and nothing reaches GitHub."""
+writes nothing on a dry run. An edit the checks refuse gets one repair, and nothing is pushed
+unless every check then accepts it. It finds claude and uv where systemd's PATH has neither, and
+names a missing one before it does anything else. Stand-ins for gh, claude and uv and a local repo
+take the place of the real ones, so no session starts and nothing reaches GitHub."""
 
 from __future__ import annotations
 
@@ -12,7 +13,10 @@ import grp
 import json
 import os
 import pathlib
+import re
+import shutil
 import subprocess
+import sys
 import time
 
 import pytest
@@ -20,6 +24,7 @@ from conftest import ROOT
 
 FOLDBACK = ROOT / "plugins" / "techne" / "skills" / "elenchus" / "scripts" / "foldback.sh"
 CATALOG = "plugins/techne/skills/elenchus/references/bug-classes.md"
+LIST = "plugins/techne/skills/elenchus/scripts/public-repos.txt"
 OLD = "2026-10-01T00:00:00+00:00"
 PENDING_UNTIL = "2026-10-20T00:00:00+00:00"
 
@@ -31,8 +36,9 @@ case "$1 $2" in
     [ -n "${STUB_FAIL:-}" ] && { echo "gh: could not resolve" >&2; exit 1; }
     echo "${STUB_STATE:-MERGED}" ;;
 "issue list") echo 0 ;;
-"repo list") echo "techne, pharos" ;;
+"repo list") tr ' ' '\n' <<<"${STUB_PUBLIC-techne pharos}" ;;
 "issue create") echo "$*" >>"$STUB_DIR/created" ;;
+"pr create") echo "$*" >"$STUB_DIR/pr" ;;
 "api -X") ;;
 *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac
@@ -84,6 +90,10 @@ def world(tmp_path, system):
     seed = tmp_path / "seed"
     (seed / CATALOG).parent.mkdir(parents=True)
     (seed / CATALOG).write_text("<!-- budget: 100 words -->\n# Catalog\n")
+    (seed / LIST).parent.mkdir(parents=True)
+    (seed / LIST).write_text("# public\ntechne\npharos\n")
+    (seed / "scripts").mkdir()
+    shutil.copy(ROOT / "scripts" / "check_private_names.py", seed / "scripts")
     git(seed.parent, "init", "-q", "-b", "main", str(seed))
     git(seed, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
     git(seed, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "seed")
@@ -211,10 +221,10 @@ def test_a_second_run_waits_for_the_first(world):
             fh.close()
 
 
-def finding(world, pr: int = 1, cls: str = "boundary-input") -> None:
+def finding(world, pr: int = 1, cls: str = "boundary-input", repo: str = "techne") -> None:
     """One finding in the window, so the run has something to curate."""
     when = dt.datetime.now(dt.UTC) - dt.timedelta(hours=1)
-    record = {"ts": when.isoformat(), "repo": "techne", "pr": str(pr),
+    record = {"ts": when.isoformat(), "repo": repo, "pr": str(pr),
               "round": 1, "severity": "Blocking", "class": cls, "line": "x"}  # fmt: skip
     world["dir"].mkdir(parents=True, exist_ok=True)
     with (world["dir"] / "findings.jsonl").open("a") as ledger:
@@ -478,3 +488,240 @@ def test_a_child_the_shell_leaves_behind_holds_nothing(world):
     assert time.monotonic() - start < 10  # the run's output is read to its end
     with (world["dir"] / "foldback.lock").open() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+# The catalog's own format test and the private-name scanner, over a catalog small enough to edit
+# from a stand-in. uv runs them with the python that runs these tests.
+REAL_UV = f"""#!/bin/bash
+echo "$*" >>"$STUB_DIR/uv-ran"
+case "$1 $2" in
+"sync -q") mkdir -p .venv && echo made >.venv/by-uv ;;
+"run pytest") shift 2; exec {sys.executable} -m pytest -p no:cacheprovider -c /dev/null \\
+    --rootdir . "$@" -k 'well_formed or budget' ;;
+"run python") shift 2; exec {sys.executable} "$@" ;;
+esac
+"""
+# gh for check_private_names.py as well: `techne` is public, `vault-tools` is private.
+REAL_GH = GH.replace(
+    '"repo list")',
+    """"repo view") echo ajbarea ;;
+"repo list") [[ "$*" == *"--visibility private"* ]] &&
+    { [ -z "${STUB_NO_LIST:-}" ] || exit 1; echo '[{"name": "vault-tools"}]'; exit; }
+   """,
+)
+ENTRY = """### a-b: A class
+
+- **Symptom:** s
+- **Question:** q
+- **Guard:** g
+- **Incidents:** {}
+"""
+GOOD_LINE = "techne#1 r1 (2026-12-01): it broke."
+# What a session may leave behind, by its name in STUB_SESSIONS.
+EDITS = {
+    "good": GOOD_LINE,
+    "unlisted": "talks#197 r1 (2026-12-09): it broke.",
+    "private": "techne#1 r1 (2026-12-01): it broke vault-tools too.",
+    "teammate": "techne#1 r1 (2026-12-01): it broke acme-tools too.",
+}
+# The nth session of a run makes the nth edit: one of EDITS, or what the case below says.
+SESSIONS = f"""#!/bin/bash
+echo "$*" >>"$STUB_DIR/claude-ran"
+n=$(($(cat "$STUB_DIR/n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/n"
+for failure in "$XDG_STATE_HOME"/elenchus/curate-*/failure.txt; do
+    [ -f "$failure" ] && cp "$failure" "$STUB_DIR/failure-$n"
+done
+edit="$(cut -d' ' -f"$n" <<<"$STUB_SESSIONS")"
+case "$edit" in
+undo) git checkout -q -- {CATALOG} ;;
+stray) echo x >stray.txt ;;
+venv) mkdir -p .venv && echo x >.venv/planted ;;
+dies) exit 1 ;;
+sleeps) sleep 30 ;;
+*) cp "$STUB_DIR/edit-$edit" {CATALOG} ;;
+esac
+"""
+# Records each time limit; the second session's is cut to a second, so a slow one ends here.
+TIMEOUT = """#!/bin/bash
+[ "$1" = -k ] || exec /usr/bin/timeout "$@"
+echo "$3" >>"$STUB_DIR/limits"
+[ "$(wc -l <"$STUB_DIR/limits")" = 1 ] || set -- "$1" "$2" 1 "${@:4}"
+exec /usr/bin/timeout "$@"
+"""
+
+
+@pytest.fixture
+def checked(world):
+    """A world whose edit goes through the real format test and the real name scans."""
+    seed = world["stub"] / "seed"
+    for path in ("tests/test_bug_classes.py", "docs/skills/elenchus.md",
+                 "plugins/techne/skills/elenchus/SKILL.md"):  # fmt: skip
+        (seed / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / path, seed / path)
+    head = "<!-- budget: 60 words -->\n# Catalog\n\n## Learned classes\n\n"
+    (seed / CATALOG).write_text(head + ENTRY.format("pharos#1 (2026-10): old."))
+    (seed / ".gitignore").write_text(".venv/\n__pycache__/\n")
+    git(seed, "add", "-A")
+    git(seed, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "checks")
+    git(seed, "push", "-q", str(world["stub"] / "origin.git"), "main")
+    for name, incident in EDITS.items():
+        (world["stub"] / f"edit-{name}").write_text(head + ENTRY.format(incident))
+    long = head + ENTRY.format(GOOD_LINE[:-1] + " word" * 60)
+    (world["stub"] / "edit-long").write_text(long)
+    program(world["bin"] / "gh", REAL_GH)
+    program(world["bin"] / "timeout", TIMEOUT)
+    program(world["home"] / ".local" / "bin" / "uv", REAL_UV)
+    program(world["home"] / ".local" / "bin" / "claude", SESSIONS)
+    seed_state(world)
+    finding(world, cls="a-b")
+    finding(world, pr=7, cls="a-b", repo="acme-org/acme-tools")
+    return world
+
+
+def fold(world, sessions: str, **env) -> subprocess.CompletedProcess:
+    """A real run (no dry-run switch) up to the push, which a local origin takes."""
+    author = {f"GIT_{who}_{what}": "t@t" for who in ("AUTHOR", "COMMITTER")
+              for what in ("NAME", "EMAIL")}  # fmt: skip
+    return run(world, STUB_SESSIONS=sessions, **author, **env)
+
+
+def sessions_run(world) -> int:
+    path = world["stub"] / "n"
+    return int(path.read_text()) if path.exists() else 0
+
+
+def pushed(world) -> str | None:
+    """The catalog on the fold's branch at origin; None when nothing was pushed."""
+    origin = world["stub"] / "origin.git"
+    refs = subprocess.run(["git", "for-each-ref", "--format=%(refname)", "refs/heads/chore"],
+                          cwd=origin, capture_output=True, text=True, check=True)  # fmt: skip
+    if not refs.stdout.strip():
+        assert not (world["stub"] / "pr").exists()
+        return None
+    return subprocess.run(["git", "show", f"{refs.stdout.strip()}:{CATALOG}"], cwd=origin,
+                          capture_output=True, text=True, check=True).stdout  # fmt: skip
+
+
+def kept_window(world) -> bool:
+    return (world["dir"] / "last-fold").read_text().strip() == OLD and not (
+        world["dir"] / "pending"
+    ).exists()
+
+
+def test_the_session_may_name_only_what_the_catalog_test_accepts(checked):
+    """talks was public on GitHub and not in the test's own list, so the session was told to
+    name it and the test then refused the edit (2026-12-27)."""
+    (listed,) = [checked["stub"] / "seed" / LIST]
+    assert "talks" not in listed.read_text().split()
+    assert fold(checked, "good", STUB_PUBLIC="techne pharos talks").returncode == 0, log(checked)
+    asked = ran(checked, "claude")
+    assert "as `name#PR`: pharos, techne." in asked and "talks" not in asked
+    assert pushed(checked)
+
+
+@pytest.mark.parametrize("public", ["techne", ""])
+def test_a_listed_repo_that_is_not_public_stops_the_run_before_a_session(checked, public):
+    assert fold(checked, "good", STUB_PUBLIC=public).returncode == 1
+    assert "not a public repo of ajbarea now: pharos" in checked["ran"].stderr
+    assert sessions_run(checked) == 0 and pushed(checked) is None and kept_window(checked)
+
+
+def test_a_list_that_names_no_repo_stops_the_run(checked):
+    seed = checked["stub"] / "seed"
+    (seed / LIST).write_text("# none\n")
+    git(seed, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qam", "empty")
+    git(seed, "push", "-q", str(checked["stub"] / "origin.git"), "main")
+    assert fold(checked, "good").returncode == 1
+    assert "names no repo" in log(checked) and sessions_run(checked) == 0
+
+
+def test_an_edit_the_checks_accept_needs_one_session(checked):
+    assert fold(checked, "good").returncode == 0, log(checked)
+    assert sessions_run(checked) == 1
+    assert GOOD_LINE in (pushed(checked) or "")
+    assert (checked["dir"] / "pending").exists()
+
+
+@pytest.mark.parametrize(
+    ("edit", "reason"),
+    [
+        ("unlisted", "a-b: incident is at 'talks#197 r1'"),
+        ("long", "over its budget of 60"),
+        ("private", "'vault-tools', a private repo of ajbarea"),
+        ("teammate", "not on the list of public repos:\nacme-tools"),
+    ],
+)
+def test_a_refused_edit_is_repaired_once_from_the_exact_failure(checked, edit, reason):
+    assert fold(checked, f"{edit} good").returncode == 0, log(checked)
+    assert sessions_run(checked) == 2
+    assert reason in (checked["stub"] / "failure-2").read_text()
+    repair = ran(checked, "claude").split("\n", 1)[1]
+    assert "failure.txt" in repair and "may be named: pharos, techne." in repair
+    assert "{" not in repair.replace("{failure", "")  # every place in the prompt is filled
+    assert GOOD_LINE in (pushed(checked) or "")
+    # Each check ran again on the repaired edit.
+    assert ran(checked, "uv").count("run pytest") == 2
+    assert ran(checked, "uv").count("check_private_names") == 2
+
+
+@pytest.mark.parametrize(
+    ("sessions", "reason"),
+    [
+        ("unlisted unlisted good", "a-b: incident is at 'talks#197 r1'"),
+        ("unlisted private good", "'vault-tools', a private repo of ajbarea"),
+        ("unlisted teammate good", "not on the list of public repos"),
+        ("unlisted undo", "the repair undid the edit"),
+        ("unlisted stray", "changed more than the catalog"),
+        ("unlisted venv", "changed more than the catalog"),
+        ("unlisted dies", "the repair session failed or timed out"),
+        ("unlisted sleeps", "the repair session failed or timed out"),
+    ],
+)
+def test_a_repair_that_does_not_hold_pushes_nothing(checked, sessions, reason):
+    assert fold(checked, sessions).returncode == 1
+    assert sessions_run(checked) == 2  # one repair, never a second
+    assert pushed(checked) is None and kept_window(checked)
+    for place in (log(checked), checked["ran"].stderr):  # the log, and the journal
+        assert reason in place and "nothing pushed" in place
+    assert not list((checked["repo"] / ".claude" / "worktrees").glob("*"))
+
+
+def test_a_check_that_cannot_run_is_not_given_to_a_repair(checked):
+    assert fold(checked, "good good", STUB_NO_LIST="1").returncode == 1
+    assert "private-name scan skipped" in checked["ran"].stderr
+    assert sessions_run(checked) == 1 and pushed(checked) is None and kept_window(checked)
+
+
+def test_a_dry_run_makes_every_check(checked):
+    assert fold(checked, "teammate teammate", ELENCHUS_DRY_RUN="1").returncode == 1
+    assert "acme-tools" in log(checked) and pushed(checked) is None
+
+
+@pytest.mark.parametrize(("job", "least", "most"), [(3600, 900, 900), (1000, 600, 700)])
+def test_a_repair_gets_only_the_time_the_job_has_left(checked, job, least, most):
+    assert fold(checked, "unlisted good", ELENCHUS_JOB_SECONDS=str(job)).returncode == 0
+    first, second = map(int, (checked["stub"] / "limits").read_text().split())
+    assert first == 1800 and least <= second <= most
+
+
+def test_no_repair_starts_when_the_job_has_no_time_left(checked):
+    assert fold(checked, "unlisted good", ELENCHUS_JOB_SECONDS="300").returncode == 1
+    assert "no time left for a repair" in checked["ran"].stderr
+    assert "talks#197" in checked["ran"].stderr
+    assert sessions_run(checked) == 1 and pushed(checked) is None and kept_window(checked)
+
+
+def test_the_script_and_the_documented_unit_agree_on_the_time_limit():
+    unit = (ROOT / "docs" / "skills" / "elenchus.md").read_text()
+    limit = re.search(r"^TimeoutStartSec=(\d+)$", unit, re.M)
+    assert limit and f"ELENCHUS_JOB_SECONDS:-{limit.group(1)}}}" in FOLDBACK.read_text()
+
+
+def test_the_pr_says_what_the_fold_leaves_out(checked):
+    for pr in range(2, 6):  # with #1, five PRs of one class: it keeps three
+        finding(checked, pr=pr, cls="a-b")
+    assert fold(checked, "good").returncode == 0, log(checked)
+    body = (checked["stub"] / "pr").read_text()
+    assert "in the ledger only: 3." in body  # two of techne's, and the unlisted repo's
+    assert "not cited: a-b: techne#5; a-b: techne#4; a-b: techne#3." in body
+    assert "acme" not in body

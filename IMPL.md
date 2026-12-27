@@ -1,13 +1,12 @@
-# Two timers that failed on every run: board sync (#640) and the elenchus fold-back (#639)
+# The fold-back repairs its own refused edit (#714)
 
-Branch `fix/dead-jobs`, one PR to techne.
+Branch `fix/foldback-repair`, one PR to techne ("Fixes #714").
 
-- Done: `board.py sync` looks up the items it found (`pb.items_on_board`) instead of listing the board, refuses a cut-off listing, writes at most 80 times a run, stops at GitHub's rate limits, reads the board's IDs fresh each run, and looks back to its last good run (60 days at most); `show` and `init` page through the board with a one-point query. `foldback.sh` finds `claude` and `uv` outside systemd's PATH, names a missing program before it does anything, and prints a failed run's reason to the journal. `ledger.py` names the malformed lines.
-- Review rounds 1 and 2 are fixed.
-- Next: CI green, one verify pass, merge, plugin update on the machine with the timers.
-- Verify: `uv run pytest -q tests/test_board_script.py tests/test_board_hook.py tests/test_elenchus_foldback.py tests/test_elenchus_ledger.py`; then one timer-started run of each unit.
-- Not wired here: `~/.config/systemd/user/techne-board-sync.service` runs the plugin folder with the newest mtime, not the installed one in `installed_plugins.json`.
-- Proposed, off: GitHub's own auto-archive workflow for finished items (in the PR).
+- Why: the daily fold-back had not succeeded since 10-30. #709 fixed its start; a rehearsal on 12-27 then failed the catalog's own test, because the session was given GitHub's list of public repos and the test had another.
+- Done: one list, `plugins/techne/skills/elenchus/scripts/public-repos.txt`, for the session and the test, compared with GitHub at each run; one repair session after a refusal, inside the unit's hour; the PR says what a fold leaves out (`ledger.py missed`); the schole unit starts the installed version; the model is named once in `foldback.sh`; the three board nits.
+- Next: tests green, each new control removed once to see a test fail, one real rehearsal (`ELENCHUS_DRY_RUN=1`, copied state, a scratch clone whose main is this branch), PR, CI.
+- Verify: `uv run pytest -q tests/test_elenchus_foldback.py tests/test_bug_classes.py tests/test_elenchus_ledger.py tests/test_board_script.py tests/test_schole_remind.py`.
+- After the merge: update the installed techne plugin (the timer runs the installed copy), and copy `schole-remind.service` again to `~/.config/systemd/user/`. `techne-board-sync.service` there still starts the newest folder by date; it is not in this repo.
 
 ## Merged before it, one step open
 

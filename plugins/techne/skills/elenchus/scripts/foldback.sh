@@ -4,8 +4,16 @@
 # PRs this week. Usage: foldback.sh <techne clone>. Run by a systemd user timer
 # (docs/skills/elenchus.md). The curation session only reads and edits; commits, pushes, the
 # PR and the issues happen here, and nothing is pushed unless the catalog is the only file
-# changed, its tests pass and the private-name scan ran and found nothing.
+# changed, its tests pass and the name scans ran and found nothing. When the tests or a scan
+# refuse the edit, a second session gets their output and one try at a repair.
 set -euo pipefail
+
+model=claude-opus-5-6
+# The unit's TimeoutStartSec: systemd kills the job then, and it could not say why it failed.
+job_seconds="${ELENCHUS_JOB_SECONDS:-3600}"
+curate_seconds=1800
+repair_seconds=900   # at most; less when the job has less left
+publish_seconds=300  # kept for the checks after a repair, the push and the PR
 
 repo="${1:?usage: foldback.sh <techne clone>}"
 gh_repo="${ELENCHUS_GH_REPO:-ajbarea/techne}"
@@ -21,10 +29,11 @@ if [ -f "$log" ] && [ "$(stat -c %s "$log")" -gt 1048576 ]; then
 fi
 exec 3>&2 >>"$log" 2>&1 # 3 is the journal, when a timer runs this
 wt="" # the worktree to remove at the end, once there is one
+journal_lines=5
 on_exit() {
     rc=$?
     if [ "$rc" != 0 ]; then
-        { echo "elenchus-foldback: failed ($rc); the end of $log:"; tail -n 5 "$log"; } >&3
+        { echo "elenchus-foldback: failed ($rc); the end of $log:"; tail -n "$journal_lines" "$log"; } >&3
     fi
     if [ -n "$wt" ]; then cleanup >&3 2>&1; fi # last: a step of it that fails ends the script
 }
@@ -134,6 +143,18 @@ if [ -d "$fold_wt" ] || git -C "$repo" rev-parse -q --verify "refs/heads/$branch
     echo "$fold_wt or branch $branch exists from an earlier run today: look at it, then remove both" >&2
     exit 1
 fi
+# The repos an incident may name come from one list, which the catalog's test reads too. It is
+# read where that test will run, on main, and every name on it must be public today.
+public_list="plugins/techne/skills/elenchus/scripts/public-repos.txt"
+listed="$(git -C "$repo" show "origin/main:$public_list" | sed -e '/^#/d' -e '/^$/d' | sort -u)"
+[ -n "$listed" ] || { echo "$public_list on main names no repo" >&2; exit 1; }
+live="$(gh repo list "$owner" --visibility public --limit 1000 --json name --jq '.[].name' | sort -u)"
+gone="$(comm -23 <(echo "$listed") <(echo "$live"))"
+if [ -n "$gone" ]; then
+    echo "not a public repo of $owner now: ${gone//$'\n'/, }. Take it off $public_list and out of the catalog" >&2
+    exit 1
+fi
+public="${listed//$'\n'/, }"
 current="$state/catalog-$day.md"
 git -C "$repo" show "origin/main:$catalog" >"$current"
 plan="$state/plan-$day.json"
@@ -193,74 +214,118 @@ cleanup() {
     git -C "$repo" branch -D "${branch:?}" >/dev/null 2>&1 || true
 }
 wt="$fold_wt"
-public="$(gh repo list "$owner" --visibility public --limit 300 --json name --jq '[.[].name] | join(", ")')"
 # The curator reads a copy of the plan in a folder of its own, never the ledger or window.
 cur="$state/curate-$day"
 mkdir -p "$cur"
 cp "$plan" "$cur/plan.json"
-prompt="$(sed -e "s|{plan}|$cur/plan.json|" -e "s|{public}|$public|" "$here/curate.md")"
-# Restricted: no user settings, hooks, plugins or MCP servers; file tools stay in the worktree
-# and the plan's folder; no Bash, so nothing the session writes can run.
-(cd "$wt" && timeout 1800 claude -p "$prompt" --model claude-opus-5-5 --restricted \
-    --tools "Read,Edit,Glob,Grep" --strict-mcp-config --add-dir "$cur" \
-    --permission-mode acceptEdits --max-turns 60 --no-session-persistence \
-    --output-format text) || {
-    echo "curation session failed or timed out" >&2
+# Session prompt $1 with its paths and the repo list filled in.
+prompt() {
+    sed -e "s|{plan}|$cur/plan.json|" -e "s|{failure}|$cur/failure.txt|" \
+        -e "s|{public}|$public|" "$here/$1"
+}
+# One session with prompt $3, for at most $1 seconds and $2 turns. Restricted: no user settings,
+# hooks, plugins or MCP servers; file tools stay in the worktree and the plan's folder; no Bash,
+# so nothing the session writes can run.
+session() {
+    (cd "$wt" && timeout -k 30 "$1" claude -p "$3" --model "$model" --restricted \
+        --tools "Read,Edit,Glob,Grep" --strict-mcp-config --add-dir "$cur" \
+        --permission-mode acceptEdits --max-turns "$2" --no-session-persistence \
+        --output-format text)
+}
+changes() { git -C "$wt" status --porcelain --ignored; }
+stop() {
+    echo "$1; nothing pushed" >&2
     exit 1
 }
-changed="$(git -C "$wt" status --porcelain --ignored)"
+fault="$state/curate-fault" # what the checks found wrong with the edit
+# Every check of the edit, so that one repair sees all there is to fix: false when one refuses it,
+# with the reasons in $fault. A check that could not run ends the job: no session can repair that.
+accepted() {
+    local out rc words
+    : >"$fault"
+    (cd "$wt" && uv sync -q) || stop "uv sync failed"
+    rc=0
+    out="$(cd "$wt" && uv run pytest -q --tb=short tests/test_bug_classes.py 2>&1)" || rc=$?
+    case "$rc" in
+    0) ;;
+    1) printf 'catalog tests failed:\n%s\n' "$out" >>"$fault" ;;
+    *) stop "the catalog tests did not run ($rc): $out" ;;
+    esac
+    # The scan skips (exit 0, SKIP on stderr) when gh cannot list private repos: unattended,
+    # a skipped scan is a failed one.
+    rc=0
+    out="$(cd "$wt" && uv run python scripts/check_private_names.py 2>&1)" || rc=$?
+    if grep -q '^SKIP' <<<"$out"; then stop "private-name scan skipped: $out"; fi
+    case "$rc" in
+    0) ;;
+    1) printf 'private-name scan failed:\n%s\n' "$out" >>"$fault" ;;
+    *) stop "the private-name scan did not run ($rc): $out" ;;
+    esac
+    # check_private_names.py knows only the owner's private repos; any repo in the plan that is
+    # not on the list (an org's or a teammate's) must not appear in the added lines either.
+    words="$(git -C "$repo" rev-parse --path-format=absolute --git-path info/private-words)" ||
+        stop "cannot find the private-words file"
+    rc=0
+    out="$(git -C "$wt" diff -U0 -- "$catalog" | python3 "$here/ledger.py" scan --plan "$plan" \
+        --public "$public" --private-words "$words" --checker "$wt/scripts/check_private_names.py" \
+        --owner "$owner")" || rc=$?
+    case "$rc" in
+    0) ;;
+    1) printf 'the edit names a repo that is not on the list of public repos:\n%s\n' "$out" >>"$fault" ;;
+    *) stop "the plan-repo scan did not run ($rc)" ;;
+    esac
+    [ ! -s "$fault" ]
+}
+refuse() { # the log's end, and so the journal, gets the first lines of what was wrong
+    local said
+    said="$1; nothing pushed, and the window stays at $since. The failure starts:
+$(head -n 12 "$fault" | cut -c1-400)"
+    echo "$said" >&2
+    journal_lines="$(wc -l <<<"$said")"
+    exit 1
+}
+
+session "$curate_seconds" 60 "$(prompt curate.md)" || stop "curation session failed or timed out"
+changed="$(changes)"
 if [ -z "$changed" ]; then
     echo "curation changed nothing"
     advance "$until"
     exit 0
 fi
-if [ "$changed" != " M $catalog" ]; then
-    echo "curation changed more than the catalog; nothing pushed:" >&2
-    echo "$changed" >&2
-    exit 1
+[ "$changed" = " M $catalog" ] || stop "curation changed more than the catalog: $changed"
+if ! accepted; then
+    echo "the checks refused the edit; one repair follows"
+    cat "$fault"
+    cp "$fault" "$cur/failure.txt"
+    # What the checks left behind (.venv, caches) goes, so the repair starts from the edit alone
+    # and cannot change what the next checks run.
+    git -C "${wt:?}" clean -qffdX
+    left=$((job_seconds - SECONDS - publish_seconds))
+    [ "$left" -le "$repair_seconds" ] || left="$repair_seconds"
+    [ "$left" -gt 0 ] || refuse "the checks refused the edit, with no time left for a repair"
+    session "$left" 30 "$(prompt repair.md)" || refuse "the repair session failed or timed out"
+    changed="$(changes)"
+    # No change left would read as "nothing to fold" and lose the window's findings.
+    [ "$changed" = " M $catalog" ] ||
+        refuse "the repair undid the edit or changed more than the catalog (${changed:-no change})"
+    accepted || refuse "the checks refused the edit again after one repair"
 fi
-(cd "$wt" && uv sync -q && uv run pytest -q tests/test_bug_classes.py) || {
-    echo "catalog tests failed; nothing pushed" >&2
-    exit 1
-}
-# The scan skips (exit 0, SKIP on stderr) when gh cannot list private repos: unattended,
-# a skipped scan is a failed one.
-scan="$(cd "$wt" && uv run python scripts/check_private_names.py 2>&1)" || {
-    echo "private-name scan failed; nothing pushed" >&2
-    echo "$scan" >&2
-    exit 1
-}
-if grep -q '^SKIP' <<<"$scan"; then
-    echo "private-name scan skipped; nothing pushed: $scan" >&2
-    exit 1
-fi
+left_out="$(python3 "$here/ledger.py" missed --plan "$plan" --catalog "$wt/$catalog" \
+    --public "$public")" || left_out="What this fold leaves out could not be counted."
+echo "$left_out"
 if [ -n "$dry" ]; then
     echo "dry run: would commit, push and open a PR with:"
     git -C "$wt" diff --stat
     exit 0
-fi
-# check_private_names.py knows only the owner's private repos; any repo in the plan that is
-# not public (an org's or a teammate's) must not appear in the added lines either.
-words="$(git -C "$repo" rev-parse --path-format=absolute --git-path info/private-words)"
-set +e
-leaked="$(git -C "$wt" diff -U0 -- "$catalog" | python3 "$here/ledger.py" scan --plan "$plan" \
-    --public "$public" --private-words "$words" --checker "$wt/scripts/check_private_names.py" \
-    --owner "$owner")"
-scan_rc=$?
-set -e
-if [ "$scan_rc" = 1 ]; then
-    echo "the catalog edit names a repo that is not public; nothing pushed: $leaked" >&2
-    exit 1
-elif [ "$scan_rc" != 0 ]; then
-    echo "the plan-repo scan failed ($scan_rc); nothing pushed" >&2
-    exit 1
 fi
 git -C "$wt" add "$catalog"
 git -C "$wt" commit -q -m "docs(elenchus): fold the findings ledger into the catalog ($day)"
 git -C "$wt" push -q -u origin "$branch"
 gh pr create -R "$gh_repo" --head "$branch" --base main --label documentation \
     --assignee "$owner" --title "docs(elenchus): catalog fold-back, $day" --body \
-"The daily fold of the elenchus findings ledger from $since to $until: incidents for catalogued classes, new classes seen in two or more PRs, and classes whose mechanical check landed. Review the catalog diff before merging; the next fold waits until this PR is merged or closed."
+"The daily fold of the elenchus findings ledger from $since to $until: incidents for catalogued classes, new classes seen in two or more PRs, and classes whose mechanical check landed. Review the catalog diff before merging; the next fold waits until this PR is merged or closed.
+
+$left_out"
 # The window moves only when this PR merges (checked at the next run), so findings in a
 # fold PR closed unmerged are folded again.
 [ -f "$state/last-fold" ] || echo "$since" >"$state/last-fold"
