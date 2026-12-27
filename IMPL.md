@@ -1,13 +1,16 @@
-# Two timers that failed on every run: board sync (#640) and the elenchus fold-back (#639)
+# The fold-back repairs its own refused edit (#714)
 
-Branch `fix/dead-jobs`, one PR to techne.
+Branch `fix/foldback-repair`, PR #715 ("Fixes #714").
 
-- Done: `board.py sync` looks up the items it found (`pb.items_on_board`) instead of listing the board, refuses a cut-off listing, writes at most 80 times a run, stops at GitHub's rate limits, reads the board's IDs fresh each run, and looks back to its last good run (60 days at most); `show` and `init` page through the board with a one-point query. `foldback.sh` finds `claude` and `uv` outside systemd's PATH, names a missing program before it does anything, and prints a failed run's reason to the journal. `ledger.py` names the malformed lines.
-- Review rounds 1 and 2 are fixed.
-- Next: CI green, one verify pass, merge, plugin update on the machine with the timers.
-- Verify: `uv run pytest -q tests/test_board_script.py tests/test_board_hook.py tests/test_elenchus_foldback.py tests/test_elenchus_ledger.py`; then one timer-started run of each unit.
-- Not wired here: `~/.config/systemd/user/techne-board-sync.service` runs the plugin folder with the newest mtime, not the installed one in `installed_plugins.json`.
-- Proposed, off: GitHub's own auto-archive workflow for finished items (in the PR).
+- Why: the daily fold-back had not succeeded since 10-30. #709 fixed its start; a rehearsal on 12-27 then failed the catalog's own test, because the session was given GitHub's list of public repos and the test had another.
+- Done: one list, `plugins/techne/skills/elenchus/scripts/public-repos.txt`, for the session and the test, compared with GitHub at each run; one repair session after a refusal, inside the unit's hour; the schole unit starts the installed version; the model is named once in `foldback.sh`; the three board nits.
+- Done in review rounds 1 and 2: the job checks more before it publishes. `publication.py` holds all of it: which findings a session gets, what an edit may hold (an allow rule: ASCII, and words techne's files hold already), and the checks of the finished commit and the PR's text, which need `gitleaks`. The job uses its own git settings, pushes only the commit it checked, deletes a branch no PR came of, stops when a check crashes, keeps the window when a session makes no edit, and counts in the PR what a fold leaves out.
+- Done in review round 3: a refused entry goes back to its old text and the rest is published (`publication.py keep`), its findings are read again by the next fold (`again.json`), and the sessions get the exact rule (`text-rule.md`), a word list and the free words. The job writes no Python cache into its worktree, which had stopped every run started by the timer; the tests now give the job the timer's own variables and no others.
+- Done in review round 4: a new class without an entry is counted in the PR and read again by the next fold; a run killed before its PR opened no longer stops the runs after it; the state files are written whole.
+- Known: the checks read words, not meaning, so a finding of a listed public repo may be published in ordinary words. The docs page and SKILL.md say so. Measured with 42 invented findings, the whole job in a bare environment and an edit written by hand from the prompts: 23 entries published after one repair, 22 of 24 when the repair died, 8 of 22 with the findings pasted in unchanged and no repair.
+- Decided: a long window is not cut into parts. A class keeps only its three newest incidents, so folding the oldest part first ends in much the same catalog. Not checked live: a real session on the new plan, and a real repair. The one real rehearsal (dry run, copied state) was before review round 1.
+- Next: a last check of the round 4 fixes, merge, then update the installed techne plugin: the timer runs the installed copy. Nothing else on the machine needs a change.
+- Verify: `uv run pytest -q tests/test_elenchus_foldback.py tests/test_bug_classes.py tests/test_elenchus_ledger.py tests/test_elenchus_publication.py tests/test_board_script.py tests/test_schole_remind.py`.
 
 ## Merged before it, one step open
 

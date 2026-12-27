@@ -39,7 +39,7 @@ GitHub's own auto-add workflow is limited to one repository per workflow, and a 
 | Command | What it does |
 |---|---|
 | `show` | The board grouped by Status in stage order, one line per item: `repo#n title`, or a draft's title. |
-| `sync [--days N]` | For each repo pushed to in the last N days (default 14): adds open issues as Issue, open PRs as In PR and PRs merged in the window as Merged, and moves items already on the board whose state changed, including issues closed in the window (Merged). It looks back to its last good run when that is longer ago than N days, at most 60 days, and as far when there is no good run on record, so work missed while syncs failed is caught up. A Live or archived item is never moved. Prints counts. |
+| `sync [--days N]` | For each repo pushed to in the last N days (default 14): adds open issues as Issue, open PRs as In PR and PRs merged in the window as Merged, and moves items already on the board whose state changed, including issues closed in the window (Merged). It looks back to its last good run when that is longer ago than N days, at most 60 days, and as far when there is no good run on record, so work missed while syncs failed is caught up. An item that is archived, or Live when the run looks it up, is never moved; a card set to Live while a sync runs can still be overwritten. Prints counts. |
 | `idea "<title>" [--body text]` | Adds a draft item as Idea. |
 | `live <url>` | Sets an issue or PR to Live, adding it first if needed. |
 | `init --title T [--owner O]` | Creates and configures the board, and prints the `[board]` table. Edits no file. |

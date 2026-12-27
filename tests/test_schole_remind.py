@@ -657,3 +657,45 @@ def test_the_unit_never_retries_what_needs_the_user():
     assert keys[("Unit", "StartLimitBurst")] == "4"
     assert keys[("Service", "Restart")] == "on-failure"
     assert set(keys[("Service", "RestartPreventExitStatus")].split()) == {"3", "5"}
+
+
+def exec_start(home, *, installed: str | None):
+    """Run the unit's ExecStart in HOME, whose cache holds two versions; the older is newer by
+    date, as an update can leave it."""
+    import shlex
+    import subprocess
+    from pathlib import Path
+
+    cache = home / ".claude" / "plugins" / "cache" / "techne" / "schole"
+    for version, when in (("current", 1_000), ("older", 2_000)):
+        script = cache / version / "bin" / "schole-remind"
+        script.parent.mkdir(parents=True)
+        script.write_text(f"#!/bin/bash\necho {version}\n")
+        script.chmod(0o755)
+        for path in (script, script.parent, script.parent.parent):
+            os.utime(path, (when, when))
+    if installed:
+        entry = {"scope": "user", "installPath": str(cache / installed)}
+        (home / ".claude" / "plugins" / "installed_plugins.json").write_text(
+            json.dumps({"version": 2, "plugins": {"schole@techne": [entry]}})
+        )
+    unit = Path(remind.__file__).parent.parent / "systemd" / "schole-remind.service"
+    (line,) = [x for x in unit.read_text().splitlines() if x.startswith("ExecStart=")]
+    return subprocess.run(
+        shlex.split(line.removeprefix("ExecStart=")),
+        env={"HOME": str(home), "PATH": os.environ["PATH"]},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+
+def test_the_unit_starts_the_installed_version_not_the_newest_folder(tmp_path):
+    proc = exec_start(tmp_path, installed="current")
+    assert (proc.returncode, proc.stdout) == (0, "current\n"), proc.stderr
+
+
+def test_the_unit_fails_with_a_reason_when_nothing_is_installed(tmp_path):
+    proc = exec_start(tmp_path, installed=None)
+    assert proc.returncode != 0 and "installed_plugins.json" in proc.stderr

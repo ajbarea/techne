@@ -162,7 +162,8 @@ def plan_sync(
 
     Returns ([(found, item id or None to add)], counts). A Live or archived item never moves.
     A row whose issue or PR was merged, closed or reopened since it was listed is passed over:
-    another row holds it under its new state, now or at the next sync."""
+    another row holds it under its new state, now or at the next sync. Only a PR closed without
+    a merge is in no listing: its card stays In PR."""
     counts = {"add": 0, "move": 0, "unchanged": 0, "live": 0, "archived": 0}
     actions: list[tuple[Found, str | None]] = []
     seen: set[str] = set()
@@ -342,7 +343,9 @@ def cmd_sync(board: pb.Board, args: argparse.Namespace) -> int:
     if left:
         print(f"  left for the next run: {left}")
     for row in found:
-        if row.status != "Merged" and row.id in on_board and on_board[row.id].archived:
+        if row.status == "Merged" or row.id not in open_ids:  # merged or closed since its listing
+            continue
+        if row.id in on_board and on_board[row.id].archived:
             print(f"  archived but open {row.url}")
     for line in failures:
         print(f"  failed {line}")

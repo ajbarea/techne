@@ -32,6 +32,7 @@ SEVERITIES = ("Blocking", "Should-fix")
 CATALOG_SLUG = re.compile(r"^### (?:\d+\. )?([a-z0-9]+(?:-[a-z0-9]+)*): ", re.M)
 RETIRED = re.compile(r"^- \*\*Retired:\*\*", re.M)
 CHECKLIST_AT, MECHANICAL_AT = 2, 3
+ITEM = ("owner", "repo", "pr", "round", "ts", "line")  # a finding in a plan
 UTC = dt.timezone.utc  # noqa: UP017  # dt.UTC needs 3.11; this runs on 3.9
 
 
@@ -96,6 +97,7 @@ def clean(rec: object) -> dict | None:
         # changes the private-name scan needs to find `Data Lab` for `DataLab`.
         "repo": repo.strip().rsplit("/", 1)[-1],
         "rkey": repo.strip().rsplit("/", 1)[-1].lower(),
+        "owner": repo.strip().rpartition("/")[0].rsplit("/", 1)[-1],
         "pr": str(rec.get("pr", "")).lstrip("#"),
         "round": rnd,
         "class": cls,
@@ -181,12 +183,18 @@ def fold(args: argparse.Namespace) -> int:
     retired = retired_slugs(text)
     since = aware(dt.datetime.fromisoformat(args.since)) if args.since else ago(1)
     until = aware(dt.datetime.fromisoformat(args.until)) if args.until else None
-    recent = read(since, until)
+    # A class the last fold could not publish is read from the start of that fold's window.
+    again: dict[str, dt.datetime] = {}
+    if args.again and pathlib.Path(args.again).exists():
+        noted = json.loads(pathlib.Path(args.again).read_text(encoding="utf-8"))
+        again = {cls: aware(dt.datetime.fromisoformat(v["since"])) for cls, v in noted.items()}
+    first = min([since, *again.values()])
+    recent = [r for r in read(first, until) if r["when"] >= again.get(r["class"], since)]
     incidents: dict[str, list[dict]] = defaultdict(list)
     new: dict[str, list[dict]] = defaultdict(list)
     unknown: dict[str, list[dict]] = defaultdict(list)
     for r in recent:
-        item = {k: r[k] for k in ("repo", "pr", "round", "ts", "line")}
+        item = {k: r[k] for k in ITEM}
         if r["class"].startswith("new: "):
             new[r["class"][5:]].append(item)
         elif r["class"] in known:
@@ -200,13 +208,15 @@ def fold(args: argparse.Namespace) -> int:
     # A `new:` name counts PRs over the week and the window, as the ladder does: two hits on
     # different days are still two PRs. A name seen in this window is listed with every record
     # of it, so the curator sees each PR that found it.
-    span = read(min(since, ago(args.days)), until)
+    start = min(since, ago(args.days))
+    span = [r for r in read(min(start, first), until)
+            if r["when"] >= min(start, again.get(r["class"], start))]  # fmt: skip
     new_prs: dict[str, set[tuple[str, str]]] = defaultdict(set)
     new_all: dict[str, list[dict]] = defaultdict(list)
     for r in span:
         if r["class"].startswith("new: "):
             name = r["class"][5:]
-            new_all[name].append({k: r[k] for k in ("repo", "pr", "round", "ts", "line")})
+            new_all[name].append({k: r[k] for k in ITEM})
             if r["pr"].isdigit():
                 new_prs[name].add((r["rkey"], r["pr"]))
     plan = {
@@ -214,7 +224,7 @@ def fold(args: argparse.Namespace) -> int:
         "records": len(recent),
         "incidents": dict(sorted(incidents.items())),
         "new_classes": {n: new_all[n] for n in sorted(new) if len(new_prs[n]) >= 2},
-        "new_seen_once": sorted(n for n in new if len(new_prs[n]) < 2),
+        "new_seen_once": {n: new[n] for n in sorted(new) if len(new_prs[n]) < 2},
         "unknown_slugs": dict(sorted(unknown.items())),
         # Only a catalogued, unretired slug escalates: a free-text `new:` name could carry a
         # private repo's name into a public issue title.
@@ -224,51 +234,6 @@ def fold(args: argparse.Namespace) -> int:
     json.dump(plan, sys.stdout, indent=1, ensure_ascii=False)
     print()
     return 0
-
-
-def plan_repos(node: object) -> set[str]:
-    """Every `repo` string anywhere in a plan: incidents, new classes, unknown slugs, ladder."""
-    found: set[str] = set()
-    if isinstance(node, dict):
-        for k, v in node.items():
-            if k == "repo" and isinstance(v, str):
-                found.add(v)
-            found |= plan_repos(v)
-    elif isinstance(node, list):
-        for v in node:
-            found |= plan_repos(v)
-    if isinstance(node, dict) and "prs" in node:  # the ladder lists `repo#N` strings
-        found |= {str(p).split("#", 1)[0] for p in node["prs"]}
-    return found
-
-
-def scan(args: argparse.Namespace) -> int:
-    """Non-public plan repos the catalog diff on stdin names, matched by the repo's own
-    private-name scanner (check_private_names.py), so both read names and ordinary words
-    alike. Exit 1 with the names when one is found."""
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("check_private_names", args.checker)
-    if spec is None or spec.loader is None:
-        print(f"ledger: cannot load {args.checker}", file=sys.stderr)
-        return 2
-    cpn = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(cpn)
-    plan = json.loads(pathlib.Path(args.plan).read_text(encoding="utf-8"))
-    public = {cpn.key(p) for p in args.public.split(",") if p.strip()}
-    names = sorted(n for n in plan_repos(plan) if cpn.key(n) not in public)
-    if not names:
-        return 0
-    words = cpn.read_words(args.private_words) if args.private_words else set()
-    regex = cpn.build_regex(args.owner, names, words)
-    diff = sys.stdin.read().splitlines()
-    added = "\n".join(ln[1:] for ln in diff if ln.startswith("+") and not ln.startswith("+++"))
-    found = sorted(
-        {names[int(g[1:])] for m in regex.finditer(added) for g, v in m.groupdict().items() if v}
-    )
-    for name in found:
-        print(name)
-    return 1 if found else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -289,14 +254,9 @@ def main(argv: list[str] | None = None) -> int:
     f.add_argument("--since", help="ISO time; default 24 hours ago; no zone means UTC")
     f.add_argument("--until", help="ISO time the window ends (exclusive); default now")
     f.add_argument("--days", type=float, default=7)
-    sc = sub.add_parser("scan", help="non-public plan repos a catalog diff on stdin names")
-    sc.add_argument("--plan", required=True)
-    sc.add_argument("--public", required=True, help="comma-separated public repo names")
-    sc.add_argument("--private-words", help="names that are also ordinary words, one a line")
-    sc.add_argument("--checker", required=True, help="the repo's scripts/check_private_names.py")
-    sc.add_argument("--owner", required=True, help="the GitHub owner, for owner/name slugs")
+    f.add_argument("--again", help="JSON: the classes to read from an earlier time, and from when")
     args = ap.parse_args(argv)
-    return {"append": append, "checklist": checklist, "fold": fold, "scan": scan}[args.cmd](args)
+    return {"append": append, "checklist": checklist, "fold": fold}[args.cmd](args)
 
 
 if __name__ == "__main__":
