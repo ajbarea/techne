@@ -104,25 +104,27 @@ def clean(rec: object) -> dict | None:
 
 
 def read(since: dt.datetime | None = None, until: dt.datetime | None = None) -> list[dict]:
-    """Every well-formed record in [SINCE, UNTIL); a malformed line is skipped and counted."""
+    """Every well-formed record in [SINCE, UNTIL); a malformed line is skipped and named."""
     path = ledger_path()
     if not path.exists():
         return []
-    out, bad = [], 0
-    for line in path.read_text(encoding="utf-8").splitlines():
+    out: list[dict] = []
+    bad: list[str] = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         try:
             rec = clean(json.loads(line))
         except ValueError:
             rec = None
         if rec is None:
-            bad += 1
+            bad.append(str(number))
             continue
         if (since is None or rec["when"] >= aware(since)) and (
             until is None or rec["when"] < aware(until)
         ):
             out.append(rec)
     if bad:
-        print(f"ledger: skipped {bad} malformed line(s) in {path}", file=sys.stderr)
+        where = f"line{'s' if len(bad) > 1 else ''} {', '.join(bad)}"
+        print(f"ledger: skipped {len(bad)} malformed line(s) in {path} ({where})", file=sys.stderr)
     return out
 
 

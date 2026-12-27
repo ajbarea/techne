@@ -1,10 +1,16 @@
-# A repo git cannot read in full says so: `hygiene.py`, #699
+# Two timers that failed on every run: board sync (#640) and the elenchus fold-back (#639)
 
-Branch `fix/empty-ref-699`, one PR to techne. `clean_finished_work` stays off; the ban below stands.
+Branch `fix/dead-jobs`, one PR to techne.
 
-- Done: `sp()` raises `Unread` when git says it left a ref out, whatever its exit code; `check_refs()` looks for what git passes over without a word, a lost `packed-refs` line by the log it leaves; `worktrees()` refuses a list with a gap. Git runs with `LC_ALL=C`.
-- Next: review round 3 (the findings of rounds 1 and 2 are fixed), then merge.
-- Verify: the `leaves_something_out` tests in the box, as under Verify below.
+- Done: `board.py sync` looks up the items it found (`pb.items_on_board`) instead of listing the board, refuses a cut-off listing, and writes at most 80 times a run; `show` and `init` page through the board with a one-point query. `foldback.sh` finds `claude` and `uv` outside systemd's PATH, names a missing program before it does anything, and prints a failed run's reason to the journal. `ledger.py` names the malformed lines.
+- Next: CI green, an independent review, merge, plugin update on the machine with the timers.
+- Verify: `uv run pytest -q tests/test_board_script.py tests/test_board_hook.py tests/test_elenchus_foldback.py tests/test_elenchus_ledger.py`; then one timer-started run of each unit.
+- Not wired here: `~/.config/systemd/user/techne-board-sync.service` runs the plugin folder with the newest mtime, not the installed one in `installed_plugins.json`.
+- Proposed, off: GitHub's own auto-archive workflow for finished items (in the PR).
+
+## Before it: a repo git cannot read in full says so: `hygiene.py`, #699
+
+Merged as #701. `clean_finished_work` stays off; the ban below stands.
 
 ## Before it: no path loses a commit, #687 and #693
 
@@ -18,7 +24,7 @@ Merged as #692 and #694, part of klepsydra#621. `--auto`, `--apply` and clean mo
 
 ## Next, in this order
 
-1. This branch's pull request for #699: rounds until one is clean, every check green, no open comment, merge.
+1. ✅ #699 is merged (#701).
 2. Tell the orchestrator at each merge, before slice 3: he installs it and compares the survey with `survey-705b5ad7-1225.json`.
 3. Slice 3 starts on the version installed after #694 (the orchestrator's baseline is now `survey-705b5ad7-1225.json`). Some finished worktrees are kept on purpose: mark them with `git worktree lock --reason`, which techne holds already, and let the report show the reason. The orchestrator locked six on 12-25 (sphragis fa-pilots; klepsydra fleet-tidy, fleet-tidy-2, rev-tidy-1; techne hygiene-local-only, hygiene-nofetch), so those differ from that baseline: review, "locked". klepsydra: move the pin in `scripts/ci-gate-finished.sh` (now 538db60b), then slices 3 and 4 of klepsydra#621 and #1064. Their state is in klepsydra's IMPL.md and in the issue. The mutant there for "origin does not answer" names `origin_moved`, which is now `on_origin_now`.
 

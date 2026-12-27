@@ -1,12 +1,13 @@
 """foldback.sh's window: it waits on an open fold PR, moves only when a fold PR merged, and
-writes nothing on a dry run. A stub gh and a local repo stand in for GitHub; the ledger is
-empty, so no curation session starts."""
+writes nothing on a dry run. It finds claude and uv where systemd's PATH has neither, and names
+a missing one before it does anything else. Stand-ins for gh, claude and uv and a local repo take
+the place of the real ones, so no session starts and nothing reaches GitHub."""
 
 from __future__ import annotations
 
+import datetime as dt
 import fcntl
 import json
-import os
 import pathlib
 import subprocess
 import time
@@ -28,10 +29,28 @@ case "$1 $2" in
     echo "${STUB_STATE:-MERGED}" ;;
 "issue list") echo 0 ;;
 "repo list") echo "techne, pharos" ;;
+"issue create") echo "$*" >>"$STUB_DIR/created" ;;
 "api -X") ;;
 *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac
 """
+
+
+# A stand-in for claude: the one edit a curation session makes, and where it ran from.
+CLAUDE = f"""#!/bin/bash
+echo "$0 $*" >>"$STUB_DIR/claude-ran"
+echo "- an incident" >>{CATALOG}
+"""
+UV = '#!/bin/bash\necho "$*" >>"$STUB_DIR/uv-ran"\n'
+# What a systemd user service gets: no folder of the user's own (#639).
+SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+def program(path: pathlib.Path, text: str) -> pathlib.Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
 
 
 def git(cwd: pathlib.Path, *args: str) -> None:
@@ -50,18 +69,25 @@ def world(tmp_path):
     git(tmp_path, "clone", "-q", "--bare", str(seed), str(origin))
     repo = tmp_path / "techne"
     git(tmp_path, "clone", "-q", str(origin), str(repo))
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "gh").write_text(GH)
-    (bin_dir / "gh").chmod(0o755)
+    bin_dir, home = tmp_path / "bin", tmp_path / "home"
+    program(bin_dir / "gh", GH)
+    program(home / ".local" / "bin" / "uv", UV)
+    program(home / ".local" / "bin" / "claude", CLAUDE)
     state = tmp_path / "state"
-    return {"repo": repo, "bin": bin_dir, "state": state, "dir": state / "elenchus"}
+    return {"repo": repo, "bin": bin_dir, "state": state, "dir": state / "elenchus",
+            "home": home, "stub": tmp_path}  # fmt: skip
 
 
 def run(world, **env) -> subprocess.CompletedProcess:
+    """The fold-back with the environment of a systemd user service and an empty home, so a
+    claude or uv of the machine the tests run on is never found."""
     full = {
-        **{k: v for k, v in os.environ.items() if not k.startswith(("STUB_", "ELENCHUS_"))},
-        "PATH": f"{world['bin']}:{os.environ['PATH']}",
+        "HOME": str(world["home"]),
+        "LANG": "C.UTF-8",
+        "PATH": f"{world['bin']}:{SYSTEM_PATH}",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "SHELL": "/bin/bash",
+        "STUB_DIR": str(world["stub"]),
         "XDG_STATE_HOME": str(world["state"]),
         **env,
     }
@@ -156,3 +182,92 @@ def test_a_second_run_waits_for_the_first(world):
         finally:
             held.kill()
             fh.close()
+
+
+def finding(world, pr: int = 1, cls: str = "boundary-input") -> None:
+    """One finding in the window, so the run has something to curate."""
+    when = dt.datetime.now(dt.UTC) - dt.timedelta(hours=1)
+    record = {"ts": when.isoformat(), "repo": "techne", "pr": str(pr),
+              "round": 1, "severity": "Blocking", "class": cls, "line": "x"}  # fmt: skip
+    world["dir"].mkdir(parents=True, exist_ok=True)
+    with (world["dir"] / "findings.jsonl").open("a") as ledger:
+        ledger.write(json.dumps(record) + "\n")
+
+
+def ran(world, tool: str) -> str:
+    path = world["stub"] / f"{tool}-ran"
+    return path.read_text() if path.exists() else ""
+
+
+# Where an install puts claude, by the home it is in: the native installer, npm under nvm (two
+# Node versions: the newest counts, by number and not by letter), and a folder only the user's
+# own shell knows.
+INSTALLS = {
+    "native": (".local/bin", {}),
+    "nvm": (".nvm/versions/node/v24.10.0/bin", {".nvm/versions/node/v24.9.0/bin": CLAUDE}),
+    "login shell": ("tools/node/bin", {}),
+}
+
+
+@pytest.mark.parametrize("install", INSTALLS)
+def test_the_timer_finds_claude_wherever_it_is_installed(world, install):
+    (world["home"] / ".local" / "bin" / "claude").unlink()
+    folder, others = INSTALLS[install]
+    claude = program(world["home"] / folder / "claude", CLAUDE)
+    for other, text in others.items():
+        program(world["home"] / other / "claude", text)
+    if install == "login shell":
+        # As a stock .bashrc does: return early unless the shell is interactive, and be chatty.
+        (world["home"] / ".bash_profile").write_text(". ~/.bashrc\n")
+        (world["home"] / ".bashrc").write_text(
+            "case $- in *i*) ;; *) return ;; esac\necho welcome\n"
+            'PATH="$PATH:$HOME/tools/node/bin"\ntrap "echo bye" EXIT\n'
+        )
+    seed_state(world)
+    finding(world)
+    proc = run(world, ELENCHUS_DRY_RUN="1")
+    assert proc.returncode == 0, log(world)
+    assert ran(world, "claude").split(" ")[0] == str(claude)
+    assert "pytest" in ran(world, "uv")  # uv is not on systemd's PATH either
+    assert "would commit, push and open a PR" in log(world)
+
+
+@pytest.mark.parametrize("missing", ["claude", "uv"])
+def test_a_missing_program_is_named_before_anything_is_done(world, missing):
+    (world["home"] / ".local" / "bin" / missing).unlink()
+    seed_state(world)
+    for pr in (1, 2, 3):  # three PRs: the class would get an issue
+        finding(world, pr)
+    proc = run(world)
+    assert proc.returncode == 1
+    assert f"cannot find {missing}" in log(world)
+    for place in (SYSTEM_PATH, ".local/bin", ".nvm/versions/node", "/bin/bash"):
+        assert place in log(world)
+    assert f"cannot find {missing}" in proc.stderr  # and in the journal
+    assert not (world["stub"] / "created").exists()
+    assert not (world["repo"] / ".claude" / "worktrees").exists()
+    assert ran(world, "claude") == ""
+    assert (world["dir"] / "last-fold").read_text().strip() == OLD
+
+
+def test_a_failed_run_says_why_in_the_journal_and_removes_its_worktree(world):
+    program(
+        world["home"] / ".local" / "bin" / "claude", "#!/bin/bash\necho not signed in\nexit 1\n"
+    )
+    seed_state(world)
+    finding(world)
+    proc = run(world)
+    assert proc.returncode == 1
+    assert "not signed in" in proc.stderr and "curation session failed" in proc.stderr
+    assert not list((world["repo"] / ".claude" / "worktrees").glob("*"))
+
+
+def test_a_shell_that_hangs_does_not_hang_the_run(world):
+    """The user's own startup files run when claude is looked for, and may wait for a terminal."""
+    (world["home"] / ".local" / "bin" / "claude").unlink()
+    shell = program(world["stub"] / "sh", "#!/bin/bash\ntrap '' TERM\nsleep 40\n")
+    seed_state(world)
+    start = time.monotonic()
+    assert run(world, SHELL=str(shell), ELENCHUS_SHELL_SECONDS="1").returncode == 1
+    assert time.monotonic() - start < 20
+    assert "cannot find claude" in log(world)

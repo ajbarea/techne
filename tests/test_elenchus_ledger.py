@@ -136,7 +136,7 @@ def test_checklist_ignores_findings_older_than_the_window(tmp_path):
     )
     out = run(tmp_path, "checklist")
     assert "no class found" in out.stdout
-    assert "skipped 1 malformed" in out.stderr
+    assert "skipped 1 malformed" in out.stderr and "(line 4)" in out.stderr
 
 
 def test_fold_plan_dedupes_against_the_catalog(tmp_path):
@@ -187,7 +187,7 @@ def test_malformed_records_are_skipped_not_fatal(tmp_path):
     out = run(tmp_path, "fold", "--catalog", str(catalog), "--since", "2000-01-01")
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout)["records"] == 1
-    assert "skipped 3 malformed" in out.stderr
+    assert "skipped 3 malformed" in out.stderr and "(lines 2, 3, 4)" in out.stderr
 
 
 def test_one_pr_is_counted_once_across_owner_case_and_branch(tmp_path):

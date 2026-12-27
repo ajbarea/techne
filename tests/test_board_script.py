@@ -41,8 +41,68 @@ def issue(n: int, status: str | None, repo: str = "ajbarea/techne", kind: str = 
                 number=n, repository=repo, title=f"title {n}")  # fmt: skip
 
 
-def listing(items: list[dict]) -> dict:
-    return {"match": ["project", "item-list"], "stdout": json.dumps({"items": items})}
+def listing(items: list[dict], total: int | None = None, after: str = "", more: str = "") -> dict:
+    """The answer for one page of the board's items: the page at cursor AFTER, with MORE as
+    the cursor of the next one."""
+    nodes = []
+    for i in items:
+        content = {k: v for k, v in i["content"].items() if k not in ("type", "repository")}
+        content["__typename"] = i["content"].get("type")
+        if "repository" in i["content"]:
+            content["repository"] = {"nameWithOwner": i["content"]["repository"]}
+        value = {"name": i["status"]} if "status" in i else None
+        nodes.append({"id": i["id"], "content": content, "fieldValueByName": value})
+    page = {
+        "totalCount": len(items) if total is None else total,
+        "pageInfo": {"hasNextPage": bool(more), "endCursor": more or None},
+        "nodes": nodes,
+    }
+    return {
+        "match": ["api", "graphql", "project=PVT_7", *([f"after={after}"] if after else [])],
+        "stdout": json.dumps({"data": {"node": {"items": page}}}),
+    }
+
+
+# What `gh project item-list --limit 1000` answers on a board past its limit.
+CAPPED = {
+    "match": ["project", "item-list"],
+    "stdout": json.dumps({"items": [{"id": f"X{n}"} for n in range(1000)], "totalCount": 2241}),
+}
+
+
+def node(status: str | None = None, item_id: str = "", archived: bool = False, more: bool = False):
+    """One issue or PR in a membership answer: on board PVT_7 when ITEM_ID is given, and
+    always on somebody else's board, whose Status must not be read."""
+    other = {"id": "PVTI_OTHER", "isArchived": False, "project": {"id": "PVT_other"},
+             "fieldValueByName": {"name": "Live"}}  # fmt: skip
+    mine = {"id": item_id, "isArchived": archived, "project": {"id": "PVT_7"},
+            "fieldValueByName": {"name": status} if status else None}  # fmt: skip
+    nodes = [other, mine] if item_id else [other]
+    return {"projectItems": {"pageInfo": {"hasNextPage": more}, "nodes": nodes}}
+
+
+def membership(nodes: list, first: str) -> dict:
+    """The answer to the membership query whose ids include FIRST."""
+    return {"match": ["api", "graphql", f"ids[]={first}"],
+            "stdout": json.dumps({"data": {"nodes": nodes}})}  # fmt: skip
+
+
+def techne_rules(**rows: list[tuple[str, int]]) -> list[dict]:
+    """One recently pushed repo, techne, with ROWS of (kind, number) per listing: open_issues,
+    open_prs, merged_prs, closed_issues. Issue or PR n has node id N_n."""
+
+    def out(name: str) -> str:
+        url = "https://github.com/ajbarea/techne/{}/{}".format
+        return json.dumps([{"id": f"N_{n}", "url": url(k, n)} for k, n in rows.get(name, [])])
+
+    now = dt.datetime.now(dt.UTC).isoformat()
+    return [
+        {"match": ["repo", "list"], "stdout": json.dumps([{"name": "techne", "pushedAt": now}])},
+        {"match": ["issue", "list", "open"], "stdout": out("open_issues")},
+        {"match": ["pr", "list", "open"], "stdout": out("open_prs")},
+        {"match": ["pr", "list", "merged"], "stdout": out("merged_prs")},
+        {"match": ["issue", "list", "closed"], "stdout": out("closed_issues")},
+    ]
 
 
 @pytest.fixture
@@ -85,39 +145,57 @@ def test_show_prints_the_board(board: GhStub):
     proc = run(board, "show")
     assert proc.returncode == 0, proc.stderr
     assert "Issue (1)\n  techne#1 title 1" in proc.stdout
-    assert ["--limit", "1000"] == next(
-        a[a.index("--limit") : a.index("--limit") + 2] for a in board.argvs()
-    )
 
 
-def test_a_board_gh_cannot_list_whole_is_refused(board: GhStub):
-    out = json.dumps({"items": [issue(1, "Live")], "totalCount": 1001})
+def test_show_reads_every_page_of_the_board(board: GhStub):
+    pages = [
+        listing([issue(3, "Live")], total=3, after="c2"),
+        listing([issue(2, "Merged")], total=3, after="c1", more="c2"),
+        listing([issue(1, "Issue")], total=3, more="c1"),
+    ]
+    board.rules([*pages, CAPPED, *board_rules()])
+    proc = run(board, "show")
+    assert proc.returncode == 0, proc.stderr
+    for line in ("techne#1 title 1", "techne#2 title 2", "techne#3 title 3"):
+        assert line in proc.stdout
+
+
+@pytest.mark.parametrize("command", [["show"], ["init", "--title", "ajsoftworks"]])
+def test_a_board_that_cannot_be_read_whole_is_refused(board: GhStub, command: list[str]):
+    projects = json.dumps({"projects": [{"number": 7, "title": "ajsoftworks"}]})
     board.rules(
         [
-            {"match": ["repo", "list"], "stdout": "[]"},
-            {"match": ["project", "item-list"], "stdout": out},
-            *board_rules(),
+            {"match": ["project", "list"], "stdout": projects},
+            listing([issue(1, "Done")], total=2),
+            *board_rules(DEFAULT_STATUS),
         ]
     )
-    proc = run(board, "sync")
-    assert proc.returncode == 1 and "1001 items and gh listed 1" in proc.stderr
-    assert edits(board) == []
+    proc = run(board, *command)
+    assert proc.returncode == 1 and "has 2 items and GitHub listed 1" in proc.stderr
 
 
 def test_plan_sync_never_moves_live_and_adds_only_what_it_should(bd):
-    url = "https://github.com/ajbarea/techne/{}/{}".format
-    items = [issue(1, "Live"), issue(2, "Issue"), issue(3, "In PR", kind="PullRequest")]
-    found = [
-        (url("issues", 1), "Merged", False),  # Live stays
-        (url("issues", 2), "Issue", True),  # unchanged
-        (url("pull", 3), "Merged", True),  # moved
-        (url("pull", 3), "Merged", True),  # listed twice
-        (url("issues", 8), "Issue", True),  # added
-        (url("issues", 9), "Merged", False),  # closed, not on the board: left off
+    def found(n: int, status: str, add: bool = True):
+        return bd.Found(f"N_{n}", f"https://github.com/ajbarea/techne/issues/{n}", status, add)
+
+    on_board = {
+        "N_1": bd.pb.Item("PVTI_1", "Live", False),
+        "N_2": bd.pb.Item("PVTI_2", "Issue", False),
+        "N_3": bd.pb.Item("PVTI_3", "In PR", False),
+        "N_4": bd.pb.Item("PVTI_4", "Merged", True),
+    }
+    rows = [
+        found(1, "Merged", False),  # Live stays
+        found(2, "Issue"),  # unchanged
+        found(3, "Merged"),  # moved
+        found(3, "Merged"),  # listed twice
+        found(4, "Issue"),  # archived, and open again
+        found(8, "Issue"),  # added
+        found(9, "Merged", False),  # closed, not on the board: left off
     ]
-    actions, counts = bd.plan_sync(items, found)
-    assert actions == [(url("pull", 3), "Merged", "PVTI_3"), (url("issues", 8), "Issue", None)]
-    assert counts == {"add": 1, "move": 1, "unchanged": 1, "live": 1}
+    actions, counts = bd.plan_sync(on_board, rows)
+    assert actions == [(rows[2], "PVTI_3"), (rows[5], None)]
+    assert counts == {"add": 1, "move": 1, "unchanged": 1, "live": 1, "archived": 1}
 
 
 def test_sync_reads_only_recent_repos_and_reports_counts(board: GhStub):
@@ -126,28 +204,28 @@ def test_sync_reads_only_recent_repos_and_reports_counts(board: GhStub):
         {"name": "techne", "pushedAt": (now - dt.timedelta(days=1)).isoformat()},
         {"name": "old", "pushedAt": (now - dt.timedelta(days=40)).isoformat()},
     ]
-    u = "https://github.com/ajbarea/techne/{}/{}".format
-
-    def urls(*xs: str) -> str:
-        return json.dumps([{"url": x} for x in xs])
-
+    lists = techne_rules(
+        open_issues=[("issues", 1), ("issues", 2)],
+        open_prs=[("pull", 3)],
+        merged_prs=[("pull", 4)],
+        closed_issues=[("issues", 5), ("issues", 6)],
+    )
+    nodes = [node("Issue", "PVTI_1"), node(), node(), node("Live", "PVTI_4"),
+             node("Issue", "PVTI_5"), node()]  # fmt: skip
     board.rules(
         [
             {"match": ["repo", "list"], "stdout": json.dumps(repos)},
-            {"match": ["issue", "list", "open"], "stdout": urls(u("issues", 1), u("issues", 2))},
-            {"match": ["pr", "list", "open"], "stdout": urls(u("pull", 3))},
-            {"match": ["pr", "list", "merged"], "stdout": urls(u("pull", 4))},
-            {"match": ["issue", "list", "closed"], "stdout": urls(u("issues", 5), u("issues", 6))},
-            listing([issue(1, "Issue"), issue(4, "Live", kind="PullRequest"), issue(5, "Issue")]),
+            *lists[1:],
+            membership(nodes, "N_1"),
             *board_rules(),
         ]
     )
     proc = run(board, "sync", "--days", "7")
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert proc.stdout.splitlines()[0] == (
+    assert proc.stdout.splitlines() == [
         "sync: 1 repo(s) pushed in the last 7 day(s); added 2, moved 1, unchanged 1, "
-        "kept on Live 1, failed 0"
-    )
+        "kept on Live 1, archived 0, failed 0"
+    ]
     queried = {a[a.index("-R") + 1] for a in board.argvs() if "-R" in a}
     assert queried == {"ajbarea/techne"}
     assert sorted(edits(board)) == [("PVTI_2", "o_issue"), ("PVTI_3", "o_pr"),
@@ -156,13 +234,114 @@ def test_sync_reads_only_recent_repos_and_reports_counts(board: GhStub):
     assert any(f"merged:>={since}" in a for a in board.argvs())
 
 
+def test_sync_works_on_a_board_of_any_size(board: GhStub):
+    """The board holds 2,241 items (#640): sync asks about the items it found, so the size of
+    the board does not matter, and a Live item stays Live."""
+    rows = techne_rules(open_issues=[("issues", 1)], merged_prs=[("pull", 2), ("pull", 3)])
+    nodes = [node(), node("In PR", "PVTI_2"), node("Live", "PVTI_3")]
+    board.rules([CAPPED, *rows, membership(nodes, "N_1"), *board_rules()])
+    proc = run(board, "sync")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "added 1, moved 1, unchanged 0, kept on Live 1" in proc.stdout
+    assert sorted(edits(board)) == [("PVTI_1", "o_issue"), ("PVTI_2", "o_merged")]
+
+
+def test_sync_looks_up_every_item_past_one_batch(board: GhStub):
+    """GitHub takes 100 ids in one query; the 101st to 150th are asked for in a second."""
+    rows = techne_rules(open_issues=[("issues", n) for n in range(1, 151)])
+    first = [node("Issue", f"PVTI_{n}") for n in range(1, 101)]
+    second = [node("Issue", f"PVTI_{n}") for n in range(101, 150)] + [node("Idea", "PVTI_150")]
+    board.rules([*rows, membership(second, "N_101"), membership(first, "N_1"), *board_rules()])
+    proc = run(board, "sync")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "added 0, moved 1, unchanged 149" in proc.stdout
+    assert edits(board) == [("PVTI_150", "o_issue")]
+    sizes = [sum(x.startswith("ids[]=") for x in a) for a in board.argvs() if "graphql" in a]
+    assert sizes == [100, 50]
+
+
+def test_sync_spreads_a_backlog_over_runs(board: GhStub):
+    """GitHub allows 80 content-creating requests a minute and 500 an hour: 80 a run, moves
+    before adds, and the output says what is left."""
+    rows = techne_rules(open_issues=[("issues", 1), ("issues", 2)],
+                        merged_prs=[("pull", n) for n in range(3, 82)])  # fmt: skip
+    first = [node(), node(), *(node("In PR", f"PVTI_{n}") for n in range(3, 82))]
+    board.rules([*rows, membership(first, "N_1"), *board_rules()])
+    proc = run(board, "sync")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "added 0, moved 79" in proc.stdout
+    assert proc.stdout.splitlines()[1:] == ["  left for the next run: 2"]
+    assert len(edits(board)) == 79
+
+
+def test_sync_stops_writing_when_github_limits_the_rate(board: GhStub):
+    rows = techne_rules(merged_prs=[("pull", n) for n in (1, 2, 3)])
+    nodes = [node("In PR", f"PVTI_{n}") for n in (1, 2, 3)]
+    limited = {"match": ["project", "item-edit"], "exit": 1,
+               "stderr": "You have exceeded a secondary rate limit.\n"}  # fmt: skip
+    board.rules([*rows, membership(nodes, "N_1"), limited, *board_rules()])
+    proc = run(board, "sync")
+    assert proc.returncode == 1
+    assert "moved 0" in proc.stdout and "failed 1" in proc.stdout
+    assert "left for the next run: 2" in proc.stdout and "secondary rate limit" in proc.stdout
+    assert {item_id for item_id, _ in edits(board)} == {"PVTI_1"}
+
+
+def test_sync_leaves_archived_items_alone_and_names_the_open_ones(board: GhStub):
+    rows = techne_rules(open_issues=[("issues", 1)], merged_prs=[("pull", 2)])
+    nodes = [node("Merged", "PVTI_1", archived=True), node("Live", "PVTI_2", archived=True)]
+    board.rules([*rows, membership(nodes, "N_1"), *board_rules()])
+    proc = run(board, "sync")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "archived 2" in proc.stdout.splitlines()[0]
+    assert proc.stdout.splitlines()[1:] == [
+        "  archived but open https://github.com/ajbarea/techne/issues/1"
+    ]
+    assert edits(board) == []
+
+
+@pytest.mark.parametrize(
+    ("nodes", "why"),
+    [
+        ([node("Live", "PVTI_1"), node(more=True)], "is on more projects than GitHub lists"),
+        ([node("Live", "PVTI_1"), None], "GitHub could not show"),
+        ([node("Live", "PVTI_1")], "asked GitHub about 2 items and it answered for 1"),
+    ],
+)
+def test_sync_writes_nothing_when_an_item_cannot_be_looked_up(board: GhStub, nodes, why):
+    """An item that may be on the board, Live, must not be filed as if it were absent."""
+    rows = techne_rules(open_issues=[("issues", 1), ("issues", 2)])
+    board.rules([*rows, membership(nodes, "N_1"), *board_rules()])
+    proc = run(board, "sync")
+    assert proc.returncode == 1 and why in proc.stderr
+    assert edits(board) == []
+
+
+@pytest.mark.parametrize("which", ["issues", "merged", "repos"])
+def test_a_listing_that_reached_its_limit_fails(board: GhStub, which: str):
+    """gh stops at --limit, and GitHub's search at 1,000 results, without a word."""
+    now = dt.datetime.now(dt.UTC).isoformat()
+    rows = techne_rules()
+    count = 1000
+    if which == "repos":
+        rows[0]["stdout"] = json.dumps([{"name": f"r{n}", "pushedAt": now} for n in range(count)])
+    else:
+        count = 50_000 if which == "issues" else count
+        rule = rows[1] if which == "issues" else rows[3]
+        rule["stdout"] = json.dumps([{"id": f"N_{n}", "url": f"u{n}"} for n in range(count)])
+    board.rules([*rows, *board_rules()])
+    proc = run(board, "sync")
+    assert proc.returncode == 1
+    assert f"stopped at {count} rows" in proc.stdout + proc.stderr
+    assert edits(board) == []
+
+
 def test_sync_counts_a_failing_repo_and_goes_on(board: GhStub):
     now = dt.datetime.now(dt.UTC).isoformat()
     board.rules(
         [
             {"match": ["repo", "list"], "stdout": json.dumps([{"name": "a", "pushedAt": now}])},
             {"match": ["issue", "list"], "stderr": "the repo has disabled issues\n", "exit": 1},
-            listing([]),
             *board_rules(),
         ]
     )
@@ -225,8 +404,8 @@ def init_rules(projects: list[dict], items: list[dict]) -> list[dict]:
     return [
         {"match": ["project", "list"], "stdout": json.dumps({"projects": projects})},
         {"match": ["project", "create"], "stdout": json.dumps({"number": 9, "id": "PVT_9"})},
-        {"match": ["api", "graphql"], "stdout": json.dumps(written)},
         listing(items),
+        {"match": ["api", "graphql"], "stdout": json.dumps(written)},
         *board_rules(DEFAULT_STATUS),
     ]
 
@@ -238,7 +417,7 @@ def test_init_creates_the_board_and_sets_the_five_statuses(gh_stub: GhStub):
     assert proc.returncode == 0, proc.stderr
     create = next(a for a in gh_stub.argvs() if a[:2] == ["project", "create"])
     assert create[:6] == ["project", "create", "--owner", "ajbarea", "--title", "ajsoftworks"]
-    call = next(c for c in gh_stub.calls() if c["argv"][:2] == ["api", "graphql"])
+    call = next(c for c in gh_stub.calls() if "updateProjectV2Field" in c["stdin"])
     body = json.loads(call["stdin"])
     assert "updateProjectV2Field" in body["query"]
     assert body["variables"]["field"] == "F_STATUS"
@@ -257,7 +436,7 @@ def test_init_reuses_an_existing_board_and_keeps_used_options(gh_stub: GhStub):
     assert "1 item(s) have a Status that init would remove" in proc.stderr
     argvs = gh_stub.argvs()
     assert not any(a[:2] == ["project", "create"] for a in argvs)
-    assert not any(a[:2] == ["api", "graphql"] for a in argvs)
+    assert not any("updateProjectV2Field" in c["stdin"] for c in gh_stub.calls())
 
 
 def test_init_leaves_a_board_already_set_up(gh_stub: GhStub):

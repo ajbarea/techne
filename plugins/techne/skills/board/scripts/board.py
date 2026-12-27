@@ -19,6 +19,7 @@ import argparse
 import datetime as dt
 import json
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # the plugin cache stays as installed
@@ -30,10 +31,38 @@ import techne_config as tc  # noqa: E402  # ty: ignore[import-not-found]
 doctor_lib.require_python((3, 11), "board", "/techne:setup")
 
 
-ITEM_LIMIT = "1000"
+# gh cuts a listing off at --limit, and GitHub's search at 1,000 results, without a word: a
+# listing that reached its limit is refused.
+SEARCH_LIMIT = 1000
+LIST_LIMIT = 50_000  # the most items a project holds
 LIST_TIMEOUT = 60.0
 RUN_SECONDS = 120.0
-SYNC_SECONDS = 1200.0
+# GitHub allows 80 content-creating requests a minute and 500 an hour: four runs an hour stay
+# under both, and what is left waits for the next run.
+WRITES_PER_RUN = 80
+LONG_SECONDS = 1200.0  # a sync, or a read of the whole board: 500 pages when it is full
+BOARD_PAGE = f"""
+query($project: ID!, $after: String) {{
+  node(id: $project) {{
+    ... on ProjectV2 {{
+      items(first: 100, after: $after) {{
+        totalCount
+        pageInfo {{ hasNextPage endCursor }}
+        nodes {{
+          id
+          content {{
+            __typename
+            ... on Issue {{ url number title repository {{ nameWithOwner }} }}
+            ... on PullRequest {{ url number title repository {{ nameWithOwner }} }}
+            ... on DraftIssue {{ title }}
+          }}
+          {pb.STATUS_VALUE}
+        }}
+      }}
+    }}
+  }}
+}}
+"""
 OTHER = "No status"
 COLORS = {"Idea": "GRAY", "Issue": "BLUE", "In PR": "YELLOW", "Merged": "PURPLE", "Live": "GREEN"}
 DESCRIPTIONS = {
@@ -59,21 +88,42 @@ set Status to Merged, then click Save and turn on workflow:
   - Pull request merged"""
 
 
+@dataclass(frozen=True)
+class Found:
+    """An issue or PR a repo listed, and the Status it should have. One with ADD false is moved
+    when it is on the board and never added to it."""
+
+    id: str
+    url: str
+    status: str
+    add: bool
+
+
 def board_items(board: pb.Board, budget: pb.Budget) -> list[dict]:
-    data = pb.gh_json(
-        ["project", "item-list", str(board.number), "--owner", board.owner, "--limit", ITEM_LIMIT],
-        budget,
-        cap=LIST_TIMEOUT,
-    )
-    items = data.get("items") if isinstance(data, dict) else None
-    listed = [i for i in items or [] if isinstance(i, dict)]
-    total = data.get("totalCount") if isinstance(data, dict) else None
-    if isinstance(total, int) and total > len(listed):
-        # an unlisted Live item would look absent, and sync would re-file it off Live
+    """Every item on the board but the archived ones: {id, status, content}. One API point per
+    100 items; `gh project item-list` spends 101, for the values of every field."""
+    project = pb.board_ids(board, budget).project_id
+    items: list[dict] = []
+    after: list[str] = []
+    while True:
+        data = pb.graphql(BOARD_PAGE, [f"project={project}", *after], budget, LIST_TIMEOUT)
+        page = (data.get("node") or {}).get("items") or {}
+        for node in page.get("nodes") or []:
+            content = dict(node.get("content") or {})
+            content["type"] = content.pop("__typename", None)
+            content["repository"] = (content.get("repository") or {}).get("nameWithOwner")
+            status = (node.get("fieldValueByName") or {}).get("name")
+            items.append({"id": node.get("id"), "status": status, "content": content})
+        info = page.get("pageInfo") or {}
+        if not info.get("hasNextPage"):
+            break
+        after = [f"after={info['endCursor']}"]
+    total = page.get("totalCount")
+    if not isinstance(total, int) or total > len(items):
         raise pb.BoardError(
-            f"the board has {total} items and gh listed {len(listed)}; archive finished items"
+            f"the board has {total} items and GitHub listed {len(items)}; run it again"
         )
-    return listed
+    return items
 
 
 def label(item: dict, owner: str) -> str:
@@ -102,50 +152,51 @@ def render(items: list[dict], owner: str) -> str:
 
 
 def plan_sync(
-    items: list[dict], found: list[tuple[str, str, bool]]
-) -> tuple[list[tuple[str, str, str | None]], dict[str, int]]:
-    """Which of FOUND (url, status, add when missing) to add or move, given the board's ITEMS.
+    on_board: dict[str, pb.Item], found: list[Found]
+) -> tuple[list[tuple[Found, str | None]], dict[str, int]]:
+    """Which of FOUND to add or move, given the ones ON_BOARD ({node id: item}).
 
-    Returns ([(url, status, item id or None to add)], counts). A Live item is never moved."""
-    on_board: dict[str, tuple[str, str | None]] = {}
-    for item in items:
-        url = (item.get("content") or {}).get("url")
-        if isinstance(url, str):
-            on_board[url] = (str(item.get("id")), item.get("status"))
-    counts = {"add": 0, "move": 0, "unchanged": 0, "live": 0}
-    actions: list[tuple[str, str, str | None]] = []
+    Returns ([(found, item id or None to add)], counts). A Live or archived item never moves."""
+    counts = {"add": 0, "move": 0, "unchanged": 0, "live": 0, "archived": 0}
+    actions: list[tuple[Found, str | None]] = []
     seen: set[str] = set()
-    for url, status, add in found:
-        if url in seen:
+    for row in found:
+        if row.id in seen:
             continue
-        seen.add(url)
-        if url in on_board:
-            item_id, current = on_board[url]
-            if current == "Live" and status != "Live":
-                counts["live"] += 1
-            elif current == status:
-                counts["unchanged"] += 1
-            else:
-                counts["move"] += 1
-                actions.append((url, status, item_id))
-        elif add:
-            counts["add"] += 1
-            actions.append((url, status, None))
+        seen.add(row.id)
+        item = on_board.get(row.id)
+        if item is None:
+            if row.add:
+                counts["add"] += 1
+                actions.append((row, None))
+        elif item.archived:
+            counts["archived"] += 1
+        elif item.status == "Live":
+            counts["live"] += 1
+        elif item.status == row.status:
+            counts["unchanged"] += 1
+        else:
+            counts["move"] += 1
+            actions.append((row, item.id))
     return actions, counts
 
 
+def gh_rows(args: list[str], limit: int, budget: pb.Budget) -> list[dict]:
+    """The rows a gh list command prints, refused when the list was cut off at LIMIT."""
+    out = pb.gh([*args, "--limit", str(limit)], budget, cap=LIST_TIMEOUT)
+    rows = json.loads(out or "[]")
+    if len(rows) >= limit:
+        raise pb.BoardError(
+            f"`gh {' '.join(args[:2])}` stopped at {limit} rows, so some may be missing"
+        )
+    return rows
+
+
 def recent_repos(owner: str, days: int, now: dt.datetime, budget: pb.Budget) -> list[str]:
-    out = pb.gh(
-        [
-            "repo", "list", owner, "--no-archived", "--limit", ITEM_LIMIT,
-            "--json", "name,pushedAt",
-        ],
-        budget,
-        cap=LIST_TIMEOUT,
-    )  # fmt: skip
+    args = ["repo", "list", owner, "--no-archived", "--json", "name,pushedAt"]
     cutoff = now - dt.timedelta(days=days)
     names = []
-    for repo in json.loads(out or "[]"):
+    for repo in gh_rows(args, SEARCH_LIMIT, budget):  # --no-archived makes it a search
         pushed = repo.get("pushedAt")
         if not isinstance(pushed, str) or not pushed:
             continue
@@ -155,55 +206,74 @@ def recent_repos(owner: str, days: int, now: dt.datetime, budget: pb.Budget) -> 
     return sorted(names)
 
 
-def repo_found(slug: str, since: str, budget: pb.Budget) -> list[tuple[str, str, bool]]:
-    """(url, status, add when missing) for one repo's open issues and PRs, PRs merged since
-    SINCE, and issues closed since SINCE (moved to Merged only when already on the board)."""
+def repo_found(slug: str, since: str, budget: pb.Budget) -> list[Found]:
+    """One repo's open issues and PRs, PRs merged since SINCE, and issues closed since SINCE
+    (moved to Merged only when already on the board)."""
+    merged, closed = f"merged:>={since}", f"closed:>={since}"
     queries = [
-        (["issue", "list", "--state", "open"], "Issue", True),
-        (["pr", "list", "--state", "open"], "In PR", True),
-        (["pr", "list", "--state", "merged", "--search", f"merged:>={since}"], "Merged", True),
-        (["issue", "list", "--state", "closed", "--search", f"closed:>={since}"], "Merged", False),
+        (["issue", "list", "--state", "open"], LIST_LIMIT, "Issue", True),
+        (["pr", "list", "--state", "open"], LIST_LIMIT, "In PR", True),
+        (["pr", "list", "--state", "merged", "--search", merged], SEARCH_LIMIT, "Merged", True),
+        (["issue", "list", "--state", "closed", "--search", closed], SEARCH_LIMIT, "Merged", False),
     ]
     found = []
-    for args, status, add in queries:
-        out = pb.gh(
-            [*args, "-R", slug, "--limit", ITEM_LIMIT, "--json", "url"], budget, cap=LIST_TIMEOUT
-        )
-        found += [(str(r["url"]), status, add) for r in json.loads(out or "[]")]
+    for args, limit, status, add in queries:
+        rows = gh_rows([*args, "-R", slug, "--json", "id,url"], limit, budget)
+        found += [Found(str(r["id"]), str(r["url"]), status, add) for r in rows]
     return found
 
 
 def cmd_show(board: pb.Board, _args: argparse.Namespace) -> int:
-    print(render(board_items(board, pb.Budget(RUN_SECONDS)), board.owner))
+    print(render(board_items(board, pb.Budget(LONG_SECONDS)), board.owner))
     return 0
 
 
 def cmd_sync(board: pb.Board, args: argparse.Namespace) -> int:
-    budget = pb.Budget(SYNC_SECONDS)
+    budget = pb.Budget(LONG_SECONDS)
     now = dt.datetime.now(dt.UTC)
     since = (now - dt.timedelta(days=args.days)).date().isoformat()
     repos = recent_repos(board.owner, args.days, now, budget)
-    found: list[tuple[str, str, bool]] = []
+    found: list[Found] = []
     failures: list[str] = []
     for name in repos:
         try:
             found += repo_found(f"{board.owner}/{name}", since, budget)
         except (pb.BoardError, ValueError, KeyError) as exc:
             failures.append(f"{name}: {exc}")
-    actions, counts = plan_sync(board_items(board, budget), found)
-    for url, status, item_id in actions:
+    # Ask about the items found, not for the whole board: its size then costs nothing, and an
+    # item is absent only when GitHub says so.
+    ids = list(dict.fromkeys(row.id for row in found))
+    on_board = pb.items_on_board(board, ids, budget, LIST_TIMEOUT)
+    actions, counts = plan_sync(on_board, found)
+    actions.sort(key=lambda action: action[1] is None)  # a wrong stage before a missing item
+    done = {"add": 0, "move": 0}
+    writes = tried = 0
+    for row, item_id in actions:
+        writes += 2 if item_id is None else 1  # an add is filed, then given its Status
+        if writes > WRITES_PER_RUN:
+            break
+        tried += 1
         try:
             if item_id is None:
-                pb.file_item(board, url, status, budget)
+                pb.file_item(board, row.url, row.status, budget)
             else:
-                pb.set_status(board, item_id, status, budget)
+                pb.set_status(board, item_id, row.status, budget)
         except pb.BoardError as exc:
-            failures.append(f"{url}: {exc}")
+            failures.append(f"{row.url}: {exc}")
+            if "rate limit" in str(exc).lower():  # GitHub may ban a client that goes on
+                break
+        else:
+            done["add" if item_id is None else "move"] += 1
     print(
         f"sync: {len(repos)} repo(s) pushed in the last {args.days} day(s); "
-        f"added {counts['add']}, moved {counts['move']}, unchanged {counts['unchanged']}, "
-        f"kept on Live {counts['live']}, failed {len(failures)}"
+        f"added {done['add']}, moved {done['move']}, unchanged {counts['unchanged']}, "
+        f"kept on Live {counts['live']}, archived {counts['archived']}, failed {len(failures)}"
     )
+    if tried < len(actions):
+        print(f"  left for the next run: {len(actions) - tried}")
+    for row in found:
+        if row.status != "Merged" and row.id in on_board and on_board[row.id].archived:
+            print(f"  archived but open {row.url}")
     for line in failures:
         print(f"  failed {line}")
     return 1 if failures else 0

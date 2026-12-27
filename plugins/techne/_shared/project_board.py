@@ -64,6 +64,15 @@ class BoardIds:
     options: dict  # Status option name -> option ID
 
 
+@dataclass(frozen=True)
+class Item:
+    """An issue's or PR's item on the board."""
+
+    id: str
+    status: str | None
+    archived: bool
+
+
 class Budget:
     """One deadline shared by every gh call of a run."""
 
@@ -336,28 +345,75 @@ def file_item(board: Board, url: str, status: str, budget: Budget) -> str:
     return item_id
 
 
-MEMBERSHIP = """
-query($url: URI!) {
-  resource(url: $url) {
-    ... on Issue { projectItems(first: 50, includeArchived: true) { nodes { project { id } } } }
-    ... on PullRequest {
-      projectItems(first: 50, includeArchived: true) { nodes { project { id } } }
-    }
-  }
-}
-"""
+STATUS_VALUE = (
+    f'fieldValueByName(name: "{STATUS_FIELD}")'
+    " { ... on ProjectV2ItemFieldSingleSelectValue { name } }"
+)
+_PROJECT_ITEMS = (
+    "projectItems(first: 50, includeArchived: true) { pageInfo { hasNextPage }"
+    f" nodes {{ id isArchived project {{ id }} {STATUS_VALUE} }} }}"
+)
+_ON_BOTH = f"... on Issue {{ {_PROJECT_ITEMS} }} ... on PullRequest {{ {_PROJECT_ITEMS} }}"
+MEMBERSHIP = f"query($url: URI!) {{ resource(url: $url) {{ {_ON_BOTH} }} }}"
+MEMBERSHIPS = f"query($ids: [ID!]!) {{ nodes(ids: $ids) {{ {_ON_BOTH} }} }}"
+IDS_PER_QUERY = 100  # the most `nodes` takes
+
+
+def graphql(query: str, fields: list[str], budget: Budget, cap: float = GH_TIMEOUT) -> dict:
+    """The `data` of a GraphQL answer; FIELDS are gh's key=value pairs."""
+    args = ["api", "graphql", "-f", f"query={query}"]
+    for field in fields:
+        args += ["-f", field]
+    out = gh(args, budget, cap=cap)
+    try:
+        return json.loads(out).get("data") or {}
+    except (ValueError, AttributeError) as exc:
+        raise BoardError("`gh api graphql` printed no JSON") from exc
+
+
+def item_on(node: dict, project_id: str, what: str) -> Item | None:
+    """NODE's item on the project, or None when it has none there. Raises when GitHub listed
+    only some of NODE's projects and this one is not among them."""
+    found = node.get("projectItems") or {}
+    for item in found.get("nodes") or []:
+        if item and (item.get("project") or {}).get("id") == project_id:
+            status = (item.get("fieldValueByName") or {}).get("name")
+            return Item(str(item.get("id")), status, bool(item.get("isArchived")))
+    if (found.get("pageInfo") or {}).get("hasNextPage"):
+        raise BoardError(f"{what} is on more projects than GitHub lists at once")
+    return None
 
 
 def on_board(board: Board, url: str, budget: Budget) -> bool:
     """Whether the issue or PR at URL is already an item of BOARD (archived ones included)."""
-    out = gh(["api", "graphql", "-f", f"query={MEMBERSHIP}", "-f", f"url={url}"], budget)
-    try:
-        resource = (json.loads(out).get("data") or {}).get("resource") or {}
-    except (ValueError, AttributeError) as exc:
-        raise BoardError("`gh api graphql` printed no JSON") from exc
+    data = graphql(MEMBERSHIP, [f"url={url}"], budget)
     project_id = board_ids(board, budget).project_id
-    nodes = (resource.get("projectItems") or {}).get("nodes") or []
-    return any(((n or {}).get("project") or {}).get("id") == project_id for n in nodes)
+    return item_on(data.get("resource") or {}, project_id, url) is not None
+
+
+def items_on_board(board: Board, ids: list[str], budget: Budget, cap: float) -> dict[str, Item]:
+    """{node ID: its item on BOARD} for the issues and PRs IDS, archived items included; one
+    that is not on the board is left out. It costs one API point per 100 IDS, whatever the size
+    of the board. Raises unless GitHub answered for every ID."""
+    found: dict[str, Item] = {}
+    if not ids:
+        return found
+    project_id = board_ids(board, budget).project_id
+    for start in range(0, len(ids), IDS_PER_QUERY):
+        batch = ids[start : start + IDS_PER_QUERY]
+        data = graphql(MEMBERSHIPS, [f"ids[]={i}" for i in batch], budget, cap)
+        nodes = data.get("nodes") or []
+        if len(nodes) != len(batch):
+            raise BoardError(
+                f"asked GitHub about {len(batch)} items and it answered for {len(nodes)}"
+            )
+        for node_id, node in zip(batch, nodes):  # noqa: B905  # strict= needs 3.10
+            if not node:
+                raise BoardError(f"GitHub could not show the issue or PR with ID {node_id}")
+            item = item_on(node, project_id, f"the issue or PR with ID {node_id}")
+            if item:
+                found[node_id] = item
+    return found
 
 
 def file_new_item(board: Board, url: str, status: str, budget: Budget) -> bool:
