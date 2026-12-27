@@ -1,0 +1,9 @@
+# The public repos a catalog incident may name as `name#PR`, one per line. Any other repo is named
+# by what it is. foldback.sh gives this list to the curation session and stops when a name on it is
+# not public on GitHub; tests/test_bug_classes.py holds the catalog to it offline.
+keryx
+klepsydra
+pharos
+sphragis
+talks
+techne

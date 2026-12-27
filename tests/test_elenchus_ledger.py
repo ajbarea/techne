@@ -153,7 +153,7 @@ def test_fold_plan_dedupes_against_the_catalog(tmp_path):
     assert plan["records"] == 7
     assert sorted(i["pr"] for i in plan["incidents"]["boundary-input"]) == ["1", "2"]
     assert list(plan["new_classes"]) == ["lost-lock"]
-    assert plan["new_seen_once"] == ["one-off"]
+    assert list(plan["new_seen_once"]) == ["one-off"]
     assert list(plan["unknown_slugs"]) == ["made-up-slug"]
     assert plan["retired_but_found"] == ["vacuous-guard"]
 
@@ -252,108 +252,6 @@ def test_checklist_leaves_out_retired_classes(tmp_path):
     assert "no class found" in run(tmp_path, "checklist", "--catalog", str(catalog)).stdout
 
 
-SCAN_PLAN = {
-    "incidents": {
-        "boundary-input": [{"repo": "brochure", "pr": "3"}, {"repo": "secret-proj", "pr": "4"}]
-    },
-    "new_classes": {},
-    "unknown_slugs": {},
-    "ladder": {"boundary-input": {"prs": ["other-priv#9", "techne#5"], "rung": "checklist"}},
-}
-CHECKER = ROOT / "scripts" / "check_private_names.py"
-
-
-def scan(tmp_path, line: str, cwd: pathlib.Path | None = None) -> subprocess.CompletedProcess:
-    plan = tmp_path / "plan.json"
-    plan.write_text(json.dumps(SCAN_PLAN))
-    words = tmp_path / "private-words"
-    words.write_text("# ordinary words\nbrochure\n")
-    return subprocess.run(
-        [
-            HOOK_PYTHON,
-            str(LEDGER),
-            "scan",
-            "--plan",
-            str(plan),
-            "--public",
-            "techne, pharos",
-            "--private-words",
-            str(words),
-            "--checker",
-            str(CHECKER),
-            "--owner",
-            "acme",
-        ],
-        input=f"--- a/x\n+++ b/x\n+{line}\n",
-        capture_output=True,
-        text=True,
-        check=False,
-        cwd=cwd,
-    )
-
-
-@pytest.mark.parametrize(
-    ("line", "found"),
-    [
-        ("secret-proj#4 r1 (2026-10-29): x", ["secret-proj"]),  # a private name blocks
-        ("a private Secret Proj tool", ["secret-proj"]),  # in any spelling the scanner reads
-        ("SecretProj#3", ["secret-proj"]),
-        ("a private brochure monorepo r1 (2026-10-29): x", []),  # an ordinary word passes
-        ("brochure#3 r1 (2026-10-29): x", ["brochure"]),  # as a slug it blocks
-        ("acme/brochure had it", ["brochure"]),
-        ("other-priv#9 r1 (2026-10-29): x", ["other-priv"]),  # a ladder-only repo is scanned
-        ("techne#5 r1 (2026-10-29): x", []),  # public
-    ],
-)
-def test_scan_blocks_non_public_names_and_reads_ordinary_words_as_slugs(tmp_path, line, found):
-    out = scan(tmp_path, line)
-    assert out.stdout.split() == found, out.stderr
-    assert out.returncode == (1 if found else 0)
-
-
-def test_scan_from_another_folder_still_reads_the_word_list(tmp_path):
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    assert scan(tmp_path, "a private brochure monorepo", cwd=elsewhere).returncode == 0
-
-
-def test_the_job_asks_git_for_an_absolute_word_list_path():
-    text = (LEDGER.parent / "foldback.sh").read_text()
-    assert "--path-format=absolute --git-path info/private-words" in text
-
-
-@pytest.mark.parametrize(
-    ("line", "blocked"),
-    [("DataLab#3 bit", True), ("data-lab#3 bit", True), ("Data Lab#3", True), ("datalab#3", True)],
-)
-def test_a_folded_camel_case_repo_keeps_its_spelling_variants(tmp_path, line, blocked):
-    catalog = tmp_path / "bug-classes.md"
-    catalog.write_text(CATALOG)
-    add(tmp_path, "OtherOrg/DataLab", 3, "boundary-input")
-    plan = tmp_path / "plan.json"
-    plan.write_text(run(tmp_path, "fold", "--catalog", str(catalog)).stdout)
-    out = subprocess.run(
-        [
-            HOOK_PYTHON,
-            str(LEDGER),
-            "scan",
-            "--plan",
-            str(plan),
-            "--public",
-            "techne",
-            "--checker",
-            str(CHECKER),
-            "--owner",
-            "acme",
-        ],
-        input=f"+++ b/x\n+{line}\n",
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert (out.returncode == 1) is blocked, out.stdout + out.stderr
-
-
 def test_counting_ignores_owner_and_case_while_the_plan_keeps_the_name(tmp_path):
     catalog = tmp_path / "bug-classes.md"
     catalog.write_text(CATALOG)
@@ -362,3 +260,36 @@ def test_counting_ignores_owner_and_case_while_the_plan_keeps_the_name(tmp_path)
     assert "no class found" in run(tmp_path, "checklist").stdout  # one PR, not two
     plan = json.loads(run(tmp_path, "fold", "--catalog", str(catalog)).stdout)
     assert {i["repo"] for i in plan["incidents"]["boundary-input"]} == {"Repo", "repo"}
+
+
+def test_a_class_the_last_fold_put_back_is_read_again_from_its_own_time(tmp_path):
+    """And no other class is: neither its incidents nor the PRs that make a name a new class."""
+    catalog = tmp_path / "bug-classes.md"
+    catalog.write_text(CATALOG)
+    now = dt.datetime.now(dt.UTC)
+    rows = []
+    for days, pr in ((40, 1), (20, 2), (0.5, 3)):
+        ts = (now - dt.timedelta(days=days)).isoformat()
+        for cls in ("boundary-input", "vacuous-guard", "new: one", "new: two"):
+            rows.append(
+                {"ts": ts, "repo": "r", "pr": str(pr), "round": 1, "class": cls, "line": "x"}
+            )
+    write(tmp_path, *rows)
+    since = (now - dt.timedelta(days=30)).isoformat()
+    again = tmp_path / "again.json"
+    again.write_text(
+        json.dumps({c: {"since": since, "folds": 1} for c in ("boundary-input", "new: one")})
+    )
+    window = (now - dt.timedelta(days=1)).isoformat()
+    out = run(tmp_path, "fold", "--catalog", str(catalog), "--since", window, "--again", str(again))
+    plan = json.loads(out.stdout)
+    prs = {cls: [i["pr"] for i in items] for cls, items in plan["incidents"].items()}
+    assert prs == {"boundary-input": ["2", "3"], "vacuous-guard": ["3"]}
+    assert {c: [i["pr"] for i in v] for c, v in plan["new_classes"].items()} == {"one": ["2", "3"]}
+    assert list(plan["new_seen_once"]) == ["two"]
+    assert (
+        run(
+            tmp_path, "fold", "--catalog", str(catalog), "--again", str(tmp_path / "none")
+        ).returncode
+        == 0
+    )
