@@ -36,7 +36,9 @@ case "$1 $2" in
     [ -n "${STUB_FAIL:-}" ] && { echo "gh: could not resolve" >&2; exit 1; }
     echo "${STUB_STATE:-MERGED}" ;;
 "issue list") echo 0 ;;
-"repo list") tr ' ' '\n' <<<"${STUB_PUBLIC-techne pharos}" ;;
+"repo list")
+    [[ "$*" == *"--visibility private"* ]] && { echo "${STUB_PRIVATE-vault-tools}"; exit; }
+    tr ' ' '\n' <<<"${STUB_PUBLIC-techne pharos}" ;;
 "issue create") echo "$*" >>"$STUB_DIR/created" ;;
 "pr create") echo "$*" >"$STUB_DIR/pr" ;;
 "api -X") ;;
@@ -221,11 +223,11 @@ def test_a_second_run_waits_for_the_first(world):
             fh.close()
 
 
-def finding(world, pr: int = 1, cls: str = "boundary-input", repo: str = "techne") -> None:
+def finding(world, pr=1, cls="a-b", repo="techne", line="x") -> None:
     """One finding in the window, so the run has something to curate."""
     when = dt.datetime.now(dt.UTC) - dt.timedelta(hours=1)
     record = {"ts": when.isoformat(), "repo": repo, "pr": str(pr),
-              "round": 1, "severity": "Blocking", "class": cls, "line": "x"}  # fmt: skip
+              "round": 1, "severity": "Blocking", "class": cls, "line": line}  # fmt: skip
     world["dir"].mkdir(parents=True, exist_ok=True)
     with (world["dir"] / "findings.jsonl").open("a") as ledger:
         ledger.write(json.dumps(record) + "\n")
@@ -496,7 +498,9 @@ REAL_UV = f"""#!/bin/bash
 echo "$*" >>"$STUB_DIR/uv-ran"
 case "$1 $2" in
 "sync -q") mkdir -p .venv && echo made >.venv/by-uv ;;
-"run pytest") shift 2; exec {sys.executable} -m pytest -p no:cacheprovider -c /dev/null \\
+"run pytest")
+    [ -z "$STUB_PYTEST" ] || exit "$STUB_PYTEST"
+    shift 2; exec {sys.executable} -m pytest -p no:cacheprovider -c /dev/null \\
     --rootdir . "$@" -k 'well_formed or budget' ;;
 "run python") shift 2; exec {sys.executable} "$@" ;;
 esac
@@ -505,11 +509,11 @@ esac
 REAL_GH = GH.replace(
     '"repo list")',
     """"repo view") echo ajbarea ;;
-"repo list") [[ "$*" == *"--visibility private"* ]] &&
+"repo list") [[ "$*" == *"--visibility private"* && "$*" != *--jq* ]] &&
     { [ -z "${STUB_NO_LIST:-}" ] || exit 1; echo '[{"name": "vault-tools"}]'; exit; }
    """,
 )
-ENTRY = """### a-b: A class
+ENTRY = """### {}: A class
 
 - **Symptom:** s
 - **Question:** q
@@ -523,13 +527,20 @@ EDITS = {
     "unlisted": "talks#197 r1 (2026-12-09): it broke.",
     "private": "techne#1 r1 (2026-12-01): it broke vault-tools too.",
     "teammate": "techne#1 r1 (2026-12-01): it broke acme-tools too.",
+    "path": "techne#1 r1 (2026-12-01): it broke src/valves/poll_loop.py.",
+    "name": "techne#1 r1 (2026-12-01): it broke `readValveState`.",
+    "slug": "techne#1 r1 (2026-12-01): it broke other-org/hidden-thing.",
+    "cut": "techne#1 r1 (2026-12-01): it broke hidden-thing.",
 }
+# What the findings outside the list say, all made up.
+OTHER_LINE = "src/valves/poll_loop.py: `readValveState` waits for other-org/hidden-thing"
 # The nth session of a run makes the nth edit: one of EDITS, or what the case below says.
 SESSIONS = f"""#!/bin/bash
 echo "$*" >>"$STUB_DIR/claude-ran"
 n=$(($(cat "$STUB_DIR/n" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/n"
-for failure in "$XDG_STATE_HOME"/elenchus/curate-*/failure.txt; do
-    [ -f "$failure" ] && cp "$failure" "$STUB_DIR/failure-$n"
+for folder in "$XDG_STATE_HOME"/elenchus/curate-*/; do
+    cp "$folder/plan.json" "$STUB_DIR/plan-$n"
+    [ -f "$folder/failure.txt" ] && cp "$folder/failure.txt" "$STUB_DIR/failure-$n"
 done
 edit="$(cut -d' ' -f"$n" <<<"$STUB_SESSIONS")"
 # A session that writes the finding about talks, by name when it is told it may.
@@ -538,6 +549,7 @@ case "$edit" in
 undo) git checkout -q -- {CATALOG} ;;
 stray) echo x >stray.txt ;;
 venv) mkdir -p .venv && echo x >.venv/planted ;;
+none) ;;
 dies) exit 1 ;;
 sleeps) sleep 30 ;;
 *) cp "$STUB_DIR/edit-$edit" {CATALOG} ;;
@@ -560,23 +572,32 @@ def checked(world):
                  "plugins/techne/skills/elenchus/SKILL.md"):  # fmt: skip
         (seed / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / path, seed / path)
-    head = "<!-- budget: 60 words -->\n# Catalog\n\n## Learned classes\n\n"
-    (seed / CATALOG).write_text(head + ENTRY.format("pharos#1 (2026-10): old."))
+    head = "<!-- budget: 90 words -->\n# Catalog\n\n## Learned classes\n\n"
+    rest = "\n" + ENTRY.format("c-d", "pharos#2 (2026-10): old.")
+    (seed / CATALOG).write_text(head + ENTRY.format("a-b", "pharos#1 (2026-10): old.") + rest)
     (seed / ".gitignore").write_text(".venv/\n__pycache__/\n")
     git(seed, "add", "-A")
     git(seed, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "checks")
     git(seed, "push", "-q", str(world["stub"] / "origin.git"), "main")
-    for name, incident in EDITS.items():
-        (world["stub"] / f"edit-{name}").write_text(head + ENTRY.format(incident))
-    long = head + ENTRY.format(GOOD_LINE[:-1] + " word" * 60)
-    (world["stub"] / "edit-long").write_text(long)
+    good = head + ENTRY.format("a-b", GOOD_LINE)
+    edits = {name: head + ENTRY.format("a-b", line) + rest for name, line in EDITS.items()}
+    edits |= {
+        "long": good.replace("broke.", "broke" + " word" * 90 + ".") + rest,
+        "budget": good.replace("budget: 90", "budget: 9999") + rest,
+        "budgets": "<!-- budget: 9999 words -->\n" + good + rest,
+        "gone": good,
+        "renamed": good + rest.replace("c-d", "c-e"),
+        "two": edits["unlisted"].replace("pharos#2", "talks#2"),
+    }
+    for name, text in edits.items():
+        (world["stub"] / f"edit-{name}").write_text(text)
     program(world["bin"] / "gh", REAL_GH)
     program(world["bin"] / "timeout", TIMEOUT)
     program(world["home"] / ".local" / "bin" / "uv", REAL_UV)
     program(world["home"] / ".local" / "bin" / "claude", SESSIONS)
     seed_state(world)
-    finding(world, cls="a-b")
-    finding(world, pr=7, cls="a-b", repo="acme-org/acme-tools")
+    finding(world)
+    finding(world, pr=7, repo="acme-org/acme-tools", line=OTHER_LINE)
     return world
 
 
@@ -648,9 +669,18 @@ def test_an_edit_the_checks_accept_needs_one_session(checked):
     ("edit", "reason"),
     [
         ("unlisted", "a-b: incident is at 'talks#197 r1'"),
-        ("long", "over its budget of 60"),
+        ("long", "over its budget of 90"),
         ("private", "'vault-tools', a private repo of ajbarea"),
-        ("teammate", "not on the list of public repos:\nacme-tools"),
+        ("teammate", "in a finding of a listed repo:\nacme-tools"),
+        ("path", "\nsrc/valves/poll_loop.py\n"),
+        ("name", "in a finding of a listed repo:\nreadValveState"),
+        ("slug", "\nother-org/hidden-thing\n"),
+        ("cut", "in a finding of a listed repo:\nhidden-thing"),
+        ("budget", "the budget line must stay <!-- budget: 90 words -->"),
+        ("budgets", "the budget line must stay <!-- budget: 90 words -->"),
+        ("gone", "the class heading is gone or changed: ### c-d: A class"),
+        ("renamed", "the class heading is gone or changed: ### c-d: A class"),
+        ("two", "c-d: incident is at 'talks#2'"),
     ],
 )
 def test_a_refused_edit_is_repaired_once_from_the_exact_failure(checked, edit, reason):
@@ -671,7 +701,11 @@ def test_a_refused_edit_is_repaired_once_from_the_exact_failure(checked, edit, r
     [
         ("unlisted unlisted good", "a-b: incident is at 'talks#197 r1'"),
         ("unlisted private good", "'vault-tools', a private repo of ajbarea"),
-        ("unlisted teammate good", "not on the list of public repos"),
+        ("unlisted teammate good", "in a finding of a listed repo:\nacme-tools"),
+        ("unlisted path good", "src/valves/poll_loop.py"),
+        ("unlisted slug good", "other-org/hidden-thing"),
+        ("unlisted budget good", "the budget line must stay"),
+        ("unlisted gone good", "the class heading is gone"),
         ("unlisted undo", "the repair undid the edit"),
         ("unlisted stray", "changed more than the catalog"),
         ("unlisted venv", "changed more than the catalog"),
@@ -720,11 +754,80 @@ def test_the_script_and_the_documented_unit_agree_on_the_time_limit():
 
 
 def test_the_pr_says_what_the_fold_leaves_out(checked):
-    for pr in range(2, 6):  # with #1 and the unlisted repo's two, seven PRs of one class
-        finding(checked, pr=pr, cls="a-b")
-    finding(checked, pr=9, cls="a-b", repo="acme-org/acme-tools")
+    for pr in range(2, 6):  # with #1, five PRs of one class
+        finding(checked, pr=pr)
+    finding(checked, pr=9, repo="acme-org/acme-tools")
+    finding(checked, pr=9, repo="acme-org/techne")  # another owner's repo of a listed name
+    finding(checked, pr=2, line="as in other-org/hidden-thing")
+    finding(checked, pr="fix/x-y")
+    finding(checked, cls="no-such")
+    finding(checked, cls="new: odd-one")
+    finding(checked, cls="new: odd-one", line="again")
     assert fold(checked, "good").returncode == 0, log(checked)
     body = (checked["stub"] / "pr").read_text()
-    assert "in the ledger only: 4." in body
-    assert "not cited: a-b: techne#5; a-b: techne#4." in body  # the newest is not named
-    assert "acme" not in body
+    assert "in the ledger only:" in body
+    assert "- 2 times a PR older than the newest 3 of its class\n" in body
+    assert "- 2 findings of 1 new names seen in one PR\n" in body
+    assert "- 1 findings made under a branch name" in body
+    assert "- 1 findings with a tag no class has" in body
+    assert "- 4 findings not clearly of a repo on the public list\n" in body
+    assert "not cited: a-b: techne#5; a-b: techne#4; a-b: techne#3." in body
+    for text in ("acme", "odd-one", "no-such", "hidden", "x-y"):
+        assert text not in body
+
+
+def test_a_session_gets_the_findings_of_listed_repos_alone(checked):
+    finding(checked, pr=2, line="a listed finding that names vault-tools")
+    finding(checked, pr=3, line="a listed finding on other-org/hidden-thing")
+    finding(checked, pr=4, line="either cat/tee: cat or tee")
+    finding(checked, pr=5, repo="acme-org/techne", line="another owner's")
+    finding(checked, pr=6, repo="ajbarea/techne", line="ours")
+    finding(checked, pr=7, cls="new: valve-stall", repo="acme-org/acme-tools")
+    finding(checked, pr=8, cls="new: valve-stall", repo="acme-org/acme-tools")
+    assert fold(checked, "unlisted good").returncode == 0, log(checked)
+    for session in (1, 2):
+        text = (checked["stub"] / f"plan-{session}").read_text()
+        plan = json.loads(text)
+        assert [i["line"] for i in plan["incidents"]["a-b"]] == [
+            "x", "either cat/tee: cat or tee", "ours"]  # fmt: skip
+        for other in ("acme", "valve", "hidden", "vault", "poll"):
+            assert other not in text
+
+
+def test_a_window_with_nothing_of_a_listed_repo_starts_no_session(world):
+    seed_state(world)
+    finding(world, repo="acme-org/acme-tools")
+    assert run(world).returncode == 0, log(world)
+    assert "no finding since" in log(world) and ran(world, "claude") == ""
+    assert (world["dir"] / "last-fold").read_text().strip() != OLD
+
+
+def test_a_session_that_edits_nothing_keeps_the_window(checked):
+    assert fold(checked, "none").returncode == 0, log(checked)
+    assert "the session made no edit; the window stays" in log(checked)
+    assert pushed(checked) is None and kept_window(checked)
+
+
+def test_a_run_that_cannot_list_the_private_repos_stops_before_a_session(checked):
+    assert fold(checked, "good", STUB_PRIVATE="").returncode == 1
+    assert "none can be recognized" in checked["ran"].stderr
+    assert sessions_run(checked) == 0 and kept_window(checked)
+
+
+@pytest.mark.parametrize("step", ["session-plan", "scan", "kept"])
+@pytest.mark.parametrize("code", [1, 2])
+def test_a_check_that_crashes_stops_the_run(checked, step, code):
+    """Exit 1 with nothing said is a crash of python, not a refusal with a reason."""
+    program(
+        checked["bin"] / "python3",
+        f'#!/bin/bash\n[ "$2" = {step} ] && exit {code}\nexec {sys.executable} "$@"\n',
+    )
+    assert fold(checked, "good good").returncode == 1
+    assert sessions_run(checked) == (0 if step == "session-plan" else 1)
+    assert pushed(checked) is None and kept_window(checked)
+
+
+def test_catalog_tests_that_do_not_run_are_not_given_to_a_repair(checked):
+    assert fold(checked, "good good", STUB_PYTEST="2").returncode == 1
+    assert "the catalog tests did not run (2)" in checked["ran"].stderr
+    assert sessions_run(checked) == 1 and pushed(checked) is None

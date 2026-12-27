@@ -153,7 +153,7 @@ def test_fold_plan_dedupes_against_the_catalog(tmp_path):
     assert plan["records"] == 7
     assert sorted(i["pr"] for i in plan["incidents"]["boundary-input"]) == ["1", "2"]
     assert list(plan["new_classes"]) == ["lost-lock"]
-    assert plan["new_seen_once"] == ["one-off"]
+    assert list(plan["new_seen_once"]) == ["one-off"]
     assert list(plan["unknown_slugs"]) == ["made-up-slug"]
     assert plan["retired_but_found"] == ["vacuous-guard"]
 
@@ -254,13 +254,22 @@ def test_checklist_leaves_out_retired_classes(tmp_path):
 
 SCAN_PLAN = {
     "incidents": {
-        "boundary-input": [{"repo": "brochure", "pr": "3"}, {"repo": "secret-proj", "pr": "4"}]
+        "boundary-input": [
+            {"owner": "", "repo": "brochure", "pr": "3", "line": "x"},
+            {"owner": "", "repo": "secret-proj", "pr": "4", "line": "x"},
+        ]
     },
     "new_classes": {},
     "unknown_slugs": {},
     "ladder": {"boundary-input": {"prs": ["other-priv#9", "techne#5"], "rung": "checklist"}},
 }
 CHECKER = ROOT / "scripts" / "check_private_names.py"
+
+
+def empty(tmp_path) -> pathlib.Path:
+    path = tmp_path / "before.md"
+    path.touch()
+    return path
 
 
 def scan(tmp_path, line: str, cwd: pathlib.Path | None = None) -> subprocess.CompletedProcess:
@@ -283,6 +292,10 @@ def scan(tmp_path, line: str, cwd: pathlib.Path | None = None) -> subprocess.Com
             str(CHECKER),
             "--owner",
             "acme",
+            "--private",
+            "a-private-one",
+            "--before",
+            str(empty(tmp_path)),
         ],
         input=f"--- a/x\n+++ b/x\n+{line}\n",
         capture_output=True,
@@ -300,7 +313,7 @@ def scan(tmp_path, line: str, cwd: pathlib.Path | None = None) -> subprocess.Com
         ("SecretProj#3", ["secret-proj"]),
         ("a private brochure monorepo r1 (2026-10-29): x", []),  # an ordinary word passes
         ("brochure#3 r1 (2026-10-29): x", ["brochure"]),  # as a slug it blocks
-        ("acme/brochure had it", ["brochure"]),
+        ("acme/brochure had it", ["acme/brochure", "brochure"]),
         ("other-priv#9 r1 (2026-10-29): x", ["other-priv"]),  # a ladder-only repo is scanned
         ("techne#5 r1 (2026-10-29): x", []),  # public
     ],
@@ -345,6 +358,10 @@ def test_a_folded_camel_case_repo_keeps_its_spelling_variants(tmp_path, line, bl
             str(CHECKER),
             "--owner",
             "acme",
+            "--private",
+            "a-private-one",
+            "--before",
+            str(catalog),
         ],
         input=f"+++ b/x\n+{line}\n",
         capture_output=True,
@@ -362,3 +379,91 @@ def test_counting_ignores_owner_and_case_while_the_plan_keeps_the_name(tmp_path)
     assert "no class found" in run(tmp_path, "checklist").stdout  # one PR, not two
     plan = json.loads(run(tmp_path, "fold", "--catalog", str(catalog)).stdout)
     assert {i["repo"] for i in plan["incidents"]["boundary-input"]} == {"Repo", "repo"}
+
+
+HELD = [
+    "src/valves/poll_loop.py: `readValveState` hangs when VALVE_LIMIT is unset",
+    "the drain in `quench` skips valve-map v3beta; see scripts/deploy",
+]
+LISTED = [
+    "tests/tools/build.sh: the exit code is lost, as in run_all and in a deploy",
+    "a read-only mount, and `quote_it` twice",
+]
+
+
+def refused(tmp_path, added: str, held=HELD, listed=LISTED, before="# Catalog\n") -> list[str]:
+    item = {"round": 1, "ts": "2026-12-01T00:00:00+00:00"}
+    rows = [{"owner": "acme", "repo": "techne", "pr": "1", "line": x, **item} for x in listed]
+    rows += [{"owner": "other-co", "repo": "tool-box", "pr": "2", "line": x, **item} for x in held]
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"incidents": {"a-b": rows}}))
+    old = tmp_path / "old.md"
+    old.write_text(before)
+    diff = "+++ b/x\n" + "".join(f"+{line}\n" for line in added.split("\n"))
+    out = subprocess.run(
+        [HOOK_PYTHON, str(LEDGER), "scan", "--plan", str(plan), "--public", "techne, pharos",
+         "--private", "a-private-one", "--checker", str(CHECKER), "--owner", "acme",
+         "--before", str(old)],
+        input=diff, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    assert out.returncode == (1 if out.stdout else 0), out.stderr
+    return out.stdout.splitlines()
+
+
+@pytest.mark.parametrize(
+    "added",
+    [
+        "it broke src/valves/poll_loop.py",
+        "it broke SRC/Valves/Poll_Loop.PY",
+        "it broke valves/poll_loop.py",
+        "it broke poll_loop.py",
+        "it broke the poll_loop",
+        "it broke PollLoop",
+        "it broke `src`/`valves`/`poll_loop.py`",
+        "it broke src/valves/\npoll_loop.py",
+        "it broke poll_\nloop.py",
+        "it broke poll\u200b_loop",
+        "it broke readvalvestate",
+        "it broke read_valve_state",
+        "it broke `readValveState`.",
+        "with valve_limit unset",
+        "in quench",  # one word, but code where it was found
+        "a valve map",
+        "the v3beta one",
+        "++ poll_loop.py",  # in a diff, an added line of its own that looks like a header
+        "tool-box had it",
+        "as in some-org/some-tool",
+        "see github.com/some-org/some-tool",
+        "see https://git.example.org/some-org/some-tool/issues/4",
+        "a tool of Other Co",  # the owner of a repo outside the list
+        "a cat/tee",
+    ],
+)
+def test_scan_refuses_text_no_listed_finding_has(tmp_path, added):
+    assert refused(tmp_path, added)
+
+
+@pytest.mark.parametrize(
+    "added",
+    [
+        "techne#1 r1 (2026-12-01): the exit code is lost in tests/tools/build.sh",
+        "a deploy, read-only, with quote_it",  # `deploy` is in a listed finding too
+        "the drain skips a valve when a limit is unset",  # plain words
+        "it broke acme/techne and techne/pharos: techne or pharos",
+        "3/4 of 12/12",
+        "an unlisted word: calibration",
+    ],
+)
+def test_scan_lets_ordinary_text_through(tmp_path, added):
+    assert refused(tmp_path, added) == []
+
+
+def test_scan_lets_through_what_the_catalog_already_says(tmp_path):
+    before = "# Catalog\nit broke poll_loop.py and some-org/some-tool\n"
+    assert refused(tmp_path, "poll_loop.py, some-org/some-tool", before=before) == []
+
+
+def test_a_repo_only_a_listed_finding_names_is_refused_whole_and_cut(tmp_path):
+    listed = [*LISTED, "as in some-org/some-tool"]
+    assert refused(tmp_path, "some-org/some-tool", listed=listed)
+    assert refused(tmp_path, "it broke some-tool", listed=listed) == ["some-tool"]

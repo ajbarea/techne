@@ -4,8 +4,11 @@
 # PRs this week. Usage: foldback.sh <techne clone>. Run by a systemd user timer
 # (docs/skills/elenchus.md). The curation session only reads and edits; commits, pushes, the
 # PR and the issues happen here, and nothing is pushed unless the catalog is the only file
-# changed, its tests pass and the name scans ran and found nothing. When the tests or a scan
-# refuse the edit, a second session gets their output and one try at a repair.
+# changed, it kept its budget and classes, its tests pass and the scans ran and found nothing.
+# When a check refuses the edit, a second session gets the output and one try at a repair.
+#
+# The catalog is written from findings of the repos on public-repos.txt alone: those are all the
+# sessions are given, and the PR counts the others. The scan of the edit is the second check.
 set -euo pipefail
 
 model=claude-opus-5-6
@@ -155,6 +158,12 @@ if [ -n "$gone" ]; then
     exit 1
 fi
 public="${listed//$'\n'/, }"
+private="$(gh repo list "$owner" --visibility private --limit 10000 --json name --jq '.[].name')"
+private="${private//$'\n'/, }"
+if [ -z "$private" ]; then
+    echo "gh lists no private repo of $owner, so none can be recognized" >&2
+    exit 1
+fi
 current="$state/catalog-$day.md"
 git -C "$repo" show "origin/main:$catalog" >"$current"
 plan="$state/plan-$day.json"
@@ -214,10 +223,23 @@ cleanup() {
     git -C "$repo" branch -D "${branch:?}" >/dev/null 2>&1 || true
 }
 wt="$fold_wt"
-# The curator reads a copy of the plan in a folder of its own, never the ledger or window.
+stop() {
+    echo "$1; nothing pushed" >&2
+    exit 1
+}
+words="$(git -C "$repo" rev-parse --path-format=absolute --git-path info/private-words)"
+judge=(--plan "$plan" --public "$public" --private "$private" --private-words "$words"
+    --checker "$wt/scripts/check_private_names.py" --owner "$owner" --before "$current")
+# The curator reads a plan made for it, in a folder of its own: never the ledger or the full plan.
 cur="$state/curate-$day"
 mkdir -p "$cur"
-cp "$plan" "$cur/plan.json"
+usable="$(python3 "$here/ledger.py" session-plan "${judge[@]}" --out "$cur/plan.json")" ||
+    stop "the session's plan could not be made"
+if [ "$usable" = 0 ]; then
+    echo "no finding since $since that the catalog can be written from, of $records, and no retirement"
+    advance "$until"
+    exit 0
+fi
 # Session prompt $1 with its paths and the repo list filled in.
 prompt() {
     sed -e "s|{plan}|$cur/plan.json|" -e "s|{failure}|$cur/failure.txt|" \
@@ -233,15 +255,11 @@ session() {
         --output-format text)
 }
 changes() { git -C "$wt" status --porcelain --ignored; }
-stop() {
-    echo "$1; nothing pushed" >&2
-    exit 1
-}
 fault="" # what the checks found wrong with the edit; not a file, which a full disk leaves empty
 # Every check of the edit, so that one repair sees all there is to fix: false when one refuses it,
 # with the reasons in fault. A check that could not run ends the job: no session can repair that.
 accepted() {
-    local out rc words
+    local out rc
     fault=""
     (cd "$wt" && uv sync -q) || stop "uv sync failed"
     rc=0
@@ -261,18 +279,22 @@ accepted() {
     1) fault+="private-name scan failed:"$'\n'"$out"$'\n' ;;
     *) stop "the private-name scan did not run ($rc): $out" ;;
     esac
-    # check_private_names.py knows only the owner's private repos; any repo in the plan that is
-    # not on the list (an org's or a teammate's) must not appear in the added lines either.
-    words="$(git -C "$repo" rev-parse --path-format=absolute --git-path info/private-words)" ||
-        stop "cannot find the private-words file"
+    # check_private_names.py knows only the owner's private repos. This reads the added lines for
+    # any other repo of the plan too, and for text that no finding of a listed repo has. Python
+    # exits 1 on a crash as well, but then it prints nothing here.
     rc=0
-    out="$(git -C "$wt" diff -U0 -- "$catalog" | python3 "$here/ledger.py" scan --plan "$plan" \
-        --public "$public" --private-words "$words" --checker "$wt/scripts/check_private_names.py" \
-        --owner "$owner")" || rc=$?
-    case "$rc" in
-    0) ;;
-    1) fault+="the edit names a repo that is not on the list of public repos:"$'\n'"$out"$'\n' ;;
-    *) stop "the plan-repo scan did not run ($rc)" ;;
+    out="$(git -C "$wt" diff -U0 -- "$catalog" | python3 "$here/ledger.py" scan "${judge[@]}")" || rc=$?
+    case "$rc:${out:+said}" in
+    0:) ;;
+    1:said) fault+="not in the catalog or in a finding of a listed repo:"$'\n'"$out"$'\n' ;;
+    *) stop "the scan of the edit did not run ($rc)" ;;
+    esac
+    rc=0
+    out="$(python3 "$here/ledger.py" kept --before "$current" --catalog "$wt/$catalog")" || rc=$?
+    case "$rc:${out:+said}" in
+    0:) ;;
+    1:said) fault+="the edit changed what a fold must keep:"$'\n'"$out"$'\n' ;;
+    *) stop "the check of the budget and the classes did not run ($rc)" ;;
     esac
     [ -z "$fault" ]
 }
@@ -288,8 +310,7 @@ $(head -n 12 <<<"$fault" | cut -c1-400)"
 session "$curate_seconds" 60 "$(prompt curate.md)" || stop "curation session failed or timed out"
 changed="$(changes)"
 if [ -z "$changed" ]; then
-    echo "curation changed nothing"
-    advance "$until"
+    echo "the session made no edit; the window stays at $since, so its findings are read again"
     exit 0
 fi
 [ "$changed" = " M $catalog" ] || stop "curation changed more than the catalog: $changed"
@@ -305,13 +326,12 @@ if ! accepted; then
     [ "$left" -gt 0 ] || refuse "the checks refused the edit, with no time left for a repair"
     session "$left" 30 "$(prompt repair.md)" || refuse "the repair session failed or timed out"
     changed="$(changes)"
-    # No change left would read as "nothing to fold" and lose the window's findings.
     [ "$changed" = " M $catalog" ] ||
         refuse "the repair undid the edit or changed more than the catalog (${changed:-no change})"
     accepted || refuse "the checks refused the edit again after one repair"
 fi
-left_out="$(python3 "$here/ledger.py" missed --plan "$plan" --catalog "$wt/$catalog" \
-    --public "$public")" || left_out="What this fold leaves out could not be counted."
+left_out="$(python3 "$here/ledger.py" missed "${judge[@]}" --catalog "$wt/$catalog")" ||
+    left_out="What this fold leaves out could not be counted."
 echo "$left_out"
 if [ -n "$dry" ]; then
     echo "dry run: would commit, push and open a PR with:"

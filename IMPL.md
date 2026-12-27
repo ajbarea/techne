@@ -1,15 +1,14 @@
 # The fold-back repairs its own refused edit (#714)
 
-Branch `fix/foldback-repair`, one PR to techne ("Fixes #714").
+Branch `fix/foldback-repair`, PR #715 ("Fixes #714").
 
 - Why: the daily fold-back had not succeeded since 10-30. #709 fixed its start; a rehearsal on 12-27 then failed the catalog's own test, because the session was given GitHub's list of public repos and the test had another.
-- Done: one list, `plugins/techne/skills/elenchus/scripts/public-repos.txt`, for the session and the test, compared with GitHub at each run; one repair session after a refusal, inside the unit's hour; the PR says what a fold leaves out (`ledger.py missed`); the schole unit starts the installed version; the model is named once in `foldback.sh`; the three board nits.
-- Checked: each new control removed once makes a test fail; one real rehearsal on 12-27 (dry run, copied state) passed every check in five minutes, with one session.
-- Not checked live: the repair, because the rehearsal's edit was accepted the first time.
-- Decided: a long window is not cut into parts. The rehearsal's session read 29% of a two-month plan, the end of each class; a class keeps only its three newest incidents, so folding the oldest part first ends in the same catalog. The PR counts what is left out.
-- Next: CI green, review, merge.
+- Done: one list, `plugins/techne/skills/elenchus/scripts/public-repos.txt`, for the session and the test, compared with GitHub at each run; one repair session after a refusal, inside the unit's hour; the schole unit starts the installed version; the model is named once in `foldback.sh`; the three board nits.
+- Done in review round 1: the job checks more before it publishes. The sessions get a plan made from the findings of the listed repos (`ledger.py session-plan`), the scan reads the edit's text and not only repo names, the budget line and every class heading are kept (`ledger.py kept`), a check that crashes stops the run, a session without an edit keeps the window, and the PR counts everything a fold leaves out (`ledger.py missed`).
+- Decided: a long window is not cut into parts. A class keeps only its three newest incidents, so folding the oldest part first ends in much the same catalog.
+- Not checked live: a session on the new plan, and a repair. The one real rehearsal (dry run, copied state) was before review round 1.
+- Next: review round 2, merge, then update the installed techne plugin: the timer runs the installed copy. Nothing else on the machine needs a change.
 - Verify: `uv run pytest -q tests/test_elenchus_foldback.py tests/test_bug_classes.py tests/test_elenchus_ledger.py tests/test_board_script.py tests/test_schole_remind.py`.
-- After the merge: update the installed techne plugin (the timer runs the installed copy), and copy `schole-remind.service` again to `~/.config/systemd/user/`. `techne-board-sync.service` there still starts the newest folder by date; it is not in this repo.
 
 ## Merged before it, one step open
 
