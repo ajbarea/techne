@@ -29,7 +29,7 @@ The skill anchors on your most recent comment, review, opened issue or PR, merge
 
 | Bucket | Meaning |
 |---|---|
-| ⏳ Waiting on you | A review to answer (including a review someone explicitly requested from you, even the first you are ever asked for on that repo), a question addressed to you, your own approved PR still sitting unmerged, or your PR that someone else's merge silently broke. |
+| ⏳ Waiting on you | A review to answer (including a review someone explicitly requested from you, even the first you are ever asked for on that repo), a question addressed to you, your own approved PR still sitting unmerged where you can merge it, or your PR that someone else's merge silently broke. |
 | 🔵 Waiting on them | Your PR awaiting review, your unanswered question, or blocking items you raised that are still unaddressed. |
 | ✅ No action | Merged, closed, informational, or your own activity. |
 
@@ -44,13 +44,15 @@ Four surfaces, because a comment-only sweep misses the quiet events:
 
 It also reports standing state -- open PRs and open issues -- separately from events, because an item nobody answered produces no event at all. An issue you filed and nobody replied to is waiting on them just as much as a blocking review is, and it will never appear in a list of things that happened.
 
+For each open PR it lists what every reviewer last said and when, whether they commented after it, whether they were asked again, and whether they are a bot. GitHub's one-word `reviewDecision` is never read alone: it can be blank or `REVIEW_REQUIRED` while a reviewer asks for changes. These are facts to read, never a verdict that a PR is ready to merge.
+
 The fourth is the one hand-runs forget. A teammate can merge four PRs and silently address five review items without writing a word.
 
 All four come from a single GraphQL call in `scripts/sweep.py`, rather than the two REST calls per open PR the surfaces would otherwise cost. The same call carries each open PR's CI rollup and merge state, so reporting never costs a follow-up `gh pr view`.
 
 The scan spans every PR and issue state, not just open ones, newest-updated first. That is deliberate: a blocking review posted moments before someone merged lives on a merged PR, and an open-only scan would never see it.
 
-It also reads your permission on the repo and any review explicitly requested from you. Where you hold write access, every open PR of someone else's that nobody has reviewed is listed under **🔍 No review yet**, oldest first. Being asked is not a precondition: an unreviewed PR is a gap in the team's review ceremony whoever ends up filling it, and it is a standing state rather than an event, so it appears even on a quiet sweep that reports no new activity.
+It also reads your permission on the repo and any review explicitly requested from you. Where you hold write access, every open PR of someone else's that no person has reviewed is listed under **🔍 No review yet**, oldest first, and says so when only bots have reviewed it. Being asked is not a precondition: an unreviewed PR is a gap in the team's review ceremony whoever ends up filling it, and it is a standing state rather than an event, so it appears even on a quiet sweep that reports no new activity.
 
 The catch-up names the gap and stops there. Running the review itself is [`techne:elenchus`](elenchus.md).
 
@@ -60,10 +62,10 @@ The catch-up names the gap and stops there. Running the review itself is [`techn
 |---|---|
 | `--since ISO8601` | Override the anchor instead of deriving it from your last activity. |
 | `--window-days N` | Cap how far back the anchor may reach (default 30). |
-| `--max-events N` | Cap returned events (default 80). Anything mentioning you, or on an item you opened, is kept regardless. |
+| `--max-events N` | Cap returned events (default 80). The cap never drops one that mentions you or is on an item you opened. |
 | `--prs N` / `--issues N` | Widen the scan past the default 50 each. |
 
-The report states explicitly when a scan was truncated, events were omitted, state changes were collapsed, or the window was capped. A partial answer is always labelled as one.
+The report states explicitly when a scan was truncated, GitHub refused the full query and a smaller one was asked, the comments, reviews, threads or review requests of any scanned PR or issue, open or not, filled their page so older ones may be missing (each is listed as `cut_off`), events were omitted, state changes were collapsed, or the window was capped. A partial answer is always labelled as one.
 
 ## What it will not do
 

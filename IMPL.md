@@ -7,6 +7,11 @@ Branch `fix/arxiv-705`, one PR to techne.
 - Edit `plugins/techne/_shared/scholarly.py` only, then copy it to graphe and heuresis; `make guards` compares them.
 - Verify: `uv run pytest tests/test_scholarly.py tests/test_heuresis_pool.py tests/test_heuresis_cli.py`, then `scholarly.py arxiv "federated poisoning benchmark"` prints papers.
 
+## Branch `fix/small-1226`: #338 and #518, PR #704
+
+- Done: catchup reports what each reviewer last said, whatever `reviewDecision` says, and what a full page or a refused query cut off. It gives facts, never a verdict that a PR is ready: a `ready_to_merge` field was wrong in three review rounds and is gone. schole's DUE and PASTDUE states are tested and documented, `state unknown` included.
+- Next: a fresh review round, then merge. Verify: `uv run pytest tests/test_catchup_sweep.py tests/test_schole_d2l.py`.
+
 ## Cleanup work, carried over
 
 #687, #693 and #699 are merged (#692, #694, #701), part of klepsydra#621. `--auto`, `--apply` and clean mode stay banned for everyone until the orchestrator says the ban is over, and until then the survey runs on real repos with `--no-fetch` only, from the installed copy (705b5ad7).
