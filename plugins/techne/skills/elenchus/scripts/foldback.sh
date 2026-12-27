@@ -21,9 +21,6 @@ if [ -f "$log" ] && [ "$(stat -c %s "$log")" -gt 1048576 ]; then
     mv -f "$log" "$log.1"
 fi
 exec 3>&2 >>"$log" 2>&1 # 3 is the journal, when a timer runs this
-exec 9>"$state/foldback.lock"
-flock -n 9 || { echo "== $(date -Is) another fold-back is running: stop"; exit 0; }
-echo "== $(date -Is) fold-back starts"
 wt="" # the worktree to remove at the end, once there is one
 on_exit() {
     rc=$?
@@ -33,29 +30,52 @@ on_exit() {
     fi
 }
 trap on_exit EXIT
+exec 9>"$state/foldback.lock"
+flock -n 9 || { echo "== $(date -Is) another fold-back is running: stop"; exit 0; }
+echo "== $(date -Is) fold-back starts"
 
 # systemd gives a user service a PATH without the user's own folders (systemd.exec(5), $PATH),
 # and claude and uv live in those. Look where their installers put them (the newest Node when
 # nvm has several), then ask the user's own shell, which knows any other install.
 nvm="${NVM_DIR:-$HOME/.nvm}/versions/node"
 shell="${SHELL:-/bin/bash}"
-shell_finds() { # its startup files may print, wait for a terminal or leave a child running
+# Path $1 is program $2: an executable file of that name that only the user or root can write to,
+# in a folder of which the same is true. A group is the user's own when it has the user's name.
+usable() {
+    [ "${1##*/}" = "$2" ] && [ -f "$1" ] && [ -x "$1" ] || return
+    local owner group mode others
+    while read -r owner group mode; do
+        others=022
+        if [ "$group" = "$(id -un)" ]; then others=002; fi
+        if { [ "$owner" != 0 ] && [ "$owner" != "$UID" ]; } || [ $((8#$mode & 8#$others)) != 0 ]; then
+            echo "not using $1: another user can write to it or to its folder" >&2
+            return 1
+        fi
+    done < <(stat -Lc '%u %G %a' -- "$1" "${1%/*}")
+}
+known_places() { # where installers put program $1, best first
+    echo "$HOME/.local/bin/$1"
+    printf '%s\n' "$nvm"/*/"bin/$1" | sort -rV
+}
+# Startup files may print, wait for a terminal or leave a child running, so the answer goes to a
+# file, and every path in it is only a candidate.
+shell_finds() {
     setsid -w timeout -k 2 "${ELENCHUS_SHELL_SECONDS:-10}" "$shell" -lic "command -v $1" \
         </dev/null >"$state/shell-finds" 2>/dev/null 3>&- 9>&- || true
-    grep '^/' "$state/shell-finds" | tail -n 1
+    grep '^/' "$state/shell-finds" || true
 }
 have() { # true when program $1 can be run by name, after adding its folder to PATH if need be
     command -v "$1" >/dev/null && return
-    local dir found=""
-    while IFS= read -r dir; do
-        if [ -f "$dir/$1" ] && [ -x "$dir/$1" ]; then
-            found="$dir/$1"
-            break
-        fi
-    done < <(echo "$HOME/.local/bin"; printf '%s\n' "$nvm"/*/bin | sort -rV)
-    [ -n "$found" ] || found="$(shell_finds "$1")"
-    [ -x "$found" ] || return
-    PATH="$PATH:$(dirname "$found")"
+    local source path
+    for source in known_places shell_finds; do # the shell is asked only when it has to be
+        while IFS= read -r path; do
+            if usable "$path" "$1"; then
+                PATH="$PATH:${path%/*}"
+                return
+            fi
+        done <<<"$("$source" "$1")"
+    done
+    return 1
 }
 missing=""
 for program in claude uv gh git python3; do

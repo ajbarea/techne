@@ -235,13 +235,31 @@ def gh(args: list[str], budget: Budget, stdin: str | None = None, cap: float = G
     """gh's stdout, or BoardError with one short reason."""
     proc = _run_gh(args, budget, stdin, cap)
     if proc.returncode != 0:
-        why = reason(proc.stderr or proc.stdout)
-        if "secondary rate limit" in why.lower():
-            raise RateLimited(why)
-        if "rate limit" in why.lower():
-            raise RateLimited(f"{why} ({limit_reset(budget)})")
-        raise BoardError(why)
+        raise refusal(proc.stderr or proc.stdout, {}, budget)
     return proc.stdout
+
+
+# The limit on creating things sends no header and is in no list of GitHub's; gh's maintainers
+# say to look for its message (https://github.com/cli/cli/issues/4801).
+_SECONDARY = ("secondary rate limit", "submitted too quickly")
+
+
+def refusal(message: str, headers: dict[str, str], budget: Budget) -> BoardError:
+    """The error for a call GitHub or gh refused. A rate limit is known by the headers GitHub
+    documents for it, and by its message where gh shows no headers or GitHub sends none."""
+    why = reason(message)
+    if "retry-after" in headers:
+        return RateLimited(f"{why} (GitHub asks to wait {headers['retry-after']} s)")
+    reset = headers.get("x-ratelimit-reset", "")
+    if headers.get("x-ratelimit-remaining") == "0" and reset.isdigit():
+        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(reset)))
+        return RateLimited(f"{why} (it resets at {when})")
+    spent = headers.get("x-ratelimit-remaining") == "0"
+    if spent or any(words in message.lower() for words in _SECONDARY):
+        return RateLimited(f"{why} (GitHub gave no time: wait up to an hour)")
+    if "rate limit" in message.lower():
+        return RateLimited(f"{why} ({limit_reset(budget)})")
+    return BoardError(why)
 
 
 def limit_reset(budget: Budget) -> str:
@@ -284,8 +302,18 @@ def forget_ids(board: Board) -> None:
         pass
 
 
+# One point, where `gh project view` and `gh project field-list` cost 104 between them.
+BOARD_IDS = """
+query($owner: String!) {
+  repositoryOwner(login: $owner) { ... on ProjectV2Owner { projectV2(number: %d) {
+    id field(name: "%s") { ... on ProjectV2SingleSelectField { id options { id name } } }
+  } } }
+}
+"""
+
+
 def board_ids(board: Board, budget: Budget, refresh: bool = False) -> BoardIds:
-    """The project, Status field and option IDs, from the cache or from gh (then cached)."""
+    """The project, Status field and option IDs, from the cache or from GitHub (then cached)."""
     path = cache_file(board)
     if not refresh:
         try:
@@ -293,11 +321,13 @@ def board_ids(board: Board, budget: Budget, refresh: bool = False) -> BoardIds:
             return BoardIds(data["project_id"], data["field_id"], dict(data["options"]))
         except (OSError, ValueError, KeyError, TypeError):
             pass
-    num = str(board.number)
-    project = gh_json(["project", "view", num, "--owner", board.owner], budget)
-    fields = gh_json(["project", "field-list", num, "--owner", board.owner], budget)
-    status = status_field(fields)
-    if status is None:
+    query = BOARD_IDS % (board.number, STATUS_FIELD)
+    data = graphql(query, [f"owner={board.owner}"], budget)
+    project = (data.get("repositoryOwner") or {}).get("projectV2")
+    if not project:
+        raise BoardError(f"GitHub shows no project {board.owner}#{board.number}")
+    status = project.get("field")
+    if not status:
         raise BoardError(f"board {board.owner}#{board.number} has no {STATUS_FIELD} field")
     ids = BoardIds(
         str(project["id"]),
@@ -326,28 +356,32 @@ def status_field(fields: dict) -> dict | None:
     return None
 
 
-def set_status(board: Board, item_id: str, status: str, budget: Budget) -> None:
-    """Set the item's Status; on a stale cache, look the IDs up again once."""
-    for refresh in (False, True):
-        ids = board_ids(board, budget, refresh=refresh)
-        option = ids.options.get(status)
+SET_STATUS = """
+mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
+  updateProjectV2ItemFieldValue(input: {
+    projectId: $project, itemId: $item, fieldId: $field, value: {singleSelectOptionId: $option}
+  }) { projectV2Item { id } }
+}
+"""
+
+
+def set_status(
+    board: Board, item_id: str, status: str, budget: Budget, ids: BoardIds | None = None
+) -> None:
+    """Set the item's Status. Without IDS it uses the cached ones, and looks them up again once
+    when they turn out stale."""
+    for refresh in (False, True) if ids is None else (True,):
+        use = ids or board_ids(board, budget, refresh=refresh)
+        option = use.options.get(status)
         if option is None:
             if refresh:
                 raise BoardError(
                     f"board has no {STATUS_FIELD} option '{status}'; run /techne:board init"
                 )
             continue
+        fields = [f"project={use.project_id}", f"item={item_id}", f"field={use.field_id}"]
         try:
-            gh(
-                [
-                    "project", "item-edit",
-                    "--id", item_id,
-                    "--project-id", ids.project_id,
-                    "--field-id", ids.field_id,
-                    "--single-select-option-id", option,
-                ],
-                budget,
-            )  # fmt: skip
+            graphql(SET_STATUS, [*fields, f"option={option}"], budget)
             return
         except BoardError as exc:
             if refresh or str(exc) == SCOPE_FIX or isinstance(exc, RateLimited):
@@ -362,6 +396,23 @@ def add_item(board: Board, url: str, budget: Budget) -> str:
     item_id = item.get("id") if isinstance(item, dict) else None
     if not isinstance(item_id, str):
         raise BoardError("`gh project item-add` returned no item id")
+    return item_id
+
+
+ADD = """
+mutation($project: ID!, $content: ID!) {
+  addProjectV2ItemById(input: {projectId: $project, contentId: $content}) { item { id } }
+}
+"""
+
+
+def add_node(ids: BoardIds, node_id: str, budget: Budget) -> str:
+    """The board item ID for the issue or PR with NODE_ID, adding it when absent: one request,
+    where add_item takes four. IDS must be fresh: a wrong project ID adds it to another board."""
+    data = graphql(ADD, [f"project={ids.project_id}", f"content={node_id}"], budget)
+    item_id = ((data.get("addProjectV2ItemById") or {}).get("item") or {}).get("id")
+    if not isinstance(item_id, str):
+        raise BoardError("GitHub added the item and returned no item id")
     return item_id
 
 
@@ -386,13 +437,19 @@ IDS_PER_QUERY = 100  # the most `nodes` takes
 
 
 def graphql(query: str, fields: list[str], budget: Budget, cap: float = GH_TIMEOUT) -> dict:
-    """The `data` of a GraphQL answer; FIELDS are gh's key=value pairs."""
-    args = ["api", "graphql", "-f", f"query={query}"]
+    """The `data` of a GraphQL answer; FIELDS are gh's key=value pairs. The answer's headers
+    tell a rate limit from another refusal."""
+    args = ["api", "graphql", "--include", "-f", f"query={query}"]
     for field in fields:
         args += ["-f", field]
-    out = gh(args, budget, cap=cap)
+    proc = _run_gh(args, budget, None, cap)
+    head, _, body = proc.stdout.partition("\n\n")
+    if proc.returncode != 0:
+        lines = (line.partition(":") for line in head.splitlines())
+        headers = {name.lower(): value.strip() for name, _, value in lines}
+        raise refusal(proc.stderr or body, headers, budget)
     try:
-        return json.loads(out).get("data") or {}
+        return json.loads(body).get("data") or {}
     except (ValueError, AttributeError) as exc:
         raise BoardError("`gh api graphql` printed no JSON") from exc
 
@@ -417,16 +474,16 @@ def on_board(board: Board, url: str, budget: Budget) -> bool:
     return item_on(data.get("resource") or {}, project_id, url) is not None
 
 
-def items_on_board(board: Board, ids: list[str], budget: Budget, cap: float) -> dict[str, Item]:
-    """{node ID: its item on BOARD} for the issues and PRs IDS, archived items included; one
-    that is not on the board is left out. It costs one API point per 100 IDS, whatever the size
-    of the board. Raises unless GitHub answered for every ID."""
+def items_on_board(
+    ids: BoardIds, node_ids: list[str], budget: Budget, cap: float
+) -> dict[str, Item]:
+    """{node ID: its item on the board} for the issues and PRs NODE_IDS, archived items included;
+    one that is not on the board is left out. It costs one API point per 100, whatever the size
+    of the board. Raises unless GitHub answered for every one. IDS must be fresh: under a wrong
+    project ID every item looks absent."""
     found: dict[str, Item] = {}
-    if not ids:
-        return found
-    project_id = board_ids(board, budget).project_id
-    for start in range(0, len(ids), IDS_PER_QUERY):
-        batch = ids[start : start + IDS_PER_QUERY]
+    for start in range(0, len(node_ids), IDS_PER_QUERY):
+        batch = node_ids[start : start + IDS_PER_QUERY]
         data = graphql(MEMBERSHIPS, [f"ids[]={i}" for i in batch], budget, cap)
         nodes = data.get("nodes") or []
         if len(nodes) != len(batch):
@@ -436,7 +493,7 @@ def items_on_board(board: Board, ids: list[str], budget: Budget, cap: float) -> 
         for node_id, node in zip(batch, nodes):  # noqa: B905  # strict= needs 3.10
             if not node:
                 raise BoardError(f"GitHub could not show the issue or PR with ID {node_id}")
-            item = item_on(node, project_id, f"the issue or PR with ID {node_id}")
+            item = item_on(node, ids.project_id, f"the issue or PR with ID {node_id}")
             if item:
                 found[node_id] = item
     return found

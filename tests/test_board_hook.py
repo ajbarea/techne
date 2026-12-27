@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from conftest import BOARD_TOML, HOOK_PYTHON, ROOT, GhStub, board_rules
+from conftest import board_edits as edits
 
 PLUGIN = ROOT / "plugins" / "techne"
 # The hook reads techne.toml with tomllib only, so below python3 3.11 it never files anything;
@@ -47,17 +48,6 @@ def run_hook(stub: GhStub, command: str, stdout: str) -> subprocess.CompletedPro
     )
 
 
-def edits(stub: GhStub) -> list[tuple[str, str]]:
-    """(item id, option id) for each item-edit call."""
-    out = []
-    for argv in stub.argvs():
-        if argv[:2] == ["project", "item-edit"]:
-            out.append(
-                (argv[argv.index("--id") + 1], argv[argv.index("--single-select-option-id") + 1])
-            )
-    return out
-
-
 @pytest.fixture
 def board(gh_stub: GhStub) -> GhStub:
     gh_stub.config(BOARD_TOML)
@@ -74,9 +64,6 @@ def test_issue_url_goes_on_as_issue(board: GhStub):
     assert add == [["project", "item-add", "7", "--owner", "ajbarea", "--url", url, "--format",
                     "json"]]  # fmt: skip
     assert edits(board) == [("PVTI_5", "o_issue")]
-    edit = next(a for a in board.argvs() if a[:2] == ["project", "item-edit"])
-    assert edit[edit.index("--project-id") + 1] == "PVT_7"
-    assert edit[edit.index("--field-id") + 1] == "F_STATUS"
 
 
 @files
@@ -165,7 +152,7 @@ def test_several_urls_each_get_their_status(board: GhStub):
     assert proc.returncode == 0 and proc.stdout == ""
     assert edits(board) == [("PVTI_1", "o_issue"), ("PVTI_2", "o_pr")]
     # the IDs are looked up once and cached for every later call
-    assert sum(a[:2] == ["project", "field-list"] for a in board.argvs()) == 1
+    assert sum("owner=ajbarea" in a for a in board.argvs()) == 1
 
 
 @files
@@ -190,7 +177,7 @@ def test_cached_ids_skip_the_lookup(board: GhStub):
     assert [a[:2] for a in board.argvs()] == [
         ["api", "graphql"],
         ["project", "item-add"],
-        ["project", "item-edit"],
+        ["api", "graphql"],
     ]
 
 
@@ -300,8 +287,8 @@ def test_an_item_already_on_the_board_is_never_moved(board: GhStub):
     board.rules([on_board(3), *board_rules()])
     proc = run_hook(board, "gh pr create --fill", "https://github.com/ajbarea/techne/pull/3\n")
     assert proc.returncode == 0 and proc.stdout == ""
-    assert not any(a[:2] in (["project", "item-add"], ["project", "item-edit"])
-                   for a in board.argvs())  # fmt: skip
+    assert edits(board) == []
+    assert not any(a[:2] == ["project", "item-add"] for a in board.argvs())
 
 
 @pytest.mark.parametrize(

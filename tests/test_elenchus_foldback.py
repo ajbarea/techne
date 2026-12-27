@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import datetime as dt
 import fcntl
+import getpass
+import grp
 import json
+import os
 import pathlib
 import subprocess
 import time
@@ -94,6 +97,7 @@ def run(world, **env) -> subprocess.CompletedProcess:
     return subprocess.run(
         ["bash", str(FOLDBACK), str(world["repo"])],
         env=full,
+        input="",
         capture_output=True,
         text=True,
         timeout=60,
@@ -221,7 +225,8 @@ def test_the_timer_finds_claude_wherever_it_is_installed(world, install):
         (world["home"] / ".bash_profile").write_text(". ~/.bashrc\n")
         (world["home"] / ".bashrc").write_text(
             "case $- in *i*) ;; *) return ;; esac\necho welcome\n"
-            'PATH="$PATH:$HOME/tools/node/bin"\ntrap "echo bye" EXIT\n'
+            'PATH="$PATH:$HOME/tools/node/bin"\n'
+            'trap "echo bye; echo $HOME; echo /usr/bin/env" EXIT\n'
         )
     seed_state(world)
     finding(world)
@@ -271,3 +276,136 @@ def test_a_shell_that_hangs_does_not_hang_the_run(world):
     assert run(world, SHELL=str(shell), ELENCHUS_SHELL_SECONDS="1").returncode == 1
     assert time.monotonic() - start < 20
     assert "cannot find claude" in log(world)
+
+
+def test_a_path_a_startup_file_prints_is_not_taken_for_the_program(world):
+    """A profile that prints its home and a tool's path passed them off as claude."""
+    (world["home"] / ".local" / "bin" / "claude").unlink()
+    other = program(world["home"] / "claude-tools" / "run", "#!/bin/bash\n")
+    gone = world["home"] / "gone" / "claude"
+    folder = world["home"] / "a-folder" / "claude"
+    folder.mkdir(parents=True)
+    text = program(world["home"] / "notes" / "claude", "not a program\n")
+    text.chmod(0o644)
+    (world["home"] / ".bash_profile").write_text(
+        f"echo $HOME; echo /usr/bin/env; echo {other}; echo {gone}; echo {folder}; echo {text}\n"
+    )
+    seed_state(world)
+    finding(world)
+    assert run(world).returncode == 1
+    assert "cannot find claude" in log(world)
+    assert not (world["repo"] / ".claude" / "worktrees").exists()
+
+
+@pytest.mark.parametrize("place", [".local/bin", ".nvm/versions/node/v24.1.0/bin", "tools"])
+@pytest.mark.parametrize("mode", [0o757, 0o777])
+def test_a_program_others_could_replace_is_refused_and_named(world, place, mode):
+    """The job runs claude with the user's sign-in, so the file must be the user's own."""
+    (world["home"] / ".local" / "bin" / "claude").unlink()
+    claude = program(world["home"] / place / "claude", CLAUDE)
+    (world["home"] / ".bash_profile").write_text(f"PATH=$PATH:{world['home']}/tools\n")
+    program(world["bin"] / "uv", UV)  # uv is found, whatever .local/bin allows
+    claude.parent.chmod(mode)
+    seed_state(world)
+    finding(world)
+    assert run(world).returncode == 1
+    assert f"not using {claude}: another user can write to it or to its folder" in log(world)
+    assert "cannot find claude" in log(world) and ran(world, "claude") == ""
+
+
+def test_a_program_file_others_can_write_to_is_refused(world):
+    claude = world["home"] / ".local" / "bin" / "claude"
+    claude.chmod(0o757)
+    seed_state(world)
+    assert run(world).returncode == 1
+    assert f"not using {claude}: another user can write to it" in log(world)
+    assert ran(world, "claude") == ""
+
+
+def test_a_folder_of_the_users_own_group_is_accepted(world):
+    """Where the user's files get a group of their own (umask 002), 775 is still theirs alone."""
+    folder = world["home"] / ".local" / "bin"
+    folder.chmod(0o775)
+    own = folder.group() == getpass.getuser()
+    seed_state(world)
+    assert run(world).returncode == (0 if own else 1), log(world)
+
+
+def test_a_folder_another_group_can_write_to_is_refused(world):
+    others = [g for g in os.getgroups() if grp.getgrgid(g).gr_name != getpass.getuser()]
+    if not others:
+        pytest.skip("this user is in no group but its own")
+    folder = world["home"] / ".local" / "bin"
+    os.chown(folder, -1, others[0])
+    folder.chmod(0o775)
+    seed_state(world)
+    assert run(world).returncode == 1
+    assert "another user can write to it or to its folder" in log(world)
+
+
+@pytest.mark.parametrize("missing", ["gh", "git", "python3"])
+def test_a_missing_system_program_is_named_too(world, missing):
+    tools = world["stub"] / "tools"
+    tools.mkdir()
+    for folder in ("/usr/bin", "/bin"):
+        for name in ("bash", "cat", "date", "flock", "git", "grep", "id", "mkdir", "mv", "python3",
+                     "setsid", "sort", "stat", "tail", "timeout"):  # fmt: skip
+            source = pathlib.Path(folder, name)
+            if source.exists() and name != missing and not (tools / name).exists():
+                (tools / name).symlink_to(source)
+    if missing != "gh":
+        program(tools / "gh", GH)
+    seed_state(world)
+    shell = program(world["stub"] / "sh", "#!/bin/bash\n")
+    assert run(world, PATH=str(tools), SHELL=str(shell)).returncode == 1
+    assert f"\ncannot find {missing}: looked in" in log(world)
+
+
+def test_the_shell_is_asked_apart_from_the_terminal(world):
+    """Run by hand, an interactive shell would stop to wait for the terminal the run has."""
+    (world["home"] / ".local" / "bin" / "claude").unlink()
+    told = world["stub"] / "told"
+    ask = f"echo $(ps -o sid= -p $$) $(readlink /proc/$$/fd/0) >{told}"
+    seed_state(world)
+    run(world, SHELL=str(program(world["stub"] / "sh", f"#!/bin/bash\n{ask}\n")))
+    session, stdin = told.read_text().split()
+    assert int(session) != os.getsid(0) and stdin == "/dev/null"
+
+
+def test_the_shell_is_asked_only_when_it_has_to_be(world):
+    shell = program(world["stub"] / "sh", f"#!/bin/bash\ntouch {world['stub']}/asked\n")
+    seed_state(world)
+    assert run(world, SHELL=str(shell)).returncode == 0, log(world)
+    assert not (world["stub"] / "asked").exists()
+
+
+def test_the_users_folders_do_not_replace_the_systems_programs(world):
+    for name in ("git", "python3", "timeout"):
+        program(
+            world["home"] / ".local" / "bin" / name, f"#!/bin/bash\ntouch {world['stub']}/shadow\n"
+        )
+    seed_state(world)
+    finding(world)
+    assert run(world, ELENCHUS_DRY_RUN="1").returncode == 0, log(world)
+    assert not (world["stub"] / "shadow").exists()
+
+
+def test_a_lock_file_that_cannot_be_opened_reaches_the_journal(world):
+    seed_state(world)
+    (world["dir"] / "foldback.lock").mkdir()
+    proc = run(world)
+    assert proc.returncode != 0
+    assert "foldback.lock" in proc.stderr
+
+
+def test_a_child_the_shell_leaves_behind_holds_nothing(world):
+    """A startup file may start an agent that lives on: it must hold neither the lock nor the
+    journal."""
+    (world["home"] / ".local" / "bin" / "claude").unlink()
+    shell = program(world["stub"] / "sh", "#!/bin/bash\nsleep 15 &\n")
+    seed_state(world)
+    start = time.monotonic()
+    assert run(world, SHELL=str(shell)).returncode == 1
+    assert time.monotonic() - start < 10  # the run's output is read to its end
+    with (world["dir"] / "foldback.lock").open() as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -524,6 +524,7 @@ class GhStub:
             "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
             "HOME": str(self.home),
             "XDG_CACHE_HOME": str(tmp_path / "cache"),
+            "XDG_STATE_HOME": str(tmp_path / "state"),
             "LANG": "C.UTF-8",
             "PYTHONDONTWRITEBYTECODE": "1",
             "GH_STUB_LOG": str(self.log),
@@ -556,9 +557,9 @@ BOARD_OPTIONS = {"Idea": "o_idea", "Issue": "o_issue", "In PR": "o_pr", "Merged"
 
 
 def board_rules(options: Mapping[str, str] = BOARD_OPTIONS) -> list[dict]:
-    """gh answers for a board whose Status field holds OPTIONS: view, field-list, item-add
-    (item id PVTI_<n> from the URL's number), item-edit, and a membership query that finds
-    no item on the board."""
+    """gh answers for a board whose Status field holds OPTIONS: its IDs, field-list, item-add
+    (item id PVTI_<n> from the URL's number), the two mutations (node N_<n> becomes item
+    PVTI_<n>), and a membership query that finds no item on the board."""
     fields = {
         "fields": [
             {"id": "F_TITLE", "name": "Title", "type": "ProjectV2Field"},
@@ -571,10 +572,12 @@ def board_rules(options: Mapping[str, str] = BOARD_OPTIONS) -> list[dict]:
         ],
         "totalCount": 2,
     }
+    status = {k: v for k, v in fields["fields"][1].items() if k in ("id", "options")}
+    ids = {"data": {"repositoryOwner": {"projectV2": {"id": "PVT_7", "field": status}}}}
     rules: list[dict] = [
-        {"match": ["project", "view"], "stdout": json.dumps({"id": "PVT_7", "number": 7})},
+        {"match": ["api", "graphql", "owner=ajbarea"], "stdout": json.dumps(ids)},
         {"match": ["project", "field-list"], "stdout": json.dumps(fields)},
-        {"match": ["project", "item-edit"], "stdout": "{}"},
+        {"match": ["api", "graphql", "field=F_STATUS"], "stdout": '{"data": {}}'},
     ]
     for n in range(1, 10):
         rules.append(
@@ -583,9 +586,27 @@ def board_rules(options: Mapping[str, str] = BOARD_OPTIONS) -> list[dict]:
                 "stdout": json.dumps({"id": f"PVTI_{n}", "type": "Issue"}),
             }
         )
+        added = {"data": {"addProjectV2ItemById": {"item": {"id": f"PVTI_{n}"}}}}
+        rules.append(
+            {
+                "match": ["api", "graphql", "project=PVT_7", f"content=N_{n}"],
+                "stdout": json.dumps(added),
+            }
+        )
     absent = {"data": {"resource": {"projectItems": {"nodes": []}}}}
     rules.append({"match": ["api", "graphql"], "stdout": json.dumps(absent)})
     return rules
+
+
+def board_edits(stub: GhStub) -> list[tuple[str, str]]:
+    """(item id, option id) for each Status that was set, all on board PVT_7's Status field."""
+    out = []
+    for argv in stub.argvs():
+        values = dict(a.split("=", 1) for a in argv if "=" in a)
+        if "option" in values:
+            assert (values["project"], values["field"]) == ("PVT_7", "F_STATUS")
+            out.append((values["item"], values["option"]))
+    return out
 
 
 def proc_state(pid: int) -> str:
