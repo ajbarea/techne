@@ -106,6 +106,7 @@ extra-paths = ["tests", "plugins/epistole", "plugins/heuresis", "plugins/schole"
     "tests/test_secret_guard.py",
     "tests/test_denial_log.py",
     "tests/test_phylax_conformance.py",
+    "tests/test_elenchus_secret_check.py",
 ]
 "plugins/phylax/hooks/jsonl_log.py" = ["tests/test_denial_log.py"]
 "plugins/phylax/hooks/model_guard.py" = [
