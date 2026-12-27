@@ -29,6 +29,15 @@ def by_name(name: str) -> Source | None:
     return next((s for group in REGISTRY.values() for s in group if s.name == name), None)
 
 
+# How much of a refused query its note repeats: one that draws a 414 is thousands of characters.
+NOTED = 80
+
+
+def _query_refused(exc: Exception) -> bool:
+    """The source refused this one query: it had no word to search for, or drew a 400 or 414."""
+    return type(exc).__name__ == "QueryError" or getattr(exc, "status", None) in (400, 414)
+
+
 def run_queries(
     sources: list[Source], queries: list[str], limit: int
 ) -> tuple[list[tuple[str, Record]], list[Coverage]]:
@@ -44,23 +53,44 @@ def run_queries(
         if not ok:
             coverage.append(Coverage(source.name, "skipped", note=why))
             continue
-        hits, error, attempted = 0, "", 0
+        found: list[Record] = []
+        refused: list[str] = []
+        left_out: list[str] = []  # words the source was not asked for
+        attempted, down = 0, ""
         for query in queries:
             attempted += 1
+            if words := getattr(source, "left_out", None):
+                left_out += words(query)
             try:
-                found = source.search(query, limit)
+                answer = source.search(query, limit)
             except Exception as exc:  # any adapter bug or API change is reported, not raised
-                known = type(exc).__name__ in ("SourceError", "ScholarlyError")
+                known = type(exc).__name__ in ("SourceError", "ScholarlyError", "QueryError")
                 error = str(exc) if known else f"{type(exc).__name__}: {exc}"
+                if _query_refused(exc):
+                    refused.append(f"query {query[:NOTED]!r} refused: {error}")
+                    continue
+                down = error  # the host would answer the next query the same way
                 break
-            hits += len(found)
-            records.extend((query, r) for r in found)
-        if error and hits:
-            # The records already found are in the pool, so the source counts as answering.
-            status, note = "ok", f"partial: {error}"
+            found += answer
+            records.extend((query, r) for r in answer)
+        relaxed = sum(r.match == "relaxed" for r in found)
+        # The records already found are in the pool, so a source that went down later answered.
+        if found:
+            status = "relaxed" if relaxed == len(found) else "ok"
+        elif down:
+            status = "failed"
+        elif refused and len(refused) == attempted:
+            status = "refused"
         else:
-            status, note = ("failed" if error else ("ok" if hits else "empty")), error
-        coverage.append(Coverage(source.name, status, attempted, hits, note))
+            status = "empty"
+        note = "; ".join(filter(None, [*refused, down]))
+        if note and status not in ("failed", "refused"):
+            note = f"partial: {note}"
+        if left_out:
+            note = "; ".join(
+                filter(None, [note, f"left out: {', '.join(dict.fromkeys(left_out))}"])
+            )
+        coverage.append(Coverage(source.name, status, attempted, len(found), note, relaxed))
     return records, coverage
 
 

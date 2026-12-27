@@ -9,13 +9,13 @@ Branch `fix/dead-jobs`, one PR to techne.
 - Not wired here: `~/.config/systemd/user/techne-board-sync.service` runs the plugin folder with the newest mtime, not the installed one in `installed_plugins.json`.
 - Proposed, off: GitHub's own auto-archive workflow for finished items (in the PR).
 
-## Before it: a repo git cannot read in full says so: `hygiene.py`, #699
+## Merged before it, one step open
 
-Merged as #701. `clean_finished_work` stays off; the ban below stands.
+#705 (PR #706) and #338 with #518 (PR #704) are merged. Still asked for in #705: run the recent ideas' paper searches again from the ideas repository. `plugins/techne/_shared/scholarly.py` is the copy to edit; graphe and heuresis hold copies, compared by `make guards`.
 
-## Before it: no path loses a commit, #687 and #693
+## Cleanup work, carried over
 
-Merged as #692 and #694, part of klepsydra#621. `--auto`, `--apply` and clean mode stay banned for everyone until the orchestrator says the ban is over, and until then the survey runs on real repos with `--no-fetch` only, from the installed copy (705b5ad7).
+#687, #693 and #699 are merged (#692, #694, #701), part of klepsydra#621. `--auto`, `--apply` and clean mode stay banned for everyone until the orchestrator says the ban is over, and until then the survey runs on real repos with `--no-fetch` only, from the installed copy (705b5ad7).
 
 ## Conditions for turning cleanup on
 
@@ -25,9 +25,8 @@ Merged as #692 and #694, part of klepsydra#621. `--auto`, `--apply` and clean mo
 
 ## Next, in this order
 
-1. ✅ #699 is merged (#701).
-2. Tell the orchestrator at each merge, before slice 3: he installs it and compares the survey with `survey-705b5ad7-1225.json`.
-3. Slice 3 starts on the version installed after #694 (the orchestrator's baseline is now `survey-705b5ad7-1225.json`). Some finished worktrees are kept on purpose: mark them with `git worktree lock --reason`, which techne holds already, and let the report show the reason. The orchestrator locked six on 12-25 (sphragis fa-pilots; klepsydra fleet-tidy, fleet-tidy-2, rev-tidy-1; techne hygiene-local-only, hygiene-nofetch), so those differ from that baseline: review, "locked". klepsydra: move the pin in `scripts/ci-gate-finished.sh` (now 538db60b), then slices 3 and 4 of klepsydra#621 and #1064. Their state is in klepsydra's IMPL.md and in the issue. The mutant there for "origin does not answer" names `origin_moved`, which is now `on_origin_now`.
+1. Tell the orchestrator at each merge, before slice 3: he installs it and compares the survey with `survey-705b5ad7-1225.json`.
+2. Slice 3 starts on the version installed after #694 (the orchestrator's baseline is now `survey-705b5ad7-1225.json`). Some finished worktrees are kept on purpose: mark them with `git worktree lock --reason`, which techne holds already, and let the report show the reason. The orchestrator locked six on 12-25 (sphragis fa-pilots; klepsydra fleet-tidy, fleet-tidy-2, rev-tidy-1; techne hygiene-local-only, hygiene-nofetch), so those differ from that baseline: review, "locked". klepsydra: move the pin in `scripts/ci-gate-finished.sh` (now 538db60b), then slices 3 and 4 of klepsydra#621 and #1064. Their state is in klepsydra's IMPL.md and in the issue. The mutant there for "origin does not answer" names `origin_moved`, which is now `on_origin_now`.
 
 ## For the week of reports
 
