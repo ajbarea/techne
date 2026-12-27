@@ -4,9 +4,10 @@ and what each guard answered.
 PROBES is the one list of these calls: the setup doctor runs it on the user's machine, and
 tests/test_phylax_conformance.py runs it on every change and fails for an option without an entry.
 
-A call shows only that one hook answers it, so hooks.json is also compared, field for field, with
-declared_hooks.json beside this file. A test holds that copy equal to the shipped hooks.json. Any
-difference, and any answer in a shape this file does not know, leaves the option not proven.
+A call shows only that one hook answers it: the doctor also compares every file in hooks/ with the
+one this version ships. An answer in a shape this file does not know leaves the option not proven.
+The hooks run in this process's environment and folder, which the doctor first makes those of the
+session's own hooks.
 
 A probe runs no command: a guard only reads the call it is given. Every folder and repository a
 call names is made in a temporary folder, with nothing committed, and is deleted afterwards. The
@@ -46,32 +47,16 @@ DENY, WARN, MOVE, PASS, FAILED, ODD = "deny", "warn", "move", "pass", "failed", 
 RECORD, CLEAR = "record", "clear"
 # When several hooks answer one call, the first of these decides.
 RANK = (FAILED, ODD, DENY, MOVE, WARN, PASS)
-DECLARED = Path(__file__).resolve().parent / "declared_hooks.json"
 # The hooks.json fields this file follows. Another one, such as `if`, can keep a hook from running.
 GROUP_FIELDS = {"matcher", "hooks"}
 HOOK_FIELDS = {"type", "command", "timeout", "onFailure"}
-# The declared hooks that are compared but never run.
-NOT_RUN = {
-    ("Notification", "idle_prompt"): "it would move a session",
-    ("PreToolUse", "run_command"): "it answers Antigravity, not Claude Code",
-}
 # Seconds a hook gets here, when hooks.json gives it more: a probe's repository holds one file.
 LIMIT = 20.0
 WORKERS = 8
 SESSION = "phylax-check"
 SONNET = "sonnet"
-# Variables that would point a hook at the user's session or repository, or that this check sets.
+# What the guards read as the user's own choices, or this check sets. They would change an answer.
 DROP = ("CLAUDE_PLUGIN_", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_COORDINATOR", "PHYLAX_")
-DROP_GIT = {
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_COMMON_DIR",
-    "GIT_NAMESPACE",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_PREFIX",
-}
 # The values git_checks.py reads as "this repo turned the guard off" (a test holds them equal).
 FALSE_VALUES = {"false", "no", "off", "0"}
 
@@ -346,75 +331,13 @@ PROBES: dict[str, Probe] = {
 # --- the hooks, as Claude Code starts them -----------------------------------------------
 
 
-def load(path: Path) -> dict:
-    """A hooks.json. Raises OSError or ValueError when it is unusable."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+def load_hooks(plugin: Path) -> dict:
+    """PLUGIN's own hooks, by event. Raises OSError or ValueError when hooks.json is unusable."""
+    data = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"))
     hooks = data.get("hooks") if isinstance(data, dict) else None
     if not isinstance(hooks, dict):
         raise ValueError('no "hooks" object')
-    return data
-
-
-def load_hooks(plugin: Path) -> dict:
-    """PLUGIN's own hooks.json."""
-    return load(plugin / "hooks" / "hooks.json")
-
-
-# What reading a damaged hooks.json can raise.
-UNUSABLE = (OSError, ValueError, TypeError, AttributeError, KeyError)
-
-
-class Entry(NamedTuple):
-    """One hook of a hooks.json: its event, and every field of its group and of itself."""
-
-    event: str
-    group: dict
-    hook: dict
-
-    def options(self) -> set[str]:
-        """The options whose variables the command reads."""
-        named = re.findall(r"CLAUDE_PLUGIN_OPTION_([A-Z_]+)", str(self.hook.get("command")))
-        return {name.lower() for name in named}
-
-
-def entries(data: Mapping) -> list[Entry]:
-    return [
-        Entry(event, {k: v for k, v in group.items() if k != "hooks"}, hook)
-        for event, groups in data["hooks"].items()
-        for group in groups
-        for hook in group["hooks"]
-    ]
-
-
-def unlike(a: Mapping, b: Mapping) -> set[str]:
-    """The keys that only one of A and B has, or whose values differ."""
-    return {k for k in a.keys() | b.keys() if k not in a or k not in b or a[k] != b[k]}
-
-
-def differences(found: Mapping, declared: Mapping) -> list[tuple[str, set[str]]]:
-    """How FOUND differs from DECLARED, each with the options that difference concerns."""
-    extra, lost = entries(found), []
-    for entry in entries(declared):
-        if entry in extra:
-            extra.remove(entry)
-        else:
-            lost.append(entry)
-    said = []
-    for entry in lost:
-        near = (e for e in extra if e.event == entry.event and e.options() & entry.options())
-        other = next(near, None)
-        if other is None:
-            said.append((f"its {entry.event} hook is missing", entry.options()))
-            continue
-        extra.remove(other)
-        a, b = {**entry.group, **entry.hook}, {**other.group, **other.hook}
-        fields = ", ".join(sorted(unlike(a, b)))
-        said.append((f"its {entry.event} hook differs in: {fields}", entry.options()))
-    said += [(f"it has another {entry.event} hook", entry.options()) for entry in extra]
-    said += [(f'its "{key}" differs', set()) for key in sorted(unlike(found, declared) - {"hooks"})]
-    if not said and found != declared:
-        said.append(("its hooks are grouped in another way", set()))
-    return said
+    return hooks
 
 
 def matches(matcher: str | None, tool: str) -> bool:
@@ -482,7 +405,7 @@ def environment(
     (its state, config, runtime and temporary folders) moved into STATE. Without GGSHIELD the
     GitGuardian key is left out, so block_secrets scans with gitleaks and sends nothing."""
     drop = DROP if ggshield else (*DROP, "GITGUARDIAN_")
-    env = {k: v for k, v in os.environ.items() if not k.startswith(drop) and k not in DROP_GIT}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(drop)}
     for key in PROBES:
         env[f"CLAUDE_PLUGIN_OPTION_{key.upper()}"] = "true" if key == option else "false"
     for key, value in values.items():
@@ -522,6 +445,15 @@ def stop_all() -> None:
             d._kill_group(proc)
 
 
+def folder_for(case: Case) -> str:
+    """Where a hook starts: the session's folder, so that a PATH with `.` in it finds the same. The
+    call names CASE's own folder, and a session whose folder is gone has no other."""
+    try:
+        return os.getcwd()
+    except OSError:
+        return str(case.cwd)
+
+
 def start(handler: Mapping, case: Case, stdin: str, env: Mapping[str, str]) -> Answer:
     """Run one hook to its answer, or to its time limit."""
     command = str(handler.get("command", ""))
@@ -538,7 +470,7 @@ def start(handler: Mapping, case: Case, stdin: str, env: Mapping[str, str]) -> A
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=dict(env),
-                cwd=case.cwd,
+                cwd=folder_for(case),
                 start_new_session=True,
             )
         except OSError as exc:
@@ -710,25 +642,14 @@ def judge(answered: list[tuple[Case, Answer]]) -> Result:
     return Result(True, f"working: it {', '.join(most)} and {last}")
 
 
-def with_changes(result: Result, changes: list[str]) -> Result:
-    """RESULT, less sure when the option's hooks are not the ones this version declares."""
-    if not changes:
-        return result
-    why = f"hooks.json is not the one this version ships: {'; '.join(changes)}"
-    if result.works:
-        return Result(None, f"not proven: {why}")
-    return Result(result.works, f"{result.detail}; {why}")
-
-
 def off_in_git(folder: Path) -> set[str]:
     """The phylax.* keys FOLDER's git config sets to false, in lower case, as git_checks.py reads
     them. In a folder outside any repository these are the user's settings for every repo."""
     git = d.which("git")
     if git is None:
         return set()
-    env = {k: v for k, v in os.environ.items() if k not in DROP_GIT}
     argv = [git, "-C", str(folder), "config", "--get-regexp", r"^phylax\."]
-    code, out = d.run(argv, merge_stderr=False, env=env)
+    code, out = d.run(argv, merge_stderr=False)
     pairs = [line.partition(" ") for line in out.splitlines()] if code == 0 else []
     return {name.lower() for name, _, value in pairs if value.strip().lower() in FALSE_VALUES}
 
@@ -746,16 +667,10 @@ def run(
     if not options:
         return {}
     try:
-        data = load_hooks(plugin)
-        entries(data)
-    except UNUSABLE as exc:
+        hooks = load_hooks(plugin)
+    except (OSError, ValueError) as exc:
         why = f"{plugin / 'hooks' / 'hooks.json'} cannot be used ({exc}), so no hook starts"
         return dict.fromkeys(options, Result(False, f"not working: {why}"))
-    try:
-        changed = differences(data, load(DECLARED))
-    except UNUSABLE as exc:
-        why = f"nothing to compare hooks.json with ({exc})"
-        return dict.fromkeys(options, Result(None, f"not proven: {why}"))
     try:
         box = Path(tempfile.mkdtemp(prefix="phylax-check-"))
     except OSError as exc:
@@ -770,9 +685,7 @@ def run(
 
         def answers(option: str, cases: tuple[Case, ...]) -> list:
             def sent(case: Case, state: Path):
-                return pool.submit(
-                    ask, case, option, values, plugin, data["hooks"], state, ggshield
-                )
+                return pool.submit(ask, case, option, values, plugin, hooks, state, ggshield)
 
             folder = box / option
             return [(case, sent(case, folder / f"state-{n}")) for n, case in enumerate(cases)]
@@ -789,10 +702,7 @@ def run(
                 found[option] = judge([(case, sent.result()) for case, sent in waiting[option]])
             except Exception as exc:
                 found[option] = untested(exc)
-        return {
-            option: with_changes(found[option], [why for why, whose in changed if option in whose])
-            for option in options
-        }
+        return found
     except BaseException:  # a signal: the hooks still running must not outlive the check
         stop_all()
         raise

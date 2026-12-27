@@ -75,9 +75,10 @@ RESTART_OFF = "restart_on_update is off"
 RESTART_LINES = ("proc", "launcher", "claude", "state-dir")
 NOT_SEEN = (
     "this check starts the hooks itself, so it cannot see whether Claude Code obeys them in this"
-    " session, the guard mod at work, or what a folder added with /add-dir switches on; the hooks"
-    " for Antigravity and for the restart itself are compared with the shipped ones, not run; a few"
-    " calls do not prove that a guard catches every form of a command"
+    " session, the guard mod at work, what a folder added with /add-dir switches on, or what the"
+    " session keeps from a setting or a plugin that has changed since; the hooks for Antigravity"
+    " and for the restart itself are compared with the shipped ones, not run; a few calls do not"
+    " prove that a guard catches every form of a command"
 )
 NOT_WORKING = (
     "fix: clear the other missing lines first; if this one stays, reinstall phylax with /plugin,"
@@ -159,9 +160,6 @@ def hooks_file() -> d.Check:
     changed = host.changes(PLUGIN)
     if not changed:
         return d.Check(d.OK, "hooks-file", "every file in hooks/ is the one this version ships")
-    if "hooks.json was changed" in changed:
-        said = probes.differences(probes.load_hooks(PLUGIN), probes.load(probes.DECLARED))
-        changed += [f"in hooks.json, {why}" for why, _ in said]
     detail = f"hooks/ is not the one this version ships: {'; '.join(changed)}"
     return d.Check(d.MISSING, "hooks-file", detail, (host.REINSTALL,))
 
@@ -434,6 +432,22 @@ def denied_calls(logging_on: bool) -> d.Check:
     )
 
 
+def look(project: str) -> host.Look:
+    """What the session is. From here on this process has the environment of its hooks, so every
+    test and every line below shows what they get."""
+    try:
+        seen = host.look(Path.cwd(), project)
+        if seen.env is not None:
+            os.environ.clear()
+            os.environ.update(seen.env)
+            if hasattr(time, "tzset"):
+                time.tzset()
+        return seen
+    except Exception as exc:
+        why = f"the check itself failed ({type(exc).__name__}: {exc})"
+        return host.Look([host.Problem(why, host.UPDATE)], [], None)
+
+
 def checks(
     platform: d.Platform,
     options: dict[str, bool | str | None],
@@ -448,15 +462,15 @@ def checks(
     restart_on = options["restart_on_update"] is True
     budget_on = options["budget_mode"] is True
     shapes_on = any(options[key] is True for key in SHAPES)
+    any_on = any(options[key] is True for key in OPTIONS)
+    seen = look((values or parse_values(()))["project"]) if any_on else None
     found = option_lines(options, values, ggshield)
     # These lines read the hook's own module, which could hang or end this check if it is broken.
     works = {check.name for check in found if check.status == d.OK}
-    if any(options[key] is True for key in OPTIONS):
+    if seen:
         found.append(d.guarded("hooks-file", True, hooks_file))
-        project = (values or parse_values(()))["project"]
-        seen = functools.lru_cache(maxsize=1)(lambda: host.look(Path.cwd(), project))
-        found.append(d.guarded(host.HOOKS_ON, True, lambda: host.hooks_on(seen())))
-        found.append(d.guarded(host.INSTALLED, True, lambda: host.installed(PLUGIN, seen())))
+        found.append(host.hooks_on(seen))
+        found.append(d.guarded(host.INSTALLED, True, lambda: host.installed(PLUGIN, seen)))
     else:
         found += [
             d.Check(d.NA, name, "every option is off")
@@ -466,7 +480,7 @@ def checks(
     blocking_on = any(options[key] is True for key in GUARDS if key != "warn_main_checkout_commit")
     refusing_on = blocking_on or shapes_on or model_on or greeting_on
     found.append(d.guarded("fail-closed", False, lambda: fail_closed(platform, refusing_on)))
-    if any(options[key] is True for key in OPTIONS):
+    if any_on:
         found.append(
             d.program(
                 platform,

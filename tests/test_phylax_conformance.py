@@ -64,33 +64,37 @@ def test_every_option_has_a_probe(probes):
     assert list(probes.PROBES) == boolean_options()
 
 
-def test_the_declared_hooks_are_the_shipped_ones(probes):
-    """The doctor compares an install with this copy: `cp plugins/phylax/hooks/hooks.json
-    plugins/phylax/skills/setup/scripts/declared_hooks.json` after a change to the hooks."""
-    assert probes.DECLARED.read_bytes() == (PHYLAX / "hooks" / "hooks.json").read_bytes()
+# The hooks the doctor never runs. It compares them with the shipped ones, as all of hooks/.
+NOT_RUN = {
+    ("Notification", "idle_prompt"): "it would move a session",
+    ("PreToolUse", "run_command"): "it answers Antigravity, not Claude Code",
+}
 
 
 def test_every_hook_of_an_option_is_run_or_named_as_not_run(tmp_path, probes):
     """A new event, matcher or field in hooks.json fails here until the doctor follows it."""
-    entries = probes.entries(probes.load(probes.DECLARED))
-    assert entries
-    unseen = set(probes.NOT_RUN)
+    shipped = [
+        (event, group, hook, set(re.findall(r"PLUGIN_OPTION_([A-Z_]+)", hook["command"])))
+        for event, groups in probes.load_hooks(PHYLAX).items()
+        for group in groups
+        for hook in group["hooks"]
+    ]
+    unseen = set(NOT_RUN)
     for option, probe in probes.PROBES.items():
         folder = tmp_path / option
         folder.mkdir()
         cases = probe(folder, {})
-        mine = [entry for entry in entries if option in entry.options()]
+        mine = [(event, group) for event, group, _, names in shipped if option.upper() in names]
         assert mine, option
-        for entry in mine:
-            matcher = entry.group.get("matcher")
-            key = (entry.event, matcher)
-            sent = [c for c in cases if c.event == entry.event and probes.matches(matcher, c.tool)]
-            assert bool(sent) != (key in probes.NOT_RUN), (option, key)
-            unseen.discard(key)
+        for event, group in mine:
+            matcher = group.get("matcher")
+            sent = [c for c in cases if c.event == event and probes.matches(matcher, c.tool)]
+            assert bool(sent) != ((event, matcher) in NOT_RUN), (option, event, matcher)
+            unseen.discard((event, matcher))
     assert not unseen, "NOT_RUN names a hook that hooks.json does not have"
-    for entry in entries:
-        assert entry.group.keys() <= probes.GROUP_FIELDS and entry.hook.keys() <= probes.HOOK_FIELDS
-        assert entry.options() & set(probes.PROBES), entry
+    for event, group, hook, names in shipped:
+        assert group.keys() <= probes.GROUP_FIELDS and hook.keys() <= probes.HOOK_FIELDS, event
+        assert {name.lower() for name in names} & set(probes.PROBES), hook
 
 
 @pytest.mark.parametrize("option", boolean_options())
@@ -98,7 +102,7 @@ def test_each_option_acts_on_the_bad_call_only_and_only_while_on(tmp_path, probe
     found = probes.run(PHYLAX, [option], {})[option]
     assert found.works is True, found.detail
     (tmp_path / "calls").mkdir()
-    hooks = probes.load_hooks(PHYLAX)["hooks"]
+    hooks = probes.load_hooks(PHYLAX)
     for n, case in enumerate(probes.PROBES[option](tmp_path / "calls", {})):
         answer = probes.ask(case, "", {}, PHYLAX, hooks, tmp_path / f"off-{n}")
         # With the option off nothing answers, and a turn's record stays as it was.

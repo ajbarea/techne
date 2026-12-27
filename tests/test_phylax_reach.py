@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import types
 
 import pytest
@@ -44,10 +45,10 @@ DROP_IN, SAVED = "managed/managed-settings.d/50-x.json", "config/remote-settings
 MACHINE = "profiles/com.anthropic.claudecode.plist"
 WINDOWS = "c/Program Files/ClaudeCode/managed-settings.json"
 
-# What 2.1.357 puts into the environment of a command, beside CLAUDE_PID and the entry point.
+# What 2.1.357 puts into the environment of a command, beside those of claude_session().
 IN_A_COMMAND = """
     CLAUDECODE CLAUDE_CODE_BRIDGE_SESSION_ID CLAUDE_CODE_CHILD_NOTES_DIR CLAUDE_CODE_CHILD_SESSION
-    CLAUDE_CODE_EXECPATH CLAUDE_CODE_MESSAGING_SOCKET CLAUDE_CODE_MESSAGING_TOKEN
+    CLAUDE_CODE_EXECPATH CLAUDE_CODE_MESSAGING_TOKEN
     CLAUDE_CODE_PERSONS_COREDUMP_FILTER CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_SESSION_ID
     CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS CLAUDE_CODE_SUPPRESS_SESSION_ATTRIBUTION CLAUDE_EFFORT
 """.split()
@@ -77,7 +78,8 @@ class World:
         # Another version, which the session does not run.
         self.write("bin/claude", "#!/bin/sh\nexit 1\n").chmod(0o755)
         windows = top / "c" / "Program Files" / "ClaudeCode"
-        monkeypatch.setattr(self.host, "MANAGED", (top / "managed", windows))
+        monkeypatch.setattr(self.host, "MANAGED", (top / "managed",))
+        monkeypatch.setattr(self.host, "WINDOWS", (windows,))
         monkeypatch.setattr(self.host, "PROFILES", top / "profiles")
         monkeypatch.setattr(self.host, "PROC", top / "proc")
         monkeypatch.setattr(self.host, "REG", (top / "c" / "Windows" / "System32" / "reg.exe",))
@@ -95,10 +97,11 @@ class World:
     def session(self, *flags: str, folder: pathlib.Path | None = None, start=None, **env) -> None:
         """A session started with FLAGS in FOLDER, with START in its own environment. A command in
         it also gets ENV."""
-        start = {"CLAUDE_CONFIG_DIR": str(self.top / "config"), **(start or {})}
+        own = {name: os.environ[name] for name in ("HOME", "PATH", "CLAUDE_CONFIG_DIR")}
+        start = {**own, **(start or {})}
         self.folder = folder or self.project
         given = claude_session(self.top / "proc", "", *flags, **start)
-        for name, value in {**given, **env}.items():
+        for name, value in {**given, **own, **env}.items():
             self.monkeypatch.setenv(name, value)
 
     def reg_exe(self, hive: str = "", data=None, code: int = 1) -> None:
@@ -118,20 +121,6 @@ class World:
         self.asked = [line for line, _ in asked if not line.endswith("|--version")]
         self.quiet = {quiet for line, quiet in asked if not line.endswith("|--version")}
         return [self.host.hooks_on(seen), self.host.installed(PHYLAX, seen)]
-
-    def without_proc(self, said: dict[str, str]) -> None:
-        """macOS or Windows, whose ps or PowerShell prints SAID["line"]."""
-        shutil.rmtree(self.top / "proc")
-        real = self.host.d.run
-
-        def run(argv, *args, **kwargs):
-            if argv[0] in ("ps", "powershell.exe"):
-                assert argv[0] == ("ps" if said["platform"] == "darwin" else "powershell.exe")
-                return 0, said["line"]
-            return real(argv, *args, **kwargs)
-
-        self.monkeypatch.setattr(self.host.d, "run", run)
-        self.monkeypatch.setenv("CLAUDE_CODE_EXECPATH", str(self.top / "proc-claude"))
 
 
 QUIET = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
@@ -180,9 +169,11 @@ def test_an_ordinary_session_is_ready(world, flags):
             **{"model": "opus", "permissions": {"allow": []}, "statusLine": {}, "theme": "dark"},
             **{"env": env, "hooks": {"Stop": []}, "extraKnownMarketplaces": {}},
             **{"disableAllHooks": False, "enabledPlugins": {PLUGIN: True, "gone@x": False}},
+            **{"effortLevel": "high", "defaultShell": "bash", "spellcheck": False},
         },
     )
-    world.write(SHARED, {"$schema": "x", "enabledPlugins": {PLUGIN: True}})
+    # Claude Code does not list a synced plugin while it is kept off the network.
+    world.write(SHARED, {"$schema": "x", "enabledPlugins": {PLUGIN: True, "notes@synced": True}})
     world.write(SAVED, {"settings": {"cleanupPeriodDays": 30}})
     world.write(LOCAL, {"permissions": {}})
     shown = [flag.replace("{file}", str(file)) for flag in flags]
@@ -223,9 +214,19 @@ def broken_checkout(world):
     world.write("project/.git", "gitdir: /no/such")
 
 
-def in_a_subfolder(name):
+def two_places(*names):
+    """Settings files that give one variable two values."""
+
     def planted(world):
-        world.write(name, NEW)
+        for name in names:
+            world.write(name, {"env": {"FOO": name}})
+
+    return planted
+
+
+def in_a_subfolder(name, data=NEW):
+    def planted(world):
+        world.write(name, data)
         world.start = world.project / "src"
 
     return planted
@@ -272,19 +273,54 @@ def not_a_process(world):
     shutil.rmtree(world.top / "proc" / "42")
 
 
-def another_program(name, stub):
-    """The number in CLAUDE_PID is of a program NAME, which runs STUB."""
+def another_program(world):
+    """The number in CLAUDE_PID is of a program that is not Claude Code."""
+    world.monkeypatch.setattr(world, "write", lambda *a: None)  # keep lines() off this one
+    (world.top / "proc-claude").write_text("#!/bin/sh\necho 'bash 5.2'\n")
+
+
+def of_the_session(name, text):
+    """The session's process has another NAME in its /proc folder than this command."""
 
     def planted(world):
-        world.monkeypatch.setattr(world, "write", lambda *a: None)  # keep lines() off this one
-        program = world.top / name
-        program.write_text(f"#!/bin/sh\n{stub}\n")
-        program.chmod(0o755)
-        exe = world.top / "proc" / "42" / "exe"
-        exe.unlink()
-        exe.symlink_to(program)
+        path = world.top / "proc" / "42" / name
+        path.unlink()
+        path.symlink_to(text) if name in ("root", "ns/mnt") else path.write_text(text)
 
     return planted
+
+
+def another_user(world):
+    of_the_session("status", "Name:\ty\nUmask:\t0022\nUid:\t2\t2\t2\t2\n")(world)
+
+
+def given_file(change):
+    """A --settings file, and what happens to it once the session has started."""
+
+    def planted(world):
+        file = world.write("mine.json", {"disableAllHooks": True})
+        world.session("--settings", str(file))
+        time.sleep(0.05)
+        change(world, file)
+
+    return planted
+
+
+def replaced_link(world, file):
+    """The file was a link, and the link now names an older file."""
+    old = world.write("old.json", {})
+    link = world.top / "link.json"
+    link.symlink_to(file)
+    time.sleep(0.05)
+    world.session("--settings", str(link))
+    time.sleep(0.05)
+    link.unlink()
+    link.symlink_to(old)
+
+
+def without_a_socket(world):
+    world.session("--settings", str(world.write("mine.json", {})))
+    (world.top / "proc" / "42.sock").unlink()
 
 
 FILES = {
@@ -300,7 +336,8 @@ BROKEN = "A settings file that is not read whole"
 UNLISTED = "A plugin that settings enable and Claude Code does not list"
 SEVERAL, NONE = "More than one phylax", "A phylax that is off or not installed"
 SYNCED = "A phylax from claude.ai"
-HIDDEN = "The session's own process"
+HIDDEN, PLACE = "The session's own process", "Where that process runs"
+ENV = "The variables that a hook gets"
 SAID = " is not known to leave the hooks alone"
 TAKEN = "config/plugins/synced/me/phylax~g2/.claude-plugin/plugin.json"
 # (the place, as the docs name it; what is planted; what a line then says)
@@ -356,7 +393,21 @@ CASES = [
     (VARIABLES, starts(CLAUDE_CODE_TOMORROW="0"), "TOMORROW in this session's environment" + SAID),
     (VARIABLES, starts(start={"CLAUDE_TOMORROW": "1"}), "TOMORROW in the start of this session"),
     (VARIABLES, starts(start={"CLAUDE_CODE_CHILD_SESSION": "1"}), "in the start of this session"),
-    (VARIABLES, starts(start={"CLAUDE_CONFIG_DIR": "/x"}, CLAUDE_CONFIG_DIR="/y"), "DIR is not"),
+    (ENV, writes(SHARED, {"env": {"FOO": "secret"}}), "another FOO than the env block of {top}/"),
+    (ENV, writes(LOCAL, {"env": {"PATH": "/nowhere"}}), "another PATH than the env block of {top}"),
+    (ENV, in_a_subfolder(SHARED.replace("project", "project/src"), {"env": {"FOO": "1"}}), "FOO"),
+    (ENV, two_places(POLICY, DROP_IN), "FOO has one value in {top}/"),
+    (ENV, two_places(POLICY, SAVED), "FOO has one value in {top}/"),
+    (ENV, two_places(POLICY, MACHINE), "FOO has one value in {top}/"),
+    (
+        ENV,
+        starts("--settings", '{"env": {"FOO": "1"}}', "--settings", '{"env": {"FOO": "2"}}'),
+        "FOO has one value in --settings and another in --settings",
+    ),
+    (BROKEN, writes(USER, {"env": {"A=B": "x"}}), "(a variable that cannot be set)"),
+    (BROKEN, writes(USER, {"env": {"": "x"}}), "(a variable that cannot be set)"),
+    (BROKEN, writes(USER, {"env": {"FOO": "a\0b"}}), "(a variable that cannot be set)"),
+    (BROKEN, writes(USER, '{"env": {"FOO": "\\ud800"}}'), USER + " could not be read"),
     (VARIABLES, writes(USER, {"env": {"CLAUDE_TOMORROW": 1}}), "in the env block of {top}/" + USER),
     (VARIABLES, writes(USER, {"env": {"CLAUDE_CONFIG_DIR": "/x"}}), "CLAUDE_CONFIG_DIR in the env"),
     (
@@ -404,10 +455,18 @@ CASES = [
             ("", "an app started this session (unnamed)"),
         ]
     ),
+    ("`--settings`", given_file(lambda w, f: f.write_text("{}")), "changed since this session"),
+    ("`--settings`", given_file(lambda w, f: f.unlink()), "changed since this session"),
+    ("`--settings`", given_file(replaced_link), "changed since this session"),
+    ("`--settings`", without_a_socket, "changed since this session"),
     (HIDDEN, not_a_process, "the process of this session is hidden"),
+    (HIDDEN, lambda w: shutil.rmtree(w.top / "proc"), "does not show the environment"),
     (HIDDEN, starts(CLAUDE_PID=""), "did not run in a Claude Code session"),
-    (HIDDEN, another_program("bash", "echo '2.1 (Claude Code)'"), "process 42, which should be"),
-    (HIDDEN, another_program("claude", "echo 'bash 5.2'"), "process 42, which should be"),
+    (HIDDEN, another_program, "process 42, which should be"),
+    (PLACE, of_the_session("ns/mnt", "mnt:[2]"), "session differ in: mnt namespace"),
+    (PLACE, of_the_session("root", "/box"), "session differ in: root folder"),
+    (PLACE, of_the_session("limits", "Max processes 1 1 processes\n"), "differ in: limits"),
+    (PLACE, another_user, "session differ in: Uid"),
 ]
 
 
@@ -418,7 +477,7 @@ def test_anything_unknown_is_named_and_not_proven(world, place, plant, says):
     plant(world)
     missing = [line for line in world.lines() if line.status == "missing"]
     assert says.format(top=world.top) in "\n".join(line.detail for line in missing), missing
-    assert "secret" not in missing[0].detail  # a flag's value stays out
+    assert "secret" not in missing[0].detail  # the value of a flag or a variable stays out
     for line in missing:  # one next step each
         assert line.detail.startswith("not proven: ")
         assert len(line.fixes) == 1 and line.fixes[0].startswith("fix: ")
@@ -511,14 +570,18 @@ def test_the_folder_a_session_started_in_has_to_be_known(world):
         assert line.status == "missing" and "is not known" in line.detail
 
 
-@pytest.mark.parametrize("said", ["", "All settings are fine", "exit 1", "exit 1 with flags"])
+@pytest.mark.parametrize(
+    "said", ["", "All settings are fine", "exit 1", "with flags", "for the bad file"]
+)
 def test_an_answer_in_new_words_is_not_taken_as_fine(world, said):
     """`claude doctor` has to name a bad file of the check's own before its silence counts."""
     real = world.host.d.run
 
     def run(argv, *args, **kwargs):
-        if said == "exit 1 with flags":
-            return (1, "") if argv[-2:] == ["{}", "doctor"] else real(argv, *args, **kwargs)
+        if said in ("with flags", "for the bad file"):  # it answers as ever, but exits 1
+            mine = argv[-1] == "doctor" and (argv[-2] == "{}") == (said == "with flags")
+            code, out = real(argv, *args, **kwargs)
+            return (1 if mine else code), out
         if argv[-1] == "doctor":
             return (1, "") if said == "exit 1" else (0, said)
         return real(argv, *args, **kwargs)
@@ -541,43 +604,84 @@ def test_a_plugin_with_another_name_is_not_phylax(world):
     assert ready(world), world.lines()
 
 
-def test_flags_that_only_ps_shows_are_never_split_by_guess(world, subtests):
-    """macOS and Windows give one line, so a value with a space in it is not known."""
-    said: dict[str, str] = {}
-    world.without_proc(said)
-    for platform in ("darwin", "win32"):
-        fake = types.SimpleNamespace(platform=platform, stdout=sys.stdout)
-        world.monkeypatch.setattr(world.host, "sys", fake)
-        for line, status in [
-            ("claude\n", "ok"),
-            ("claude --continue\n", "ok"),
-            ("claude --resume 0b7c\n", "ok"),
-            ("claude --model opus\n", "ok"),
-            ('"C:\\Program Files\\claude.exe" --model opus\n', "ok"),
-            ("claude --bare\n", "missing"),
-            ("claude --append-system-prompt a -- b --bare\n", "missing"),
-            ("claude --append-system-prompt --setting-sources user\n", "missing"),
-            ("claude --settings /a b.json\n", "missing"),
-            ("claude --settings=/a b.json\n", "missing"),
-            ("bash --login\n", "missing"),
-            ("\n", "missing"),
-        ]:
-            with subtests.test(platform=platform, line=line):
-                said.update(platform=platform, line=line)
-                assert world.lines()[0].status == status, world.lines()
+def test_a_system_without_proc_still_names_what_is_wrong(world):
+    """macOS and Windows: never `ready`, but a switch that is on is named all the same."""
+    shutil.rmtree(world.top / "proc")
+    world.write(USER, {"disableAllHooks": True})
+    said = world.lines()[0].detail
+    assert "does not show the environment" in said and "disableAllHooks in" in said
 
 
-@pytest.mark.parametrize("program", ["", "claude", "/no/such"])
-def test_without_the_running_program_nothing_is_proven(world, program):
-    """Not even with a `claude` on PATH, which can be another version."""
-    world.without_proc({"platform": "darwin", "line": "claude\n"})
-    world.monkeypatch.setattr(
-        world.host, "sys", types.SimpleNamespace(platform="darwin", stdout=sys.stdout)
-    )
-    assert ready(world)
-    world.write("bin/claude", f"#!/bin/sh\n{claude_stub([ROW])}\n")
-    world.monkeypatch.setenv("CLAUDE_CODE_EXECPATH", program)
-    assert [line.status for line in world.lines()] == ["missing", "missing"]
+# --- what a hook gets ---------------------------------------------------------------------
+
+
+def hook_env(world) -> dict[str, str]:
+    world.lines()
+    env = world.host.look(world.start, str(world.folder)).env
+    assert env is not None
+    return env
+
+
+def test_each_env_block_counts_in_claude_codes_order(world):
+    """Managed settings win over --settings, then the project's local, shared, and the user's."""
+    world.monkeypatch.setenv("FOO", "")
+    order = [USER, SHARED, LOCAL, "given.json", POLICY]
+    for name in order:
+        file = world.write(name, {"env": {"FOO": name, f"FROM_{order.index(name)}": 1}})
+        flags = ["--settings", str(file)] if name == "given.json" else []
+        world.session(*flags, start={"FOO": "start", "BAR": "start"}, FOO=name, FROM_1="1")
+        world.monkeypatch.setenv("FROM_2", "1")
+        if name == POLICY:
+            world.session("--settings", str(world.top / "given.json"), start={"BAR": "start"})
+        env = hook_env(world)
+        assert (env["FOO"], env["BAR"]) == (name, "start")
+        assert ready(world), world.lines()
+    assert {f"FROM_{n}": "1" for n in range(5)}.items() <= env.items()
+
+
+def test_what_only_this_command_has_is_not_in_it(world):
+    world.session(start={"PATH": "/start"}, ONLY_HERE="1")
+    env = hook_env(world)
+    assert env["PATH"] == "/start" and "ONLY_HERE" not in env and "CLAUDE_PID" not in env
+
+
+def test_an_env_block_that_no_hook_gets_is_left_out(world):
+    """Of a folder above, and of Windows, whose settings WSL takes only with a key of their own."""
+    for name in (".claude/settings.json", "project/.claude/settings.json", WINDOWS):
+        world.write(name, {"env": {"FOO": name}})
+    world.reg_exe("HKLM", {"env": {"FOO": "registry"}})
+    world.session(folder=world.project / "src")
+    world.start = world.project / "src"
+    assert ready(world), world.lines()
+    assert "FOO" not in hook_env(world)
+
+
+def test_the_local_settings_at_the_top_of_a_repository_reach_a_subfolder(world):
+    world.write(LOCAL, {"env": {"FOO": "bar"}})
+    world.session(folder=world.project / "src", FOO="bar")
+    world.start = world.project / "src"
+    assert hook_env(world)["FOO"] == "bar" and ready(world), world.lines()
+
+
+def test_the_users_settings_are_those_of_the_session(world):
+    """This command can have another CLAUDE_CONFIG_DIR, or another home, than its session."""
+    world.write("other/settings.json", NEW)
+    world.session(start={"CLAUDE_CONFIG_DIR": str(world.top / "other")})
+    assert f"in {world.top}/other/settings.json" in world.lines()[0].detail
+    world.write("house/.claude/settings.json", NEW)
+    world.session(start={"CLAUDE_CONFIG_DIR": "", "HOME": str(world.top / "house")})
+    assert f"in {world.top}/house/.claude/settings.json" in world.lines()[0].detail
+
+
+def test_claude_code_is_asked_with_the_variables_of_the_session(world):
+    world.session(start={"FOO": "start"}, FOO="command")
+    world.lines()
+    program, log = world.top / "proc-claude", world.top / "asked"
+    program.write_text(program.read_text().replace(f"${QUIET}", "$FOO"))
+    log.write_text("")
+    world.host.look(world.start, str(world.folder))
+    asked = {line.rpartition("|")[2] for line in log.read_text().splitlines() if "--v" not in line}
+    assert asked == {"start"}
 
 
 def test_a_sign_the_console_lacks_is_a_line_and_no_crash(world):
@@ -595,7 +699,7 @@ def test_a_sign_the_console_lacks_is_a_line_and_no_crash(world):
 @pytest.mark.parametrize(
     ("flags", "status", "says"),
     [
-        ([], "ok", "every flag, variable and setting of this session is known"),
+        ([], "ok", "every start flag, CLAUDE* variable and settings key of this session is known"),
         (["--settings", json.dumps(NEW)], "missing", "aKeyOfTomorrow in --settings"),
     ],
 )
@@ -630,6 +734,9 @@ def test_a_real_process_that_is_not_claude_code_is_not_taken_for_the_session(tmp
             home=tmp_path,
             env={"CLAUDE_PID": str(session.pid), "CLAUDE_CODE_ENTRYPOINT": "cli"},
         )
+        host = _load("phylax_setup_doctor", DOCTOR).host
+        # Its place is this one, so an ordinary session is not taken for a sandboxed one.
+        assert host.differences(host.PROC / str(session.pid)) == []
         assert session.stdin
         session.stdin.close()
     found = doctor_lines(done)["hooks-on"]

@@ -1,8 +1,13 @@
-"""Whether a session here runs the hooks the setup doctor tested.
+"""Whether a session here runs the hooks the setup doctor tested, and what those hooks get from it.
 
 `ready` needs a session made of known parts: every start flag, CLAUDE* variable and settings key is
 in harmless.py, Claude Code can use every settings file whole, and one phylax is enabled. Anything
-else is "not proven", with its name. Nothing here works out which setting wins.
+else is "not proven", with its name.
+
+A hook gets the environment of the session's own process and the `env` of the settings files. A
+Bash command gets more (.bashrc, CLAUDE_ENV_FILE), so the doctor does not test in its own: Look.env
+is a hook's. No list says which variables matter: the hooks run in it, and either work or do not.
+https://code.claude.com/docs/en/hooks#hook-input-and-output
 
 Claude Code itself says which plugins are enabled (`claude plugin list --json`) and which settings
 it cannot use (`claude doctor`). It is asked through the program this session runs.
@@ -36,16 +41,16 @@ HOOKS_ON, INSTALLED = "hooks-on", "installed"
 DIGESTS = Path(__file__).resolve().parent / "hooks.sha256"
 LIMIT = 2 * 1024 * 1024  # bytes: what Claude Code allows a --settings file
 # Where an organization's settings are, on any system; a folder of another system does not exist.
-MANAGED = (
-    Path("/etc/claude-code"),
-    Path("/Library/Application Support/ClaudeCode"),
-    Path("C:/Program Files/ClaudeCode"),
-    Path("/mnt/c/Program Files/ClaudeCode"),  # Windows's, as WSL mounts it
-)
+MANAGED = (Path("/etc/claude-code"), Path("/Library/Application Support/ClaudeCode"))
+WINDOWS = (Path("C:/Program Files/ClaudeCode"), Path("/mnt/c/Program Files/ClaudeCode"))
 PROFILES = Path("/Library/Managed Preferences")
 SAVED = "remote-settings.json"  # the copy of those sent from claude.ai
 REG = (Path("C:/Windows/System32/reg.exe"), Path("/mnt/c/Windows/System32/reg.exe"))
 PROC = Path("/proc")
+# Whose `env` wins, lowest first. UNUSED is that of a folder above, and of Windows's settings: WSL
+# takes those only with a key that harmless.py leaves out.
+# https://code.claude.com/docs/en/settings#settings-precedence
+UNUSED, USER, PROJECT, GIVEN, ADMIN = range(5)
 TIMEOUT = 20  # seconds for one answer of Claude Code
 RELOAD = "fix: run /reload-plugins, then /phylax:setup again"
 REINSTALL = "fix: reinstall phylax with /plugin, then run /reload-plugins"
@@ -53,6 +58,8 @@ SWITCH = "fix: ask the user whether to take it out, then run /phylax:setup again
 CORRECT = "fix: ask the user to correct it (`claude doctor` names bad values), then run this again"
 PLAIN = "fix: start `claude` in a terminal without it, and run /phylax:setup there"
 SESSION = "fix: run /phylax:setup in a Claude Code session in a terminal"
+NEW = "fix: start a new session, and run /phylax:setup there"
+NOWHERE = "fix: none here; to see a guard at work, ask Claude for a command that the guard refuses"
 HIDDEN = "fix: run this outside any sandbox or container that hides the session's process"
 INTEROP = "fix: let WSL start Windows programs (interop in /etc/wsl.conf), then run this again"
 UPDATE = "fix: run `claude update` in a terminal, then /phylax:setup again"
@@ -75,6 +82,7 @@ class Unseen(Exception):
 class Look(NamedTuple):
     problems: list[Problem]
     lists: list[tuple[Path, list[dict]]]  # what `claude plugin list` says in each folder
+    env: dict[str, str] | None  # what a hook of this session gets, where the system shows it
 
 
 # --- the places that can hold a switch ----------------------------------------------------
@@ -136,26 +144,33 @@ def main_checkout(folder: Path, env: Mapping[str, str]) -> list[Path]:
     return []
 
 
-def config_folder() -> Path:
-    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"))
+def config_folders(env: Mapping[str, str]) -> list[Path]:
+    """The user's config folder in a session with ENV, and the one it would have by default."""
+    default = Path(env.get("HOME") or os.path.expanduser("~")) / ".claude"
+    return [Path(env.get("CLAUDE_CONFIG_DIR") or default), default]
 
 
-def files(folders: Sequence[Path]) -> list[Path]:
-    """Every settings file a session in one of FOLDERS can read, and those in the folders above."""
-    user = config_folder()
-    found = [user / "settings.json", user / SAVED]
+def files(folders: Sequence[Path], user: Path) -> dict[Path, int]:
+    """Every settings file a session in one of FOLDERS can read, with USER's and those in the
+    folders above, and whose each is."""
+    found = {user / "settings.json": USER, user / SAVED: ADMIN}
     for folder in (PROFILES, PROFILES / getpass.getuser()):
-        found.append(folder / "com.anthropic.claudecode.plist")
-    for managed in filter(Path.is_absolute, MANAGED):
-        found.append(managed / "managed-settings.json")
-        drop_ins = managed / "managed-settings.d"
-        if drop_ins.exists():
-            found += [drop_ins / name for name in os.listdir(drop_ins) if name.endswith(".json")]
+        found[folder / "com.anthropic.claudecode.plist"] = ADMIN
+    for top in filter(Path.is_absolute, (*MANAGED, *WINDOWS)):
+        whose = UNUSED if top in WINDOWS else ADMIN
+        found[top / "managed-settings.json"] = whose
+        drop_ins = top / "managed-settings.d"
+        names = os.listdir(drop_ins) if drop_ins.exists() else []
+        found.update({drop_ins / name: whose for name in names if name.endswith(".json")})
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    shared, local = Path(".claude/settings.json"), Path(".claude/settings.local.json")
     for folder in folders:
-        for top in (folder, *folder.parents, *main_checkout(folder, env)):
-            found += [top / ".claude" / name for name in ("settings.json", "settings.local.json")]
-    return list(dict.fromkeys(found))
+        main = main_checkout(folder, env)
+        for path in (folder / shared, folder / local, *(top / local for top in main)):
+            found[path] = PROJECT
+        for path in (top / name for top in (*folder.parents, *main) for name in (shared, local)):
+            found.setdefault(path, UNUSED)
+    return found
 
 
 def unknown(names: Iterable[str], known: Collection[str], place: str) -> list[Problem]:
@@ -178,15 +193,27 @@ def judge(data: Mapping, place: str) -> list[Problem]:
 class Settings(NamedTuple):
     problems: list[Problem]
     enabled: dict[str, str]  # {plugin id: a place that enables it}
+    env: list[tuple[int, str, dict[str, str]]]  # each `env` block: whose it is, and its place
 
 
-def search(settings: Settings, place: str, read: Callable[[], Mapping]) -> None:
+def block(data: Mapping) -> dict[str, str]:
+    """The `env` of a settings file, as text. Raises for a name or a value no process can have."""
+    env = checked(data.get("env") or {})
+    env = {k: v if isinstance(v, str) else json.dumps(v) for k, v in env.items()}
+    for name, value in env.items():
+        if not name or "=" in name or b"\0" in os.fsencode(name + value):
+            raise ValueError("a variable that cannot be set")
+    return env
+
+
+def search(settings: Settings, whose: int, place: str, read: Callable[[], Mapping]) -> None:
     """Add what READ finds in PLACE to SETTINGS."""
     try:
         data = read()
         if Path(place).name == SAVED and isinstance(data.get("settings"), dict):
             data = data["settings"]
         settings.problems.extend(judge(data, place))
+        settings.env.append((whose, place, block(data)))
         plugins = checked(data.get("enabledPlugins") or {})
         settings.enabled.update({k: place for k, on in plugins.items() if on is not False})
     except Unseen as exc:
@@ -196,18 +223,40 @@ def search(settings: Settings, place: str, read: Callable[[], Mapping]) -> None:
         settings.problems.append(Problem(why, CORRECT))
 
 
-def search_all(settings: Settings, folders: Sequence[Path]) -> None:
+def search_all(settings: Settings, folders: Sequence[Path], user: Path) -> None:
     """Every place on this machine that can hold settings."""
     try:
-        paths = files(folders)
+        found = files(folders, user)
     except (OSError, ValueError) as exc:
         why = f"the settings files could not be listed ({exc})"
         settings.problems.append(Problem(why, CORRECT))
-        paths = []
-    for path in paths:
-        search(settings, str(path), lambda path=path: load(path))
+        found = {}
+    for path, whose in found.items():
+        search(settings, whose, str(path), lambda path=path: load(path))
     for hive in ("HKLM", "HKCU"):
-        search(settings, f"the {hive} policy in the registry", lambda hive=hive: registry(hive))
+        place = f"the {hive} policy in the registry"
+        search(settings, UNUSED, place, lambda hive=hive: registry(hive))
+
+
+def hook_env(start: Mapping[str, str], settings: Settings) -> dict[str, str]:
+    """What a hook gets: START, the environment of the session's process, and each `env` over it.
+
+    Two managed places, or two --settings, that disagree are not proven. So is a project's value
+    that this command does not have: Claude Code uses that file only in a trusted folder, and
+    keeps some names out of it."""
+    env, last = dict(start), {}
+    for whose, place, values in sorted(settings.env, key=lambda entry: entry[0]):
+        for name, value in values.items() if whose != UNUSED else ():
+            other = last.get(name)
+            if other and other[0] == whose and whose != PROJECT and env[name] != value:
+                why = f"{name} has one value in {other[1]} and another in {place}"
+                settings.problems.append(Problem(why, SWITCH))
+            env[name], last[name] = value, (whose, place)
+    for name, (whose, place) in last.items():
+        if whose == PROJECT and os.environ.get(name) != env[name]:
+            why = f"this command has another {name} than the env block of {place} gives"
+            settings.problems.append(Problem(why, SWITCH))
+    return env
 
 
 # --- the session --------------------------------------------------------------------------
@@ -218,44 +267,63 @@ class Process(NamedTuple):
 
     program: str  # what to start for the same Claude Code
     args: list[str]
-    exact: bool  # whether ARGS are split as they were given
-    env: dict[str, str] | None  # the variables it was started with, where the system shows them
+    env: dict[str, str]  # the variables it was started with
+    began: float | None  # a time by which it ran, as file times count, or None
 
 
 def process() -> Process:
     pid = os.environ.get("CLAUDE_PID", "")
     if not pid.isdecimal():
         raise Unseen("this did not run in a Claude Code session", SESSION)
+    if not PROC.is_dir():
+        raise Unseen("this system does not show the environment that its hooks get", NOWHERE)
     folder = PROC / pid
-    if PROC.is_dir():
-        try:
-            given = [
-                (folder / name).read_bytes().decode("utf-8", "surrogateescape").split("\0")[:-1]
-                for name in ("cmdline", "environ")
-            ]
-            named = os.readlink(folder / "exe")
-        except OSError as exc:
-            raise Unseen(f"the process of this session is hidden ({exc})", HIDDEN) from exc
-        env = {name: value for name, _, value in (pair.partition("=") for pair in given[1])}
+    try:
+        args, pairs = (
+            (folder / name).read_bytes().decode("utf-8", "surrogateescape").split("\0")[:-1]
+            for name in ("cmdline", "environ")
+        )
+        env = {name: value for name, _, value in (pair.partition("=") for pair in pairs) if name}
         # By this path the program is the running one, also after an update replaced its file.
-        found = Process(str(folder / "exe"), given[0][1:], True, env)
-    else:
-        ask = f"(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"
-        argv = ["ps", "-ww", "-o", "args=", "-p", pid]
-        if sys.platform == "win32":
-            argv = ["powershell.exe", "-NoProfile", "-Command", ask]
-        _, line = d.run(argv, timeout=TIMEOUT)
-        split = re.match(r"""\s*("[^"]+"|\S+)(.*)""", line, re.DOTALL)
-        named, rest = split.groups() if split else ("", "")
-        program = os.environ.get("CLAUDE_CODE_EXECPATH", "")
-        found = Process(program, rest.split(), False, None)
-    if "claude" not in named.lower() or "(Claude Code)" not in version(found.program):
+        found = Process(str(folder / "exe"), args[1:], env, began(folder))
+        other = differences(folder)
+    except OSError as exc:
+        raise Unseen(f"the process of this session is hidden ({exc})", HIDDEN) from exc
+    if "(Claude Code)" not in d.run([found.program, "--version"], timeout=TIMEOUT)[1]:
         raise Unseen(f"process {pid}, which should be this session, is not Claude Code", HIDDEN)
+    if other:
+        raise Unseen(f"this command and its session differ in: {', '.join(other)}", HIDDEN)
     return found
 
 
-def version(program: str) -> str:
-    return d.run([program, "--version"], timeout=TIMEOUT)[1] if os.path.isabs(program) else ""
+def began(folder: Path) -> float | None:
+    """A time by which the process in FOLDER ran. Its start in `stat` counts the ticks since the
+    computer started, and WSL's clock drifts from those by hours. The socket a session makes when
+    it starts has a file time, and so has FOLDER, from when something first looked at it."""
+    socket = os.environ.get("CLAUDE_CODE_MESSAGING_SOCKET", "")
+    try:
+        return min(os.stat(socket).st_ctime, os.stat(folder).st_ctime)
+    except OSError:
+        return None
+
+
+def differences(folder: Path) -> list[str]:
+    """What the process in FOLDER, and so each hook it starts, has another of than this command:
+    a namespace (its mounts, network, users), its root folder, a limit, or its rights."""
+    namespaces = os.listdir(folder / "ns")
+
+    def seen(of: Path) -> dict[str, str]:
+        found = {f"{name} namespace": os.readlink(of / "ns" / name) for name in namespaces}
+        found["root folder"] = os.readlink(of / "root")
+        found["limits"] = (of / "limits").read_text()
+        for line in (of / "status").read_text().splitlines():
+            name, _, value = line.partition(":")
+            if name in ("Umask", "Uid", "Gid", "Groups", "CapEff", "NoNewPrivs", "Seccomp"):
+                found[name] = value
+        return found
+
+    its, mine = seen(folder), seen(PROC / "self")
+    return sorted(name for name in its.keys() | mine.keys() if its.get(name) != mine.get(name))
 
 
 def flags_of(process: Process) -> tuple[list[str], list[Problem]]:
@@ -263,22 +331,32 @@ def flags_of(process: Process) -> tuple[list[str], list[Problem]]:
     given, found = [], []
     args = iter(process.args)
     for arg in args:
-        if process.exact and arg == "--":
+        if arg == "--":
             break  # what follows is a prompt
         if not arg.startswith("-") or arg == "-":
             continue
         name, joined, value = arg.partition("=")
         takes = harmless.FLAGS.get(name)
-        # `ps` drops an empty value, so what looks like a flag there counts as one.
-        if takes and not joined and process.exact:
+        if takes and not joined:
             value = next(args, "")
-        readable = process.exact and (is_inline(value) or os.path.isabs(value))
-        if name == "--settings" and readable:
+        if name == "--settings" and (is_inline(value) or os.path.isabs(value)):
             given.append(value)
+            if not is_inline(value) and changed_since(value, process.began):
+                why = "the file given with --settings can have changed since this session read it"
+                found.append(Problem(why, NEW))
         elif takes is None or name == "--settings":
             why = f"this session was started with {d.first_line(name, 40)}"
             found.append(Problem(f"{why}, which is not known to leave the hooks alone", PLAIN))
     return given, found
+
+
+def changed_since(path: str, began: float | None) -> bool:
+    """Whether the file PATH, or the link it is, can have changed since the time BEGAN."""
+    try:
+        times = os.lstat(path).st_ctime, os.stat(path).st_ctime
+    except OSError:
+        return True
+    return began is None or max(times) > began
 
 
 def variables(process: Process) -> list[Problem]:
@@ -286,11 +364,7 @@ def variables(process: Process) -> list[Problem]:
     known = harmless.VARIABLES | harmless.AT_START
     here = filter(is_claudes, os.environ)
     found = unknown(here, known | harmless.IN_A_COMMAND, "this session's environment")
-    if process.env is not None:
-        found += unknown(filter(is_claudes, process.env), known, "the start of this session")
-        if process.env.get("CLAUDE_CONFIG_DIR") != os.environ.get("CLAUDE_CONFIG_DIR"):
-            why = "CLAUDE_CONFIG_DIR is not the one this session was started with"
-            found.append(Problem(why, SESSION))
+    found += unknown(filter(is_claudes, process.env), known, "the start of this session")
     host = os.environ.get("CLAUDE_CODE_ENTRYPOINT", "")
     if host != "cli":
         why = f"an app started this session ({host or 'unnamed'}) and can add settings of its own"
@@ -307,7 +381,7 @@ def invalid(text: str) -> list[str]:
     return [line[2:] for line in section.splitlines() if line.startswith("- ")]
 
 
-def ask(program: str, given: Sequence[str], box: Path) -> tuple[list[dict], list[Problem]]:
+def ask(session: Process, given: Sequence[str], box: Path) -> tuple[list[dict], list[Problem]]:
     """The plugins Claude Code lists in this folder with the settings GIVEN to the session, and the
     settings it says it cannot use whole. It also reads one bad file of ours in BOX, so that an
     answer in new words is not taken as fine."""
@@ -315,13 +389,13 @@ def ask(program: str, given: Sequence[str], box: Path) -> tuple[list[dict], list
     (box / "settings.json").write_text('{"disableAllHooks": "a text"}', encoding="utf-8")
     # Claude Code and the npm it asks write their temporary files and logs here. The first
     # variable keeps both off the network; synced plugins are then not listed: see synced().
-    env = {**os.environ, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+    env = {**session.env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
     env.update(dict.fromkeys(("TMPDIR", "TEMP", "TMP", "npm_config_logs_dir"), str(box)))
     with ThreadPoolExecutor(3) as pool:
         calls = [
-            ([program, *flags, "plugin", "list", "--json"], env),
-            ([program, *flags, "doctor"], env),
-            ([program, "doctor"], {**env, "CLAUDE_CONFIG_DIR": str(box)}),
+            ([session.program, *flags, "plugin", "list", "--json"], env),
+            ([session.program, *flags, "doctor"], env),
+            ([session.program, "doctor"], {**env, "CLAUDE_CONFIG_DIR": str(box)}),
         ]
         run = [pool.submit(d.run, a, TIMEOUT, merge_stderr=False, env=e) for a, e in calls]
         (listed, rows), (told, text), (tried, trial) = (each.result() for each in run)
@@ -339,27 +413,33 @@ def ask(program: str, given: Sequence[str], box: Path) -> tuple[list[dict], list
 def look(start: Path, project: str) -> Look:
     """All of it, for a session that started in PROJECT and now stands in START. Claude Code can
     take its settings from either, so both have to be in order."""
+    session, given, problems = None, [], []
     try:
         session = process()
+        given, problems = flags_of(session)
+        problems += variables(session)
     except Unseen as exc:
-        return Look([Problem(*exc.args)], [])
+        problems.append(Problem(*exc.args))
     known = os.path.isabs(project) and os.path.isdir(project)
     folders = list(dict.fromkeys((Path(project) if known else start, start)))
-    given, problems = flags_of(session)
-    problems += variables(session)
     if not known:
         problems.append(Problem("the folder this session started in is not known", SESSION))
-    settings, lists = Settings(problems, {}), []
+    users = config_folders(session.env if session else os.environ)
+    settings, lists = Settings(problems, {}, []), []
     for value in given:
         text = value if is_inline(value) else None
-        search(settings, "--settings", lambda v=value, t=text: parsed(t) if t else load(Path(v)))
-    search_all(settings, folders)
-    problems += synced()
+        read = (lambda t=text: parsed(t)) if text else (lambda v=value: load(Path(v)))
+        search(settings, GIVEN, "--settings", read)
+    search_all(settings, folders, users[0])
+    problems += synced(users)
+    if session is None:
+        return Look(list(dict.fromkeys(problems)), [], None)
+    env = hook_env(session.env, settings)
     box, before = Path(tempfile.mkdtemp(prefix="phylax-check-")), os.getcwd()
     try:
         for folder in folders:
             os.chdir(folder)
-            plugins, found = ask(session.program, given, box)
+            plugins, found = ask(session, given, box)
             lists.append((folder, plugins))
             problems += found
             shown = {r.get("id") for r in plugins if applies(r, folder)}
@@ -371,14 +451,14 @@ def look(start: Path, project: str) -> Look:
     finally:
         os.chdir(before)
         shutil.rmtree(box, ignore_errors=True)
-    return Look(list(dict.fromkeys(problems)), lists)
+    return Look(list(dict.fromkeys(problems)), lists, env)
 
 
-def synced() -> list[Problem]:
+def synced(users: Sequence[Path]) -> list[Problem]:
     """A phylax that Claude Code took over from the user's claude.ai account.
     https://code.claude.com/docs/en/plugins/loading#synced-plugins"""
     found = []
-    for user in dict.fromkeys((config_folder(), Path(os.path.expanduser("~/.claude")))):
+    for user in dict.fromkeys(users):
         for folder in (user / "plugins" / "synced").glob("*/*"):
             try:  # an update is kept beside the first copy, as NAME~g2
                 if is_phylax({"id": folder.name.partition("~")[0], "installPath": folder}):
@@ -393,7 +473,8 @@ def hooks_on(seen: Look) -> d.Check:
         return d.Check(
             d.OK,
             HOOKS_ON,
-            "every flag, variable and setting of this session is known to leave the hooks alone",
+            "every start flag, CLAUDE* variable and settings key of this session is known to leave"
+            " the hooks alone, and the calls ran in the environment that its hooks get",
         )
     detail = "not proven: " + "; ".join(problem.why for problem in seen.problems)
     encoding = sys.stdout.encoding or "utf-8"  # `claude doctor` writes signs some consoles lack

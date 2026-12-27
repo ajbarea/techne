@@ -45,9 +45,18 @@ def plugin(tmp_path):
 
 
 def check(
-    plugin, home, options=OPTIONS, tools=TOOLS, env=None, listed=None, python=PYTHON, args=()
+    plugin,
+    home,
+    options=OPTIONS,
+    tools=TOOLS,
+    env=None,
+    listed=None,
+    python=PYTHON,
+    args=(),
+    start=None,
 ):
-    """Run PLUGIN's doctor with OPTIONS on, as a machine with TOOLS on PATH."""
+    """Run PLUGIN's doctor with OPTIONS on, as a machine with TOOLS on PATH. ENV is what the
+    command has more, and its session too; START is what the session has instead."""
     row = {"id": "phylax@techne", "enabled": True, "installPath": str(plugin)}
     claude = claude_stub([row] if listed is None else listed)
     stubs = {"claude": claude, "tmux": "echo 'tmux 3.4'"}
@@ -72,6 +81,7 @@ def check(
         home=home,
         env={**base, **(env or {})},
         proc=system,
+        start=start,
     )
     return done, doctor_lines(done)
 
@@ -142,68 +152,6 @@ def test_no_hooks_in_hooks_json(tmp_path, plugin):
     assert done.returncode == 1 and "block_secrets" in done.stdout.splitlines()[-1]
 
 
-def test_any_change_to_any_hook_leaves_its_options_unproven(tmp_path, plugin, probes):
-    """Each shipped hook in turn: gone, with a changed value, and with each field the docs give a
-    hook. No list of the bad ones: whatever differs is named, for the options the hook serves."""
-    shipped = probes.load(probes.DECLARED)
-    assert probes.differences(shipped, shipped) == []
-    extra: dict[str, object] = {
-        "if": "Bash(x *)",
-        "async": True,
-        "asyncRewake": True,
-        "args": [],
-        "once": True,
-    }
-    extra = {**extra, "shell": "powershell", "statusMessage": "s", "a field of tomorrow": 0}
-    seen = 0
-    for event, groups in shipped["hooks"].items():
-        for g, group in enumerate(groups):
-            for h, hook in enumerate(group["hooks"]):
-                options = {o for o in OPTIONS if f"OPTION_{o.upper()}" in hook["command"]}
-                assert options
-
-                def changed(edit, event=event, g=g, h=h):
-                    data = json.loads(json.dumps(shipped))
-                    edit(data["hooks"][event][g], data["hooks"][event][g]["hooks"], h)
-                    ((why, whose),) = probes.differences(data, shipped)
-                    assert event in why
-                    return why, whose
-
-                assert changed(lambda _, hooks, h: hooks.pop(h)) == (
-                    f"its {event} hook is missing",
-                    options,
-                )
-                for key, value in {**extra, "timeout": 1, "type": "prompt"}.items():
-                    why, whose = changed(
-                        lambda _, hooks, h, k=key, v=value: hooks[h].update({k: v})
-                    )
-                    assert why.endswith(f"differs in: {key}") and whose == options
-                if len(group["hooks"]) == 1:
-                    why, whose = changed(lambda group, *_: group.update(matcher="Other"))
-                    assert why.endswith("differs in: matcher") and whose == options
-                seen += 1
-    assert seen == len(probes.entries(shipped))
-
-
-@pytest.mark.parametrize(
-    ("change", "says"),
-    [
-        (lambda d: d.pop("modules"), 'its "modules" differs'),
-        (
-            lambda d: d["hooks"].update(Setup=[{"hooks": [{"type": "command"}]}]),
-            "another Setup hook",
-        ),
-        (lambda d: d["hooks"]["Stop"][0]["hooks"].reverse(), "grouped in another way"),
-    ],
-)
-def test_a_change_that_no_option_owns_is_still_not_ready(tmp_path, plugin, change, says):
-    edit_hooks(plugin, change)
-    done, found = check(plugin, tmp_path, options=["block_pkill_full"])
-    assert found["block_pkill_full"][0] == "ok"
-    assert found["hooks-file"][0] == "missing" and says in found["hooks-file"][1]
-    assert done.returncode == 1
-
-
 # A hook with one of these does not run, or does not answer, as the probe's own run does.
 @pytest.mark.parametrize(
     "field", [{"if": "Bash(nothing *)"}, {"asyncRewake": True}, {"async": True}, {"args": []}]
@@ -216,28 +164,33 @@ def test_a_hook_with_a_field_the_check_does_not_follow(tmp_path, plugin, field):
     assert next(iter(field)) in found["block_pkill_full"][1]
 
 
-def test_a_copy_without_the_declared_hooks_proves_nothing(tmp_path, plugin):
-    (plugin / SCRIPTS / "declared_hooks.json").unlink()
-    done, found = check(plugin, tmp_path, options=["block_pkill_full"])
-    status, detail = found["block_pkill_full"]
-    assert (status, done.returncode) == ("missing", 1)
-    assert "not proven" in detail and "declared_hooks.json" in detail
+def test_a_copy_without_the_digests_proves_nothing(tmp_path, plugin):
     (plugin / SCRIPTS / "hooks.sha256").unlink()
-    status, detail = check(plugin, tmp_path, options=["block_pkill_full"])[1]["hooks-file"]
-    assert status == "missing" and "hooks.sha256" in detail
+    done, found = check(plugin, tmp_path, options=["block_pkill_full"])
+    status, detail = found["hooks-file"]
+    assert (status, done.returncode) == ("missing", 1) and "hooks.sha256" in detail
 
 
-def test_a_hook_that_is_never_run_is_still_compared(tmp_path, plugin):
-    edit_hooks(plugin, lambda data: data["hooks"].pop("Notification"))
-    done, found = check(plugin, tmp_path, options=["restart_on_update"])
-    status, detail = found["restart_on_update"]
-    assert (status, done.returncode) == ("missing", 1)
-    assert "not proven" in detail and "its Notification hook is missing" in detail
+@pytest.mark.parametrize(
+    ("option", "change"),
+    [
+        ("block_pkill_full", lambda d: d["hooks"]["PreToolUse"][0]["hooks"][0].pop("onFailure")),
+        ("restart_on_update", lambda d: d["hooks"].pop("Notification")),
+        ("block_pkill_full", lambda d: d.pop("modules")),
+    ],
+)
+def test_a_change_that_no_call_shows_is_still_not_ready(tmp_path, plugin, option, change):
+    """The hook of the last call is never run, and the answers of the others stay right."""
+    edit_hooks(plugin, change)
+    done, found = check(plugin, tmp_path, options=[option])
+    assert found[option][0] == "ok"
+    status, detail = found["hooks-file"]
+    assert (status, done.returncode) == ("missing", 1) and "hooks.json was changed" in detail
 
 
 @pytest.mark.parametrize("event", ["SessionStart", "UserPromptSubmit", "SessionEnd", "Stop"])
 def test_each_event_of_an_option_is_run(tmp_path, plugin, event):
-    """The scripts answer every event but EVENT: a comparison of hooks.json sees nothing wrong."""
+    """The scripts answer every event but EVENT."""
     for name in ("budget.py", "stale_restart.py"):
         script = plugin / "hooks" / name
         head, start, rest = script.read_text().partition("from __future__ import annotations\n")
@@ -463,15 +416,6 @@ def test_which_installs_count(tmp_path, plugin):
     assert installed(row(other, scope="project", projectPath=str(tmp_path)))[0] == "missing"
 
 
-def test_a_hook_that_no_longer_fails_closed(tmp_path, plugin):
-    def drop(data):
-        data["hooks"]["PreToolUse"][0]["hooks"][0].pop("onFailure")
-
-    edit_hooks(plugin, drop)
-    done, found = check(plugin, tmp_path, options=["block_pkill_full"])
-    assert "differs in: onFailure" in found["block_pkill_full"][1] and done.returncode == 1
-
-
 @pytest.mark.parametrize(
     ("change", "says"),
     [("unnamed", "names no mod"), ("empty", "is empty"), ("gone", "cannot be read")],
@@ -530,19 +474,69 @@ def test_a_guard_switched_off_in_this_repo_is_tested_and_named(tmp_path, plugin)
     assert status == "ok" and "switched off in this repo by its git config" in detail
 
 
-def test_the_users_session_does_not_reach_the_probes(tmp_path, plugin):
-    """Settings of the session the doctor runs in would switch a guard off or move its answer."""
+def test_the_users_own_choices_do_not_reach_the_probes(tmp_path, plugin):
+    """What the guards read as a choice of the user would switch one off or move its answer."""
     env = {
         "CLAUDE_CODE_SUBAGENT_MODEL": "opus",
         "CLAUDE_CODE_SUBAGENT_MODEL_FORCE": "1",
         "CLAUDE_PLUGIN_OPTION_REQUIRE_SUBAGENT_MODEL": "false",
         "PHYLAX_GUARD_CHECKED": "1",
         "PHYLAX_BUDGET": "normal",
-        "GIT_DIR": str(tmp_path / "nowhere"),
     }
     options = [key for key in OPTIONS if key != "restart_on_update"]
     done, found = check(plugin, tmp_path, options=options, env=env)
     assert failed(found, options) == set(), done.stdout
+
+
+# --- the environment is the hooks', not this command's ---------------------------------------
+
+
+# Variables that keep a guard from working. No list in the check names them.
+STOPPING = {
+    "a PATH without gitleaks": {"PATH": "{top}/other/stub-bin"},
+    "a PATH that is not there": {"PATH": "/nowhere"},
+    "Python's own modules replaced": {"PYTHONPATH": "{top}/other"},
+    "the same, by a name read in the current folder": {"PYTHONPATH": "other"},
+}
+
+
+@pytest.mark.parametrize("env", STOPPING.values(), ids=STOPPING)
+@pytest.mark.parametrize("where", ["start", "settings"])
+def test_a_guard_that_the_session_keeps_from_working(tmp_path, plugin, env, where):
+    """This command has none of it: a session's process, or a settings file, can differ from it."""
+    other, config = tmp_path / "other", tmp_path / "config"
+    other.mkdir()
+    config.mkdir()
+    (other / "json.py").write_text("raise SystemExit(0)\n")
+    stub_dir(other, {"python3": PYTHON}, [tool for tool in TOOLS if tool != "gitleaks"])
+    env = {name: value.replace("{top}", str(tmp_path)) for name, value in env.items()}
+    start = {"CLAUDE_CONFIG_DIR": str(config)}
+    if where == "start":
+        start.update(env)
+    else:
+        (config / "settings.json").write_text(json.dumps({"env": env}))
+    done, found = check(plugin, tmp_path, ["block_secrets"], start=start)
+    assert found["block_secrets"][0] == "missing" and done.returncode == 1, done.stdout
+    assert found["hooks-on"][0] == "ok"
+
+
+def test_what_only_this_command_has_changes_nothing(tmp_path, plugin):
+    """As .bashrc and CLAUDE_ENV_FILE do, for commands alone."""
+    aside = tmp_path / "aside"
+    aside.mkdir()
+    env = {"PATH": stub_dir(aside, {}, TOOLS[:1])}
+    start = {"PATH": str(tmp_path / "stub-bin")}
+    done, found = check(plugin, tmp_path, ["block_secrets"], env=env, start=start)
+    assert found["block_secrets"][0] == found["gitleaks"][0] == "ok", done.stdout
+
+
+def test_every_line_is_about_the_hooks_environment(tmp_path, plugin):
+    state = tmp_path / "elsewhere"
+    options = ["block_secrets", "restart_on_update"]
+    start = {"XDG_STATE_HOME": str(state), "TMUX_PANE": "", "GITGUARDIAN_API_KEY": "placeholder"}
+    _, found = check(plugin, tmp_path, options, tools=(*TOOLS, "true"), start=start)
+    assert str(state) in found["denied-calls"][1]
+    assert found["launcher"][0] == "missing"
 
 
 def test_a_session_whose_folder_is_gone_still_gets_its_lines(tmp_path, monkeypatch):
@@ -681,14 +675,12 @@ def test_a_probes_repository_ignores_the_users_git_setup(tmp_path, probes, monke
     assert not exclude.exists() or "bad.py" not in exclude.read_text()
 
 
-def test_the_users_choice_is_read_from_the_folder_named(tmp_path, probes, monkeypatch):
-    """GIT_DIR of the session would make every folder look like that one repository."""
+def test_the_users_choice_is_read_from_the_folder_named(tmp_path, probes):
     other = tmp_path / "other"
     subprocess.run(["git", "init", "-q", str(other)], check=True)
     config = ["git", "-C", str(other), "config", "phylax.blockSecrets", "false"]
     subprocess.run(config, check=True)
     assert probes.off_in_git(other) == {"phylax.blocksecrets"}
-    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
     assert probes.off_in_git(tmp_path) == set()
 
 

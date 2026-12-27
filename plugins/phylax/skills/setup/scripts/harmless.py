@@ -58,34 +58,71 @@ _VARIABLES = {
         CLAUDE_CODE_PLUGIN_PREFER_HTTPS""",
 }
 
+# The keys of the settings reference that are left out, on purpose: `agent` (an agent has tool rules
+# and can have hooks), `processWrapper` (it starts Claude Code's background processes), those that
+# pick, add or refuse plugins (appendPlugins, prependPlugins, blockedMarketplaces, channelsEnabled,
+# strictKnownMarketplaces, strictPluginOnlyCustomization, allowedChannelPlugins,
+# disableCommandPluginSources, disableSideloadFlags), and those that bring in settings this check
+# does not read (policyHelper, parentSettingsBehavior, managedSourcesBehavior,
+# forceRemoteSettingsRefresh, wslInheritsWindowsSettings).
 _SETTINGS = {
     "the check reads what is in it": "env enabledPlugins",
-    "adds hooks, marketplaces, options or tools, and takes none away": """
-        hooks extraKnownMarketplaces pluginConfigs enableAllProjectMcpServers
-        enabledMcpjsonServers disabledMcpjsonServers""",
+    "adds hooks, marketplaces or options, and takes none away": """
+        hooks extraKnownMarketplaces pluginConfigs""",
+    "decides which web addresses a hook may call, and phylax's hooks call none": """
+        allowedHttpHookUrls httpHookAllowedEnvVars""",
+    "adds or drops tools, skills or connectors that no phylax hook needs": """
+        enableAllProjectMcpServers enabledMcpjsonServers disabledMcpjsonServers allowedMcpServers
+        deniedMcpServers allowManagedMcpServersOnly managedMcpServers allowAllClaudeAiMcps
+        disableClaudeAiConnectors disableDirectMcpSkills syncClaudeAiSkills syncClaudeAiPlugins
+        disableBundledSkills disableSkillShellExecution skillOverrides
+        allowClaudeInChromeWithManagedMcp claudeInChromeDefaultEnabled""",
     "decides permissions, and hooks run before those": """
         permissions sandbox autoMode useAutoModeDuringPlan skipAutoPermissionPrompt
-        skipDangerousModePermissionPrompt""",
+        skipDangerousModePermissionPrompt disableAutoMode allowManagedPermissionRulesOnly
+        skipWebFetchPreflight isolatePeerMachines""",
     "picks the model, or how it answers": """
         model fallbackModel availableModels modelOverrides modelSettings advisorModel effortLevel
         maxEffortLevel ultracode fastMode alwaysThinkingEnabled showThinkingSummaries
         outputStyle language promptCacheTtl subagentPromptCacheTtl autoCompactEnabled
-        autoCompactWindow""",
+        autoCompactWindow modelPicker deniedModels enforceAvailableModels availableModelsMatch
+        fastModePerSessionOptIn switchModelsOnFlag modelPricing skillListingBudgetFraction
+        skillListingMaxDescChars idleCompaction precomputeCompactionEnabled bashOutputMaxChars
+        taskOutputMaxChars workflowSizeGuideline teammateDefaultModel claudeMd""",
     "changes what is shown or logged": """
         $schema statusLine theme tui verbose viewMode editorMode syntaxHighlightingDisabled
         spinnerTipsEnabled spinnerTipsOverride spinnerVerbs prefersReducedMotion axScreenReader
         showTurnDuration terminalProgressBarEnabled terminalTitleFromRename autoScrollEnabled
         wheelScrollAccelerationEnabled preferredNotifChannel agentPushNotifEnabled
         inputNeededNotifEnabled awaySummaryEnabled promptSuggestionEnabled footerLinksRegexes
-        companyAnnouncements copyOnSelect timeFormat timeZone otelHeadersHelper""",
+        companyAnnouncements copyOnSelect timeFormat timeZone otelHeadersHelper bashEditDiffEnabled
+        copyFullResponse diffTool emojiCompletionEnabled externalEditorContext feedbackDrafts
+        feedbackSurveyRate keybindingFlavor leftArrowOpensAgents maxProseWidth
+        permissionExplainerEnabled pluginSuggestionMarketplaces pluginTrustMessage
+        prStatusFooterEnabled prUrlTemplate showClearContextOnPlanAccept showNotificationPreviews
+        spellcheck vimInsertModeRemaps""",
     "changes a feature that no phylax hook needs": """
         cleanupPeriodDays autoMemoryEnabled autoMemoryDirectory plansDirectory claudeMdExcludes
         fileCheckpointingEnabled fileSuggestion respectGitignore includeGitInstructions
-        attribution includeCoAuthoredBy skillOverrides worktree teammateMode crossSessionInbound
-        remoteControlAtStartup voice voiceEnabled""",
+        attribution includeCoAuthoredBy attributionProject attributionProjectPolicy worktree
+        teammateMode crossSessionInbound remoteControlAtStartup disableRemoteControl remote voice
+        voiceEnabled askUserQuestionTimeout dialogExpiry autoContinueAtUsageLimit
+        autoConnectIde autoInstallIdeExtension defaultToAgentsView disableAgentView
+        disableArtifact enableArtifact disableWorkflows enableWorkflows
+        workflowKeywordTriggerEnabled disableDeepLinkRegistration
+        disableWindowsBashCommandSplit""",
+    "sets up the desktop app, whose own sessions are not proven in any case": """
+        desktopMcpServersListScope desktopSessionCleanupPeriodDays disableDesktopLocalSessions
+        browserExternalPageTools disableBrowserExternalNavigation disableRemotePreviewScripts
+        disableMobileSimulatorTools allowMobileSimulatorToolsOutsideSandbox
+        sshConfigs sshHostAllowlist sshHostCommands""",
+    "reads only the `!` commands that the user types": "defaultShell respondToBashCommands",
     "signs in, or updates Claude Code": """
         apiKeyHelper awsAuthRefresh awsCredentialExport gcpAuthRefresh forceLoginMethod
-        forceLoginOrgUUID autoUpdatesChannel minimumVersion""",
+        forceLoginOrgUUID autoUpdatesChannel minimumVersion customHeadersHelper
+        enforceAnthropicSignIn allowedAdminConsoleOrgUUIDs allowedProviders
+        allowNestedModelAccessUnderForceLogin forceLoginGatewayUrl gatewayInternalNetworks
+        inferenceIdpOidc requiredMinimumVersion requiredMaximumVersion""",
 }
 
 # {flag: whether it takes the next argument}

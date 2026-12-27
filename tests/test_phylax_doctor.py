@@ -549,7 +549,8 @@ def test_email_timezone_check(name, status):
     assert status == "ok" or any("email_timezone" in f for f in check.fixes)
 
 
-def test_email_timezone_is_na_while_the_greeting_is_off():
+def test_email_timezone_is_na_while_the_greeting_is_off(monkeypatch):
+    monkeypatch.delenv("CLAUDE_PID", raising=False)  # the session these tests may run in
     m = _doctor_module()
     platform = m.d.Platform("other", False)
     found = {c.name: c for c in m.checks(platform, m.parse_options([]), m.parse_values([]))}
