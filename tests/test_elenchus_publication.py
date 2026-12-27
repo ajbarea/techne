@@ -90,6 +90,7 @@ def faults(world, added: str | bytes) -> list[str]:
     [
         "techne#1 r1 to r18 (2026-12-01): the exit code is lost, `os.replace(tmp)` too",
         "Pharos#12 lost 5GB, 12.5% of 1,024 on 2026-12-01 at 2026-12-01T06:30:00+00:00",
+        "lost in check_private_names.py",  # a file of techne, without its folder
         "a half-written drain",  # a new compound of public words
         "`rm -rf ~/x` in src/run.py",  # paths the catalog has
         "the gallery",  # a private repo's name that is an ordinary word

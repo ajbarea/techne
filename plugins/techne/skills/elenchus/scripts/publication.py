@@ -7,9 +7,10 @@
     publication.py commit OPTIONS --commit SHA --branch B --title T --body X
 
 `edit` and `commit` say what a text MAY hold and refuse the rest (Rule): printable ASCII, and only
-words that techne's own files at the base commit already hold. `commit` reads the bytes git will
-send, never a diff made for reading, and has phylax's secret scan read them too. Exit 0: nothing
-is wrong. Exit 1 with a line for each fault. Anything else: no verdict, so nothing is published.
+words that techne's own files at the base commit already hold, or are the name of one. `commit`
+reads the bytes git will send, never a diff made for reading, and has phylax's secret scan read
+them too. Exit 0: nothing is wrong. Exit 1 with a line for each fault. Anything else: no verdict,
+so nothing is published.
 Pure standard library; runs on python3 3.9 or newer.
 """
 
@@ -87,6 +88,7 @@ class Rule:
         self.words: set[str] = set()
         with tarfile.open(fileobj=io.BytesIO(git(args.repo, "archive", args.base))) as tar:
             for member in tar:
+                self.words |= pieces(member.name.rstrip("/").rsplit("/", 1)[-1])
                 file = tar.extractfile(member) if member.isfile() else None
                 data = file.read() if file else b""
                 if b"\0" not in data:
