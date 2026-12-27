@@ -13,7 +13,6 @@ gh_repo="${ELENCHUS_GH_REPO:-ajbarea/techne}"
 dry="${ELENCHUS_DRY_RUN:-}"
 advance() { [ -n "$dry" ] || echo "$1" >"$state/last-fold"; }
 owner="${gh_repo%%/*}"
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 state="${XDG_STATE_HOME:-$HOME/.local/state}/elenchus"
 mkdir -p "$state"
 log="$state/foldback.log"
@@ -33,6 +32,8 @@ trap on_exit EXIT
 exec 9>"$state/foldback.lock"
 flock -n 9 || { echo "== $(date -Is) another fold-back is running: stop"; exit 0; }
 echo "== $(date -Is) fold-back starts"
+here="$(dirname "${BASH_SOURCE[0]}")" # on its own line: inside `cd "$(...)"` a failure is lost
+here="$(cd "$here" && pwd)"
 
 # systemd gives a user service a PATH without the user's own folders (systemd.exec(5), $PATH),
 # and claude and uv live in those. Look where their installers put them (the newest Node when

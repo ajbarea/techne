@@ -94,7 +94,7 @@ def run(world, **env) -> subprocess.CompletedProcess:
         "XDG_STATE_HOME": str(world["state"]),
         **env,
     }
-    return subprocess.run(
+    world["ran"] = subprocess.run(
         ["bash", str(FOLDBACK), str(world["repo"])],
         env=full,
         input="",
@@ -103,6 +103,7 @@ def run(world, **env) -> subprocess.CompletedProcess:
         timeout=60,
         check=False,
     )
+    return world["ran"]
 
 
 def seed_state(world, pending: str | None = None) -> None:
@@ -113,7 +114,10 @@ def seed_state(world, pending: str | None = None) -> None:
 
 
 def log(world) -> str:
-    return (world["dir"] / "foldback.log").read_text()
+    path = world["dir"] / "foldback.log"
+    ran = world["ran"]
+    assert path.exists(), f"no log; the run exited {ran.returncode} and said: {ran.stderr}"
+    return path.read_text()
 
 
 def plan_since(world) -> str:
@@ -343,22 +347,45 @@ def test_a_folder_another_group_can_write_to_is_refused(world):
     assert "another user can write to it or to its folder" in log(world)
 
 
-@pytest.mark.parametrize("missing", ["gh", "git", "python3"])
-def test_a_missing_system_program_is_named_too(world, missing):
+def tools_without(world, missing: str) -> str:
+    """A PATH with the system programs the script starts with, MISSING left out."""
     tools = world["stub"] / "tools"
     tools.mkdir()
     for folder in ("/usr/bin", "/bin"):
-        for name in ("bash", "cat", "date", "flock", "git", "grep", "id", "mkdir", "mv", "python3",
-                     "setsid", "sort", "stat", "tail", "timeout"):  # fmt: skip
+        for name in ("bash", "cat", "date", "dirname", "flock", "git", "grep", "id", "mkdir", "mv",
+                     "python3", "setsid", "sort", "stat", "tail", "timeout"):  # fmt: skip
             source = pathlib.Path(folder, name)
             if source.exists() and name != missing and not (tools / name).exists():
                 (tools / name).symlink_to(source)
     if missing != "gh":
         program(tools / "gh", GH)
+    return str(tools)
+
+
+@pytest.mark.parametrize("missing", ["gh", "git", "python3"])
+def test_a_missing_system_program_is_named_too(world, missing):
     seed_state(world)
     shell = program(world["stub"] / "sh", "#!/bin/bash\n")
-    assert run(world, PATH=str(tools), SHELL=str(shell)).returncode == 1
+    proc = run(world, PATH=tools_without(world, missing), SHELL=str(shell))
+    assert proc.returncode == 1, proc.stderr
     assert f"\ncannot find {missing}: looked in" in log(world)
+
+
+def test_a_script_that_cannot_find_its_own_folder_stops_and_logs_why(world):
+    """bash 5.2 takes `cd ""` as a success, so the run went on from the wrong folder; 5.3
+    ended it before there was a log."""
+    seed_state(world)
+    proc = run(world, PATH=tools_without(world, "dirname"))
+    assert proc.returncode != 0
+    assert "dirname: command not found" in log(world)
+    assert "dirname: command not found" in proc.stderr
+    assert not list(world["dir"].glob("plan-*.json"))
+
+
+def test_a_state_folder_that_cannot_be_made_reaches_the_journal(world):
+    world["state"].write_text("a file where the folder should be")
+    proc = run(world)
+    assert proc.returncode != 0 and str(world["state"]) in proc.stderr
 
 
 def test_the_shell_is_asked_apart_from_the_terminal(world):
