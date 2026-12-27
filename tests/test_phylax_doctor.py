@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 
 import pytest
 from conftest import (
     DOCTOR_LIB,
     EMAIL,
+    HOOK_PYTHON,
     MACHINE_PATH,
     ROOT,
     _load,
@@ -38,7 +40,7 @@ OPTIONS = (
     "budget_mode",
 )
 STUBS = {
-    "python3": "echo 3.9.6",
+    "python3": f'exec {shlex.quote(HOOK_PYTHON)} "$@"',  # the hooks run on it
     "claude": "echo '2.1.296 (Claude Code)'",
     "tmux": "echo 'tmux 3.4'",
     "gitleaks": "echo 8.30.1",
@@ -68,7 +70,7 @@ def doctor(tmp_path, argv, env, stubs=STUBS, links=("git",), extra=None):
     proc = run_doctor(
         DOCTOR,
         *argv,
-        path=stub_dir(tmp_path, stubs, links),
+        path=stub_dir(tmp_path, stubs, (*links, "cat", "grep")),  # what the hooks' shell runs
         home=tmp_path,
         env={**env, **(extra or {})},
     )
@@ -84,6 +86,8 @@ def test_all_off_is_ready_and_checks_nothing_else(tmp_path, env):
     assert proc.returncode == 0
     assert all(found[k][0] == "n/a" for k in OPTIONS)
     for name in (
+        "hooks-on",
+        "installed",
         "mod",
         "fail-closed",
         "python3",
@@ -120,6 +124,8 @@ def test_a_value_the_hooks_do_not_read_as_true_is_named_and_off(tmp_path, env, o
     assert status == "n/a" and detail.startswith(f"set to {value!r}") and "so off" in detail
     # Nothing the option needs is checked, since it is off.
     for name in (
+        "hooks-on",
+        "installed",
         "mod",
         "fail-closed",
         "python3",
@@ -154,7 +160,7 @@ def test_guards_on_needs_python3_and_git(tmp_path, env):
 def test_a_shape_guard_needs_python3_only(tmp_path, env, option):
     proc, found = doctor(tmp_path, args(**{option: True}), env, links=())
     assert proc.returncode == 0
-    assert found[option] == ("ok", "on")
+    assert found[option][0] == "ok" and found[option][1].startswith("on and working: ")
     assert found["python3"][0] == "ok"
     assert found["git"][0] == "n/a" and found["mod"][0] == "n/a"
 
@@ -162,7 +168,7 @@ def test_a_shape_guard_needs_python3_only(tmp_path, env, option):
 def test_subagent_model_needs_python3_only(tmp_path, env):
     proc, found = doctor(tmp_path, args(require_subagent_model=True), env, links=())
     assert proc.returncode == 0
-    assert found["require_subagent_model"] == ("ok", "on")
+    assert found["require_subagent_model"][0] == "ok"
     assert found["python3"][0] == "ok"
     assert found["git"][0] == "n/a" and found["mod"][0] == "n/a"
     old = {**STUBS, "python3": "echo 3.8.10"}
@@ -185,7 +191,7 @@ def test_old_claude_code_falls_back_to_the_command_hook(tmp_path, env):
     [
         ("2.1.286", "optional", "predates mods"),
         ("2.1.287", "optional", "worktree subagents"),
-        ("2.1.288", "ok", "loads the guard mod"),
+        ("2.1.288", "ok", "can load the guard mod"),
     ],
 )
 def test_mod_line_names_what_each_version_does(tmp_path, env, version, state, says):
@@ -327,7 +333,7 @@ def test_running_the_doctor_leaves_no_bytecode(tmp_path, env):
     proc = run_doctor(
         script,
         *argv,
-        path=stub_dir(tmp_path, STUBS, ("git",)),
+        path=stub_dir(tmp_path, STUBS, ("git", "cat", "grep")),
         home=tmp_path,
         env={**env, "PYTHONDONTWRITEBYTECODE": ""},
     )

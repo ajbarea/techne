@@ -1,11 +1,11 @@
 ---
 name: setup
-description: "Check and set up phylax, the opt-in Claude Code hooks that block attribution lines in commits and PRs, block staging COMMITS.md, warn on main-checkout commits, refuse subagent calls that would silently inherit the session's model, refuse email drafts that do not open with the greeting for the time of day, check the drafts before a message calls an email unsent, restart idle sessions onto an updated Claude Code, and route work to cheaper models while the usage allowance burns too fast. Shows which options are on and checks what each needs: the Claude Code version for the guard mod, python3, git, for restart_on_update tmux or Windows Terminal and its state folder, and for budget_mode the current level and the status line step that saves the usage. Use after installing phylax, when a guard or a restart does not seem to fire, or when asked how to switch phylax's options on."
+description: "Check and set up phylax, the opt-in Claude Code hooks that block attribution lines in commits and PRs, block staging COMMITS.md, warn on main-checkout commits, refuse subagent calls that would silently inherit the session's model, refuse email drafts that do not open with the greeting for the time of day, check the drafts before a message calls an email unsent, restart idle sessions onto an updated Claude Code, and route work to cheaper models while the usage allowance burns too fast. Tests each option that is on with one bad and one good call, and checks what it needs: python3, git, gitleaks, the Claude Code version, settings that stop hooks, tmux or Windows Terminal for the restart, and the usage file for budget_mode. Use after installing or updating phylax, when a guard or a restart does not seem to fire, or when asked how to switch phylax's options on."
 ---
 
 # Set up phylax
 
-Read `${CLAUDE_PLUGIN_ROOT}/AGENTS.md` and follow it. It starts by running this doctor, which receives each option's current value:
+Read `${CLAUDE_PLUGIN_ROOT}/AGENTS.md` and follow it. It starts by running this doctor, which receives each option's current value and tests each option that is on in a temporary folder:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/skills/setup/scripts/doctor.py" \

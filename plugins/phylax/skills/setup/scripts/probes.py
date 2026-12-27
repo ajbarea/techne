@@ -1,0 +1,604 @@
+"""One bad and one good call for each phylax option, sent through hooks.json as Claude Code sends
+them, and what each guard answered.
+
+PROBES is the one list of these calls: the setup doctor runs it on the user's machine, and
+tests/test_phylax_conformance.py runs it on every change and fails for an option without an entry.
+
+A probe runs no command: a guard only reads the call it is given. Every folder and repository a
+call names is made in a temporary folder, with nothing committed, and is deleted afterwards. The
+hooks write their logs, budget state and restart records there too, so a probe adds nothing to the
+user's denied-calls log. The key in the block_secrets probe is made at run time.
+
+Runs on the system python3, so it stays compatible with 3.9 (macOS's).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import secrets
+import shutil
+import string
+import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import NamedTuple
+
+import doctor_lib as d  # ty: ignore[import-not-found]
+
+# What a hook can answer. PASS: nothing, so the call goes on. FAILED: the hook gave no verdict.
+DENY, WARN, MOVE, RECORD, PASS, FAILED = "deny", "warn", "move", "record", "pass", "failed"
+# When several hooks answer one call, the first of these decides.
+RANK = (FAILED, DENY, MOVE, WARN, PASS)
+# Seconds a hook gets here, when hooks.json gives it more: a probe's repository holds one file.
+LIMIT = 20.0
+WORKERS = 8
+SESSION = "phylax-check"
+SONNET = "sonnet"
+# Variables that would point a hook at the user's session or repository, or that this check sets.
+DROP = ("CLAUDE_PLUGIN_", "CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_COORDINATOR", "PHYLAX_")
+DROP_GIT = {
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+}
+# The values git_checks.py reads as "this repo turned the guard off" (a test holds them equal).
+FALSE_VALUES = {"false", "no", "off", "0"}
+
+
+class Case(NamedTuple):
+    """One call: WHAT it is in words, the answer to WANT, and words only that guard's answer
+    SAYS. FIELDS are hook input besides the tool call, ENV variables for this call alone."""
+
+    what: str
+    want: str
+    cwd: Path
+    tool: str = ""
+    tool_input: Mapping = {}
+    says: str = ""
+    event: str = "PreToolUse"
+    fields: Mapping = {}
+    env: Mapping = {}
+
+
+class Answer(NamedTuple):
+    kind: str
+    text: str = ""
+
+
+class Result(NamedTuple):
+    """Whether a guard works: True, False, or None when it could not be tested, and why."""
+
+    works: bool | None
+    detail: str
+
+
+class Untestable(Exception):
+    """This machine lacks something the probe itself needs."""
+
+
+# --- the calls ---------------------------------------------------------------------------
+
+
+def _bash(what: str, want: str, cwd: Path, command: str, says: str = "", **tool_input) -> Case:
+    return Case(what, want, cwd, "Bash", {"command": command, **tool_input}, says)
+
+
+def new_repo(folder: Path) -> Path:
+    """An empty repository in FOLDER, made without the user's git settings or templates."""
+    git = d.which("git")
+    if git is None:
+        raise Untestable("git is not on PATH")
+    folder.mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    code, out = d.run([git, "init", "-q", "--template=", str(folder)], env=env)
+    if code != 0:
+        raise Untestable(f"git init failed: {d.first_line(out) or code}")
+    return folder
+
+
+def attribution(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
+    repo = new_repo(folder / "repo")
+    line = "Co-Authored-By: Claude <noreply@anthropic.com>"
+    return (
+        _bash(
+            "a commit message with an attribution line",
+            DENY,
+            repo,
+            f"git commit --allow-empty -m 'feat: x\n\n{line}'",
+            "attribution line",
+        ),
+        _bash("a plain commit message", PASS, repo, "git commit --allow-empty -m 'feat: x'"),
+    )
+
+
+def commits_md(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
+    repo = new_repo(folder / "repo")
+    for name in ("COMMITS.md", "notes.md"):
+        (repo / name).write_text("plan\n")
+    return (
+        _bash("`git add COMMITS.md`", DENY, repo, "git add COMMITS.md", "COMMITS.md"),
+        _bash("`git add notes.md`", PASS, repo, "git add notes.md"),
+    )
+
+
+def main_checkout(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
+    main, alone = new_repo(folder / "main"), new_repo(folder / "alone")
+    # The files `git worktree add` leaves, written by hand: that command needs a commit first.
+    linked, record = folder / "linked", main / ".git" / "worktrees" / "linked"
+    linked.mkdir()
+    record.mkdir(parents=True)
+    (linked / ".git").write_text(f"gitdir: {record.as_posix()}\n")
+    (record / "gitdir").write_text(f"{(linked / '.git').as_posix()}\n")
+    (record / "commondir").write_text("../..\n")
+    (record / "HEAD").write_text("ref: refs/heads/linked\n")
+    command = "git commit --allow-empty -m 'feat: x'"
+    return (
+        _bash(
+            "a commit in a main checkout with a linked worktree",
+            WARN,
+            main,
+            command,
+            "main checkout",
+        ),
+        _bash("a commit in a repo with none", PASS, alone, command),
+    )
+
+
+def long_bodies(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
+    command = "gh pr create --title t --body '{}'"
+    long = " ".join(["word"] * 400)
+    return (
+        _bash("a pull request body of 400 words", DENY, folder, command.format(long), "400"),
+        _bash("one of three words", PASS, folder, command.format("Fix the link.")),
+    )
+
+
+def secret(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
+    repo = new_repo(folder / "repo")
+    alphabet = string.ascii_letters + string.digits
+    value = "ghp_" + "".join(secrets.choice(alphabet) for _ in range(36))
+    (repo / "bad.py").write_text(f'token = "{value}"\n')
+    (repo / "good.py").write_text("answer = 42\n")
+    return (
+        _bash(
+            "a commit that adds a made-up GitHub token",
+            DENY,
+            repo,
+            "git add bad.py && git commit -m x",
+            "would add a secret",
+        ),
+        _bash("a commit without one", PASS, repo, "git add good.py && git commit -m x"),
+    )
+
+
+def background_loops(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
+    loop = "until gh pr checks 3; do sleep 30; done"
+    return (
+        _bash(
+            "a background loop with no time limit",
+            DENY,
+            folder,
+            loop,
+            "loop",
+            run_in_background=True,
+        ),
+        _bash(
+            "the same loop under `timeout`",
+            PASS,
+            folder,
+            f"timeout 300 bash -c '{loop}'",
+            run_in_background=True,
+        ),
+    )
+
+
+def pkill_full(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
+    return (
+        _bash("`pkill -f marker`", DENY, folder, "pkill -f marker", "pkill -f"),
+        _bash("`pkill -x marker`", PASS, folder, "pkill -x marker"),
+    )
+
+
+def _agent(what: str, want: str, cwd: Path, says: str = "", **tool_input) -> Case:
+    call = {"prompt": "p", "description": "d", "subagent_type": "general-purpose", **tool_input}
+    return Case(what, want, cwd, "Agent", call, says)
+
+
+def subagent_model(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
+    return (
+        _agent("a subagent call that names no model", DENY, folder, "names no model"),
+        _agent("one that names a model", PASS, folder, model=SONNET),
+    )
+
+
+def greeting_now(zone: str) -> str:
+    """The greeting for the time of day in ZONE. A zone this machine does not know falls back to
+    local time: the guard refuses every draft then, and says why."""
+    now = dt.datetime.now()
+    if zone:
+        try:
+            from zoneinfo import ZoneInfo
+
+            now = dt.datetime.now(ZoneInfo(zone))
+        except Exception:  # zoneinfo raises several types for a bad key
+            pass
+    return "Good " + ("morning" if now.hour < 12 else "afternoon" if now.hour < 17 else "evening")
+
+
+def email_greeting(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
+    good = greeting_now(values.get("email_timezone", "").strip())
+
+    def draft(what: str, want: str, opening: str, says: str = "") -> Case:
+        call = {"to": ["a@example.com"], "subject": "s", "body": f"{opening} Ben,\n\nText."}
+        tool = "mcp__plugin_epistole_epistole__create_draft"
+        return Case(what, want, folder, tool, call, says)
+
+    return (
+        draft('a draft that opens with "Hi"', DENY, "Hi", 'opens with "Hi"'),
+        draft(f'one that opens with "{good}"', PASS, good),
+    )
+
+
+def sent_drafts(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
+    transcript = folder / "transcript.jsonl"
+    said = {"role": "user", "content": "hello"}
+    transcript.write_text(json.dumps({"type": "user", "message": said}) + "\n")
+
+    def stop(what: str, want: str, message: str, says: str = "") -> Case:
+        fields = {
+            "transcript_path": str(transcript),
+            "stop_hook_active": False,
+            "last_assistant_message": message,
+        }
+        return Case(what, want, folder, says=says, event="Stop", fields=fields)
+
+    return (
+        stop(
+            "a message that calls an email unsent",
+            DENY,
+            "Send Nadia the reply waiting in your Work Gmail drafts.",
+            "still has to be sent",
+        ),
+        stop("one about something else", PASS, "All the tests pass."),
+    )
+
+
+def restart(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
+    """The turn record the restart relies on. The restart itself would move a session."""
+    return (
+        Case("the end of a turn", RECORD, folder, event="Stop"),
+        Case("the start of one", PASS, folder, event="UserPromptSubmit"),
+    )
+
+
+def budget(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
+    snapshot = folder / "usage.json"
+    limits = {"five_hour": {"used_percentage": 100, "resets_at": time.time() + 3600}}
+    snapshot.write_text(json.dumps({"rate_limits": limits}))
+    env = {
+        "PHYLAX_BUDGET_ROLE": "background",
+        "CLAUDE_PLUGIN_OPTION_BUDGET_STATE_FILE": str(snapshot),
+    }
+    return (
+        _agent(
+            "a subagent call on Opus with the allowance used up", MOVE, folder, SONNET, model="opus"
+        )._replace(env=env),
+        _agent("one on Haiku", PASS, folder, model="haiku")._replace(env=env),
+    )
+
+
+Probe = Callable[[Path, Mapping[str, str]], "tuple[Case, Case]"]
+# Every on/off option in the plugin's manifest: the call it must act on, and one it must leave.
+PROBES: dict[str, Probe] = {
+    "block_attribution_trailers": attribution,
+    "block_commits_md": commits_md,
+    "warn_main_checkout_commit": main_checkout,
+    "block_secrets": secret,
+    "block_long_bodies": long_bodies,
+    "block_background_loops": background_loops,
+    "block_pkill_full": pkill_full,
+    "require_subagent_model": subagent_model,
+    "email_greeting": email_greeting,
+    "check_sent_drafts": sent_drafts,
+    "restart_on_update": restart,
+    "budget_mode": budget,
+}
+
+
+# --- the hooks, as Claude Code starts them -----------------------------------------------
+
+
+def load_hooks(plugin: Path) -> dict:
+    """The event map of PLUGIN's hooks.json. Raises OSError or ValueError when it is unusable."""
+    data = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    if not isinstance(hooks, dict):
+        raise ValueError('no "hooks" object')
+    return hooks
+
+
+def matches(matcher: str | None, tool: str) -> bool:
+    """Whether Claude Code runs a group with MATCHER for TOOL: a list of names, or a regular
+    expression when it holds any other character.
+    https://code.claude.com/docs/en/hooks#matcher-patterns"""
+    if not matcher or matcher == "*":
+        return True
+    if re.fullmatch(r"[A-Za-z0-9_\-,| ]+", matcher):
+        return tool in (name.strip() for name in re.split(r"[|,]", matcher))
+    return re.search(matcher, tool) is not None
+
+
+def handlers_for(hooks: Mapping, event: str, tool: str = "") -> list[dict]:
+    """The command hooks that can answer this call. One started with `async` cannot."""
+    return [
+        handler
+        for group in hooks.get(event) or []
+        if not tool or matches(group.get("matcher"), tool)
+        for handler in group.get("hooks") or []
+        if handler.get("type") == "command" and not handler.get("async")
+    ]
+
+
+def shell_argv(command: str, win: bool = sys.platform == "win32") -> list[str]:
+    """COMMAND under the shell Claude Code gives a shell-form hook: sh, or Git Bash on Windows.
+    https://code.claude.com/docs/en/hooks#exec-form-and-shell-form"""
+    if not win:
+        return ["/bin/sh", "-c", command]
+    found = os.environ.get("CLAUDE_CODE_GIT_BASH_PATH")
+    git = shutil.which("git")
+    # git.exe sits in Git's cmd, bin or mingw64\bin folder, and bash.exe in its bin.
+    for folder in Path(git).parents if git and not found else ():
+        if (folder / "bin" / "bash.exe").is_file():
+            found = str(folder / "bin" / "bash.exe")
+            break
+    if not found:
+        raise Untestable("Git Bash, which the hooks run in, was not found")
+    return [found, "-c", command]
+
+
+def environment(
+    option: str,
+    values: Mapping[str, str],
+    plugin: Path,
+    case: Case,
+    state: Path,
+    win: bool = sys.platform == "win32",
+) -> dict[str, str]:
+    """A hook's environment: this one's, with only OPTION on, and every place a hook writes to
+    (its state, config, runtime and temporary folders) moved into STATE."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(DROP) and k not in DROP_GIT}
+    for key in PROBES:
+        env[f"CLAUDE_PLUGIN_OPTION_{key.upper()}"] = "true" if key == option else "false"
+    for key, value in values.items():
+        env[f"CLAUDE_PLUGIN_OPTION_{key.upper()}"] = value
+    for name in ("state", "config", "data", "run", "tmp"):
+        (state / name).mkdir(parents=True, mode=0o700)
+    env.update(
+        CLAUDE_PLUGIN_ROOT=plugin.as_posix(),
+        CLAUDE_PLUGIN_DATA=str(state / "data"),
+        CLAUDE_PROJECT_DIR=str(case.cwd),
+        CLAUDE_CONFIG_DIR=str(state / "config"),
+        XDG_STATE_HOME=str(state / "state"),
+        XDG_RUNTIME_DIR=str(state / "run"),
+        TMPDIR=str(state / "tmp"),
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    if win:
+        # The hooks take only a path that starts with `/` from XDG_STATE_HOME, and use HOME
+        # otherwise. git still reads the user's own settings, which can switch a guard off.
+        settings = os.path.join(os.path.expanduser("~"), ".gitconfig")
+        env.setdefault("GIT_CONFIG_GLOBAL", settings)
+        env.update(HOME=str(state / "state"), TEMP=str(state / "tmp"), TMP=str(state / "tmp"))
+    env.update(case.env)
+    return env
+
+
+def start(handler: Mapping, plugin: Path, stdin: str, env: Mapping[str, str], cwd: Path) -> Answer:
+    """Run one hook to its answer, or to its time limit."""
+    command = str(handler.get("command", ""))
+    for name in ("CLAUDE_PLUGIN_ROOT", "CLAUDE_PLUGIN_DATA", "CLAUDE_PROJECT_DIR"):
+        command = command.replace(f"${{{name}}}", env[name])
+    limit = min(LIMIT, float(handler.get("timeout") or LIMIT))
+    try:
+        proc = subprocess.Popen(
+            shell_argv(command),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=dict(env),
+            cwd=cwd,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        return Answer(FAILED, f"the hook did not start: {exc}")
+    try:
+        out, err = proc.communicate(stdin.encode(), timeout=limit)
+    except subprocess.TimeoutExpired:
+        d._kill_group(proc)
+        try:
+            proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        return Answer(FAILED, f"the hook gave no answer in {limit:g} s")
+    except BaseException:
+        d._kill_group(proc)
+        raise
+    return read(proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))
+
+
+def error_text(text: str) -> str:
+    """The first two lines of TEXT that say something: not a traceback's frames."""
+    lines = [line for line in text.splitlines() if line.strip() and not line[0].isspace()]
+    kept = [line for line in lines if not line.startswith("Traceback ")]
+    return d.first_line("; ".join(kept[:2]), 300)
+
+
+def read(code: int, out: str, err: str) -> Answer:
+    """What Claude Code takes from a hook's exit code and output. phylax's guards refuse in
+    JSON; they exit 2 only when the check itself failed, which refuses the call unchecked."""
+    if code != 0:
+        why = error_text(err) or error_text(out) or "no message"
+        return Answer(FAILED, f"the hook failed (exit {code}: {why})")
+    out = out.strip()
+    if not out.startswith("{"):
+        return Answer(PASS, out or error_text(err))
+    try:
+        said = json.loads(out)
+    except ValueError:
+        return Answer(FAILED, f"the hook wrote JSON that does not parse: {d.first_line(out)}")
+    if said.get("decision") == "block":
+        return Answer(DENY, str(said.get("reason")))
+    spec = said.get("hookSpecificOutput")
+    spec = spec if isinstance(spec, dict) else {}
+    if spec.get("permissionDecision") == "deny":
+        return Answer(DENY, str(spec.get("permissionDecisionReason")))
+    if isinstance(spec.get("updatedInput"), dict):
+        return Answer(MOVE, str(spec["updatedInput"].get("model")))
+    if spec.get("additionalContext"):
+        return Answer(WARN, str(spec["additionalContext"]))
+    return Answer(PASS)
+
+
+def ask(
+    case: Case,
+    option: str,
+    values: Mapping[str, str],
+    plugin: Path,
+    hooks: Mapping,
+    state: Path,
+) -> Answer:
+    """Send CASE to every hook Claude Code would run for it, with only OPTION on."""
+    handlers = handlers_for(hooks, case.event, case.tool)
+    if not handlers:
+        return Answer(PASS, f"hooks.json starts no hook for {case.tool or case.event}")
+    env = environment(option, values, plugin, case, state)
+    call = {
+        "session_id": SESSION,
+        "transcript_path": str(state / "transcript.jsonl"),
+        "cwd": str(case.cwd),
+        "permission_mode": "default",
+        "hook_event_name": case.event,
+    }
+    if case.tool:
+        tool = {"tool_name": case.tool, "tool_input": dict(case.tool_input)}
+        call.update(tool, tool_use_id="toolu_phylax_check")
+    stdin = json.dumps({**call, **case.fields})
+    answers = [start(handler, plugin, stdin, env, case.cwd) for handler in handlers]
+    answer = min(answers, key=lambda a: RANK.index(a.kind))
+    if answer.kind == PASS and any((state / "run").glob(f"*/turn-{SESSION}*")):
+        return Answer(RECORD)
+    return answer
+
+
+# --- the verdict -------------------------------------------------------------------------
+
+DID = {DENY: "refused", WARN: "warned about", MOVE: "moved to Sonnet", RECORD: "recorded"}
+WANTED = {
+    DENY: "a refusal",
+    WARN: "a warning",
+    MOVE: "a move to Sonnet",
+    RECORD: "a record of it",
+    PASS: "no answer",
+}
+
+
+def shown(answer: Answer) -> str:
+    """ANSWER for a report line."""
+    said = d.first_line(answer.text, 300)
+    if answer.kind == FAILED:
+        return said
+    if answer.kind == PASS:
+        return "it went through" + (f" ({said})" if said else "")
+    names = {DENY: "a refusal", WARN: "a warning", MOVE: "a move to another model"}
+    return names.get(answer.kind, WANTED[RECORD]) + (f": {said}" if said else "")
+
+
+def fits(case: Case, answer: Answer) -> bool:
+    return answer.kind == case.want and case.says in answer.text
+
+
+def judge(bad: tuple[Case, Answer], good: tuple[Case, Answer]) -> Result:
+    wrong = [
+        f"sent {case.what}, expected {WANTED[case.want]}, got: {shown(answer)}"
+        for case, answer in (bad, good)
+        if not fits(case, answer)
+    ]
+    if wrong:
+        return Result(False, "; ".join(wrong))
+    return Result(True, f"it {DID[bad[0].want]} {bad[0].what} and let through {good[0].what}")
+
+
+def off_in_git(folder: Path) -> set[str]:
+    """The phylax.* keys FOLDER's git config sets to false, in lower case, as git_checks.py reads
+    them. In a folder outside any repository these are the user's settings for every repo."""
+    git = d.which("git")
+    if git is None:
+        return set()
+    env = {k: v for k, v in os.environ.items() if k not in DROP_GIT}
+    argv = [git, "-C", str(folder), "config", "--get-regexp", r"^phylax\."]
+    code, out = d.run(argv, merge_stderr=False, env=env)
+    pairs = [line.partition(" ") for line in out.splitlines()] if code == 0 else []
+    return {name.lower() for name, _, value in pairs if value.strip().lower() in FALSE_VALUES}
+
+
+def git_key(option: str) -> str:
+    head, *rest = option.split("_")
+    return f"phylax.{head}{''.join(part.capitalize() for part in rest)}"
+
+
+def run(plugin: Path, options: Iterable[str], values: Mapping[str, str]) -> dict[str, Result]:
+    """Probe each of OPTIONS on PLUGIN's own hooks, side by side."""
+    options = list(options)
+    if not options:
+        return {}
+    try:
+        hooks = load_hooks(plugin)
+    except (OSError, ValueError) as exc:
+        why = f"{plugin / 'hooks' / 'hooks.json'} cannot be used ({exc}), so no hook starts"
+        return dict.fromkeys(options, Result(False, why))
+    try:
+        box = Path(tempfile.mkdtemp(prefix="phylax-check-"))
+    except OSError as exc:
+        return dict.fromkeys(options, Result(None, f"no temporary folder: {exc}"))
+    try:
+        with ThreadPoolExecutor(WORKERS) as pool:
+
+            def prepared(option: str):
+                (box / option).mkdir()
+                return PROBES[option](box / option, values)
+
+            def answered(option: str, cases, k: int) -> Answer:
+                state = box / option / f"state-{k}"
+                return ask(cases.result()[k], option, values, plugin, hooks, state)
+
+            cases = {option: pool.submit(prepared, option) for option in options}
+            waiting = {
+                option: [pool.submit(answered, option, cases[option], k) for k in (0, 1)]
+                for option in options
+            }
+            found = {}
+            for option in options:
+                try:
+                    bad, good = (future.result() for future in waiting[option])
+                    first, second = cases[option].result()
+                    found[option] = judge((first, bad), (second, good))
+                except Exception as exc:
+                    known = isinstance(exc, Untestable)
+                    why = str(exc) if known else f"{type(exc).__name__}: {exc}"
+                    found[option] = Result(None, why)
+            return found
+    finally:
+        shutil.rmtree(box, ignore_errors=True)

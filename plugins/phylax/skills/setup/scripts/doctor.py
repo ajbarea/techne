@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Show which phylax options are on and check what each one needs, with the fix for each gap.
+"""Show which phylax options are on, prove each one works by sending its hook one bad and one good
+call (probes.py), and check what each one needs, with the fix for each gap.
 
 Runs on the system python3 (3.9 or newer, standard library only) and installs nothing.
 Usage: python3 doctor.py KEY=VALUE ...  (the setup skill passes each option's value)
@@ -8,6 +9,7 @@ Usage: python3 doctor.py KEY=VALUE ...  (the setup skill passes each option's va
 from __future__ import annotations
 
 import functools
+import json
 import os
 import shlex
 import stat
@@ -18,8 +20,10 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True  # a doctor leaves no file behind, not even in the plugin cache
 PLUGIN = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(PLUGIN / "_shared"))
+sys.path[:0] = [str(PLUGIN / "_shared"), str(Path(__file__).resolve().parent)]
 import doctor_lib as d  # noqa: E402  # ty: ignore[import-not-found]
+import installed as host  # noqa: E402
+import probes  # noqa: E402
 
 HOOKS = PLUGIN / "hooks"
 OPTIONS = (
@@ -63,6 +67,16 @@ MOD_MINIMUM = (2, 1, 288)
 FAIL_CLOSED_ADDED = (2, 1, 295)
 HOOK_FALLBACK = "the command hook runs the guards on any version"
 RESTART_OFF = "restart_on_update is off"
+RESTART_LINES = ("proc", "launcher", "claude", "state-dir")
+NOT_SEEN = (
+    "this check starts the hooks itself, so it cannot see whether Claude Code obeys them in this"
+    " session, the guard mod at work, or a setting given with --settings, by claude.ai or by a"
+    " device policy"
+)
+NOT_WORKING = (
+    "fix: clear the other missing lines first; if this one stays, reinstall phylax with /plugin,"
+    " then run /reload-plugins"
+)
 
 
 def parse_options(argv: Sequence[str]) -> dict[str, bool | str | None]:
@@ -100,6 +114,38 @@ def option_line(key: str, value: bool | str | None) -> d.Check:
     return d.Check(d.NA, key, f"{state}; switch it on in /config under the phylax plugin's options")
 
 
+def proven(key: str, result: probes.Result, off: tuple[set[str], set[str]]) -> d.Check:
+    """An option that is on, with what its probe showed. OFF holds the git config keys that
+    switch guards off for every repo, and for the current one."""
+    name = probes.git_key(key)
+    everywhere, here = (key in GUARDS and name.lower() in keys for keys in off)
+    if everywhere:
+        detail = f"on in /config, but the user's git config sets {name} to false for every repo"
+        return d.Check(d.NA, key, detail)
+    if result.works is None:
+        return d.Check(d.MISSING, key, f"on, but could not be tested: {result.detail}")
+    if not result.works:
+        return d.Check(d.MISSING, key, f"on, but not working: {result.detail}", (NOT_WORKING,))
+    note = f"; switched off in this repo by its git config ({name})" if here else ""
+    return d.Check(d.OK, key, f"on and working: {result.detail}{note}")
+
+
+def option_lines(
+    options: dict[str, bool | str | None], values: dict[str, str] | None
+) -> list[d.Check]:
+    """A line for each option. Those that are on are tested, all at once."""
+    on = [key for key in OPTIONS if options[key] is True]
+    given = {k: v for k, v in (values or parse_values(())).items() if k != "plugin_data"}
+    results = probes.run(PLUGIN, on, given)
+    off = (set(), set())
+    if any(key in GUARDS for key in on):
+        off = (probes.off_in_git(Path(os.path.abspath(os.sep))), probes.off_in_git(Path(".")))
+    return [
+        proven(key, results[key], off) if key in results else option_line(key, options[key])
+        for key in OPTIONS
+    ]
+
+
 @functools.lru_cache(maxsize=1)
 def claude_version() -> tuple[tuple[int, ...] | None, str]:
     """The Claude Code version on PATH, or None and why it could not be read (run once: the
@@ -114,10 +160,24 @@ def claude_version() -> tuple[tuple[int, ...] | None, str]:
     return version, ""
 
 
+def hooks_fail_closed() -> bool:
+    """Whether each PreToolUse hook that can refuse says so with onFailure. budget.py cannot."""
+    try:
+        groups = probes.load_hooks(PLUGIN).get("PreToolUse") or []
+    except (OSError, ValueError):
+        return True  # the option lines report a file that cannot be used
+    handlers = [h for group in groups for h in group.get("hooks") or []]
+    refusing = [h for h in handlers if "/hooks/budget.py" not in str(h.get("command"))]
+    return all(h.get("onFailure") == "block" for h in refusing)
+
+
 def fail_closed(platform: d.Platform, refusing_on: bool) -> d.Check:
     """Whether this Claude Code honours the guards' onFailure, so a broken guard refuses."""
     if not refusing_on:
         return d.Check(d.NA, "fail-closed", "no refusing guard is on")
+    if not hooks_fail_closed():
+        detail = "a guard's hook in hooks.json has no onFailure, so its crash lets the call run"
+        return d.Check(d.MISSING, "fail-closed", detail, (host.REINSTALL,))
     version, why = claude_version()
     if version is None:
         return d.Check(d.OPTIONAL, "fail-closed", f"{why}; a guard that crashes may let calls run")
@@ -137,9 +197,30 @@ def fail_closed(platform: d.Platform, refusing_on: bool) -> d.Check:
     )
 
 
+def mod_missing() -> str:
+    """Why this copy of phylax has no guard mod for Claude Code to load, or nothing."""
+    try:
+        named = json.loads((HOOKS / "hooks.json").read_text(encoding="utf-8")).get("modules") or []
+    except (OSError, ValueError, AttributeError):
+        named = []
+    if not named:
+        return "hooks.json names no mod"
+    for name in named:
+        try:
+            if not (HOOKS / name).read_text(encoding="utf-8").strip():
+                return f"hooks/{Path(name).name} is empty"
+        except OSError:
+            return f"hooks/{Path(name).name} cannot be read"
+    return ""
+
+
 def mod(platform: d.Platform, guards_on: bool) -> d.Check:
     if not guards_on:
         return d.Check(d.NA, "mod", "no guard is on")
+    missing = mod_missing()
+    if missing:
+        detail = f"{missing}; the command hook checks every command instead"
+        return d.Check(d.OPTIONAL, "mod", detail, (host.REINSTALL,))
     version, why = claude_version()
     if version is None:
         return d.Check(d.OPTIONAL, "mod", f"{why}; {HOOK_FALLBACK}")
@@ -155,7 +236,7 @@ def mod(platform: d.Platform, guards_on: bool) -> d.Check:
             f" Bash in worktree subagents until {d.fmt_version(MOD_MINIMUM)}; update"
         )
         return d.Check(d.OPTIONAL, "mod", detail, d.fix_lines(platform, d.FIXES["claude-update"]))
-    return d.Check(d.OK, "mod", f"Claude Code {d.fmt_version(version)} loads the guard mod")
+    return d.Check(d.OK, "mod", f"Claude Code {d.fmt_version(version)} can load the guard mod")
 
 
 def budget_module():
@@ -297,8 +378,6 @@ def denied_calls(logging_on: bool) -> d.Check:
     """Denials and linked next calls logged in the last 7 days (hooks/denial_log.py)."""
     if not logging_on:
         return d.Check(d.NA, "denied-calls", "all guards are off")
-    import json
-
     state = os.environ.get("XDG_STATE_HOME", "")
     if not state.startswith("/"):  # unset or relative: the XDG default, as the hooks read it
         state = os.path.expanduser("~/.local/state")
@@ -342,7 +421,16 @@ def checks(
     restart_on = options["restart_on_update"] is True
     budget_on = options["budget_mode"] is True
     shapes_on = any(options[key] is True for key in SHAPES)
-    found = [option_line(key, options[key]) for key in OPTIONS]
+    found = option_lines(options, values)
+    # These lines read the hook's own module, which could hang or end this check if it is broken.
+    works = {check.name for check in found if check.status == d.OK}
+    if any(options[key] is True for key in OPTIONS):
+        found.append(d.guarded(host.HOOKS_ON, True, lambda: host.hooks_on(Path.cwd())))
+        found.append(d.guarded(host.INSTALLED, True, lambda: host.installed(PLUGIN, Path.cwd())))
+    else:
+        found += [
+            d.Check(d.NA, name, "every option is off") for name in (host.HOOKS_ON, host.INSTALLED)
+        ]
     found.append(d.guarded("mod", False, lambda: mod(platform, guards_on)))
     blocking_on = any(options[key] is True for key in GUARDS if key != "warn_main_checkout_commit")
     refusing_on = blocking_on or shapes_on or model_on or greeting_on
@@ -377,7 +465,10 @@ def checks(
         )
     else:
         found.append(d.Check(d.NA, "gitleaks", "block_secrets is off"))
-    if restart_on:
+    if restart_on and "restart_on_update" not in works:
+        skipped = "not checked, since restart_on_update does not work"
+        found += [d.Check(d.NA, name, skipped) for name in RESTART_LINES]
+    elif restart_on:
         found += [
             d.guarded("proc", True, proc),
             d.guarded("launcher", True, lambda: launcher(platform)),
@@ -387,18 +478,19 @@ def checks(
             d.guarded("state-dir", True, state_dir),
         ]
     else:
-        found += [
-            d.Check(d.NA, name, RESTART_OFF) for name in ("proc", "launcher", "claude", "state-dir")
-        ]
+        found += [d.Check(d.NA, name, RESTART_OFF) for name in RESTART_LINES]
     if greeting_on:
         found.append(timezone((values or parse_values(()))["email_timezone"].strip()))
     else:
         found.append(d.Check(d.NA, "email-timezone", "email_greeting is off"))
-    if budget_on:
+    if budget_on and "budget_mode" not in works:
+        found.append(d.Check(d.NA, "budget", "not checked, since budget_mode does not work"))
+    elif budget_on:
         found.append(d.guarded("budget", False, lambda: budget(values or parse_values(()))))
     else:
         found.append(d.Check(d.NA, "budget", "budget_mode is off"))
     found.append(d.guarded("denied-calls", False, lambda: denied_calls(refusing_on or drafts_on)))
+    found.append(d.Check(d.NA, "not-seen", NOT_SEEN))
     return found
 
 

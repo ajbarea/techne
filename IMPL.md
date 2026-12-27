@@ -1,47 +1,16 @@
-# Two timers that failed on every run: board sync (#640) and the elenchus fold-back (#639)
+# `/phylax:setup` proves that each guard works
 
-Branch `fix/dead-jobs`, one PR to techne.
+Branch `fix/health-probe`, one PR to techne. Part of #645.
 
-- Done: `board.py sync` looks up the items it found (`pb.items_on_board`) instead of listing the board, refuses a cut-off listing, writes at most 80 times a run, stops at GitHub's rate limits, reads the board's IDs fresh each run, and looks back to its last good run (60 days at most); `show` and `init` page through the board with a one-point query. `foldback.sh` finds `claude` and `uv` outside systemd's PATH, names a missing program before it does anything, and prints a failed run's reason to the journal. `ledger.py` names the malformed lines.
-- Review rounds 1 and 2 are fixed.
-- Next: CI green, one verify pass, merge, plugin update on the machine with the timers.
-- Verify: `uv run pytest -q tests/test_board_script.py tests/test_board_hook.py tests/test_elenchus_foldback.py tests/test_elenchus_ledger.py`; then one timer-started run of each unit.
-- Not wired here: `~/.config/systemd/user/techne-board-sync.service` runs the plugin folder with the newest mtime, not the installed one in `installed_plugins.json`.
-- Proposed, off: GitHub's own auto-archive workflow for finished items (in the PR).
+- Done: `plugins/phylax/skills/setup/scripts/probes.py` holds one bad and one good call for each on/off option and sends them through `hooks.json` in a temporary folder. `installed.py` reads the settings that stop hooks and compares the tested folder with the one `claude plugin list` names. `doctor.py` prints both and is ready only when every option that is on works. `tests/test_phylax_conformance.py` uses the same calls, and fails for an option without one. `tests/test_phylax_probes.py` plants one fault a test. The setup skill, the runbook and the docs pages say what the check proves and what it cannot see.
+- Next: CI green, one independent review round until clean, merge.
+- Verify: `uv run pytest -q tests/test_phylax_probes.py tests/test_phylax_doctor.py tests/test_phylax_conformance.py`, the same with `TECHNE_GUARD_PYTHON` set to a Python 3.9, then `make lint` and `make guards`.
+- Not here: #645 also asks for a message at the moment hooks are turned off in a session. The doctor sees the setting only when it runs.
+- Not tried: Windows and macOS. The Windows paths have unit tests on Linux only.
 
-## Merged before it, one step open
+## Carried over from main, still open
 
-#705 (PR #706) and #338 with #518 (PR #704) are merged. Still asked for in #705: run the recent ideas' paper searches again from the ideas repository. `plugins/techne/_shared/scholarly.py` is the copy to edit; graphe and heuresis hold copies, compared by `make guards`.
-
-## Cleanup work, carried over
-
-#687, #693 and #699 are merged (#692, #694, #701), part of klepsydra#621. `--auto`, `--apply` and clean mode stay banned for everyone until the orchestrator says the ban is over, and until then the survey runs on real repos with `--no-fetch` only, from the installed copy (705b5ad7).
-
-## Conditions for turning cleanup on
-
-1. ✅ The head of an open pull request is saved like any other commit (#692).
-2. ✅ The survey never prunes (#692).
-3. 📋 #693 is closed (#694); the orchestrator has installed that version, compared its survey of the real repos with `survey-705b5ad7-1225.json`, and says so.
-
-## Next, in this order
-
-1. Tell the orchestrator at each merge, before slice 3: he installs it and compares the survey with `survey-705b5ad7-1225.json`.
-2. Slice 3 starts on the version installed after #694 (the orchestrator's baseline is now `survey-705b5ad7-1225.json`). Some finished worktrees are kept on purpose: mark them with `git worktree lock --reason`, which techne holds already, and let the report show the reason. The orchestrator locked six on 12-25 (sphragis fa-pilots; klepsydra fleet-tidy, fleet-tidy-2, rev-tidy-1; techne hygiene-local-only, hygiene-nofetch), so those differ from that baseline: review, "locked". klepsydra: move the pin in `scripts/ci-gate-finished.sh` (now 538db60b), then slices 3 and 4 of klepsydra#621 and #1064. Their state is in klepsydra's IMPL.md and in the issue. The mutant there for "origin does not answer" names `origin_moved`, which is now `on_origin_now`.
-
-## For the week of reports
-
-First real run of `fleet tidy report`, 2026-12-25: 0 finished, 68 kept and named. Two questions, and the holds stay as they are until then: 39 worktrees detached at commits not in main, mostly old review copies; and merged worktrees held only by things like `_site/`, `src-tauri/gen/` or `.git-agy-brief.md`.
-
-## Verify
-
-- Tests and mutants of `hygiene.py` run only in a `bwrap` box where `/home`, `/mnt` and the network do not exist: a broken copy once ran the real cleanup from its own test and removed three worktrees. Recipe: `~/.local/state/fleet-orchestrator/sandbox-destructive-tests.md`.
-- `~/.local/state/fleet-orchestrator/hygiene-box/` has the mutants (`nfmut.py`, `nfmut2.py`, and `nfmut3.py` to `nfmut10.py` for #692 and #693), `box.sh SRC BOX COMMAND` (copies a checkout into the sandbox, proves it, runs the command), `both_versions.py` (a pytest plugin that asks the released version the same on every planted repo) and `compare.py` (two `--json` surveys). pytest prints no closing line in this repo: read the exit code.
-- Then `make lint`, and the `validate` check on the PR.
-
-## Later
-
-- A worktree that is locked and gone reads "locked, its .git does not lead to its own git directory": say it is gone, with slice 3's lock reason.
-- The looks of one run could outlast its deadline on a much larger roster (all of techne's checkouts take 115 s of 240 s).
-- A worktree folder whose name is not UTF-8 makes its whole repo unread.
-- A repo that GitHub closed to this login reads as no answer, so `--auto` is silent about it.
-- Every built docs site is held. A list written by the docs build would prove it.
+- #705 (PR #706) is merged. Still asked for: run the recent ideas' paper searches again from the ideas repository. `plugins/techne/_shared/scholarly.py` is the copy to edit; graphe and heuresis hold copies, compared by `make guards`.
+- Cleanup (#687, #693 and #699 are merged): `--auto`, `--apply` and clean mode stay banned for everyone until the orchestrator says the ban is over. Until then the survey runs on real repos with `--no-fetch` only, from the installed copy.
+- Next cleanup slice: keep some finished worktrees on purpose with `git worktree lock --reason`, and show the reason in the report. Then move klepsydra's pin in `scripts/ci-gate-finished.sh`; klepsydra#621 and #1064 hold that state.
+- Tests and mutants of `hygiene.py` run only in a `bwrap` box without `/home`, `/mnt` or the network. The recipe and the tools are in `~/.local/state/fleet-orchestrator/` (`sandbox-destructive-tests.md`, `hygiene-box/`).
