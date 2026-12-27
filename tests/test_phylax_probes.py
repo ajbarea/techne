@@ -533,7 +533,7 @@ def test_what_only_this_command_has_changes_nothing(tmp_path, plugin):
 def test_every_line_is_about_the_hooks_environment(tmp_path, plugin):
     state = tmp_path / "elsewhere"
     options = ["block_secrets", "restart_on_update"]
-    start = {"XDG_STATE_HOME": str(state), "TMUX_PANE": "", "GITGUARDIAN_API_KEY": "placeholder"}
+    start = {"XDG_STATE_HOME": str(state), "TMUX_PANE": None, "GITGUARDIAN_API_KEY": "placeholder"}
     _, found = check(plugin, tmp_path, options, tools=(*TOOLS, "true"), start=start)
     assert str(state) in found["denied-calls"][1]
     assert found["launcher"][0] == "missing"

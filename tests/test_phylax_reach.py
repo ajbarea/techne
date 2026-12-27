@@ -197,14 +197,14 @@ def rows(*listed):
     return lambda world: setattr(world, "rows", list(listed))
 
 
-def linked_worktree(world):
+def linked_worktree(world, name="settings.local.json"):
     """A worktree outside the main checkout's folder, made by git itself."""
     main, linked = world.top / "main", world.top / "elsewhere" / "linked"
     git = ["git", "-c", "user.name=x", "-c", "user.email=x@example.com"]
     subprocess.run([*git, "init", "-q", str(main)], check=True)
     subprocess.run([*git, "-C", str(main), "commit", "-q", "--allow-empty", "-m", "x"], check=True)
     subprocess.run([*git, "-C", str(main), "worktree", "add", "-q", str(linked)], check=True)
-    world.write("main/.claude/settings.local.json", NEW)
+    world.write(f"main/.claude/{name}", NEW)
     world.start = linked
     world.session(folder=linked)
 
@@ -318,6 +318,14 @@ def replaced_link(world, file):
     link.symlink_to(old)
 
 
+def target_of_a_link(world, file):
+    link = world.top / "link.json"
+    link.symlink_to(file)
+    world.session("--settings", str(link))
+    time.sleep(0.05)
+    file.write_text("{}")
+
+
 def without_a_socket(world):
     world.session("--settings", str(world.write("mine.json", {})))
     (world.top / "proc" / "42.sock").unlink()
@@ -367,8 +375,16 @@ CASES = [
         in_a_subfolder("project/src/.claude/settings.local.json"),
         "in {top}/project/src/",
     ),
-    ("Project settings, shared and local", writes(".claude/settings.json", NEW), "{top}/.claude"),
+    *(
+        ("Project settings, shared and local", writes(name, NEW), "in {top}/" + name)
+        for name in (".claude/settings.json", ".claude/settings.local.json")
+    ),
     ("The main checkout's settings, in a worktree", linked_worktree, "in {top}/main/"),
+    (
+        "The main checkout's settings, in a worktree",
+        lambda w: linked_worktree(w, "settings.json"),
+        "in {top}/main/",
+    ),
     ("The main checkout's settings, in a worktree", broken_checkout, "could not name its main"),
     (BROKEN, writes(USER, "{"), USER + " could not be read"),
     (BROKEN, writes(POLICY, "[]"), POLICY + " could not be read (not an object)"),
@@ -458,6 +474,7 @@ CASES = [
     ("`--settings`", given_file(lambda w, f: f.write_text("{}")), "changed since this session"),
     ("`--settings`", given_file(lambda w, f: f.unlink()), "changed since this session"),
     ("`--settings`", given_file(replaced_link), "changed since this session"),
+    ("`--settings`", given_file(target_of_a_link), "changed since this session"),
     ("`--settings`", without_a_socket, "changed since this session"),
     (HIDDEN, not_a_process, "the process of this session is hidden"),
     (HIDDEN, lambda w: shutil.rmtree(w.top / "proc"), "does not show the environment"),
@@ -542,16 +559,21 @@ def test_no_question_to_claude_code_waits_long(world):
     assert len(waits) > 4 and max(waits) <= 30
 
 
-def test_a_crash_of_the_check_is_not_ready(world):
-    def look(*args):
+@pytest.mark.parametrize("broken", ["look", "installed"])
+def test_a_crash_of_the_check_is_not_ready(world, broken):
+    def crash(*args):
         raise RuntimeError("x")
 
-    world.monkeypatch.setattr(world.host, "look", look)
+    assert ready(world), world.lines()
+    world.monkeypatch.setattr(world.host, broken, crash)
     argv = ["block_pkill_full=true", f"project={world.project}"]
     options, values = world.doctor.parse_options(argv), world.doctor.parse_values(argv)
+    # The check takes on the environment of the session, which ends with this test.
+    world.monkeypatch.setattr(os, "environ", dict(os.environ))
     found = world.doctor.checks(world.doctor.d.detect_platform(), options, values)
     status = {line.name: line.status for line in found}
-    assert (status["hooks-on"], status["installed"]) == ("missing", "missing")
+    assert status["installed"] == "missing"
+    assert status["hooks-on"] == ("missing" if broken == "look" else "ok")
 
 
 def test_claude_code_is_asked_in_the_first_folder_and_in_the_current_one(world):

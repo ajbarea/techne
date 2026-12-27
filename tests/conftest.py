@@ -219,11 +219,11 @@ def run_doctor(
     cwd: pathlib.Path | None = None,
     env: Mapping[str, str] | None = None,
     proc: pathlib.Path | None = None,
-    start: Mapping[str, str] | None = None,
+    start: Mapping[str, str | None] | None = None,
 ) -> subprocess.CompletedProcess:
     """Run a doctor the way the setup skill does: on the system python3, in a bare env. phylax's
     looks for its session in PROC, a stand-in for /proc made by claude_session(). That session has
-    the same env, with START over it."""
+    the same env, with START over it, where None takes a variable out."""
     base = {
         "PATH": path,
         "HOME": str(home),
@@ -235,10 +235,9 @@ def run_doctor(
     argv = [str(script)]
     env = {**base, **(env or {})}
     if proc:
-        told = {k: v for k, v in env.items() if k not in IN_A_COMMAND}
-        write_words(
-            proc / "42" / "environ", [f"{k}={v}" for k, v in {**told, **(start or {})}.items()]
-        )
+        told = {k: v for k, v in env.items() if k not in IN_A_COMMAND} | dict(start or {})
+        words = [f"{name}={value}" for name, value in told.items() if value is not None]
+        write_words(proc / "42" / "environ", words)
         folders = [str(script.parent), str(script.parents[3] / "_shared")]
         # Whether later imports write caches is again up to the doctor.
         code = (
