@@ -1,16 +1,17 @@
-# The paper search asks arXiv for words, not one exact phrase, #705
+# Two timers that failed on every run: board sync (#640) and the elenchus fold-back (#639)
 
-Branch `fix/arxiv-705`, one PR to techne.
+Branch `fix/dead-jobs`, one PR to techne.
 
-- Done: `arxiv_search` joins the words with `AND`, drops the words arXiv does not index, takes plain words and quoted phrases only (nobody sends operators or field prefixes), names every word it left out, and sends one second request with any one word left out when the first finds nothing. Those papers are marked `relaxed` through to the judge and do not support a `do`. `pool.py` keeps the fullest copy of a paper and marks a paper source `suspect` when it found nothing while another did. A refused query no longer stops the others. Review rounds 1 and 2 are fixed.
-- Next: review round 3, then merge. After that, run the recent ideas' paper searches again from the ideas repository (asked for in #705).
-- Edit `plugins/techne/_shared/scholarly.py` only, then copy it to graphe and heuresis; `make guards` compares them.
-- Verify: `uv run pytest tests/test_scholarly.py tests/test_heuresis_pool.py tests/test_heuresis_cli.py`, then `scholarly.py arxiv "federated poisoning benchmark"` prints papers.
+- Done: `board.py sync` looks up the items it found (`pb.items_on_board`) instead of listing the board, refuses a cut-off listing, writes at most 80 times a run, stops at GitHub's rate limits, reads the board's IDs fresh each run, and looks back to its last good run (60 days at most); `show` and `init` page through the board with a one-point query. `foldback.sh` finds `claude` and `uv` outside systemd's PATH, names a missing program before it does anything, and prints a failed run's reason to the journal. `ledger.py` names the malformed lines.
+- Review rounds 1 and 2 are fixed.
+- Next: CI green, one verify pass, merge, plugin update on the machine with the timers.
+- Verify: `uv run pytest -q tests/test_board_script.py tests/test_board_hook.py tests/test_elenchus_foldback.py tests/test_elenchus_ledger.py`; then one timer-started run of each unit.
+- Not wired here: `~/.config/systemd/user/techne-board-sync.service` runs the plugin folder with the newest mtime, not the installed one in `installed_plugins.json`.
+- Proposed, off: GitHub's own auto-archive workflow for finished items (in the PR).
 
-## Branch `fix/small-1226`: #338 and #518, PR #704
+## Merged before it, one step open
 
-- Done: catchup reports what each reviewer last said, whatever `reviewDecision` says, and what a full page or a refused query cut off. It gives facts, never a verdict that a PR is ready: a `ready_to_merge` field was wrong in three review rounds and is gone. schole's DUE and PASTDUE states are tested and documented, `state unknown` included.
-- Next: a fresh review round, then merge. Verify: `uv run pytest tests/test_catchup_sweep.py tests/test_schole_d2l.py`.
+#705 (PR #706) and #338 with #518 (PR #704) are merged. Still asked for in #705: run the recent ideas' paper searches again from the ideas repository. `plugins/techne/_shared/scholarly.py` is the copy to edit; graphe and heuresis hold copies, compared by `make guards`.
 
 ## Cleanup work, carried over
 

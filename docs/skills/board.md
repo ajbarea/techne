@@ -39,10 +39,16 @@ GitHub's own auto-add workflow is limited to one repository per workflow, and a 
 | Command | What it does |
 |---|---|
 | `show` | The board grouped by Status in stage order, one line per item: `repo#n title`, or a draft's title. |
-| `sync [--days N]` | For each repo pushed to in the last N days (default 14): adds open issues as Issue, open PRs as In PR and PRs merged in the window as Merged, and moves items already on the board whose state changed, including issues closed in the window (Merged). A Live item is never moved. Prints counts. |
+| `sync [--days N]` | For each repo pushed to in the last N days (default 14): adds open issues as Issue, open PRs as In PR and PRs merged in the window as Merged, and moves items already on the board whose state changed, including issues closed in the window (Merged). It looks back to its last good run when that is longer ago than N days, at most 60 days, and as far when there is no good run on record, so work missed while syncs failed is caught up. A Live or archived item is never moved. Prints counts. |
 | `idea "<title>" [--body text]` | Adds a draft item as Idea. |
 | `live <url>` | Sets an issue or PR to Live, adding it first if needed. |
 | `init --title T [--owner O]` | Creates and configures the board, and prints the `[board]` table. Edits no file. |
+
+## Size and API cost
+
+`sync` asks GitHub about the issues and PRs it found, 100 at a time, instead of listing the board, so a run costs the same on a board of 100 items and of 50,000 (the most [a project can hold](https://docs.github.com/en/issues/planning-and-tracking-with-projects/managing-items-in-your-project/archiving-items-from-your-project)). Reading for a sync over 14 recently pushed repos takes 100 of the 5,000 points [GitHub's GraphQL API](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api) gives a user each hour, and each write is one more request. `show` reads the whole board, at one point per 100 items.
+
+One run writes at most 80 times (an add is two writes, a move one), because GitHub allows 80 content-creating requests a minute and 500 an hour. Moves come first, and the output says how many are left for the next run. The first sync, or one after a long outage, can take many runs. A sync is good when nothing failed and nothing is left; its time is kept in `~/.local/state/techne/`. A listing GitHub or gh cut off is a failure, never a short answer. When GitHub refuses for a rate limit, the run stops at once, fails, and prints how long to wait. It also stops when five writes in a row fail for the same reason.
 
 ## The hook
 

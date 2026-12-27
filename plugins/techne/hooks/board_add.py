@@ -59,14 +59,15 @@ def run(payload: dict) -> str | None:
     urls = pb.created_urls(tool_output(payload.get("tool_response")), board.owner)
     budget = pb.Budget(BUDGET_SECONDS)
     failed: dict[str, list[str]] = {}
-    for url, status in urls:
-        if pb.SCOPE_FIX in failed:  # every later call fails the same way
-            failed[pb.SCOPE_FIX].append(url)
-            continue
+    for n, (url, status) in enumerate(urls, 1):
         try:
             pb.file_new_item(board, url, status, budget)
         except pb.BoardError as exc:
-            failed.setdefault(str(exc), []).append(url)
+            group = failed.setdefault(str(exc), [])
+            group.append(url)
+            if str(exc) == pb.SCOPE_FIX or isinstance(exc, pb.RateLimited):
+                group += [later for later, _ in urls[n:]]  # each would fail the same way
+                break
     if not failed:
         return None
     parts = []

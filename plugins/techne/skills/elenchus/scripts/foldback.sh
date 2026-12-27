@@ -13,21 +13,90 @@ gh_repo="${ELENCHUS_GH_REPO:-ajbarea/techne}"
 dry="${ELENCHUS_DRY_RUN:-}"
 advance() { [ -n "$dry" ] || echo "$1" >"$state/last-fold"; }
 owner="${gh_repo%%/*}"
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 state="${XDG_STATE_HOME:-$HOME/.local/state}/elenchus"
-mkdir -p "$state"
+mkdir -p "$state" || { echo "elenchus-foldback: cannot make $state" >&2; exit 1; }
 log="$state/foldback.log"
 if [ -f "$log" ] && [ "$(stat -c %s "$log")" -gt 1048576 ]; then
     mv -f "$log" "$log.1"
 fi
-exec >>"$log" 2>&1
+exec 3>&2 >>"$log" 2>&1 # 3 is the journal, when a timer runs this
+wt="" # the worktree to remove at the end, once there is one
+on_exit() {
+    rc=$?
+    if [ "$rc" != 0 ]; then
+        { echo "elenchus-foldback: failed ($rc); the end of $log:"; tail -n 5 "$log"; } >&3
+    fi
+    if [ -n "$wt" ]; then cleanup >&3 2>&1; fi # last: a step of it that fails ends the script
+}
+trap on_exit EXIT
 exec 9>"$state/foldback.lock"
-flock -n 9 || { echo "== $(date -Is) another fold-back is running: stop"; exit 0; }
+flock -n -E 75 9 || {
+    rc=$?
+    if [ "$rc" = 75 ]; then
+        echo "== $(date -Is) another fold-back is running: stop"
+        exit 0
+    fi
+    echo "cannot lock $state/foldback.lock: flock failed ($rc)" >&2
+    exit 1
+}
 echo "== $(date -Is) fold-back starts"
+here="$(dirname "${BASH_SOURCE[0]}")" # on its own line: inside `cd "$(...)"` a failure is lost
+here="$(cd "$here" && pwd)"
+
+# systemd gives a user service a PATH without the user's own folders (systemd.exec(5), $PATH),
+# and claude and uv live in those. Look where their installers put them (the newest Node when
+# nvm has several), then ask the user's own shell, which knows any other install.
+nvm="${NVM_DIR:-$HOME/.nvm}/versions/node"
+shell="${SHELL:-/bin/bash}"
+# Path $1 is program $2: an executable file of that name that only the user or root can write to,
+# in a folder of which the same is true. A group is the user's own when it has the user's name.
+usable() {
+    [ "${1##*/}" = "$2" ] && [ -f "$1" ] && [ -x "$1" ] || return
+    local owner group mode others
+    while read -r owner group mode; do
+        others=022
+        if [ "$group" = "$(id -un)" ]; then others=002; fi
+        if { [ "$owner" != 0 ] && [ "$owner" != "$UID" ]; } || [ $((8#$mode & 8#$others)) != 0 ]; then
+            echo "not using $1: another user can write to it or to its folder" >&2
+            return 1
+        fi
+    done < <(stat -Lc '%u %G %a' -- "$1" "${1%/*}")
+}
+known_places() { # where installers put program $1, best first
+    echo "$HOME/.local/bin/$1"
+    printf '%s\n' "$nvm"/*/"bin/$1" | sort -rV
+}
+# Startup files may print, wait for a terminal or leave a child running, so the answer goes to a
+# file, and every path in it is only a candidate.
+shell_finds() {
+    setsid -w timeout -k 2 "${ELENCHUS_SHELL_SECONDS:-10}" "$shell" -lic "command -v $1" \
+        </dev/null >"$state/shell-finds" 2>/dev/null 3>&- 9>&- || true
+    grep '^/' "$state/shell-finds" || true
+}
+have() { # true when program $1 can be run by name, after adding its folder to PATH if need be
+    command -v "$1" >/dev/null && return
+    local source path
+    for source in known_places shell_finds; do # the shell is asked only when it has to be
+        while IFS= read -r path; do
+            if usable "$path" "$1"; then
+                PATH="$PATH:${path%/*}"
+                return
+            fi
+        done <<<"$("$source" "$1")"
+    done
+    return 1
+}
+missing=""
+for program in claude uv gh git python3; do
+    have "$program" && continue
+    missing=1
+    echo "cannot find $program: looked in PATH ($PATH), $HOME/.local/bin and $nvm/*/bin, and asked $shell" >&2
+done
+[ -z "$missing" ] || exit 1
 
 day="$(date +%F)"
 branch="chore/catalog-fold-$day"
-wt="$repo/.claude/worktrees/catalog-fold-$day"
+fold_wt="$repo/.claude/worktrees/catalog-fold-$day"
 catalog="plugins/techne/skills/elenchus/references/bug-classes.md"
 since="$(cat "$state/last-fold" 2>/dev/null || date -u -d '1 day ago' -Is)"
 until="$(date -u -Is)"
@@ -61,8 +130,8 @@ fi
 find "${state:?}" -maxdepth 1 \( -name 'catalog-*.md' -o -name 'plan-*.json' \) -mtime +14 -delete
 
 git -C "$repo" fetch -q origin
-if [ -d "$wt" ] || git -C "$repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
-    echo "$wt or branch $branch exists from an earlier run today: look at it, then remove both" >&2
+if [ -d "$fold_wt" ] || git -C "$repo" rev-parse -q --verify "refs/heads/$branch" >/dev/null; then
+    echo "$fold_wt or branch $branch exists from an earlier run today: look at it, then remove both" >&2
     exit 1
 fi
 current="$state/catalog-$day.md"
@@ -116,14 +185,14 @@ p["retired"] = [c for c in json.loads(sys.argv[2]) if c not in p["retired_but_fo
 json.dump(p, open(sys.argv[1], "w"), indent=1)
 PY
 
-git -C "$repo" worktree add -q "$wt" -b "$branch" origin/main
+git -C "$repo" worktree add -q "$fold_wt" -b "$branch" origin/main
 cleanup() {
     rm -rf -- "${state:?}/curate-${day:?}"
     git -C "$repo" worktree remove --force "${wt:?}" 2>/dev/null || true
     # The pushed branch lives on GitHub for its PR; the local copy is not kept.
     git -C "$repo" branch -D "${branch:?}" >/dev/null 2>&1 || true
 }
-trap cleanup EXIT
+wt="$fold_wt"
 public="$(gh repo list "$owner" --visibility public --limit 300 --json name --jq '[.[].name] | join(", ")')"
 # The curator reads a copy of the plan in a folder of its own, never the ledger or window.
 cur="$state/curate-$day"
