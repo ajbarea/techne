@@ -12,19 +12,19 @@ This is the setup guide for phylax, written for an agent guiding a user. Every p
 
 ## 1. Run the doctor
 
-The first lines are the options, one per option. For each option that is on, the doctor starts the hook as `hooks/hooks.json` does and sends it at least one call it must act on and one it must leave alone. No command in these calls is run. It also compares `hooks.json` with the copy this version ships.
+The first lines are the options, one per option. For each option that is on, the doctor starts the hook as `hooks/hooks.json` does and sends it at least one call it must act on and one it must leave alone. No command in these calls is run. It also compares every file in `hooks/` with the one this version ships.
 
-Nothing leaves the machine by default. When `GITGUARDIAN_API_KEY` is set and `ggshield` is installed, ggshield scans the user's commits, but the doctor tests `block_secrets` with gitleaks and prints `optional ggshield: not tested`. To test ggshield, add `test_ggshield=true` to the doctor command. That sends a made-up key to GitGuardian, so ask the user first.
+Nothing leaves the machine by default. When `GITGUARDIAN_API_KEY` is set and `ggshield` is installed, ggshield scans the user's commits, but the doctor tests `block_secrets` with gitleaks and says so on the `block_secrets` and `ggshield` lines. To test ggshield, add `test_ggshield=true` to the doctor command. That sends a made-up key to GitGuardian, so ask the user first.
 
 - `ok ... on and working` means every answer was right.
 - `missing ... on, but not working` names what was sent, what was expected and what came back.
 - `missing ... could not be tested` gives the reason.
-- `missing ... not proven` means the answers were right, but the option's hooks are not the ones this version ships.
+- `missing ... not proven` on an option means the answers were right, but `hooks.json` does not start its hooks as this version ships them. On another line it names what the doctor could not see.
 - `n/a` means off, not set (which is off), or switched off for every repo in the user's git config.
 
 The lines after them check what the options need. A `missing` or `optional` line is followed by `fix:` lines. The last line is `result: ready`, or `result: missing` with the names of the required checks that failed. The doctor exits 0 when nothing required is missing.
 
-Tell the user what `ready` does not prove, as the `not-seen` line says: the doctor starts the hooks itself, so it cannot see whether Claude Code obeys them in this session.
+Tell the user what `ready` does not prove, as the `not-seen` line says: the doctor starts the hooks itself, so it cannot see whether Claude Code obeys them in this session, and a few calls do not prove that a guard catches every form of a command.
 
 If the shell says `python3` is not found, the doctor cannot start. The user installs it with `sudo apt install python3` on Debian or Ubuntu, or `xcode-select --install` on macOS.
 
@@ -52,9 +52,9 @@ The user switches them on in `/config`. Then they run `/reload-plugins`, and you
 | Check | When it matters | What to do |
 | --- | --- | --- |
 | an option's own line | the option is on | Fix the other `missing` lines first: a guard fails while `python3`, `git` or `gitleaks` is missing. If the line stays, the installed copy is broken. The user reinstalls phylax in `/plugin`, then runs `/reload-plugins`. |
-| `hooks-file` | any option is on | `hooks/hooks.json` is not the file this version ships, and the line names each difference. The user reinstalls phylax in `/plugin`, then runs `/reload-plugins`. |
-| `hooks-on` | any option is on | `disableAllHooks`, or an organization's `allowManagedHooksOnly`, stops every phylax hook, or a settings file could not be read. Name the file. The user decides whether to change it. |
-| `installed` | any option is on | The doctor tested one copy of phylax and new sessions can run another, whose hooks differ. The user runs `/reload-plugins`, then you run the setup skill again. `optional` means `claude plugin list` did not say which copy runs. |
+| `hooks-file` | any option is on | A file in `hooks/` is not the one this version ships, and the line names it. The user reinstalls phylax in `/plugin`, then runs `/reload-plugins`. |
+| `hooks-on` | any option is on | A setting, a start flag or a variable stops every phylax hook, and the line names it. The user decides whether to change it. `not proven` names a place the doctor could not see. Outside a Claude Code session it cannot see the flags, so run it through the setup skill. All places are in [What can switch the hooks off](https://ajbarea.github.io/techne/skills/phylax-setup/#what-can-switch-the-hooks-off). |
+| `installed` | any option is on | The doctor tested one copy of phylax and new sessions can run another, whose hooks differ. The user runs `/reload-plugins`, then you run the setup skill again. `not proven` means `claude plugin list` did not say which copy runs. |
 | `mod` | a guard is on | Claude Code 2.1.287 or later runs the guards from a mod, and 2.1.288 fixed that mod breaking Bash in worktree subagents. An older version still runs them from the command hook, so this line is optional, as it is when the tested copy has no mod. The doctor does not run the mod. Run the fix line after the user approves; `claude update` moves to the newest version, and the mod loads after the user restarts Claude Code. |
 | `fail-closed` | a refusing guard is on | Claude Code 2.1.295 or later honours the hooks' `onFailure`, so a guard that crashes or times out refuses the call. An older version lets that call run, so this line is optional. Run the fix line after the user approves; `claude update` moves to the newest version. |
 | `python3` | any option is on | The hooks run on the system python3, 3.9 or newer. The user runs a `sudo` or `xcode-select --install` line with `!`. Run the `uv python install --default 3.12 && uv python update-shell` line after the user approves. |

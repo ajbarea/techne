@@ -238,6 +238,29 @@ def run_doctor(
     )
 
 
+_SESSIONS: list[subprocess.Popen] = []
+
+
+@functools.lru_cache(maxsize=1)
+def claude_session() -> Mapping[str, str]:
+    """What a hook or a Bash command gets from the Claude Code session it runs in: a live process,
+    started with no flags in the root folder, that stands in for `claude`."""
+    argv = ["claude", "-c", "import sys; sys.stdin.read()"]
+    # Its stdin closes with this test process, which ends it.
+    proc = subprocess.Popen(argv, executable=sys.executable, stdin=subprocess.PIPE, cwd=os.sep)
+    _SESSIONS.append(proc)
+    return {"CLAUDE_PID": str(proc.pid), "CLAUDE_CODE_ENTRYPOINT": "cli"}
+
+
+def claude_stub(plugins: list[dict] | None, version: str = "2.1.296") -> str:
+    """A stand-in for the claude command, whose `plugin list --json` names PLUGINS."""
+    listed = shlex.quote(json.dumps(plugins))
+    return (
+        f'case "$*" in "plugin list --json") echo {listed} ;; *) echo "{version} (Claude Code)" ;;'
+        " esac"
+    )
+
+
 def doctor_lines(proc: subprocess.CompletedProcess) -> dict[str, tuple[str, str]]:
     """{check name: (status, detail)}, after asserting every line is in the doctor format."""
     assert "Traceback" not in proc.stderr, proc.stderr

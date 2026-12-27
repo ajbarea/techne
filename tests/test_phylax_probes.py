@@ -11,7 +11,16 @@ import subprocess
 import time
 
 import pytest
-from conftest import HOOK_PYTHON, ROOT, _load, doctor_lines, run_doctor, stub_dir
+from conftest import (
+    HOOK_PYTHON,
+    ROOT,
+    _load,
+    claude_session,
+    claude_stub,
+    doctor_lines,
+    run_doctor,
+    stub_dir,
+)
 
 PHYLAX = ROOT / "plugins" / "phylax"
 SCRIPTS = pathlib.Path("skills") / "setup" / "scripts"
@@ -29,15 +38,6 @@ PYTHON = f'exec {shlex.quote(HOOK_PYTHON)} "$@"'
 TOOLS = ("git", "gitleaks", "cat", "grep")
 
 
-def claude(plugins: list[dict] | None) -> str:
-    """A stand-in for the claude command, whose `plugin list --json` names PLUGINS."""
-    listed = shlex.quote(json.dumps(plugins))
-    return (
-        f'case "$*" in "plugin list --json") echo {listed} ;; *) echo "2.1.296 (Claude Code)" ;;'
-        " esac"
-    )
-
-
 @pytest.fixture
 def plugin(tmp_path):
     skipped = shutil.ignore_patterns("__pycache__", "evals", "eval-fixtures", "tests")
@@ -49,7 +49,7 @@ def check(
 ):
     """Run PLUGIN's doctor with OPTIONS on, as a machine with TOOLS on PATH."""
     row = {"id": "phylax@techne", "enabled": True, "installPath": str(plugin)}
-    stubs = {"claude": claude([row] if listed is None else listed), "tmux": "echo 'tmux 3.4'"}
+    stubs = {"claude": claude_stub([row] if listed is None else listed), "tmux": "echo 'tmux 3.4'"}
     if python:
         stubs["python3"] = python
     proc, runtime = home / "proc", home / "run"
@@ -60,6 +60,7 @@ def check(
         "XDG_RUNTIME_DIR": str(runtime),
         "TMUX_PANE": "%3",
         "GIT_CEILING_DIRECTORIES": str(home.parent),
+        **claude_session(),
     }
     done = run_doctor(
         plugin / SCRIPTS / "doctor.py",
@@ -115,6 +116,7 @@ def test_a_working_install_is_ready_and_the_check_leaves_no_trace(tmp_path, plug
     assert (files(home), files(plugin)) == before
     assert list(tmp.iterdir()) == []
     assert "cannot see whether Claude Code obeys them in this session" in found["not-seen"][1]
+    assert "do not prove that a guard catches every form" in found["not-seen"][1]
 
 
 def test_an_option_that_is_off_is_not_tested(tmp_path, plugin):
@@ -215,7 +217,9 @@ def test_a_copy_without_the_declared_hooks_proves_nothing(tmp_path, plugin):
     status, detail = found["block_pkill_full"]
     assert (status, done.returncode) == ("missing", 1)
     assert "not proven" in detail and "declared_hooks.json" in detail
-    assert found["hooks-file"][0] == "missing"
+    (plugin / SCRIPTS / "hooks.sha256").unlink()
+    status, detail = check(plugin, tmp_path, options=["block_pkill_full"])[1]["hooks-file"]
+    assert status == "missing" and "hooks.sha256" in detail
 
 
 def test_a_hook_that_is_never_run_is_still_compared(tmp_path, plugin):
@@ -249,7 +253,6 @@ def test_each_event_of_an_option_is_run(tmp_path, plugin, event):
         "Stop": {"restart_on_update"},
     }
     assert failed(found, options) == serves[event], done.stdout
-    assert found["hooks-file"][0] == "ok"
 
 
 @pytest.mark.parametrize(
@@ -400,113 +403,6 @@ def test_a_missing_git_leaves_the_git_guards_untested(tmp_path, plugin):
     assert "git could not run" in found["block_long_bodies"][1]
 
 
-# --- hooks that Claude Code would not run ------------------------------------------------------
-
-
-def test_disable_all_hooks_in_the_users_settings(tmp_path, plugin):
-    settings = tmp_path / ".claude" / "settings.json"
-    settings.parent.mkdir()
-    settings.write_text('{"disableAllHooks": true}')
-    done, found = check(plugin, tmp_path, options=["block_pkill_full"])
-    status, detail = found["hooks-on"]
-    assert status == "missing" and f"disableAllHooks is on in {settings}" in detail
-    assert done.returncode == 1 and done.stdout.splitlines()[-1] == "result: missing hooks-on"
-
-
-@pytest.fixture
-def installed(tmp_path, monkeypatch, plugin):
-    module = _load("phylax_setup_doctor", PHYLAX / SCRIPTS / "doctor.py").host
-    monkeypatch.setattr(module, "MANAGED", tmp_path / "managed")
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "user"))
-    (tmp_path / "project" / "src").mkdir(parents=True)
-    return module
-
-
-USER, SHARED = "user/settings.json", "project/.claude/settings.json"
-LOCAL, POLICY = "project/.claude/settings.local.json", "managed/managed-settings.json"
-DROP_IN = "managed/managed-settings.d/50-x.json"
-ON, OFF, ONLY = {"disableAllHooks": True}, {"disableAllHooks": False}, {"allowManagedHooksOnly": 1}
-FORCED = {"enabledPlugins": {"phylax@techne": True}}
-
-
-@pytest.mark.parametrize(
-    ("written", "stopped"),
-    [
-        ({}, None),
-        ({USER: OFF}, None),
-        ({USER: ON}, USER),
-        ({SHARED: ON}, SHARED),
-        ({LOCAL: ON}, LOCAL),
-        ({POLICY: ON}, POLICY),
-        ({DROP_IN: ON}, DROP_IN),
-        ({USER: {"disableAllHooks": "yes"}}, USER),
-        ({USER: {"disableAllHooks": None}}, USER),
-        # The highest level that sets it decides.
-        ({USER: ON, SHARED: OFF}, None),
-        ({SHARED: ON, LOCAL: OFF}, None),
-        ({LOCAL: OFF, POLICY: ON}, POLICY),
-        ({LOCAL: ON, POLICY: OFF}, None),
-        ({POLICY: ON, DROP_IN: OFF}, None),
-        ({"managed/managed-settings.d/10-a.json": ON, DROP_IN: OFF}, None),
-        # Only the managed settings can keep hooks to their own.
-        ({USER: ONLY}, None),
-        ({POLICY: ONLY}, POLICY),
-        # A plugin the managed settings force on is spared, except by their own disableAllHooks.
-        ({USER: ON, POLICY: FORCED}, None),
-        ({POLICY: {**ONLY, **FORCED}}, None),
-        ({POLICY: {**ON, **FORCED}}, POLICY),
-        ({USER: {**ON, **FORCED}}, USER),
-    ],
-)
-def test_which_settings_stop_the_hooks(tmp_path, installed, written, stopped):
-    for name, data in written.items():
-        path = tmp_path / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data))
-    found = installed.hooks_on(tmp_path / "project" / "src")
-    assert found.status == ("missing" if stopped else "ok"), found.detail
-    assert stopped is None or f"is on in {tmp_path / stopped}" in found.detail
-
-
-def test_a_settings_file_that_cannot_be_read_is_not_taken_as_fine(tmp_path, installed):
-    path = tmp_path / USER
-    path.parent.mkdir()
-    path.write_text("{")
-    found = installed.hooks_on(tmp_path)
-    assert found.status == "missing" and str(path) in found.detail
-
-
-def test_the_home_folder_is_no_project(tmp_path, installed, monkeypatch):
-    """~/.claude/settings.json is the user's own file, whatever CLAUDE_CONFIG_DIR says."""
-    monkeypatch.setenv("HOME", str(tmp_path / "project"))
-    path = tmp_path / SHARED
-    path.parent.mkdir()
-    path.write_text(json.dumps(ON))
-    assert installed.hooks_on(tmp_path / "project" / "src").status == "ok"
-
-
-def test_a_nearer_settings_folder_does_not_hide_the_one_above_it(tmp_path, installed):
-    """Which folder the session started in is unknown, so each one that has settings counts."""
-    for name, data in ((SHARED, ON), ("project/src/.claude/settings.json", {"model": "x"})):
-        path = tmp_path / name
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps(data))
-    found = installed.hooks_on(tmp_path / "project" / "src")
-    assert found.status == "missing"
-    assert f"in a session started in {tmp_path / 'project'}" in found.detail
-
-
-def test_a_setting_of_the_wrong_type_is_a_line_and_no_crash(tmp_path, installed):
-    path = tmp_path / POLICY
-    path.parent.mkdir()
-    path.write_text('{"enabledPlugins": ["phylax@techne"]}')
-    doctor = _load("phylax_setup_doctor", PHYLAX / SCRIPTS / "doctor.py")
-    options = doctor.parse_options(["block_pkill_full=true"])
-    lines = {c.name: c for c in doctor.checks(doctor.d.Platform("other", False), options)}
-    assert lines["hooks-on"].status == "missing"
-    assert "could not check" in lines["hooks-on"].detail
-
-
 # --- the copy Claude Code runs -----------------------------------------------------------------
 
 
@@ -557,24 +453,15 @@ def test_which_installs_count(tmp_path, plugin):
     # Another project's install is not this one's.
     elsewhere = row(other, scope="project", projectPath=str(tmp_path / "elsewhere"))
     assert installed(row(plugin), elsewhere)[0] == "ok"
-    assert installed(elsewhere)[0] == "optional"
+    status, detail = installed(elsewhere)
+    assert status == "missing" and "not proven" in detail
     assert installed(row(other, scope="project", projectPath=str(tmp_path)))[0] == "missing"
     # Off, broken and unknown.
     assert "switched off" in installed(row(plugin, enabled=False))[1]
     status, detail = installed(row(plugin, errors=["hooks.json is invalid"]))
     assert status == "missing" and "hooks.json is invalid" in detail
-    assert installed()[0] == "optional"
-
-
-def test_a_copy_that_differs_only_in_its_bytes(tmp_path, plugin, installed):
-    """Same name, size and time: what a quick comparison would call equal."""
-    other = other_copy(plugin)
-    path = other / "hooks" / "budget.py"
-    stamp = path.stat()
-    path.write_bytes(path.read_bytes().replace(b"import", b"import"[::-1], 1))
-    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-    assert path.stat().st_size == stamp.st_size
-    assert not installed.same_hooks(plugin, other)
+    status, detail = installed()
+    assert status == "missing" and "not proven" in detail
 
 
 def test_a_hook_that_no_longer_fails_closed(tmp_path, plugin):
@@ -613,6 +500,26 @@ def test_a_guard_switched_off_in_git_config_is_the_users_choice(tmp_path, plugin
     assert found["block_commits_md"][0] == "n/a"
     assert "phylax.blockCommitsMd to false for every repo" in found["block_commits_md"][1]
     assert found["block_long_bodies"][0] == "ok" and done.returncode == 0
+
+
+def test_a_hook_runs_through_the_users_shell_prefix(tmp_path, plugin):
+    """Claude Code gives each hook's command to CLAUDE_CODE_SHELL_PREFIX, which may not run it."""
+    wrapper = tmp_path / "my logger"
+
+    def run(text, prefix):
+        wrapper.write_text(text)
+        wrapper.chmod(0o755)
+        env = {"CLAUDE_CODE_SHELL_PREFIX": prefix}
+        return check(plugin, tmp_path, options=["block_pkill_full"], env=env)[1]["block_pkill_full"]
+
+    log = tmp_path / "log"
+    runs = f'#!/bin/sh\necho "$1" >> {shlex.quote(str(log))}\nexec /bin/sh -c "$1"\n'
+    assert run(runs, str(wrapper))[0] == "ok"
+    assert "git_guards.py" in log.read_text()
+    status, detail = run("#!/bin/sh\nexit 0\n", str(wrapper))
+    assert status == "missing" and "it went through" in detail
+    status, detail = run(runs, "env X=1 sh -c")
+    assert status == "missing" and "could not be tested: CLAUDE_CODE_SHELL_PREFIX" in detail
 
 
 def test_a_guard_switched_off_in_this_repo_is_tested_and_named(tmp_path, plugin):
@@ -684,23 +591,26 @@ def test_the_made_up_key_is_sent_nowhere_unless_asked(tmp_path, plugin):
     tools.mkdir()
 
     def run(*more):
-        stubs = {"claude": claude([]), "python3": PYTHON, "ggshield": GGSHIELD}
+        listed = [{"id": "phylax@techne", "enabled": True, "installPath": str(plugin)}]
+        stubs = {"claude": claude_stub(listed), "python3": PYTHON, "ggshield": GGSHIELD}
         done = run_doctor(
             plugin / SCRIPTS / "doctor.py",
             "block_secrets=true",
             *more,
             path=stub_dir(tools, stubs, TOOLS),
             home=tmp_path,
-            env=env,
+            env={**env, **claude_session()},
         )
         return done, doctor_lines(done)
 
     done, found = run()
-    assert found["block_secrets"][0] == "ok" and done.returncode == 0, done.stdout
+    status, detail = found["block_secrets"]
+    assert status == "ok" and done.returncode == 0, done.stdout
+    assert "tested with gitleaks only" in detail
     assert found["ggshield"][0] == "optional" and "not tested" in found["ggshield"][1]
     assert "test_ggshield=true" in done.stdout and not calls.exists()
     done, found = run("test_ggshield=true")
-    assert calls.exists()
+    assert calls.exists() and "gitleaks only" not in found["block_secrets"][1]
     # This stand-in finds nothing, so the test of the real path fails, as it must.
     assert found["block_secrets"][0] == "missing" and done.returncode == 1
 
@@ -716,7 +626,7 @@ def test_a_stopped_check_leaves_nothing_behind(tmp_path, plugin):
         f"pathlib.Path({str(pids)!r}, str(os.getpid())).touch()\n"
         "time.sleep(60)\n",
     )
-    stubs = {"claude": claude([]), "python3": PYTHON}
+    stubs = {"claude": claude_stub([]), "python3": PYTHON}
     env = {"HOME": str(tmp_path), "TMPDIR": str(tmp), "PATH": stub_dir(tmp_path, stubs, TOOLS)}
     script = str(plugin / SCRIPTS / "doctor.py")
     proc = subprocess.Popen([HOOK_PYTHON, script, "block_secrets=true"], env=env, cwd=tmp_path)

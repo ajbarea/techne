@@ -16,6 +16,8 @@ from conftest import (
     MACHINE_PATH,
     ROOT,
     _load,
+    claude_session,
+    claude_stub,
     doctor_lines,
     run_doctor,
     stub_dir,
@@ -39,9 +41,10 @@ OPTIONS = (
     "restart_on_update",
     "budget_mode",
 )
+INSTALLED = [{"id": "phylax@techne", "enabled": True, "installPath": str(PLUGIN)}]
 STUBS = {
     "python3": f'exec {shlex.quote(HOOK_PYTHON)} "$@"',  # the hooks run on it
-    "claude": "echo '2.1.296 (Claude Code)'",
+    "claude": claude_stub(INSTALLED),
     "tmux": "echo 'tmux 3.4'",
     "gitleaks": "echo 8.30.1",
 }
@@ -72,7 +75,7 @@ def doctor(tmp_path, argv, env, stubs=STUBS, links=("git",), extra=None):
         *argv,
         path=stub_dir(tmp_path, stubs, (*links, "cat", "grep")),  # what the hooks' shell runs
         home=tmp_path,
-        env={**env, **(extra or {})},
+        env={**env, **claude_session(), **(extra or {})},
     )
     return proc, doctor_lines(proc)
 
@@ -181,13 +184,15 @@ def test_subagent_model_needs_python3_only(tmp_path, env):
 
 
 def test_old_claude_code_falls_back_to_the_command_hook(tmp_path, env):
-    old = {**STUBS, "claude": "echo '2.1.200 (Claude Code)'"}
+    old = {**STUBS, "claude": claude_stub(INSTALLED, "2.1.200")}
     proc, found = doctor(tmp_path, args(block_attribution_trailers=True), env, stubs=old)
     assert proc.returncode == 0 and found["mod"][0] == "optional"
     assert "  fix: claude update" in proc.stdout.splitlines()
     no_claude = {k: v for k, v in STUBS.items() if k != "claude"}
     proc, found = doctor(tmp_path, args(block_attribution_trailers=True), env, stubs=no_claude)
-    assert proc.returncode == 0 and found["mod"][0] == "optional"
+    assert found["mod"][0] == "optional"
+    # Without the claude command nothing says which copy of phylax sessions run.
+    assert proc.returncode == 1 and found["installed"][0] == "missing"
 
 
 @pytest.mark.parametrize(

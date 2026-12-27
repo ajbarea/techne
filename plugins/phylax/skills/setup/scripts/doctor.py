@@ -73,9 +73,9 @@ RESTART_OFF = "restart_on_update is off"
 RESTART_LINES = ("proc", "launcher", "claude", "state-dir")
 NOT_SEEN = (
     "this check starts the hooks itself, so it cannot see whether Claude Code obeys them in this"
-    " session, the guard mod at work, or a setting given with --settings, by claude.ai or by a"
-    " device policy; the hooks for Antigravity and for the restart itself are compared with the"
-    " shipped ones, not run"
+    " session, or the guard mod at work; the hooks for Antigravity and for the restart itself are"
+    " compared with the shipped ones, not run; a few calls do not prove that a guard catches every"
+    " form of a command"
 )
 NOT_WORKING = (
     "fix: clear the other missing lines first; if this one stays, reinstall phylax with /plugin,"
@@ -139,6 +139,10 @@ def option_lines(
     on = [key for key in OPTIONS if options[key] is True]
     given = {k: v for k, v in (values or parse_values(())).items() if k != "plugin_data"}
     results = probes.run(PLUGIN, on, given, ggshield)
+    if "block_secrets" in results and uses_ggshield() and not ggshield:
+        result = results["block_secrets"]
+        partly = f"{result.detail}; tested with gitleaks only, not with the ggshield you use"
+        results["block_secrets"] = result._replace(detail=partly)
     off = (set(), set())
     if any(key in GUARDS for key in on):
         off = (probes.off_in_git(Path(os.path.abspath(os.sep))), probes.off_in_git(Path(".")))
@@ -149,18 +153,25 @@ def option_lines(
 
 
 def hooks_file() -> d.Check:
-    """Whether hooks.json is the one this version declares, for the hooks no probe runs too."""
-    changed = probes.differences(probes.load_hooks(PLUGIN), probes.load(probes.DECLARED))
+    """Whether every file in hooks/ is the one this version ships, whatever the calls showed."""
+    changed = host.changes(PLUGIN)
     if not changed:
-        return d.Check(d.OK, "hooks-file", "hooks.json is the one this version ships")
-    detail = f"hooks.json is not the one this version ships: {'; '.join(why for why, _ in changed)}"
+        return d.Check(d.OK, "hooks-file", "every file in hooks/ is the one this version ships")
+    if "hooks.json was changed" in changed:
+        said = probes.differences(probes.load_hooks(PLUGIN), probes.load(probes.DECLARED))
+        changed += [f"in hooks.json, {why}" for why, _ in said]
+    detail = f"hooks/ is not the one this version ships: {'; '.join(changed)}"
     return d.Check(d.MISSING, "hooks-file", detail, (host.REINSTALL,))
 
 
+def uses_ggshield() -> bool:
+    """Whether block_secrets scans commits with ggshield, as secret_scan.py decides it."""
+    return bool(os.environ.get("GITGUARDIAN_API_KEY") and d.which("ggshield"))
+
+
 def ggshield_line(asked: bool) -> d.Check:
-    """block_secrets scans commits with ggshield when it can (secret_scan.py). A test of that sends
-    the made-up key to GitGuardian, so it runs only when ASKED."""
-    if not (os.environ.get("GITGUARDIAN_API_KEY") and d.which("ggshield")):
+    """A test of ggshield sends the made-up key to GitGuardian, so it runs only when ASKED."""
+    if not uses_ggshield():
         return d.Check(d.NA, "ggshield", "not in use, so gitleaks scans every commit")
     if asked:
         detail = "tested on the block_secrets line, in place of gitleaks"
@@ -440,8 +451,9 @@ def checks(
     works = {check.name for check in found if check.status == d.OK}
     if any(options[key] is True for key in OPTIONS):
         found.append(d.guarded("hooks-file", True, hooks_file))
-        found.append(d.guarded(host.HOOKS_ON, True, lambda: host.hooks_on(Path.cwd())))
-        found.append(d.guarded(host.INSTALLED, True, lambda: host.installed(PLUGIN, Path.cwd())))
+        reach = functools.lru_cache(maxsize=1)(lambda: host.reach(Path.cwd(), platform.wsl))
+        found.append(d.guarded(host.HOOKS_ON, True, lambda: host.hooks_on(reach(), Path.cwd())))
+        found.append(d.guarded(host.INSTALLED, True, lambda: host.installed(PLUGIN, reach())))
     else:
         found += [
             d.Check(d.NA, name, "every option is off")

@@ -24,6 +24,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import string
 import subprocess
@@ -448,6 +449,12 @@ def handlers_for(hooks: Mapping, event: str, tool: str = "") -> list[dict]:
 def shell_argv(command: str, win: bool = sys.platform == "win32") -> list[str]:
     """COMMAND under the shell Claude Code gives a shell-form hook: sh, or Git Bash on Windows.
     https://code.claude.com/docs/en/hooks#exec-form-and-shell-form"""
+    prefix = os.environ.get("CLAUDE_CODE_SHELL_PREFIX")
+    if prefix:
+        # https://code.claude.com/docs/en/env-vars: /path/to/logger.sh '<command>'
+        if not shutil.which(prefix):
+            raise Untestable("CLAUDE_CODE_SHELL_PREFIX is not the path of one program")
+        command = f"{shlex.quote(prefix)} {shlex.quote(command)}"
     if not win:
         return ["/bin/sh", "-c", command]
     found = os.environ.get("CLAUDE_CODE_GIT_BASH_PATH")
