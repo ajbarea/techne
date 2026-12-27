@@ -9,6 +9,7 @@
 #
 # The catalog is written from findings of the repos on public-repos.txt alone: those are all the
 # sessions are given, and the PR counts the others. The scan of the edit is the second check.
+# The commit itself and the PR's text are scanned last (secret_check.py), and that commit is pushed.
 set -euo pipefail
 
 model=claude-opus-5-6
@@ -99,7 +100,7 @@ have() { # true when program $1 can be run by name, after adding its folder to P
     return 1
 }
 missing=""
-for program in claude uv gh git python3; do
+for program in claude uv gh git python3 gitleaks; do
     have "$program" && continue
     missing=1
     echo "cannot find $program: looked in PATH ($PATH), $HOME/.local/bin and $nvm/*/bin, and asked $shell" >&2
@@ -219,6 +220,7 @@ cleanup() {
     git -C "$repo" branch -D "${branch:?}" >/dev/null 2>&1 || true
 }
 wt="$fold_wt"
+base="$(git -C "$wt" rev-parse HEAD)"
 stop() {
     echo "$1; nothing pushed" >&2
     exit 1
@@ -329,19 +331,33 @@ fi
 left_out="$(python3 "$here/ledger.py" missed "${judge[@]}" --catalog "$wt/$catalog")" ||
     left_out="What this fold leaves out could not be counted."
 echo "$left_out"
-if [ -n "$dry" ]; then
-    echo "dry run: would commit, push and open a PR with:"
-    git -C "$wt" diff --stat
-    exit 0
-fi
-git -C "$wt" add "$catalog"
-git -C "$wt" commit -q -m "docs(elenchus): fold the findings ledger into the catalog ($day)"
-git -C "$wt" push -q -u origin "$branch"
-gh pr create -R "$gh_repo" --head "$branch" --base main --label documentation \
-    --assignee "$owner" --title "docs(elenchus): catalog fold-back, $day" --body \
-"The daily fold of the elenchus findings ledger from $since to $until: incidents for catalogued classes, new classes seen in two or more PRs, and classes whose mechanical check landed. Review the catalog diff before merging; the next fold waits until this PR is merged or closed.
+message="docs(elenchus): fold the findings ledger into the catalog ($day)"
+title="docs(elenchus): catalog fold-back, $day"
+body="The daily fold of the elenchus findings ledger from $since to $until: incidents for catalogued classes, new classes seen in two or more PRs, and classes whose mechanical check landed. Review the catalog diff before merging; the next fold waits until this PR is merged or closed.
 
 $left_out"
+git -C "$wt" add "$catalog"
+git -C "$wt" commit -q -m "$message"
+commit="$(git -C "$wt" rev-parse HEAD)"
+# A git hook of this machine may have added to the commit.
+[ "$(git -C "$wt" diff --name-only "$base" "$commit")" = "$catalog" ] ||
+    stop "the commit holds more than the catalog"
+rc=0
+out="$(printf '%s\n' "$branch" "$message" "$title" "$body" | python3 "$here/secret_check.py" \
+    --hooks "$wt/plugins/phylax/hooks" --repo "$wt" --base "$base" --commit "$commit")" || rc=$?
+case "$rc:${out:+said}" in
+0:) ;;
+1:said) stop "the secret scan refused the commit or the PR's text: $out" ;;
+*) stop "the secret scan gave no verdict ($rc)" ;;
+esac
+if [ -n "$dry" ]; then
+    echo "dry run: would commit, push and open a PR with:"
+    git -C "$wt" show --stat --format=%s "$commit"
+    exit 0
+fi
+git -C "$wt" push -q origin "$commit:refs/heads/$branch"
+gh pr create -R "$gh_repo" --head "$branch" --base main --label documentation \
+    --assignee "$owner" --title "$title" --body "$body"
 # The window moves only when this PR merges (checked at the next run), so findings in a
 # fold PR closed unmerged are folded again.
 [ -f "$state/last-fold" ] || echo "$since" >"$state/last-fold"

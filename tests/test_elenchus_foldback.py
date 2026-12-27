@@ -14,7 +14,9 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import shutil
+import string
 import subprocess
 import sys
 import time
@@ -52,6 +54,8 @@ CLAUDE = f"""#!/bin/bash
 echo "$0 $*" >>"$STUB_DIR/claude-ran"
 echo "- an incident" >>{CATALOG}
 """
+# A stand-in for gitleaks: a clean scan, and what it was asked to scan.
+GITLEAKS = '#!/bin/bash\necho "$*" >>"$STUB_DIR/gitleaks-ran"\n'
 UV = '#!/bin/bash\necho "$*" >>"$STUB_DIR/uv-ran"\n'
 # What a systemd user service gets: no folder of the user's own (#639).
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -77,11 +81,14 @@ def git(cwd: pathlib.Path, *args: str) -> None:
 
 @pytest.fixture(scope="session")
 def system(tmp_path_factory) -> pathlib.Path:
-    """The machine's system programs, without a claude or uv it may have there."""
+    """The machine's system programs, without a claude, uv or gitleaks it may have there."""
     tools = tmp_path_factory.mktemp("system")
     for folder in SYSTEM_PATH.split(":"):
         for source in pathlib.Path(folder).glob("*"):
-            if source.name not in ("claude", "uv") and not (tools / source.name).is_symlink():
+            if (
+                source.name not in ("claude", "uv", "gitleaks")
+                and not (tools / source.name).is_symlink()
+            ):
                 (tools / source.name).symlink_to(source)
     return tools
 
@@ -96,6 +103,10 @@ def world(tmp_path, system):
     (seed / LIST).write_text("# public\ntechne\npharos\n")
     (seed / "scripts").mkdir()
     shutil.copy(ROOT / "scripts" / "check_private_names.py", seed / "scripts")
+    hooks = seed / "plugins" / "phylax" / "hooks"
+    hooks.mkdir(parents=True)
+    for module in (ROOT / "plugins" / "phylax" / "hooks").glob("*.py"):
+        shutil.copy(module, hooks)
     git(seed.parent, "init", "-q", "-b", "main", str(seed))
     git(seed, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
     git(seed, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "seed")
@@ -104,6 +115,7 @@ def world(tmp_path, system):
     git(tmp_path, "clone", "-q", str(origin), str(repo))
     bin_dir, home = tmp_path / "bin", tmp_path / "home"
     program(bin_dir / "gh", GH)
+    program(bin_dir / "gitleaks", GITLEAKS)
     program(home / ".local" / "bin" / "uv", UV)
     program(home / ".local" / "bin" / "claude", CLAUDE)
     state = tmp_path / "state"
@@ -115,7 +127,10 @@ def world(tmp_path, system):
 def run(world, **env) -> subprocess.CompletedProcess:
     """The fold-back with the environment of a systemd user service and an empty home, so a
     claude or uv of the machine the tests run on is never found."""
+    author = {f"GIT_{who}_{what}": "t@t" for who in ("AUTHOR", "COMMITTER")
+              for what in ("NAME", "EMAIL")}  # fmt: skip
     full = {
+        **author,
         "HOME": str(world["home"]),
         "LANG": "C.UTF-8",
         "PATH": f"{world['bin']}:{world['system']}",
@@ -603,9 +618,7 @@ def checked(world):
 
 def fold(world, sessions: str, **env) -> subprocess.CompletedProcess:
     """A real run (no dry-run switch) up to the push, which a local origin takes."""
-    author = {f"GIT_{who}_{what}": "t@t" for who in ("AUTHOR", "COMMITTER")
-              for what in ("NAME", "EMAIL")}  # fmt: skip
-    return run(world, STUB_SESSIONS=sessions, **author, **env)
+    return run(world, STUB_SESSIONS=sessions, **env)
 
 
 def sessions_run(world) -> int:
@@ -831,3 +844,142 @@ def test_catalog_tests_that_do_not_run_are_not_given_to_a_repair(checked):
     assert fold(checked, "good good", STUB_PYTEST="2").returncode == 1
     assert "the catalog tests did not run (2)" in checked["ran"].stderr
     assert sessions_run(checked) == 1 and pushed(checked) is None
+
+
+@pytest.mark.parametrize("edit", ["stray", "venv"])
+def test_a_first_session_that_changes_more_than_the_catalog_ends_the_run(checked, edit):
+    """Also when git ignores what it wrote, since the checks would run it."""
+    assert fold(checked, f"{edit} good").returncode == 1
+    assert "curation changed more than the catalog" in checked["ran"].stderr
+    assert sessions_run(checked) == 1 and pushed(checked) is None and kept_window(checked)
+
+
+def test_both_sessions_only_read_and_edit(checked):
+    assert fold(checked, "unlisted good").returncode == 0, log(checked)
+    calls = re.findall(r"--model .*", ran(checked, "claude"))
+    folder = checked["dir"] / f"curate-{dt.datetime.now().astimezone():%F}"
+    wanted = ("--model claude-opus-5-6 --restricted --tools Read,Edit,Glob,Grep "
+              f"--strict-mcp-config --add-dir {folder} --permission-mode acceptEdits "
+              "--max-turns {} --no-session-persistence --output-format text")  # fmt: skip
+    assert calls == [wanted.format(60), wanted.format(30)]
+
+
+needs_gitleaks = pytest.mark.skipif(
+    shutil.which("gitleaks") is None and not os.environ.get("CI"),
+    reason="gitleaks is not installed (CI installs it, so CI never skips)",
+)
+
+
+@pytest.fixture
+def key(checked) -> str:
+    """A made-up key, with the real scanner to find it."""
+    (checked["bin"] / "gitleaks").unlink()
+    (checked["bin"] / "gitleaks").symlink_to(shutil.which("gitleaks") or "missing")
+    letters = string.ascii_letters + string.digits
+    return "ghp_" + "".join(secrets.choice(letters) for _ in range(36))
+
+
+def edit_saying(world, name: str, text: str) -> None:
+    good = (world["stub"] / "edit-good").read_text()
+    (world["stub"] / f"edit-{name}").write_text(good.replace("it broke.", f"it broke {text}."))
+
+
+@needs_gitleaks
+def test_the_scan_lets_an_ordinary_fold_through(checked, key):
+    assert fold(checked, "good").returncode == 0, log(checked)
+    assert GOOD_LINE in (pushed(checked) or "")
+
+
+@needs_gitleaks
+@pytest.mark.parametrize("sessions", ["key", "unlisted key"])
+@pytest.mark.parametrize("env", [{}, {"ELENCHUS_DRY_RUN": "1"}])
+def test_a_key_in_the_edit_is_not_pushed(checked, key, sessions, env):
+    edit_saying(checked, "key", key)
+    assert fold(checked, sessions, **env).returncode == 1
+    assert "the secret scan refused the commit" in checked["ran"].stderr
+    assert "(github-pat" in checked["ran"].stderr
+    assert key not in checked["ran"].stderr + log(checked)
+    assert pushed(checked) is None and kept_window(checked)
+
+
+@needs_gitleaks
+def test_a_mark_that_hides_a_line_from_the_scan_is_refused(checked, key):
+    edit_saying(checked, "key", f"{key} gitleaks:allow")
+    assert fold(checked, "key").returncode == 1
+    assert "`gitleaks:allow` mark" in checked["ran"].stderr and pushed(checked) is None
+
+
+@needs_gitleaks
+def test_a_key_in_the_text_of_the_pr_is_not_published(checked, key):
+    """No key reaches that text today, so the step that writes it is made to add one."""
+    program(
+        checked["bin"] / "python3",
+        f'#!/bin/bash\n[ "$2" = missed ] && {{ echo "see {key}"; exit; }}\n'
+        f'exec {sys.executable} "$@"\n',
+    )
+    assert fold(checked, "good").returncode == 1
+    assert "body:" in checked["ran"].stderr and "(github-pat" in checked["ran"].stderr
+    assert pushed(checked) is None and kept_window(checked)
+
+
+@pytest.mark.parametrize(
+    "scanner",
+    [
+        "exit 1",  # gitleaks ends so for its own errors too
+        "echo 'git failed' >&2",
+        "exit 126",
+    ],
+)
+def test_a_secret_scan_without_a_verdict_stops_the_run(checked, scanner):
+    program(checked["bin"] / "gitleaks", f"#!/bin/bash\n{scanner}\n")
+    assert fold(checked, "good").returncode == 1
+    assert "the secret scan gave no verdict (2)" in checked["ran"].stderr
+    assert pushed(checked) is None and kept_window(checked)
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_secret_check_that_says_nothing_it_should_is_no_verdict(checked, code):
+    """0 with a finding, and 1 without one."""
+    said = "echo found; " if code == 0 else ""
+    program(
+        checked["bin"] / "python3",
+        f'#!/bin/bash\n[[ "$1" = */secret_check.py ]] && {{ {said}exit {code}; }}\n'
+        f'exec {sys.executable} "$@"\n',
+    )
+    assert fold(checked, "good").returncode == 1
+    assert f"the secret scan gave no verdict ({code})" in checked["ran"].stderr
+    assert pushed(checked) is None
+
+
+def test_a_machine_without_gitleaks_starts_no_session(checked):
+    (checked["bin"] / "gitleaks").unlink()
+    assert fold(checked, "good").returncode == 1
+    assert "cannot find gitleaks" in checked["ran"].stderr and sessions_run(checked) == 0
+
+
+def test_a_commit_a_git_hook_added_to_is_not_pushed(checked):
+    hook = checked["repo"] / ".git" / "hooks" / "pre-commit"
+    program(hook, "#!/bin/bash\necho x >added.txt && git add added.txt\n")
+    assert fold(checked, "good").returncode == 1
+    assert "the commit holds more than the catalog" in checked["ran"].stderr
+    assert pushed(checked) is None and kept_window(checked)
+
+
+def test_the_commit_that_was_scanned_is_the_one_pushed(checked):
+    """The scanner's stand-in adds a commit after the scan of the first."""
+    program(
+        checked["bin"] / "gitleaks",
+        """#!/bin/bash
+echo "$*" >>"$STUB_DIR/gitleaks-ran"
+top="${@: -1}"
+git -C "$top" rev-parse -q --verify HEAD >/dev/null || exit 0  # the text's own repo
+git -C "$top" rev-parse HEAD >>"$STUB_DIR/scanned"
+git -C "$top" commit -q --allow-empty -m later
+""",
+    )
+    assert fold(checked, "good").returncode == 0, log(checked)
+    origin = checked["stub"] / "origin.git"
+    at = subprocess.run(["git", "rev-parse", "--glob=refs/heads/chore/*"], cwd=origin,
+                        capture_output=True, text=True, check=True).stdout  # fmt: skip
+    scanned = (checked["stub"] / "scanned").read_text().split()[0]
+    assert at.split() == [scanned] and f"..{scanned} --" in ran(checked, "gitleaks")

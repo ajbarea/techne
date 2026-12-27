@@ -5,10 +5,11 @@ Branch `fix/foldback-repair`, PR #715 ("Fixes #714").
 - Why: the daily fold-back had not succeeded since 10-30. #709 fixed its start; a rehearsal on 12-27 then failed the catalog's own test, because the session was given GitHub's list of public repos and the test had another.
 - Done: one list, `plugins/techne/skills/elenchus/scripts/public-repos.txt`, for the session and the test, compared with GitHub at each run; one repair session after a refusal, inside the unit's hour; the schole unit starts the installed version; the model is named once in `foldback.sh`; the three board nits.
 - Done in review round 1: the job checks more before it publishes. The sessions get a plan made from the findings of the listed repos (`ledger.py session-plan`), the scan reads the edit's text and not only repo names, the budget line and every class heading are kept (`ledger.py kept`), a check that crashes stops the run, a session without an edit keeps the window, and the PR counts everything a fold leaves out (`ledger.py missed`).
+- Done after it: the job checks more before it publishes (`secret_check.py`), and needs `gitleaks` for it.
 - Decided: a long window is not cut into parts. A class keeps only its three newest incidents, so folding the oldest part first ends in much the same catalog.
 - Not checked live: a session on the new plan, and a repair. The one real rehearsal (dry run, copied state) was before review round 1.
 - Next: review round 2, merge, then update the installed techne plugin: the timer runs the installed copy. Nothing else on the machine needs a change.
-- Verify: `uv run pytest -q tests/test_elenchus_foldback.py tests/test_bug_classes.py tests/test_elenchus_ledger.py tests/test_board_script.py tests/test_schole_remind.py`.
+- Verify: `uv run pytest -q tests/test_elenchus_foldback.py tests/test_bug_classes.py tests/test_elenchus_ledger.py tests/test_elenchus_secret_check.py tests/test_board_script.py tests/test_schole_remind.py`.
 
 ## Merged before it, one step open
 
