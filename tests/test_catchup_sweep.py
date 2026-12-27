@@ -292,7 +292,7 @@ def standing(sw, monkeypatch, capsys, given=(), requested=(), **over):
     other = pr_node(number=2, state="MERGED", comments={"nodes": [mine]})
     out = reported(sw, monkeypatch, capsys, base_repo(prs=[node, other]))
     assert out["events"] == []
-    return out["open_prs"][0]
+    return out["open_prs"][0] | {"cut_off": [lst for c in out["cut_off"] for lst in c["lists"]]}
 
 
 def verdicts(pr):
@@ -416,6 +416,38 @@ def test_a_thread_longer_than_a_page_is_cut_off_too(sw, monkeypatch, capsys):
     ]
 
 
+def issue_node(**over):
+    node = {**item(4, "An issue", "https://example/4"), "author": None, "closedAt": None}
+    node |= {"createdAt": "2026-09-01T00:00:00Z", "updatedAt": "2026-09-09T00:00:00Z"}
+    return {**node, "assignees": page([]), "comments": page([]), **over}
+
+
+CLOSED = {"state": "CLOSED", "closedAt": "2026-09-08T00:00:00Z"}
+MERGED = {"state": "MERGED", "mergedAt": "2026-09-08T00:00:00Z"}
+TALK = {**review("ann", "COMMENTED", 2), "createdAt": "2026-09-02T00:00:00Z"}
+
+
+@pytest.mark.parametrize(
+    ("kind", "node", "lists"),
+    [
+        ("issue", issue_node(comments=page([TALK] * 22)), ["comments"]),
+        ("issue", issue_node(**CLOSED, comments=page([TALK] * 22)), ["comments"]),
+        ("pr", pr_node(**MERGED, reviews=page([TALK] * 47)), ["reviews"]),
+        ("pr", pr_node(**CLOSED, comments=page([TALK] * 22)), ["comments"]),
+        ("pr", pr_node(**CLOSED, reviewThreads=page([thread(True)] * 22)), ["reviewThreads"]),
+    ],
+)
+def test_every_scanned_item_says_which_lists_were_cut_off(
+    sw, monkeypatch, capsys, kind, node, lists
+):
+    """An old request for changes on a merged PR is as easily lost as one on an open PR."""
+    quiet = {"prs": [pr_node(number=8, **MERGED)], "issues": [issue_node(number=9)]}
+    quiet["prs" if kind == "pr" else "issues"].append(node)
+    out = reported(sw, monkeypatch, capsys, base_repo(**quiet))
+    about = {k: node[k] for k in ("number", "state", "title", "url")}
+    assert out["cut_off"] == [{"item_type": kind, **about, "lists": lists}]
+
+
 # ---------------------------------------------------------------- scan --
 
 
@@ -519,7 +551,7 @@ def test_the_report_says_what_a_smaller_scan_left_out(sw, monkeypatch, capsys):
     assert out["scan_reduced"] == {"because": LIMIT, "pages": pages}
     assert out["truncated"] is True
     assert (out["counts"]["pr_cap"], out["counts"]["issue_cap"]) == (1, 16)
-    assert out["open_prs"][0]["cut_off"] == ["comments"]
+    assert [c["lists"] for c in out["cut_off"]] == [["comments"]]
 
 
 # --------------------------------------------------------------- QUERY --

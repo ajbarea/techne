@@ -62,10 +62,10 @@ The catch-up names the gap and stops there. Running the review itself is [`techn
 |---|---|
 | `--since ISO8601` | Override the anchor instead of deriving it from your last activity. |
 | `--window-days N` | Cap how far back the anchor may reach (default 30). |
-| `--max-events N` | Cap returned events (default 80). Anything mentioning you, or on an item you opened, is kept regardless. |
+| `--max-events N` | Cap returned events (default 80). The cap never drops one that mentions you or is on an item you opened. |
 | `--prs N` / `--issues N` | Widen the scan past the default 50 each. |
 
-The report states explicitly when a scan was truncated, GitHub refused the full query and a smaller one was asked, a PR's reviews, review requests, threads or comments filled their page, events were omitted, state changes were collapsed, or the window was capped. A partial answer is always labelled as one.
+The report states explicitly when a scan was truncated, GitHub refused the full query and a smaller one was asked, the comments, reviews, threads or review requests of any scanned PR or issue, open or not, filled their page so older ones may be missing (each is listed as `cut_off`), events were omitted, state changes were collapsed, or the window was capped. A partial answer is always labelled as one.
 
 ## What it will not do
 

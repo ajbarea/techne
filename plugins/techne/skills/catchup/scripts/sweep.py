@@ -570,8 +570,9 @@ def _reviewers(pr):
     return sorted(latest.values(), key=lambda r: r["when"])
 
 
-def _cut_off(pr, nested):
-    """The surfaces of this PR whose page came back full, so an older entry may be missing."""
+def _cut_off(repo, nested):
+    """Every scanned item, of any kind and state, with a list whose page came back full: an
+    older entry of it may be missing from everything the sweep reports."""
     sizes = {
         "comments": nested,
         "reviews": nested,
@@ -579,11 +580,20 @@ def _cut_off(pr, nested):
         "reviewThreads": nested,
         "reviewRequests": REQUESTS_PAGE,
     }
-    full = [name for name, size in sizes.items() if len(pr[name]["nodes"]) >= size]
-    threads = pr["reviewThreads"]["nodes"]
-    if "reviewThreads" not in full and any(len(t["comments"]["nodes"]) >= nested for t in threads):
-        full.append("reviewThreads")
-    return full
+
+    def full(node):
+        lists = [k for k, size in sizes.items() if k in node and len(node[k]["nodes"]) >= size]
+        threads = node.get("reviewThreads", {}).get("nodes", [])
+        long = any(len(t["comments"]["nodes"]) >= nested for t in threads)
+        return [*lists, "reviewThreads"] if long and "reviewThreads" not in lists else lists
+
+    items = [("pr", n) for n in repo["pullRequests"]["nodes"]]
+    items += [("issue", n) for n in repo["issues"]["nodes"]]
+    return [
+        {"item_type": kind, **{k: n[k] for k in ("number", "state", "title", "url")}, "lists": cut}
+        for kind, n in items
+        if (cut := full(n))
+    ]
 
 
 def _tally_states(nodes):
@@ -709,7 +719,7 @@ def main():
         "--max-events",
         type=int,
         default=MAX_EVENTS,
-        help="cap on returned events; items addressed to you are always kept",
+        help="cap on returned events; the cap never drops one addressed to you",
     )
     args = ap.parse_args()
 
@@ -767,6 +777,7 @@ def main():
             "anchor_source": source,
             "window_capped": capped,
             "truncated": truncated,
+            "cut_off": _cut_off(repo, pages["nested"]),
             "scan_reduced": {"because": refused, "pages": pages} if refused else None,
             "nested_clones": nested,
             "mergeable_unresolved": mergeable_unresolved,
@@ -800,7 +811,6 @@ def main():
                     "unresolved_threads": sum(
                         1 for t in p["reviewThreads"]["nodes"] if not t.get("isResolved")
                     ),
-                    "cut_off": _cut_off(p, pages["nested"]),
                     "updatedAt": p["updatedAt"],
                     "url": p["url"],
                 }
