@@ -259,10 +259,9 @@ def three(world):
 
     def keeper(*parts: str, tests: str = "true", code: int = 0) -> str:
         path.write_text("\n\n".join([head, *parts]) + "\n")
-        out = run(world, "keep", "--again", str(world["tmp"] / "again"),
-                  "--next", str(world["tmp"] / "next"), "--tests", "bash", "-c", tests)  # fmt: skip
+        out = run(world, "keep", "--tests", "bash", "-c", tests)
         assert out.returncode == code, out.stderr
-        world["said"] = out.stdout + out.stderr
+        world["said"] = out.stderr if code else left_out(world, out.stdout.strip())
         text = path.read_text() if code == 0 else ""
         assert text.startswith(head) or code
         return text
@@ -272,6 +271,14 @@ def three(world):
 
 def grown(entry: str, words: int) -> str:
     return entry.replace("lost.", "lost" + " late" * words + ".")
+
+
+def left_out(world, put_back: str = "") -> str:
+    """What the PR says of the catalog as it is now; what the next fold reads again is noted."""
+    out = run(world, "missed", "--put-back", put_back, "--again", str(world["tmp"] / "again"),
+              "--next", str(world["tmp"] / "next"))  # fmt: skip
+    assert out.returncode == 0, out.stderr
+    return out.stdout
 
 
 def noted(world) -> dict:
@@ -320,8 +327,7 @@ def test_an_edit_made_through_a_link_is_not_written_through_it(world, three):
     outside.write_text("mine")
     path.unlink()
     path.symlink_to(outside)
-    out = run(world, "keep", "--again", str(world["tmp"] / "again"),
-              "--next", str(world["tmp"] / "next"), "--tests", "true")  # fmt: skip
+    out = run(world, "keep", "--tests", "true")
     assert out.returncode == 0, out.stderr
     assert outside.read_text() == "mine" and not path.is_symlink()
     assert git(world["repo"], "status", "--porcelain", "-uno") == ""
@@ -344,7 +350,32 @@ def test_findings_are_offered_three_times_and_then_the_older_ones_no_more(world,
     (world["tmp"] / "next").rename(world["tmp"] / "again")
     three(*refused)
     assert noted(world)["a-b"] == {"since": SINCE, "folds": 1}
-    assert "but no longer the older ones of: a-b." in world["said"]
+    said = "Without success in 3 folds, so the older findings stay in the ledger only: a-b"
+    assert said in world["said"]
+
+
+def test_a_new_class_without_an_entry_is_counted_and_offered_again(world, three):
+    """Also when nothing was refused: the session, or the repair, left it out."""
+    path = world["repo"] / pub.CATALOG
+    line = "{} new classes without an entry of their own, which the next fold is offered again"
+    said = left_out(world)
+    assert line.format(1) in said and "late-exit" not in said and "Left as" not in said
+    assert noted(world) == {"new: late-exit": {"since": SINCE, "folds": 1}}  # and no tag
+    for folds in (2, 1):  # the third fold is the last for the older findings
+        (world["tmp"] / "next").rename(world["tmp"] / "again")
+        said = left_out(world)
+        assert noted(world)["new: late-exit"]["folds"] == folds
+        assert ("stay in the ledger only: other names: 1." in said) == (folds == 1)
+    (world["tmp"] / "again").unlink()
+    path.write_text(path.read_text() + "\n### late-exit: A late exit\n\nlate.\n")
+    assert line.format(0) in left_out(world) and noted(world) == {}
+
+
+def test_the_findings_of_a_new_class_that_are_held_back_are_counted(world, three):
+    item = {"pr": "4", "line": "late", "round": 1, "ts": "2026-12-01"}
+    rows = [{**item, "owner": "", "repo": "techne"}, {**item, "owner": "other", "repo": "x"}]
+    plan(world, held=[], since=SINCE, new_classes={"late-exit": rows})
+    assert "- 1 findings not clearly of a repo on the public list" in left_out(world)
 
 
 def test_a_new_class_has_a_name_of_the_plan(world, three):

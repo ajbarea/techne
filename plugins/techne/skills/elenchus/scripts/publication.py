@@ -2,10 +2,10 @@
 """What foldback.sh may show a curation session, and what it may publish.
 
     publication.py session-plan OPTIONS --out DIR     the plan a session gets, and the word list
-    publication.py missed OPTIONS                     what the edited catalog leaves out
     publication.py edit OPTIONS                       checks the catalog as edited on disk
-    publication.py keep OPTIONS --again F --next F --tests COMMAND...
-                                                      puts back each entry a check refuses
+    publication.py keep OPTIONS --tests COMMAND...    puts back each entry a check refuses
+    publication.py missed OPTIONS --put-back KEYS --again F --next F
+                                                      what the finished catalog leaves out
     publication.py commit OPTIONS --commit SHA --branch B --title T --body X
 
 `edit` and `commit` say what a text MAY hold and refuse the rest (Rule): printable ASCII, and only
@@ -285,19 +285,36 @@ def session_plan(args: argparse.Namespace) -> int:
 
 
 def missed(args: argparse.Namespace) -> int:
-    """What the edited catalog leaves out of the plan, in numbers; only a PR of a listed repo that
-    could have been cited is named."""
+    """Print for the PR what the finished catalog leaves out of the plan, in numbers; only a PR of a
+    listed repo that could have been cited is named. Note in NEXT what the next fold reads again."""
     judge = Judge(args)
     text = (args.repo / CATALOG).read_text(encoding="utf-8")
+    old = entries(judge.rule.before)
+    back = {k for k in args.put_back.split("\n") if k}
+    unwritten = new_names(judge) - entries(text).keys()
+    again, given_up = offered_again(args, judge.plan, back, unwritten)
+    args.next.write_text(json.dumps(again, indent=1) + "\n", encoding="utf-8")
+    if back:
+        new = len(back - old.keys())
+        said = sorted(back & old.keys()) + ([f"new classes: {new}"] if new else [])
+        print(
+            "Left as they were, because a check refused the new text or the word budget was full: "
+            f"{', '.join(said)}. The next fold is offered their findings again.\n"
+        )
+    if given_up:
+        new = len({cls.removeprefix("new: ") for cls in given_up} - old.keys())
+        said = sorted(old.keys() & given_up) + ([f"other names: {new}"] if new else [])
+        print(
+            f"Without success in {MAX_FOLDS} folds, so the older findings stay in the ledger "
+            f"only: {', '.join(said)}.\n"
+        )
     count: dict[str, int] = defaultdict(int)
-    for group, items in judge.plan.items():
-        if group in ("incidents", "new_seen_once", "unknown_slugs"):
-            count["all"] += sum(map(len, items.values()))
+    count["all"] = sum(len(items) for g in GROUPS for items in judge.plan.get(g, {}).values())
     once = set()
     for group, cls, item in judge.usable:
+        count["usable"] += 1
         if group == "new_classes":
             continue
-        count["usable"] += 1
         if group == "new_seen_once":
             count["once"] += 1
             once.add(cls)
@@ -314,6 +331,8 @@ def missed(args: argparse.Namespace) -> int:
     print(
         f"A class keeps its {MAX_INCIDENTS} newest incidents. Kept in the ledger only:\n\n"
         f"- {older} times a PR older than the newest {MAX_INCIDENTS} of its class\n"
+        f"- {len(unwritten)} new classes without an entry of their own, which the next fold is "
+        "offered again\n"
         f"- {count['once']} findings of {len(once)} new names seen in one PR\n"
         f"- {count['branch']} findings made under a branch name, before there was a PR\n"
         f"- {count['unknown']} findings with a tag no class has, but for those placed in a class\n"
@@ -381,8 +400,8 @@ def edit(args: argparse.Namespace) -> list[str]:
 
 def keep(args: argparse.Namespace) -> int:
     """Rebuild the catalog from the base and each edited entry that passes every check, one at a
-    time; the rest stay as they were, and their findings are noted in NEXT for the next fold. Print
-    that for the PR. Entries that do not grow come first, then new classes, then the others."""
+    time. The rest stay as they were; print the key of each. Entries that do not grow come first,
+    then new classes, then the others."""
     judge = Judge(args)
     path = args.repo / CATALOG
     before = judge.rule.before
@@ -412,37 +431,28 @@ def keep(args: argparse.Namespace) -> int:
         if tests == 0:
             kept[k] = edited[k]
     path.write_bytes(built(kept) if kept else before.encode())
-    back = (edited.keys() - kept) | (old.keys() - now)
-    again, given_up = offered_again(args, judge.plan, back, old.keys() | kept)
-    args.next.write_text(json.dumps(again, indent=1) + "\n", encoding="utf-8")
-    new = len(back - old.keys())
-    said = sorted(back & old.keys()) + ([f"new classes: {new}"] if new else [])
-    print(
-        "Left as they were, because a check refused the new text or the word budget was full: "
-        f"{', '.join(said) or 'none'}. The next fold is offered their findings again"
-        + (f", but no longer the older ones of: {', '.join(given_up)}." if given_up else ".")
-    )
+    print("\n".join(sorted((edited.keys() - kept) | (old.keys() - now))))
     return 0
 
 
 def offered_again(
-    args: argparse.Namespace, plan: dict, back: set[str], known: set[str]
+    args: argparse.Namespace, plan: dict, back: set[str], unwritten: set[str]
 ) -> tuple[dict[str, dict], list[str]]:
-    """From when on the next fold reads the findings of each ledger class whose entry was put
-    back, and the catalogued classes whose older findings had their last fold. A tag or a new name
-    without an entry may have been folded into one that was put back, so it is offered too."""
+    """From when on the next fold reads the findings of each ledger class whose entry was put BACK
+    and of each new class left UNWRITTEN, and the classes whose older findings had their last fold.
+    A tag no class has may have been folded into an entry that was put back, so it is read too."""
     earlier = json.loads(args.again.read_text("utf-8")) if args.again.exists() else {}
     classes = {name for slug in back for name in (slug, f"new: {slug}")}
-    classes |= {f"new: {name}" for name in plan.get("new_classes", {}) if name not in known}
-    classes |= set(plan.get("unknown_slugs", {}))
+    classes |= {f"new: {name}" for name in unwritten}
+    classes |= set(plan.get("unknown_slugs", {}) if back else ())
     again, given_up = {}, []
-    for cls in sorted(classes if back else ()):
+    for cls in sorted(classes):
         was = earlier.get(cls, {"since": plan["since"], "folds": 0})
         if was["folds"] + 1 < MAX_FOLDS:
             again[cls] = {"since": was["since"], "folds": was["folds"] + 1}
         else:
             again[cls] = {"since": plan["since"], "folds": 1}
-            given_up += [cls] if cls in known else []
+            given_up.append(cls)
     return again, given_up
 
 
@@ -517,9 +527,11 @@ def main() -> int:
         if name == "session-plan":
             p.add_argument("--out", required=True, type=Path)
         if name == "keep":
+            p.add_argument("--tests", required=True, nargs=argparse.REMAINDER)
+        if name == "missed":
+            p.add_argument("--put-back", required=True, help="what `keep` printed")
             p.add_argument("--again", required=True, type=Path, help="what the last fold noted")
             p.add_argument("--next", required=True, type=Path, help="what this fold notes")
-            p.add_argument("--tests", required=True, nargs=argparse.REMAINDER)
         if name == "commit":
             for text in ("--commit", "--branch", "--title", "--body"):
                 p.add_argument(text, required=True)

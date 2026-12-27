@@ -33,16 +33,22 @@ PENDING_UNTIL = "2026-10-20T00:00:00+00:00"
 GH = r"""#!/bin/bash
 # A stand-in for gh: prints what the real one would print after its --jq filter.
 case "$1 $2" in
-"pr list") cat "$STUB_DIR/opened" 2>/dev/null || echo "${STUB_OPEN:-0}" ;;
-"pr view")
-    [ -n "${STUB_FAIL:-}" ] && { echo "gh: could not resolve" >&2; exit 1; }
-    echo "${STUB_STATE:-MERGED}" ;;
+"pr list")
+    if [[ "$*" == *"--state all"* ]]; then # of the last fold's branch
+        [ -n "${STUB_FAIL:-}" ] && { echo "gh: could not resolve" >&2; exit 1; }
+        [ "${STUB_STATE:-}" = none ] || echo "$(date -u +%FT%TZ) ${STUB_STATE:-MERGED}"
+        printf '%b' "${STUB_EARLIER:-}"
+        exit
+    fi
+    if [ -n "${STUB_BLIND:-}" ] && [[ "$*" == *--head* ]]; then exit 1; fi
+    cat "$STUB_DIR/opened" 2>/dev/null || echo "${STUB_OPEN:-0}" ;;
 "issue list") echo 0 ;;
 "repo list")
     [[ "$*" == *"--visibility private"* ]] && { echo "${STUB_PRIVATE-vault-tools}"; exit; }
     tr ' ' '\n' <<<"${STUB_PUBLIC-techne pharos}" ;;
 "issue create") echo "$*" >>"$STUB_DIR/created" ;;
 "pr create")
+    [ "${STUB_PR:-}" != killed ] || { kill -9 "$PPID"; exit; }
     [ "${STUB_PR:-}" != fails ] || exit 1
     echo "$*" >"$STUB_DIR/pr"
     [ "${STUB_PR:-}" != late ] || { echo 1 >"$STUB_DIR/opened"; exit 1; } ;;
@@ -225,6 +231,44 @@ def test_an_unreadable_pending_fold_stops_and_keeps_state(world, pending, env, m
     assert (world["dir"] / "pending").exists()
     assert (world["dir"] / "last-fold").read_text().strip() == OLD
     assert message in log(world)
+
+
+def test_an_earlier_pr_of_the_same_branch_is_not_the_pending_one(world):
+    """Two folds of one day share a branch name. The second was cut off, and the first merged."""
+    seed_state(world, f"{PENDING_UNTIL} chore/catalog-fold-2026-10-20\n")
+    earlier = "2026-10-19T23:59:59Z\\tMERGED\\n"
+    assert run(world, STUB_STATE="none", STUB_EARLIER=earlier).returncode == 0, log(world)
+    assert "no PR came of chore/catalog-fold-2026-10-20" in log(world)
+    assert plan_since(world) == OLD and not (world["dir"] / "pending").exists()
+
+
+def test_the_newest_pr_of_the_branch_counts(world):
+    seed_state(world, f"{PENDING_UNTIL} chore/catalog-fold-2026-10-20\n")
+    earlier = "2026-10-20T00:00:00Z\\tMERGED\\n"
+    assert run(world, STUB_STATE="CLOSED", STUB_EARLIER=earlier).returncode == 0, log(world)
+    assert plan_since(world) == OLD
+    seed_state(world, f"{PENDING_UNTIL} chore/catalog-fold-2026-10-20\n")
+    assert run(world, STUB_STATE="none", STUB_EARLIER=earlier).returncode == 0, log(world)
+    assert plan_since(world) == PENDING_UNTIL  # opened in the second the fold began
+
+
+def test_an_empty_window_file_stops_the_run_and_says_what_to_do(world):
+    seed_state(world)
+    (world["dir"] / "last-fold").write_text("")
+    assert run(world).returncode == 1
+    assert "last-fold is empty: write the time the last merged fold ended" in world["ran"].stderr
+    assert not list(world["dir"].glob("plan-*.json"))
+
+
+@pytest.mark.parametrize("name", ["last-fold", "pending"])
+def test_a_state_file_that_cannot_be_written_keeps_its_old_text(checked, name):
+    """A full disk: the new text goes to another file first, which here cannot be written."""
+    (checked["dir"] / f"{name}.new").symlink_to("/dev/full")
+    if name == "last-fold":
+        (checked["dir"] / "findings.jsonl").unlink()  # nothing to fold, so the window moves
+    assert fold(checked, "good").returncode == 1
+    assert "No space left" in log(checked)
+    assert kept_window(checked)
 
 
 def test_a_second_run_waits_for_the_first(world):
@@ -970,13 +1014,25 @@ def test_the_session_can_look_up_each_word_it_may_use(checked):
     assert re.search(where, ran(checked, "claude"))
 
 
-@pytest.mark.parametrize("step", ["session-plan", "edit", "commit"])
+def test_a_new_class_the_session_leaves_out_is_offered_to_the_next_fold(checked):
+    """It was lost without a word once the window moved past its findings."""
+    for pr in (3, 4):
+        finding(checked, pr=pr, cls="new: too-word", line="broke")
+    assert fold(checked, "good").returncode == 0, log(checked)
+    assert "- 1 new classes without an entry of their own" in (checked["stub"] / "pr").read_text()
+    noted = {"new: too-word": {"since": OLD, "folds": 1}}
+    assert json.loads((checked["dir"] / "again-next.json").read_text()) == noted
+    plan = merge_and_fold_again(checked, "good")
+    assert [i["pr"] for i in plan["new_classes"]["too-word"]] == ["3", "4"]
+
+
+@pytest.mark.parametrize("step", ["session-plan", "edit", "missed", "commit"])
 @pytest.mark.parametrize(("said", "code"), [("", 1), ("", 2), ("found", 0)])
 def test_a_check_that_crashes_stops_the_run(checked, step, said, code):
     """Exit 1 with nothing said is a crash of python, not a refusal with a reason, and a check
     that names a fault did not pass."""
-    if step == "session-plan" and code == 0:
-        pytest.skip("it prints a count")
+    if step in ("session-plan", "missed") and code == 0:
+        pytest.skip("it always says something")
     program(
         checked["bin"] / "python3",
         f'#!/bin/bash\n[ "$2" = {step} ] && {{ echo -n {said}; exit {code}; }}\n'
@@ -1175,6 +1231,28 @@ def test_a_branch_no_pr_came_of_is_deleted_and_the_day_can_be_run_again(checked)
     (checked["stub"] / "n").unlink()
     assert fold(checked, "good").returncode == 0, log(checked)
     assert GOOD_LINE in (pushed(checked) or "") and (checked["dir"] / "pending").exists()
+
+
+def test_a_run_killed_before_its_pr_opened_does_not_stop_the_next(checked):
+    assert fold(checked, "good", STUB_PR="killed").returncode == -9
+    assert (checked["dir"] / "pending").exists() and len(branches(checked)) == 1
+    # The next day has a branch and a worktree of its own; here it is the same day.
+    (left,) = (checked["repo"] / ".claude" / "worktrees").glob("*")
+    git(checked["repo"], "worktree", "remove", "--force", str(left))
+    git(checked["repo"], "branch", "-D", left.name.replace("catalog", "chore/catalog", 1))
+    git(checked["stub"] / "origin.git", "update-ref", "-d", branches(checked)[0].split()[1])
+    (checked["stub"] / "n").unlink()
+    assert fold(checked, "good", STUB_FAIL="1").returncode == 1  # no answer is not `none`
+    assert "pending kept" in log(checked) and (checked["dir"] / "pending").exists()
+    assert fold(checked, "good", STUB_STATE="none").returncode == 0, log(checked)
+    assert "its run was cut off, so the window stays at " + OLD in log(checked)
+    assert plan_since(checked) == OLD and GOOD_LINE in (pushed(checked) or "")
+
+
+def test_a_branch_stays_when_gh_cannot_say_whether_it_has_a_pr(checked):
+    assert fold(checked, "good", STUB_PR="fails", STUB_BLIND="1").returncode == 1
+    assert "could not ask whether" in checked["ran"].stderr
+    assert branches(checked) and (checked["dir"] / "pending").exists()
 
 
 def test_a_pr_that_opened_before_gh_failed_keeps_its_branch(checked):

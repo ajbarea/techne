@@ -25,7 +25,9 @@ repo="${1:?usage: foldback.sh <techne clone>}"
 gh_repo="${ELENCHUS_GH_REPO:-ajbarea/techne}"
 # ELENCHUS_DRY_RUN=1 runs everything but the writes to GitHub, and keeps the window.
 dry="${ELENCHUS_DRY_RUN:-}"
-advance() { [ -n "$dry" ] || echo "$1" >"$state/last-fold"; }
+# Text $1 as state file $2, whole or not at all: a full disk or a kill leaves the old one.
+save() { echo "$1" >"$state/$2.new" && mv -f "$state/$2.new" "$state/$2"; }
+advance() { [ -n "$dry" ] || save "$1" last-fold; }
 owner="${gh_repo%%/*}"
 state="${XDG_STATE_HOME:-$HOME/.local/state}/elenchus"
 mkdir -p "$state" || { echo "elenchus-foldback: cannot make $state" >&2; exit 1; }
@@ -127,7 +129,15 @@ day="$(date +%F)"
 branch="chore/catalog-fold-$day"
 fold_wt="$repo/.claude/worktrees/catalog-fold-$day"
 catalog="plugins/techne/skills/elenchus/references/bug-classes.md"
-since="$(cat "$state/last-fold" 2>/dev/null || date -u -d '1 day ago' -Is)"
+if [ -e "$state/last-fold" ]; then
+    since="$(cat "$state/last-fold")"
+    if [ -z "$since" ]; then
+        echo "$state/last-fold is empty: write the time the last merged fold ended in it, as in $(date -u -Is)" >&2
+        exit 1
+    fi
+else
+    since="$(date -u -d '1 day ago' -Is)"
+fi
 until="$(date -u -Is)"
 
 # An open fold PR holds the window: the next fold waits for it, so no finding is lost to a
@@ -148,10 +158,19 @@ if [ -f "$state/pending" ]; then
         echo "$state/pending is empty or damaged: look at it, then remove it" >&2
         exit 1
     fi
-    pend_state="$(gh pr view "$pend_branch" -R "$gh_repo" --json state --jq .state)" || {
+    pend_prs="$(gh pr list -R "$gh_repo" --head "$pend_branch" --state all \
+        --json createdAt,state,isCrossRepository \
+        --jq '.[] | select(.isCrossRepository | not) | [.createdAt, .state] | @tsv')" || {
         echo "could not read the state of the last fold PR ($pend_branch); pending kept" >&2
         exit 1
     }
+    # The newest one opened since that fold began: an earlier fold of the same day has the same
+    # branch. None means the run was killed before it opened its PR.
+    pend_state="$(awk -v from="${pend_until%+*}" '$1 >= from { print $2; exit }' <<<"$pend_prs")"
+    if [ -z "$pend_state" ]; then
+        echo "no PR came of $pend_branch: its run was cut off, so the window stays at $since." \
+            "If the branch is still on GitHub, delete it by hand"
+    fi
     if [ "$pend_state" = MERGED ]; then
         if [ -n "$dry" ]; then
             again="$state/again-next.json"
@@ -244,7 +263,10 @@ unpublish() {
     local at prs
     at="$(git -C "$repo" ls-remote origin "refs/heads/$branch" | cut -f1)" || at=unknown
     [ -n "$at" ] || return 0
-    prs="$(gh pr list -R "$gh_repo" --head "$branch" --state open --json number --jq length)" || prs=0
+    prs="$(gh pr list -R "$gh_repo" --head "$branch" --state open --json number --jq length)" || {
+        echo "could not ask whether $branch has a PR, so it stays; the next run asks again"
+        return 0
+    }
     if [ "$prs" != 0 ]; then
         echo "the PR of $branch is open"
         return 0
@@ -353,8 +375,6 @@ if [ -z "$changed" ]; then
 fi
 [ "$changed" = " M $catalog" ] || stop "curation changed more than the catalog: $changed"
 put_back=""
-again_next="$state/again-$day.json"
-echo '{}' >"$again_next"
 if ! accepted; then
     echo "the checks refused the edit; one repair follows"
     echo "$fault"
@@ -375,17 +395,16 @@ if ! accepted; then
     if ! accepted; then
         echo "the checks refused the edit again; each entry they refuse is put back"
         echo "$fault"
-        put_back="$(publication keep --again "$again" --next "$again_next" --tests "${catalog_tests[@]}")" ||
+        put_back="$(publication keep --tests "${catalog_tests[@]}")" ||
             stop "the entries could not be checked one by one"
         [ -n "$(git -C "$wt" status --porcelain -- "$catalog")" ] ||
             refuse "the checks refused every entry of the edit"
         accepted || refuse "the checks refused what was left of the edit"
-        put_back+=$'\n\n'
     fi
 fi
-left_out="$(publication missed)" ||
-    left_out="What this fold leaves out could not be counted."
-left_out="$put_back$left_out"
+again_next="$state/again-$day.json"
+left_out="$(publication missed --put-back "$put_back" --again "$again" --next "$again_next")" ||
+    stop "what this fold leaves out could not be noted for the next one"
 echo "$left_out"
 message="docs(elenchus): fold the findings ledger into the catalog ($day)"
 title="docs(elenchus): catalog fold-back, $day"
@@ -411,9 +430,9 @@ published="$commit"
 git -C "$wt" push -q --no-follow-tags origin "$commit:refs/heads/$branch"
 # The window moves only when this PR merges (checked at the next run), so findings in a
 # fold PR closed unmerged are folded again.
-[ -f "$state/last-fold" ] || echo "$since" >"$state/last-fold"
+[ -f "$state/last-fold" ] || save "$since" last-fold
 mv -f "$again_next" "$state/again-next.json"
-printf '%s %s\n' "$until" "$branch" >"$state/pending"
+save "$until $branch" pending
 gh pr create -R "$gh_repo" --head "$branch" --base main --label documentation \
     --assignee "$owner" --title "$title" --body "$body"
 published=""
