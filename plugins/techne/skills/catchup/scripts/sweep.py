@@ -19,6 +19,7 @@ Writes JSON to stdout; diagnostics to stderr.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -41,7 +42,11 @@ TECHNE_TOML = tc.techne_toml()
 # cost ceiling; raise with --prs/--issues for a backlog sweep.
 DEFAULT_PRS = 50
 DEFAULT_ISSUES = 50
-NESTED_PAGE = 50
+NESTED_PAGE = 20
+REQUESTS_PAGE = 20
+
+# What GitHub answers when a query takes too long: its resource limit, or a gateway timeout.
+TOO_MUCH = re.compile(r"Resource limits for this query exceeded|HTTP 50[24]|unexpected end of JSON")
 
 # No participation and no --since means there is no anchor to work from. Two
 # weeks is long enough to cover a holiday and short enough to stay readable.
@@ -70,16 +75,6 @@ IGNORE_DIRS = {
     "__pycache__",
 }
 
-# The only mergeStateStatus values GitHub documents as mergeable now, with its words from
-# https://docs.github.com/en/graphql/reference/pulls#enum-mergestatestatus. UNKNOWN is not an
-# answer; any other value, a new one included, is a no. BEHIND ("The head ref is out of date")
-# is refused under strict branch rules, and is shown even while a required check fails.
-MERGE_ALLOWED = {
-    "CLEAN",  # "Mergeable and passing commit status."
-    "HAS_HOOKS",  # "Mergeable with passing commit status and pre-receive hooks."
-    "UNSTABLE",  # "Mergeable with non-passing commit status."
-}
-
 # GitHub computes `mergeable` lazily, so the first query returns UNKNOWN and
 # the answer lands a second or two later.
 MERGEABLE_ATTEMPTS = 3
@@ -99,7 +94,7 @@ SIGNAL_KINDS = {"comment", "review", "inline_comment", "pr_opened", "issue_opene
 MAX_EVENTS = 80
 
 QUERY = """
-query($owner:String!, $name:String!, $prs:Int!, $issues:Int!, $nested:Int!) {
+query($owner:String!, $name:String!, $prs:Int!, $issues:Int!, $nested:Int!, $requests:Int!) {
   repository(owner:$owner, name:$name) {
     viewerPermission
     pullRequests(first:$prs, orderBy:{field:UPDATED_AT, direction:DESC}) {
@@ -110,8 +105,7 @@ query($owner:String!, $name:String!, $prs:Int!, $issues:Int!, $nested:Int!) {
         reviewDecision
         mergeable mergeStateStatus
         commits(last:1) { nodes { commit { statusCheckRollup { state } } } }
-        reviewRequests(first:20) {
-          totalCount
+        reviewRequests(first:$requests) {
           nodes {
             requestedReviewer {
               __typename
@@ -121,20 +115,15 @@ query($owner:String!, $name:String!, $prs:Int!, $issues:Int!, $nested:Int!) {
             }
           }
         }
-        comments(last:$nested) { totalCount nodes { createdAt author { login } body } }
-        reviews(last:$nested) {
-          totalCount
-          nodes { submittedAt state author { __typename login } body }
-        }
+        comments(last:$nested) { nodes { createdAt author { login } body } }
+        reviews(last:$nested) { nodes { submittedAt state author { __typename login } body } }
         verdicts: reviews(last:$nested, states:[APPROVED, CHANGES_REQUESTED, DISMISSED]) {
-          totalCount
           nodes { submittedAt state author { __typename login } }
         }
         reviewThreads(last:$nested) {
-          totalCount
           nodes {
             isResolved
-            comments(first:$nested) {
+            comments(last:$nested) {
               nodes { createdAt author { login } body path line }
             }
           }
@@ -278,26 +267,38 @@ def resolve_repo(name):
     )
 
 
-def graphql(owner, name, prs, issues):
-    out = run(
-        [
-            "gh",
-            "api",
-            "graphql",
-            "-f",
-            f"query={QUERY}",
-            "-F",
-            f"owner={owner}",
-            "-F",
-            f"name={name}",
-            "-F",
-            f"prs={prs}",
-            "-F",
-            f"issues={issues}",
-            "-F",
-            f"nested={NESTED_PAGE}",
-        ]
+def _accepted_again(reason):
+    """When a used-up rate limit resets, as a sentence, or "" when GitHub does not say.
+
+    Read from a refused answer's own headers: `gh api rate_limit` can show thousands of points
+    left meanwhile. A secondary limit says how long to wait, and asking again prolongs it.
+    """
+    if "secondary" in reason:
+        return ""
+    probe = ["gh", "api", "-i", "graphql", "-f", "query={viewer{login}}"]
+    answer = subprocess.run(probe, capture_output=True, text=True).stdout
+    reset = re.search(r"(?im)^x-ratelimit-reset: *(\d+)", answer)
+    if not reset:
+        return ""
+    return (
+        datetime.fromtimestamp(int(reset[1]))
+        .astimezone()
+        .strftime(" GitHub accepts queries again at %H:%M %Z.")
     )
+
+
+def graphql(owner, name, prs, issues, nested):
+    given = {"owner": owner, "name": name, "prs": prs, "issues": issues}
+    given |= {"nested": nested, "requests": REQUESTS_PAGE}
+    fields = [arg for k, v in given.items() for arg in ("-F", f"{k}={v}")]
+    try:
+        out = run(["gh", "api", "graphql", "-f", f"query={QUERY}", *fields])
+    except SystemExit as exc:
+        _, failed, reason = str(exc).rpartition(" failed: ")
+        if not failed:
+            raise
+        again = _accepted_again(reason) if "rate limit" in reason else ""
+        sys.exit(f"catchup: GitHub refused the query: {reason}{again}")  # without its 60 lines
     payload = json.loads(out)
     if payload.get("errors"):
         sys.exit(
@@ -307,6 +308,24 @@ def graphql(owner, name, prs, issues):
     if repo is None:
         sys.exit(f"catchup: repository {owner}/{name} not found or not visible to this token")
     return repo
+
+
+def scan(owner, name, prs, issues):
+    """The repo, the page sizes it was read with, and why they are smaller than asked, if so.
+
+    A query GitHub finds too heavy is asked once more with smaller pages. Any other failure, and
+    a second one, stops the sweep with its reason. So does a rate limit, which smaller pages do
+    not lift.
+    """
+    pages = {"prs": prs, "issues": issues, "nested": NESTED_PAGE}
+    try:
+        return graphql(owner, name, **pages), pages, None
+    except SystemExit as exc:
+        refused = TOO_MUCH.search(str(exc))
+        if not refused:
+            raise
+    pages = {page: max(1, size // 2) for page, size in pages.items()}
+    return graphql(owner, name, **pages), pages, refused[0]
 
 
 def first_line(body, limit=200):
@@ -511,35 +530,32 @@ def _review_request(pr, me):
 
 
 def _reviewers(pr):
-    """Each reviewer's standing verdict, oldest first, whatever `reviewDecision` says.
+    """What each reviewer last said, oldest first: facts to read, not a verdict on the PR.
 
-    `reviewDecision` answers for the branch rules, not for the reviewers: it can be null or
-    REVIEW_REQUIRED while someone asks for changes. GitHub's own `latestReviews` drops a
-    reviewer who was asked again, so this reads the raw reviews.
+    `reviewDecision` can be null or REVIEW_REQUIRED while someone asks for changes, and GitHub's
+    own `latestReviews` drops a reviewer who was asked again, so this reads the raw reviews.
 
-    A comment does not replace an approval or a request for changes; the latest one after it,
-    in a review or in the conversation, is noted in `commented_since`. The author's replies to
+    A comment does not replace an approval or a request for changes; `commented_since` has the
+    time of the latest one after it, in a review or in the conversation. The author's replies to
     inline comments arrive as reviews and are left out, as is the viewer's own pending review.
     Deleted accounts all have a null author, so each of their reviews is an entry of its own
     rather than one answering for another.
     """
     author = (pr.get("author") or {}).get("login")
-    requests = (pr.get("reviewRequests") or {}).get("nodes") or []
-    asked = {(n.get("requestedReviewer") or {}).get("login") for n in requests}
+    asked = {(n.get("requestedReviewer") or {}).get("login") for n in pr["reviewRequests"]["nodes"]}
     comments = [r for r in pr["reviews"]["nodes"] if r["state"] == "COMMENTED"]
-    standing = {}
     ordered = sorted(pr["verdicts"]["nodes"] + comments, key=lambda r: r["submittedAt"])
+    latest = {}
     for n, review in enumerate(ordered):
         who = review.get("author") or {}
         login = who.get("login")
         if login and login == author:
             continue
-        key = login or n
-        before = standing.get(key)
+        before = latest.get(login)
         if review["state"] == "COMMENTED" and before and before["state"] != "COMMENTED":
             before["commented_since"] = review["submittedAt"]
             continue
-        standing[key] = {
+        latest[login or n] = {
             "who": login or "ghost",
             "bot": who.get("__typename") == "Bot",
             "state": review["state"],
@@ -548,44 +564,26 @@ def _reviewers(pr):
             "re_requested": bool(login) and login in asked,
         }
     for comment in pr["comments"]["nodes"]:
-        entry = standing.get((comment.get("author") or {}).get("login"))
+        entry = latest.get((comment.get("author") or {}).get("login"))
         if entry and comment["createdAt"] > (entry["commented_since"] or entry["when"]):
             entry["commented_since"] = comment["createdAt"]
-    return sorted(standing.values(), key=lambda r: r["when"])
+    return sorted(latest.values(), key=lambda r: r["when"])
 
 
-def _reviews_partial(pr):
-    """Whether a page left out a review, review request, thread or comment of this PR."""
-    pages = ("comments", "reviews", "verdicts", "reviewThreads", "reviewRequests")
-    return any(pr[page]["totalCount"] > len(pr[page]["nodes"]) for page in pages)
-
-
-def _unresolved_threads(pr):
-    return sum(1 for t in pr["reviewThreads"]["nodes"] if not t.get("isResolved"))
-
-
-def _ready_to_merge(pr):
-    """True when GitHub and the reviewers both say this PR can merge, None when the sweep
-    cannot tell (GitHub has not settled the merge state, or a page left something out).
-
-    Neither side is enough. An approval can come from a bot, from someone whose approval does
-    not count, or be one of two needed; GitHub's word can ignore a reviewer without write
-    access who asks for changes, or one who was asked to look again.
-    """
-    reviewers = _reviewers(pr)
-    merge = pr.get("mergeStateStatus") or "UNKNOWN"
-    mergeable = pr.get("mergeable") or "UNKNOWN"
-    if (
-        pr["isDraft"]
-        or pr.get("reviewDecision") not in (None, "APPROVED")
-        or merge not in MERGE_ALLOWED | {"UNKNOWN"}
-        or mergeable not in ("MERGEABLE", "UNKNOWN")
-        or not any(r["state"] == "APPROVED" and not r["bot"] for r in reviewers)
-        or any(r["state"] == "CHANGES_REQUESTED" or r["re_requested"] for r in reviewers)
-        or _unresolved_threads(pr)
-    ):
-        return False
-    return None if "UNKNOWN" in (merge, mergeable) or _reviews_partial(pr) else True
+def _cut_off(pr, nested):
+    """The surfaces of this PR whose page came back full, so an older entry may be missing."""
+    sizes = {
+        "comments": nested,
+        "reviews": nested,
+        "verdicts": nested,
+        "reviewThreads": nested,
+        "reviewRequests": REQUESTS_PAGE,
+    }
+    full = [name for name, size in sizes.items() if len(pr[name]["nodes"]) >= size]
+    threads = pr["reviewThreads"]["nodes"]
+    if "reviewThreads" not in full and any(len(t["comments"]["nodes"]) >= nested for t in threads):
+        full.append("reviewThreads")
+    return full
 
 
 def _tally_states(nodes):
@@ -726,7 +724,7 @@ def main():
     )
     me = run(["gh", "api", "user", "--jq", ".login"])
 
-    repo = graphql(owner, name, args.prs, args.issues)
+    repo, pages, refused = scan(owner, name, args.prs, args.issues)
     events = collect(repo, me)
 
     # Items the user opened: activity on these is relevant even without a mention.
@@ -759,7 +757,7 @@ def main():
 
     pr_nodes = repo["pullRequests"]["nodes"]
     mergeable_unresolved = _settle_mergeable(slug, pr_nodes)
-    truncated = len(pr_nodes) >= args.prs or len(repo["issues"]["nodes"]) >= args.issues
+    truncated = len(pr_nodes) >= pages["prs"] or len(repo["issues"]["nodes"]) >= pages["issues"]
 
     json.dump(
         {
@@ -769,6 +767,7 @@ def main():
             "anchor_source": source,
             "window_capped": capped,
             "truncated": truncated,
+            "scan_reduced": {"because": refused, "pages": pages} if refused else None,
             "nested_clones": nested,
             "mergeable_unresolved": mergeable_unresolved,
             "counts": {
@@ -779,8 +778,8 @@ def main():
                 "scanned_prs_by_state": _tally_states(pr_nodes),
                 "scanned_issues": len(repo["issues"]["nodes"]),
                 "scanned_issues_by_state": _tally_states(repo["issues"]["nodes"]),
-                "pr_cap": args.prs,
-                "issue_cap": args.issues,
+                "pr_cap": pages["prs"],
+                "issue_cap": pages["issues"],
                 "viewer_reviews_in_scan": _viewer_reviews(pr_nodes, me),
                 "viewer_permission": repo.get("viewerPermission"),
             },
@@ -798,10 +797,10 @@ def main():
                     "checks": _checks_state(p),
                     **_review_request(p, me),
                     "reviewers": _reviewers(p),
-                    "reviews": sum(1 for r in p["reviews"]["nodes"] if r["state"] != "PENDING"),
-                    "unresolved_threads": _unresolved_threads(p),
-                    "reviews_partial": _reviews_partial(p),
-                    "ready_to_merge": _ready_to_merge(p),
+                    "unresolved_threads": sum(
+                        1 for t in p["reviewThreads"]["nodes"] if not t.get("isResolved")
+                    ),
+                    "cut_off": _cut_off(p, pages["nested"]),
                     "updatedAt": p["updatedAt"],
                     "url": p["url"],
                 }
