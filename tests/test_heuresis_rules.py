@@ -53,6 +53,12 @@ def test_do_with_verified_full_rival_and_paper_results_stands():
         (do(), {"url": "u", "differs": FULL}, False, "closest rival could not be verified"),
         (do(), {"url": "u", "differs": {**FULL, "evaluation": ""}}, True, "evaluation"),
         (
+            do(coverage=[Coverage("arxiv", "relaxed", 3, 9, relaxed=9)]),
+            {"url": "u", "differs": FULL},
+            True,
+            "no paper source",
+        ),
+        (
             do(coverage=[Coverage("openalex", "failed", 3, 0, "http 503")]),
             {"url": "u", "differs": FULL},
             True,

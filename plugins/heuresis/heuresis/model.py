@@ -51,6 +51,7 @@ class Record:
     date: str = ""
     doi: str = ""
     evidence_url: str = ""
+    match: str = ""  # "relaxed" when the paper lacks one word of the query that found it
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -69,13 +70,18 @@ class Record:
 @dataclass(frozen=True)
 class Coverage:
     source: str
-    status: str  # ok | empty | failed | skipped, and suspect once pooled
+    # ok | relaxed (every hit lacks one word of its query) | empty | failed | skipped, and
+    # suspect once pooled
+    status: str
     queries: int = 0
     hits: int = 0
     note: str = ""
+    relaxed: int = 0  # how many of the hits lack one word of their query
 
     def line(self) -> str:
         text = f"{self.source}: {self.status}, {self.queries} queries, {self.hits} hits"
+        if self.relaxed:
+            text += f", {self.relaxed} of them lacking one word of the query"
         return f"{text} ({self.note})" if self.note else text
 
     def to_dict(self) -> dict:
@@ -89,6 +95,7 @@ class Coverage:
             queries=int(data.get("queries", 0)),
             hits=int(data.get("hits", 0)),
             note=str(data.get("note", "")),
+            relaxed=int(data.get("relaxed", 0)),
         )
 
 

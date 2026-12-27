@@ -26,7 +26,7 @@ def _do_problems(v: Verdict, closest: dict | None, closest_verified: bool) -> li
         if empty:
             problems.append("closest rival lacks a comparison on " + ", ".join(empty))
     if not any(c.source in PAPER_SOURCES and c.status == "ok" for c in v.coverage):
-        problems.append("no paper source returned results")
+        problems.append("no paper source found a paper with every word of a query")
     return problems
 
 

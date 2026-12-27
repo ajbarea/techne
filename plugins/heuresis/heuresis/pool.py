@@ -50,11 +50,11 @@ def _round_robin(raws: list[dict]) -> list[dict]:
 def mark_suspect(coverage: list[Coverage]) -> list[Coverage]:
     """Name a paper source that found nothing in a whole run while another one found papers.
 
-    Paper sources overlap so much that this points at the search, not the literature (#705).
+    It may be a field the source hardly covers, or a search that broke, as arXiv's did (#705).
     Applied when coverage is shown, never to a scout file: a later search can still find papers.
     """
-    found = sorted({c.source for c in coverage if c.source in PAPER_SOURCES and c.hits})
-    note = f"looks broken: every query came back empty while {', '.join(found)} found papers"
+    found = sorted({c.source for c in coverage if c.source in PAPER_SOURCES and c.status == "ok"})
+    note = f"nothing found while {', '.join(found)} found papers; may be the field or a fault"
     return [
         dataclasses.replace(c, status="suspect", note="; ".join(filter(None, [c.note, note])))
         if found and c.source in PAPER_SOURCES and c.source not in found and c.status == "empty"
@@ -63,28 +63,35 @@ def mark_suspect(coverage: list[Coverage]) -> list[Coverage]:
     ]
 
 
-def _keys(record: Record) -> set[str]:
-    doi = {f"doi:{record.doi.lower()}"} if record.doi else set()
-    return {normalize_url(record.url)} | doi
+@dataclasses.dataclass
+class _Work:
+    """The copies of one work: the same DOI, or the same address and no two DOIs."""
+
+    urls: set[str]
+    doi: str
+    copies: list[Record]
 
 
-def _by_address(records: list[Record]) -> list[list[Record]]:
-    """Records that share a url or a DOI, together, in the order each was first seen."""
-    groups: list[list[Record]] = []
-    home: dict[str, list[Record]] = {}
+def _works(records: list[Record]) -> list[_Work]:
+    """Records grouped by work, in the order each work was first seen."""
+    works: list[_Work] = []
     for record in records:
-        keys = _keys(record)
-        found = [g for g in groups if any(home.get(key) is g for key in keys)]
-        if not found:
-            found = [[]]
-            groups.append(found[0])
-        first, *rest = found
-        for group in rest:  # this record shows that they are one work
-            first += group
-            groups = [g for g in groups if g is not group]
-        first.append(record)
-        home |= {key: first for r in first for key in _keys(r)}
-    return groups
+        url, doi = normalize_url(record.url), record.doi.lower()
+        same = [w for w in works if (w.doi == doi if w.doi and doi else url in w.urls)]
+        if not same:
+            works.append(_Work({url}, doi, [record]))
+            continue
+        home = same[0]
+        # A DOI can join two works: one known by this address alone, one by this DOI. A record
+        # without one joins the first work at its address, since a page can list several.
+        for other in same[1:] if doi else []:
+            home.urls |= other.urls
+            home.copies += other.copies
+            works = [w for w in works if w is not other]
+        home.urls.add(url)
+        home.doi = home.doi or doi
+        home.copies.append(record)
+    return works
 
 
 def _fullness(record: Record) -> int:
@@ -107,13 +114,19 @@ def build(scout_files: list[Path]) -> dict:
         found += [Record.from_dict(raw) for raw in _round_robin(raws)]
     per_source: dict[str, int] = {}
     records: list[dict] = []
-    for group in _by_address(found):
+    works = [
+        (work.copies, "relaxed" if all(r.match == "relaxed" for r in work.copies) else "")
+        for work in _works(found)
+    ]
+    # Papers that lack a word of the query come last, so they take only the room others leave.
+    for copies, match in sorted(works, key=lambda work: work[1]):
         # The fullest copy whose source has room. It is kept whole, since verify checks a quote
         # from its text against its own evidence_url.
-        for record in sorted(group, key=_fullness, reverse=True):
+        for record in sorted(copies, key=_fullness, reverse=True):
             if per_source.get(record.source, 0) < PER_SOURCE_CAP:
                 per_source[record.source] = per_source.get(record.source, 0) + 1
-                records.append({**record.to_dict(), "ref": f"r{len(records) + 1}"})
+                ref = f"r{len(records) + 1}"
+                records.append({**record.to_dict(), "match": match, "ref": ref})
                 break
     return {
         "records": records,

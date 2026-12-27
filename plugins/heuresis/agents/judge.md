@@ -22,7 +22,7 @@ Read `IDEAS/runs/ID/restate.json` (the idea, restated neutrally) and `IDEAS/runs
    - `merged`: it nearly duplicates an earlier idea named by the context scout. Set `duplicate_of` to that idea's id.
    - `do`: it differs from the closest rival on at least one facet in a way that matters, and the evidence is there. Set `type` and `project`.
    - `later`: plausible, not now, or the evidence is thin.
-   Do not choose `do` because the idea sounds good. When coverage shows no paper source `ok`, choose `later`. A `suspect` source found nothing while another found papers, so its search probably broke: name that gap in `reason`.
+   Do not choose `do` because the idea sounds good. When coverage shows no paper source `ok`, choose `later`. A record with `match: "relaxed"` lacks one word of the query that found it, so it may be off topic: it can be a rival only if its own text shows it does what the idea does, and finding only such records does not show the idea is new. A source whose status is `relaxed` found nothing better, and does not count as `ok`. A `suspect` source found nothing while another found papers, either because it hardly covers the field or because its search broke: name that gap in `reason`.
 4. For type `product`, fill `product_evidence` from saved records only: paying rivals with their pricing passage, demand links, the riskiest assumption, the cheapest test (waitlist, pre-sale). Leave unknowns empty.
 5. Write `IDEAS/runs/ID/judge.json` as one JSON object. The loader rejects the file if any rule below is broken:
    - `closest`: an object `{"ref", "quote", "differs"}`, or `null` when no record comes close. `differs` is an object with the four string keys `domain`, `purpose`, `mechanism`, `evaluation`.

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import random
+import re
 import urllib.parse
 
 import pytest
@@ -101,13 +103,40 @@ def arxiv_queries(query: str, *bodies: str) -> tuple[list[str], list[dict]]:
         ("Erdo\u030bs graphs", "all:Erd\u0151s AND all:graphs"),
         ("\u8054\u90a6 learning", "all:\u8054\u90a6 AND all:learning"),
         ("agents agents audit", "all:agents AND all:audit"),
-        # The caller's own arXiv syntax goes out as written.
-        ("(LoRA OR adapter) AND federated", "(LoRA OR adapter) AND federated"),
-        ("LoRA ANDNOT federated", "LoRA ANDNOT federated"),
-        ("LoRA NOT federated", "LoRA NOT federated"),
+        ("With The Federated AS Benchmark", "all:Federated AND all:Benchmark"),
+        # Every part of a field's value keeps the field.
+        ("cat:cs.* federated", "cat:cs.* AND all:federated"),
+        ("ti:ISO/IEC audit", "ti:ISO AND ti:IEC AND all:audit"),
+        ("ti: poisoning", "ti:poisoning"),
+        ("ti:(split learning) privacy", "(ti:split AND ti:learning) AND all:privacy"),
+        ("abs:(LoRA OR au:hu)", "(abs:LoRA OR au:hu)"),
+        # Operators are read here, so that arXiv never gets one it reads differently or refuses.
+        ("(LoRA OR adapter) AND federated", "(all:LoRA OR all:adapter) AND all:federated"),
         (
-            "LoRA AND submittedDate:[202401010000 TO 202402010000]",
-            "LoRA AND submittedDate:[202401010000 TO 202402010000]",
+            "FEDERATED OR CENTRALIZED LEARNING",
+            "all:FEDERATED OR (all:CENTRALIZED AND all:LEARNING)",
+        ),
+        ("LoRA NOT federated", "all:LoRA ANDNOT all:federated"),
+        ("LoRA AND NOT federated", "all:LoRA ANDNOT all:federated"),
+        # arXiv reads `a ANDNOT b AND c` as `a ANDNOT (b AND c)`.
+        ("LoRA ANDNOT federated vision", "(all:LoRA AND all:vision) ANDNOT all:federated"),
+        ("LoRA NOT vision NOT audio", "all:LoRA ANDNOT (all:vision OR all:audio)"),
+        ("LoRA NOT ISO/IEC", "all:LoRA ANDNOT (all:ISO AND all:IEC)"),
+        ("OR scheduling OR", "all:scheduling"),
+        ("LoRA NOT OR adapter", "all:LoRA OR all:adapter"),
+        ('"split learning"OR privacy', 'all:"split learning" OR all:privacy'),
+        ("poison-attack* federated", "all:poison-attack* AND all:federated"),
+        ('"poison* attack" federated', 'all:"poison attack" AND all:federated'),
+        # arXiv answers a range it cannot read with HTTP 500, so only the manual's form is one.
+        ("LoRA submittedDate:[2024]", "all:LoRA AND all:submittedDate AND all:2024"),
+        ("OR-tools solver", 'all:"OR-tools" AND all:solver'),
+        ('5" OR 6 (x', "all:5 OR (all:6 AND all:x)"),
+        ("a) LoRA (()) (the) OR )", "all:LoRA"),
+        ('"split learning\\" privacy', 'all:"split learning" AND all:privacy'),
+        ('"ISO/IEC: 42001" audit', 'all:"ISO IEC 42001" AND all:audit'),
+        (
+            "LoRA submittedDate:[202401010000 TO 202402010000]",
+            "all:LoRA AND submittedDate:[202401010000 TO 202402010000]",
         ),
         ('"LoRA OR adapter" federated', 'all:"LoRA OR adapter" AND all:federated'),
     ],
@@ -128,14 +157,91 @@ def test_arxiv_search_leaves_one_word_out_when_no_paper_has_them_all(capsys):
         " OR (all:federated AND all:poisoning)",
     ]
     assert len(out) == 2
+    assert [r["match"] for r in out] == ["relaxed", "relaxed"]
     assert "one word left out" in capsys.readouterr().err
+
+
+def test_arxiv_search_marks_nothing_when_every_word_is_found(capsys):
+    _, out = arxiv_queries("federated poisoning benchmark")
+    assert not any("match" in r for r in out)
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("word", sorted(s.ARXIV_STOP_WORDS))
+def test_arxiv_search_drops_every_word_arxiv_does_not_index(word: str):
+    for form in (word, word.capitalize(), word.upper()):
+        if form not in ("OR", "NOT", "AND"):  # operators, read above
+            assert arxiv_queries(f"federated {form} poisoning")[0] == [
+                "all:federated AND all:poisoning"
+            ]
+
+
+def test_the_words_arxiv_does_not_index_are_the_measured_ones():
+    # Each gave 0 to 532 papers as `all:learning AND all:<word>` on 2026-12-26, except "a".
+    measured = (
+        "a an and are as at be but by for if in into is it no not of on or such that the their "
+        "then there these they this to was will with"
+    )
+    assert frozenset(measured.split()) == s.ARXIV_STOP_WORDS
+
+
+ATOM_TERM = (
+    r"""(?:ti|au|abs|co|jr|cat|rn|all):(?:"\w[^"()\\]*"|[^\W_][\w.'*-]*)"""
+    r"""|submittedDate:\[[^\]]*\]"""
+)
+
+
+def well_formed(query: str) -> bool:
+    """Whether QUERY reduces to one term under arXiv's grammar, with no operators left to guess."""
+    query = re.sub(ATOM_TERM, "T", query)
+    while True:
+        shorter = re.sub(r"\((T(?: AND T)*|T(?: OR T)*|T ANDNOT T)\)", "T", query)
+        if shorter == query:
+            return re.fullmatch(r"T(?: AND T)*|T(?: OR T)*|T ANDNOT T", query) is not None
+        query = shorter
+
+
+def test_whatever_is_typed_arxiv_gets_a_well_formed_query_or_none():
+    pieces = [
+        *("LoRA", "split", "the", "AND", "OR", "NOT", "ANDNOT", "(", ")", '"', "\\", "/", "*", "-"),
+        *(
+            "ti:",
+            "cat:cs.*",
+            "all:",
+            ":",
+            "[",
+            "]",
+            "'",
+            ".",
+            "_",
+            "^2",
+            "~",
+            "!",
+            "&&",
+            "||",
+            "+x",
+        ),
+        *(" ", " ", " ", " ", " "),
+    ]
+    rng = random.Random(705)
+    refused = 0
+    for _ in range(4000):
+        query = "".join(rng.choices(pieces, k=rng.randint(1, 14)))
+        try:
+            sent = s._arxiv_queries(query)
+        except s.QueryError:
+            refused += 1
+            continue
+        for one in sent:
+            assert well_formed(one), (query, one)
+    assert refused < 2000
 
 
 def test_arxiv_search_never_leaves_out_a_phrase_or_a_field_term():
     queries, _ = arxiv_queries(
         'ti:attack "split learning" zzqqx', "arxiv_no_match.xml", "arxiv_no_match.xml"
     )
-    assert queries[1:] == ['(ti:attack AND all:"split learning")']
+    assert queries[1:] == ['ti:attack AND all:"split learning"']
 
 
 @pytest.mark.parametrize(
@@ -143,7 +249,8 @@ def test_arxiv_search_never_leaves_out_a_phrase_or_a_field_term():
     [
         "federated zzqqx",  # one word fewer is a search for one word
         'ti:attack au:nobody "split learning"',
-        "LoRA NOT federated",
+        "LoRA adapter vision NOT federated",
+        "(split learning) vision audio",
         " ".join(f"w{i}" for i in range(s.ARXIV_RELAX_MAX + 1)),  # the URL would be too long
     ],
 )
@@ -155,9 +262,26 @@ def test_arxiv_search_reports_nothing_found_after_one_request(query: str):
 @pytest.mark.parametrize("query", ["", "   ", '""', "?! -- _", "to be or not to be"])
 def test_arxiv_search_refuses_a_query_with_no_word_to_search_for(query: str):
     seen: list = []
-    with pytest.raises(s.ScholarlyError, match="no word"):
+    with pytest.raises(s.QueryError, match="no word"):
         s.arxiv_search(query, fetch=fake(b"", seen))
     assert seen == []
+
+
+@pytest.mark.parametrize("query", ["NOT federated", "LoRA OR NOT federated"])
+def test_arxiv_search_refuses_to_ask_only_for_what_to_leave_out(query: str):
+    with pytest.raises(s.QueryError, match="leave out"):
+        s.arxiv_search(query, fetch=fake(b"", []))
+
+
+@pytest.mark.parametrize(("status", "kind"), [(400, "QueryError"), (503, "ScholarlyError")])
+def test_a_400_is_the_querys_fault_and_any_other_status_the_hosts(monkeypatch, status, kind):
+    def fetch(url, **kwargs):
+        raise s.polite_http.HttpStatus(status, "export.arxiv.org")
+
+    monkeypatch.setattr(s.polite_http, "fetch", fetch)
+    with pytest.raises(s.ScholarlyError, match=f"http {status}") as caught:
+        s.arxiv_search("federated learning")
+    assert type(caught.value).__name__ == kind
 
 
 def test_malformed_json_raises_scholarly_error():

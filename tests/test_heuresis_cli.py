@@ -672,6 +672,33 @@ def _assert_searches_merge_to(tmp_path: Path, capsys, monkeypatch, runs, expecte
     assert out == expected_cov.line()
 
 
+def test_two_searches_of_a_source_add_up_their_relaxed_hits(tmp_path: Path, capsys, monkeypatch):
+    from heuresis.model import Coverage
+
+    ideas = init_ideas(tmp_path)
+    idea_id = _capture(ideas, capsys)
+    batches = iter(
+        [
+            ([], [Coverage("arxiv", "relaxed", 1, 2, relaxed=2)]),
+            ([], [Coverage("arxiv", "failed", 1, note="http 503")]),
+            ([], [Coverage("arxiv", "ok", 1, 3, relaxed=1)]),
+        ]
+    )
+    monkeypatch.setattr(cli.sources, "run_queries", lambda *a: next(batches))
+    args = ["search", "--ideas", str(ideas), "--id", idea_id, "--group", "papers", "--query", "q"]
+    lines = []
+    for _ in range(3):
+        capsys.readouterr()
+        assert cli.main(args) == 0
+        lines.append(capsys.readouterr().out.strip())
+    assert lines == [
+        "arxiv: relaxed, 1 queries, 2 hits, 2 of them lacking one word of the query",
+        "arxiv: relaxed, 2 queries, 2 hits, 2 of them lacking one word of the query"
+        " (partial: http 503)",
+        "arxiv: ok, 3 queries, 5 hits, 3 of them lacking one word of the query (partial: http 503)",
+    ]
+
+
 def test_search_prints_a_suspect_source_but_saves_what_happened(
     tmp_path: Path, capsys, monkeypatch
 ):
@@ -719,6 +746,7 @@ def test_patents_search_rerun_after_setting_keys_drops_skipped_note(
             "queries": 0,
             "hits": 0,
             "note": "no EPO_OPS_KEY and EPO_OPS_SECRET",
+            "relaxed": 0,
         }
     ]
     body = (ROOT / "tests" / "fixtures" / "heuresis" / "epo_search.xml").read_bytes()
@@ -729,7 +757,7 @@ def test_patents_search_rerun_after_setting_keys_drops_skipped_note(
     assert cli.main(args) == 0
     assert capsys.readouterr().out.strip() == "epo: ok, 1 queries, 3 hits"
     assert json.loads(scout_path.read_text())["coverage"] == [
-        {"source": "epo", "status": "ok", "queries": 1, "hits": 3, "note": ""}
+        {"source": "epo", "status": "ok", "queries": 1, "hits": 3, "note": "", "relaxed": 0}
     ]
 
 

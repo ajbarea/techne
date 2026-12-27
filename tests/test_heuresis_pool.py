@@ -140,8 +140,55 @@ def test_a_record_whose_source_is_full_gives_way_to_the_same_paper_elsewhere(tmp
 def test_a_record_sharing_an_address_with_two_others_joins_all_three(tmp_path: Path):
     a, b = rec("https://a.example/1"), rec("https://b.example/2", "arxiv", doi="10.1/x")
     bridge = {**rec("https://a.example/1", "semantic_scholar", doi="10.1/x"), "text": "abstract"}
-    out = pooled(tmp_path, a, b, bridge, {**b, "text": "thin"})
+    later = {**rec("https://b.example/2", "web"), "text": "thin"}  # known by the merged address
+    out = pooled(tmp_path, a, b, bridge, later)
     assert [(r["ref"], r["source"]) for r in out] == [("r1", "semantic_scholar")]
+
+
+def test_joining_two_works_keeps_the_fullest_copy_of_either(tmp_path: Path):
+    a = rec("https://a.example/1")
+    b = {**rec("https://b.example/2", "arxiv", doi="10.1/x"), "text": "the whole abstract"}
+    out = pooled(tmp_path, a, b, rec("https://a.example/1", "web", doi="10.1/x"))
+    assert [r["text"] for r in out] == ["the whole abstract"]
+
+
+def test_an_address_learned_through_a_doi_names_the_work_too(tmp_path: Path):
+    a = rec("https://a.example/1", doi="10.1/x")
+    b = rec("https://b.example/2", "arxiv", doi="10.1/x")
+    out = pooled(tmp_path, a, b, {**rec("https://b.example/2", "web"), "text": "abstract"})
+    assert [r["text"] for r in out] == ["abstract"]
+
+
+def test_a_doi_learned_through_an_address_names_the_work_too(tmp_path: Path):
+    a, b = rec("https://a.example/1"), rec("https://a.example/1", "arxiv", doi="10.1/x")
+    c = {**rec("https://b.example/2", "web", doi="10.1/x"), "text": "abstract"}
+    assert [r["text"] for r in pooled(tmp_path, a, b, c)] == ["abstract"]
+
+
+def test_two_works_on_one_landing_page_both_stay(tmp_path: Path):
+    one = {**rec("https://a.example/issue", doi="10.1/one"), "text": "first"}
+    two = {**rec("https://a.example/issue", doi="10.1/two"), "text": "the second, longer"}
+    again = {**rec("https://b.example/2", "arxiv", doi="10.1/TWO"), "text": "second"}
+    plain = rec("https://a.example/issue", "web")  # no DOI: it joins the first, and joins no two
+    out = pooled(tmp_path, one, two, again, plain)
+    assert [r["text"] for r in out] == ["first", "the second, longer"]
+
+
+def relaxed(url: str, source: str = "arxiv", text: str = "") -> dict:
+    return {**rec(url, source), "text": text, "match": "relaxed"}
+
+
+def test_a_relaxed_record_is_marked_and_takes_only_the_room_left(tmp_path: Path):
+    loose = [relaxed(f"https://l.example/{i}") for i in range(pool.PER_SOURCE_CAP)]
+    full = [rec(f"https://f.example/{i}", "arxiv") for i in range(4)]
+    out = pooled(tmp_path, *loose, *full)
+    assert [r["match"] for r in out] == [""] * 4 + ["relaxed"] * (pool.PER_SOURCE_CAP - 4)
+
+
+def test_a_paper_another_query_found_in_full_is_not_relaxed(tmp_path: Path):
+    loose = relaxed("https://a.example/1", text="the longer abstract")
+    out = pooled(tmp_path, loose, {**rec("https://a.example/1"), "text": "short"})
+    assert [(r["text"], r["match"]) for r in out] == [("the longer abstract", "")]
 
 
 def cov(source: str, status: str, queries: int = 3, hits: int = 0) -> dict:
@@ -157,6 +204,8 @@ def cov(source: str, status: str, queries: int = 3, hits: int = 0) -> dict:
         ([cov("openalex", "failed"), cov("arxiv", "empty")], []),
         ([cov("openalex", "ok", 3, 9), cov("arxiv", "failed")], []),
         ([cov("openalex", "ok", 3, 9), cov("arxiv", "skipped", 0)], []),
+        ([cov("openalex", "relaxed", 3, 9), cov("arxiv", "empty")], []),  # no full match either
+        ([cov("openalex", "ok", 3, 9), cov("arxiv", "relaxed", 3, 2)], []),
         ([cov("openalex", "ok", 3, 9), cov("epo", "empty")], []),  # not a paper source
         ([cov("github", "ok", 3, 9), cov("arxiv", "empty")], []),
     ],
@@ -166,5 +215,5 @@ def test_a_paper_source_empty_while_another_found_papers_is_suspect(
 ):
     out = pool.build([scout(tmp_path / "scout-papers.json", "papers", [], lines, [])])["coverage"]
     assert [c["source"] for c in out if c["status"] == "suspect"] == suspects
-    assert [c["source"] for c in out if "looks broken" in c["note"]] == suspects
+    assert [c["source"] for c in out if "may be the field or a fault" in c["note"]] == suspects
     assert [c["source"] for c in out] == [c["source"] for c in lines]

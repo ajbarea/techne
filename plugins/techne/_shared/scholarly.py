@@ -43,10 +43,15 @@ ARXIV_STOP_WORDS = frozenset(
 # The query that leaves each word out in turn grows with the square of the word count. arXiv
 # answered one of 12 words (2,109 characters) on 2026-12-26; nothing longer was tried.
 ARXIV_RELAX_MAX = 12
-_ARXIV_TERM = re.compile(
-    r"""(?:\b(ti|au|abs|co|jr|cat|rn|all):)?(?:"([^"]*\w[^"]*)"|([^\W_][\w.'-]*))""", re.IGNORECASE
+_ARXIV_TOKEN = re.compile(
+    r"""(?P<date>submittedDate:\[\d{12}\s+TO\s+\d{12}\])
+    | (?P<op>AND|OR|NOT|ANDNOT) (?![^\s()])
+    | (?: (?i:(?P<field>ti|au|abs|co|jr|cat|rn|all)) :\s* )?
+      (?: (?P<open>\() | "(?P<phrase>[^"]*)" | (?P<words>[^\s"()]+) )
+    | (?P<close>\))""",
+    re.VERBOSE,
 )
-_ARXIV_SYNTAX = re.compile(r"\S\s+(?:OR|NOT|ANDNOT)\s+\S|\bsubmittedDate:\[")
+_ARXIV_WORD = re.compile(r"[^\W_][\w.'*-]*")
 _ARXIV_QUOTES = str.maketrans({"\u201c": '"', "\u201d": '"', "\u2019": "'"})
 
 Fetch = Callable[[str, dict[str, str]], bytes]
@@ -56,6 +61,10 @@ class ScholarlyError(Exception):
     """A source answered with something other than a usable result."""
 
 
+class QueryError(ScholarlyError):
+    """This query cannot be answered as written; the source can still answer another one."""
+
+
 def _get(url: str, headers: dict[str, str]) -> bytes:
     """One paced GET: see polite_http for the per-host interval, retries and User-Agent."""
     try:
@@ -63,7 +72,8 @@ def _get(url: str, headers: dict[str, str]) -> bytes:
             url, tool=TOOL, headers=headers, mailto=os.environ.get("OPENALEX_MAILTO") or None
         )
     except polite_http.PoliteError as exc:
-        raise ScholarlyError(str(exc)) from exc
+        refused = isinstance(exc, polite_http.HttpStatus) and exc.status == 400
+        raise (QueryError if refused else ScholarlyError)(str(exc)) from exc
 
 
 def _json(body: bytes) -> dict:
@@ -217,34 +227,109 @@ def s2_search(query: str, *, api_key: str, limit: int = 8, fetch: Fetch = _get) 
     return out
 
 
-def _arxiv_terms(query: str) -> dict[str, bool]:
-    """The search terms in QUERY, each with whether it is a bare word, not a phrase or a field.
+class _Side:
+    """What one side of an OR asks for, and what it leaves out."""
 
-    A hyphenated word becomes a phrase: arXiv reads `zero-knowledge` as two words anywhere.
-    """
-    terms: dict[str, bool] = {}
-    for field, phrase, word in _ARXIV_TERM.findall(query):
-        word = word.rstrip(".'-")
-        if word and not field and word.lower() in ARXIV_STOP_WORDS:
-            continue
-        value = word if word and (field or "-" not in word) else f'"{word or phrase}"'
-        terms.setdefault(f"{field.lower() or 'all'}:{value}", bool(word and not field))
-    return terms
+    def __init__(self, wanted: list[str] | None = None):
+        self.wanted: list[str] = wanted or []
+        self.unwanted: list[str] = []
+
+    def text(self) -> str:
+        if not self.wanted:
+            raise QueryError("the query says only what to leave out")
+        text = " AND ".join(self.wanted)
+        if not self.unwanted:
+            return text
+        # arXiv reads `a ANDNOT b AND c` as `a ANDNOT (b AND c)`, so what to leave out goes last.
+        unwanted = " OR ".join(self.unwanted)
+        unwanted = f"({unwanted})" if len(self.unwanted) > 1 else unwanted
+        return f"{_grouped(text)} ANDNOT {unwanted}"
+
+
+def _grouped(text: str) -> str:
+    return f"({text})" if re.search(r" (?:AND|OR|ANDNOT) ", text) else text
+
+
+def _either(sides: list[_Side]) -> str:
+    texts = [side.text() for side in sides if side.wanted or side.unwanted]
+    return texts[0] if len(texts) == 1 else " OR ".join(_grouped(text) for text in texts)
+
+
+def _arxiv_words(text: str) -> list[str]:
+    return [word.rstrip(".'-") for word in _ARXIV_WORD.findall(text)]
 
 
 def _arxiv_queries(query: str) -> list[str]:
-    """What to send for QUERY: every word, then, if that finds nothing, any one word left out."""
-    query = " ".join(unicodedata.normalize("NFKC", query).translate(_ARXIV_QUOTES).split())
-    if _ARXIV_SYNTAX.search(re.sub(r'"[^"]*"', '""', query)):
-        return [query]
-    terms = _arxiv_terms(query)
-    if not terms:
-        raise ScholarlyError(f"arXiv query {query!r} has no word to search for")
-    queries = [" AND ".join(terms)]
-    bare = [term for term, is_bare in terms.items() if is_bare]
-    if bare and 3 <= len(terms) <= ARXIV_RELAX_MAX:
-        left = (" AND ".join(t for t in terms if t != out) for out in bare)
-        queries.append(" OR ".join(f"({words})" for words in left))
+    """What to send for QUERY: every word, then, if that finds nothing, any one word left out.
+
+    Built from the terms and operators read here, never passed through, so arXiv always gets a
+    well-formed query. A hyphenated word becomes a phrase: arXiv reads `zero-knowledge` as two
+    words anywhere. A query with OR, NOT or parentheses has no second form.
+    """
+    sides, field_now, negate = [_Side()], "", False
+    outer: list[tuple[list[_Side], str, bool]] = []
+    bare: list[str] = []
+    plain = True
+
+    def add(term: str) -> None:
+        nonlocal negate
+        into = sides[-1].unwanted if negate else sides[-1].wanted
+        if term not in into:
+            into.append(term)
+        negate = False
+
+    def close() -> None:
+        nonlocal sides, field_now, negate
+        inner = _either(sides)
+        sides, field_now, negate = outer.pop()
+        if inner:
+            add(_grouped(inner))
+
+    query = unicodedata.normalize("NFKC", query).translate(_ARXIV_QUOTES)
+    for token in _ARXIV_TOKEN.finditer(query):
+        name = (token["field"] or field_now).lower()
+        if token["date"]:
+            add(token["date"])
+        elif token["op"]:
+            plain = plain and token["op"] == "AND"
+            if token["op"] == "OR":
+                sides.append(_Side())
+                negate = False
+            elif token["op"] != "AND":
+                negate = True
+        elif token["open"]:
+            plain = False
+            outer.append((sides, field_now, negate))
+            sides, field_now, negate = [_Side()], name, False
+        elif token["close"]:
+            if outer:
+                close()
+        elif token["phrase"] is not None:
+            if words := _arxiv_words(token["phrase"].replace("*", " ")):
+                add(f'{name or "all"}:"{" ".join(words)}"')
+        else:
+            words = _arxiv_words(token["words"])
+            if name:
+                terms = [f"{name}:{word}" for word in words]
+            else:
+                words = [word for word in words if word.lower() not in ARXIV_STOP_WORDS]
+                terms = [f'all:"{w}"' if "-" in w and "*" not in w else f"all:{w}" for w in words]
+                bare += terms
+            if negate and terms:
+                add(_grouped(" AND ".join(terms)))
+            else:
+                for term in terms:
+                    add(term)
+    while outer:
+        close()
+    everything = _either(sides)
+    if not everything:
+        raise QueryError("no word to search for")
+    queries, terms = [everything], sides[0].wanted
+    droppable = [term for term in terms if term in bare]
+    if plain and droppable and 3 <= len(terms) <= ARXIV_RELAX_MAX:
+        rest = [_Side([t for t in terms if t != out]) for out in droppable]
+        queries.append(_either(rest))
     return queries
 
 
@@ -267,16 +352,19 @@ def _arxiv_entries(search_query: str, limit: int, fetch: Fetch) -> list[ET.Eleme
 def arxiv_search(query: str, *, limit: int = 8, fetch: Fetch = _get) -> list[dict]:
     """Papers that hold every word of QUERY, most relevant first.
 
-    A quoted phrase and a field prefix (`ti:`, `au:`, `cat:`) are kept. A query that holds OR,
-    NOT, ANDNOT or submittedDate goes out as written, where arXiv joins bare words with OR.
-    When no paper has every word, one more request takes papers that lack one of them, and
-    stderr says so. An empty list means both found nothing.
+    A quoted phrase, a field (`ti:`, `au:`, `cat:cs.*`), parentheses, a submittedDate range and
+    OR, NOT or ANDNOT in capitals mean what they do in arXiv's own syntax.
+    When no paper has every word, one more request takes papers that lack one of them. Each of
+    those records carries `match: relaxed`, and stderr says so. An empty list means both found
+    nothing.
     """
     entries: list[ET.Element] = []
+    relaxed = False
     for i, search_query in enumerate(_arxiv_queries(query)):
         entries = _arxiv_entries(search_query, limit, fetch)
         if entries:
-            if i:
+            relaxed = i > 0
+            if relaxed:
                 print(
                     f"arxiv: no paper has every word of {query!r}; these have one word left out",
                     file=sys.stderr,
@@ -297,6 +385,8 @@ def arxiv_search(query: str, *, limit: int = 8, fetch: Fetch = _get) -> list[dic
                 None,
             )
         )
+    if relaxed:
+        out = [{**record, "match": "relaxed"} for record in out]
     return out
 
 
