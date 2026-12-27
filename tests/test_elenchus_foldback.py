@@ -1128,8 +1128,10 @@ def test_a_machine_without_gitleaks_starts_no_session(checked):
     assert "cannot find gitleaks" in checked["ran"].stderr and sessions_run(checked) == 0
 
 
-def test_a_machine_without_a_git_identity_starts_no_session(checked):
-    (checked["home"] / ".gitconfig").unlink()
+@pytest.mark.parametrize("missing", ["name", "email"])
+def test_a_machine_without_a_git_identity_starts_no_session(checked, missing):
+    config = checked["home"] / ".gitconfig"
+    config.write_text(config.read_text().replace(f"\t{missing} =", "\tother ="))
     assert fold(checked, "good").returncode == 1
     assert "git has no user.name" in checked["ran"].stderr and sessions_run(checked) == 0
 
