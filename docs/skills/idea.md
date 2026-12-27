@@ -57,7 +57,7 @@ The skill reports four lines: the state, type and project; the closest rival wit
 
 They run in code, so no prompt can skip them.
 
-- **`do`** needs a type, a verified closest rival with all four comparisons filled in, and at least one paper source that returned results. Otherwise the verdict becomes `later`, with the reason "insufficient evidence" and a revisit date 90 days out.
+- **`do`** needs a type, a verified closest rival with all four comparisons filled in, and at least one paper source that found a paper with every word of a query. A source that is only `relaxed` does not count. Otherwise the verdict becomes `later`, with the reason "insufficient evidence" and a revisit date 90 days out.
 - **`merged`** needs `duplicate_of` to name an idea that exists in the repository.
 - **`later`** always carries a revisit date, and `BOARD.md` lists it as due once the date passes.
 - A quote that is not in its record, or a record that does not verify, never supports a verdict.
@@ -94,7 +94,7 @@ The EPO adapter is written against the provider's documented response shape. It 
 
 ## What it cannot tell you
 
-Patent search covers the granted and published patents EPO indexes. A source's coverage line reads `ok` (with a `partial:` note when it returned only some results), `empty`, `failed`, `skipped`, `relaxed` when every paper it found lacks one word of the query, or `suspect` when a paper source found nothing in the whole run while another found papers, which may be the field or a fault. A source that is only `relaxed` does not support a `do`. A paper or product the sources do not index, or a page that renders its text with JavaScript, is invisible to it. A `later` verdict marked "insufficient evidence" means the search came back thin, not that the idea is new.
+Patent search covers the granted and published patents EPO indexes. A source's coverage line reads `ok` (with a `partial:` note when it returned only some results), `empty`, `failed`, `skipped`, `refused` when it accepted none of the queries, `relaxed` when every paper it found lacks one word of the query, or `suspect` when a paper source found nothing in the whole run while another found papers, which may be the field or a fault. A paper or product the sources do not index, or a page that renders its text with JavaScript, is invisible to it. A `later` verdict marked "insufficient evidence" means the search came back thin, not that the idea is new.
 
 ## Evaluating heuresis
 

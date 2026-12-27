@@ -29,9 +29,13 @@ def by_name(name: str) -> Source | None:
     return next((s for group in REGISTRY.values() for s in group if s.name == name), None)
 
 
+# How much of a refused query its note repeats: one that draws a 414 is thousands of characters.
+NOTED = 80
+
+
 def _query_refused(exc: Exception) -> bool:
-    """The source refused this one query: it had no word to search for, or drew an HTTP 400."""
-    return type(exc).__name__ == "QueryError" or getattr(exc, "status", None) == 400
+    """The source refused this one query: it had no word to search for, or drew a 400 or 414."""
+    return type(exc).__name__ == "QueryError" or getattr(exc, "status", None) in (400, 414)
 
 
 def run_queries(
@@ -51,16 +55,19 @@ def run_queries(
             continue
         found: list[Record] = []
         refused: list[str] = []
+        left_out: list[str] = []  # words the source was not asked for
         attempted, down = 0, ""
         for query in queries:
             attempted += 1
+            if words := getattr(source, "left_out", None):
+                left_out += words(query)
             try:
                 answer = source.search(query, limit)
             except Exception as exc:  # any adapter bug or API change is reported, not raised
                 known = type(exc).__name__ in ("SourceError", "ScholarlyError", "QueryError")
                 error = str(exc) if known else f"{type(exc).__name__}: {exc}"
                 if _query_refused(exc):
-                    refused.append(f"query {query!r} refused: {error}")
+                    refused.append(f"query {query[:NOTED]!r} refused: {error}")
                     continue
                 down = error  # the host would answer the next query the same way
                 break
@@ -70,13 +77,19 @@ def run_queries(
         # The records already found are in the pool, so a source that went down later answered.
         if found:
             status = "relaxed" if relaxed == len(found) else "ok"
-        elif down or (refused and len(refused) == attempted):
+        elif down:
             status = "failed"
+        elif refused and len(refused) == attempted:
+            status = "refused"
         else:
             status = "empty"
         note = "; ".join(filter(None, [*refused, down]))
-        if note and status != "failed":
+        if note and status not in ("failed", "refused"):
             note = f"partial: {note}"
+        if left_out:
+            note = "; ".join(
+                filter(None, [note, f"left out: {', '.join(dict.fromkeys(left_out))}"])
+            )
         coverage.append(Coverage(source.name, status, attempted, len(found), note, relaxed))
     return records, coverage
 

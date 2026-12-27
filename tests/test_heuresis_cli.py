@@ -608,6 +608,11 @@ def test_search_twice_keeps_both_record_sets_and_combines_coverage(
         ),
         # A skipped rerun must not hide that the source was searched.
         (
+            ("refused", 1, 0, "query 'x' refused: http 400 from ops.epo.org"),
+            ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET"),
+            ("refused", 1, 0, "query 'x' refused: http 400 from ops.epo.org"),
+        ),
+        (
             ("empty", 3, 0, ""),
             ("skipped", 0, 0, "no EPO_OPS_KEY and EPO_OPS_SECRET"),
             ("empty", 3, 0, ""),

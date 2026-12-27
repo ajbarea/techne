@@ -70,8 +70,8 @@ class Record:
 @dataclass(frozen=True)
 class Coverage:
     source: str
-    # ok | relaxed (every hit lacks one word of its query) | empty | failed | skipped, and
-    # suspect once pooled
+    # ok | relaxed (every hit lacks one word of its query) | empty | failed | refused (every
+    # query) | skipped, and suspect once pooled
     status: str
     queries: int = 0
     hits: int = 0

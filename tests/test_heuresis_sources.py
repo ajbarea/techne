@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from conftest import ROOT
-from heuresis import sources
+from heuresis import cli, sources
 from heuresis.model import Record
 from heuresis.sources import http, papers, patents
 
@@ -155,6 +155,7 @@ class Answers(Fake):
 LOOSE = Record(title="L", url="https://a.example/2", source="arxiv", kind="paper", match="relaxed")
 NO_WORD = papers.S.QueryError("no word to search for")
 BAD = http.SourceError("http 400 from x", status=400)
+LONG = http.SourceError("http 414 from x", status=414)
 DOWN = http.SourceError("http 503 from x", status=503)
 
 
@@ -168,7 +169,8 @@ DOWN = http.SourceError("http 503 from x", status=503)
         ),
         ([[R], BAD, [R]], ("ok", 3, 2, 0, "partial: query 'q1' refused: http 400 from x")),
         ([BAD, [], []], ("empty", 3, 0, 0, "partial: query 'q0' refused: http 400 from x")),
-        ([BAD], ("failed", 1, 0, 0, "query 'q0' refused: http 400 from x")),
+        ([LONG, [R]], ("ok", 2, 1, 0, "partial: query 'q0' refused: http 414 from x")),
+        ([BAD], ("refused", 1, 0, 0, "query 'q0' refused: http 400 from x")),
         # A host that is down is not asked again.
         ([[], DOWN, [R]], ("failed", 2, 0, 0, "http 503 from x")),
         (
@@ -186,6 +188,40 @@ def test_run_queries_reads_each_answer_for_what_it_is(answers: list, line: tuple
     queries = [f"q{i}" for i in range(len(answers))]
     _, (c,) = sources.run_queries([Answers("arxiv", *answers)], queries, limit=5)
     assert (c.status, c.queries, c.hits, c.relaxed, c.note) == line
+
+
+@pytest.mark.parametrize("second", [[NO_WORD], [[]], [[LOOSE]], [[R]]])
+@pytest.mark.parametrize("first", [[NO_WORD], [[]], [[LOOSE]], [[R]]])
+def test_two_runs_of_a_source_read_as_one_run_of_both(first: list, second: list):
+    def run(answers: list, queries: list[str]):
+        _, (c,) = sources.run_queries([Answers("arxiv", *answers)], queries, limit=5)
+        return c
+
+    whole = run([*first, *second], ["one", "two"])
+    merged = cli._merge_coverage(run(first, ["one"]), run(second, ["two"]))
+    assert (merged.status, merged.queries, merged.hits, merged.relaxed, merged.note) == (
+        whole.status,
+        whole.queries,
+        whole.hits,
+        whole.relaxed,
+        whole.note,
+    )
+
+
+def test_the_note_repeats_only_the_start_of_a_query_that_was_too_long():
+    _, (c,) = sources.run_queries([Answers("arxiv", LONG)], ["w" * 9000], limit=5)
+    assert c.note == f"query '{'w' * sources.NOTED}' refused: http 414 from x"
+
+
+def test_the_words_arxiv_was_not_asked_for_are_named_in_the_coverage(monkeypatch):
+    body = (ROOT / "tests" / "fixtures" / "heuresis" / "arxiv_words.xml").read_bytes()
+    monkeypatch.setattr(papers.S.polite_http, "fetch", lambda url, **kw: body)
+    queries = ["IT governance audit", "compliance as code", "code as IT", "the of"]
+    _, (c,) = sources.run_queries([papers.Arxiv()], queries, limit=5)
+    assert (c.status, c.queries, c.hits) == ("ok", 4, 6)
+    assert c.note == (
+        "partial: query 'the of' refused: no word to search for; left out: IT, as, the, of"
+    )
 
 
 def test_a_relaxed_arxiv_answer_reaches_the_records_and_the_coverage(monkeypatch):

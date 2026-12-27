@@ -2,8 +2,8 @@
 
 Branch `fix/arxiv-705`, one PR to techne.
 
-- Done: `arxiv_search` joins the words with `AND`, drops the words arXiv does not index, reads phrases, fields and operators itself, and sends one second request with any one word left out when the first finds nothing. Those papers are marked `relaxed` through to the judge and do not support a `do`. `pool.py` keeps the fullest copy of a paper and marks a paper source `suspect` when it found nothing while another did. A refused query no longer stops the others. Review round 1 (4 Should-fix, 4 nits) is fixed.
-- Next: review round 2, then merge. After that, run the recent ideas' paper searches again from the ideas repository (asked for in #705).
+- Done: `arxiv_search` joins the words with `AND`, drops the words arXiv does not index, takes plain words and quoted phrases only (nobody sends operators or field prefixes), names every word it left out, and sends one second request with any one word left out when the first finds nothing. Those papers are marked `relaxed` through to the judge and do not support a `do`. `pool.py` keeps the fullest copy of a paper and marks a paper source `suspect` when it found nothing while another did. A refused query no longer stops the others. Review rounds 1 and 2 are fixed.
+- Next: review round 3, then merge. After that, run the recent ideas' paper searches again from the ideas repository (asked for in #705).
 - Edit `plugins/techne/_shared/scholarly.py` only, then copy it to graphe and heuresis; `make guards` compares them.
 - Verify: `uv run pytest tests/test_scholarly.py tests/test_heuresis_pool.py tests/test_heuresis_cli.py`, then `scholarly.py arxiv "federated poisoning benchmark"` prints papers.
 
