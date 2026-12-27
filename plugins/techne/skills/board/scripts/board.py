@@ -238,6 +238,8 @@ def cmd_sync(board: pb.Board, args: argparse.Namespace) -> int:
     for name in repos:
         try:
             found += repo_found(f"{board.owner}/{name}", since, budget)
+        except pb.RateLimited:
+            raise
         except (pb.BoardError, ValueError, KeyError) as exc:
             failures.append(f"{name}: {exc}")
     # Ask about the items found, not for the whole board: its size then costs nothing, and an
@@ -260,7 +262,7 @@ def cmd_sync(board: pb.Board, args: argparse.Namespace) -> int:
                 pb.set_status(board, item_id, row.status, budget)
         except pb.BoardError as exc:
             failures.append(f"{row.url}: {exc}")
-            if "rate limit" in str(exc).lower():  # GitHub may ban a client that goes on
+            if isinstance(exc, pb.RateLimited):  # GitHub may ban a client that goes on
                 break
         else:
             done["add" if item_id is None else "move"] += 1

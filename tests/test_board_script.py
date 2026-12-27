@@ -274,17 +274,42 @@ def test_sync_spreads_a_backlog_over_runs(board: GhStub):
     assert len(edits(board)) == 79
 
 
-def test_sync_stops_writing_when_github_limits_the_rate(board: GhStub):
+LIMITED = "GraphQL: API rate limit already exceeded for user ID 1.\n"
+SECONDARY = "You have exceeded a secondary rate limit.\n"
+RESET = {"match": ["api", "graphql", "query={ rateLimit { resetAt } }"],
+         "stdout": '{"data": {"rateLimit": {"resetAt": "2026-12-27T02:22:44Z"}}}'}  # fmt: skip
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_sync_stops_at_the_first_refusal_for_the_rate_limit(board: GhStub, answers: bool):
+    """It says when the limit resets, asked once, and neither retries nor tries the next repo."""
+    now = dt.datetime.now(dt.UTC).isoformat()
+    repos = [{"name": n, "pushedAt": now} for n in ("a", "b", "c")]
+    refused = {"match": ["issue", "list"], "stderr": LIMITED, "exit": 1}
+    also = {"match": ["api", "graphql"], "stderr": LIMITED, "exit": 1}
+    board.rules([{"match": ["repo", "list"], "stdout": json.dumps(repos)}, refused,
+                 RESET if answers else also, *board_rules()])  # fmt: skip
+    proc = run(board, "sync")
+    assert proc.returncode == 1
+    assert "API rate limit already exceeded" in proc.stderr
+    when = "it resets at 2026-12-27T02:22:44Z" if answers else "GitHub did not say when it resets"
+    assert when in proc.stderr
+    assert [a[:2] for a in board.argvs()] == [["repo", "list"], ["issue", "list"],
+                                              ["api", "graphql"]]  # fmt: skip
+
+
+@pytest.mark.parametrize("why", [LIMITED, SECONDARY])
+def test_sync_stops_writing_when_github_limits_the_rate(board: GhStub, why: str):
     rows = techne_rules(merged_prs=[("pull", n) for n in (1, 2, 3)])
     nodes = [node("In PR", f"PVTI_{n}") for n in (1, 2, 3)]
-    limited = {"match": ["project", "item-edit"], "exit": 1,
-               "stderr": "You have exceeded a secondary rate limit.\n"}  # fmt: skip
-    board.rules([*rows, membership(nodes, "N_1"), limited, *board_rules()])
+    limited = {"match": ["project", "item-edit"], "exit": 1, "stderr": why}
+    board.rules([*rows, membership(nodes, "N_1"), RESET, limited, *board_rules()])
     proc = run(board, "sync")
     assert proc.returncode == 1
     assert "moved 0" in proc.stdout and "failed 1" in proc.stdout
-    assert "left for the next run: 2" in proc.stdout and "secondary rate limit" in proc.stdout
-    assert {item_id for item_id, _ in edits(board)} == {"PVTI_1"}
+    assert "left for the next run: 2" in proc.stdout and why.strip() in proc.stdout
+    assert ("it resets at 2026-12-27T02:22:44Z" in proc.stdout) is (why == LIMITED)
+    assert edits(board) == [("PVTI_1", "o_merged")]  # one try, no retry
 
 
 def test_sync_leaves_archived_items_alone_and_names_the_open_ones(board: GhStub):

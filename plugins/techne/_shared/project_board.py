@@ -51,6 +51,10 @@ class TomlError(BoardError):
     """techne.toml is there but cannot be read or is not valid TOML, so no [board] is known."""
 
 
+class RateLimited(BoardError):
+    """GitHub refuses this account's calls for now, so a caller asks for nothing more."""
+
+
 @dataclass(frozen=True)
 class Board:
     owner: str
@@ -205,10 +209,11 @@ def created_urls(output: str, owner: str) -> list[tuple[str, str]]:
     return found
 
 
-def gh(args: list[str], budget: Budget, stdin: str | None = None, cap: float = GH_TIMEOUT) -> str:
-    """gh's stdout, or BoardError with one short reason."""
+def _run_gh(
+    args: list[str], budget: Budget, stdin: str | None, cap: float
+) -> subprocess.CompletedProcess[str]:
     try:
-        proc = subprocess.run(
+        return subprocess.run(
             ["gh", *args],
             input=stdin,
             stdin=None if stdin is not None else subprocess.DEVNULL,
@@ -224,9 +229,30 @@ def gh(args: list[str], budget: Budget, stdin: str | None = None, cap: float = G
         raise BoardError(f"`gh {' '.join(args[:2])}` timed out") from exc
     except OSError as exc:
         raise BoardError(f"gh could not run ({exc})") from exc
+
+
+def gh(args: list[str], budget: Budget, stdin: str | None = None, cap: float = GH_TIMEOUT) -> str:
+    """gh's stdout, or BoardError with one short reason."""
+    proc = _run_gh(args, budget, stdin, cap)
     if proc.returncode != 0:
-        raise BoardError(reason(proc.stderr or proc.stdout))
+        why = reason(proc.stderr or proc.stdout)
+        if "secondary rate limit" in why.lower():
+            raise RateLimited(why)
+        if "rate limit" in why.lower():
+            raise RateLimited(f"{why} ({limit_reset(budget)})")
+        raise BoardError(why)
     return proc.stdout
+
+
+def limit_reset(budget: Budget) -> str:
+    """When the GraphQL points come back, asked once. GitHub answers this query when it refuses
+    every other one, while the REST `rate_limit` endpoint can still show points left."""
+    try:
+        query = "query={ rateLimit { resetAt } }"
+        proc = _run_gh(["api", "graphql", "-f", query], budget, None, GH_TIMEOUT)
+        return f"it resets at {json.loads(proc.stdout)['data']['rateLimit']['resetAt']}"
+    except (BoardError, ValueError, KeyError, TypeError):
+        return "GitHub did not say when it resets"
 
 
 def reason(stderr: str) -> str:
@@ -324,7 +350,7 @@ def set_status(board: Board, item_id: str, status: str, budget: Budget) -> None:
             )  # fmt: skip
             return
         except BoardError as exc:
-            if refresh or str(exc) == SCOPE_FIX:
+            if refresh or str(exc) == SCOPE_FIX or isinstance(exc, RateLimited):
                 raise
 
 

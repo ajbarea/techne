@@ -48,7 +48,7 @@ GitHub's own auto-add workflow is limited to one repository per workflow, and a 
 
 `sync` asks GitHub about the issues and PRs it found, 100 at a time, instead of listing the board, so a run costs the same on a board of 100 items and of 50,000 (the most [a project can hold](https://docs.github.com/en/issues/planning-and-tracking-with-projects/managing-items-in-your-project/archiving-items-from-your-project)). A sync over 14 recently pushed repos costs about 100 of the 5,000 points [GitHub's GraphQL API](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api) gives a user each hour. `show` reads the whole board, at one point per 100 items.
 
-One run writes at most 80 times (an add is two writes, a move one), because GitHub allows 80 content-creating requests a minute and 500 an hour. Moves come first, and the output says how many are left for the next run. A listing GitHub or gh cut off is a failure, never a short answer.
+One run writes at most 80 times (an add is two writes, a move one), because GitHub allows 80 content-creating requests a minute and 500 an hour. Moves come first, and the output says how many are left for the next run. A listing GitHub or gh cut off is a failure, never a short answer. When GitHub refuses for the rate limit, the run stops at once, fails, and prints when the limit resets.
 
 ## The hook
 
