@@ -2,7 +2,9 @@
 
 Branch `fix/restart-725`, one PR to techne. Closes #725.
 
-- Done: `transcript_blocker()` in `plugins/phylax/hooks/stale_restart.py` holds a session whose `transcript_path` is not a file with something in it. `hook()` asks it before the plan is made, and `_handoff()` again as the last check before SIGTERM. A plan without the path is refused. `folder_blocker()` holds a relative `CLAUDE_CONFIG_DIR`, and the doctor's `session-file` line asks it too.
+- Done: `transcript_blocker()` in `plugins/phylax/hooks/stale_restart.py` holds a session whose `transcript_path` cannot be read or is empty. `saving_blocker()` holds one with saving switched off, and `folder_blocker()` one with a relative `CLAUDE_CONFIG_DIR`; the doctor's `session-file` line asks both. A plan without the path is refused.
+- In `_handoff()`, every step that can take seconds (`claude --version`, tmux) comes before `last_look()`: transcript, idle, last turn. Then `send()` checks the process and signals it. Keep new slow steps above `last_look()`.
+- Done, review round 1: four findings and two nits fixed, each with a test.
 - After any change in `hooks/`: `cd plugins/phylax/hooks && git ls-files | xargs sha256sum > ../skills/setup/scripts/hooks.sha256`.
 - Next: CI green, a fresh reader's review, merge.
 - Verify: `uv run pytest -q tests/test_stale_restart.py tests/test_phylax_doctor.py tests/test_phylax_probes.py tests/test_phylax_reach.py tests/test_phylax_conformance.py`, the same with `TECHNE_GUARD_PYTHON` set to a Python 3.9, then `make lint` and `make guards`.

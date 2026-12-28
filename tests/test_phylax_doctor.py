@@ -73,7 +73,7 @@ def env(tmp_path):
     }
 
 
-def doctor(tmp_path, argv, env, stubs=STUBS, links=("git",), extra=None):
+def doctor(tmp_path, argv, env, stubs=STUBS, links=("git",), extra=None, flags=()):
     system = tmp_path / "system"
     proc = run_doctor(
         DOCTOR,
@@ -81,7 +81,7 @@ def doctor(tmp_path, argv, env, stubs=STUBS, links=("git",), extra=None):
         f"project={tmp_path}",
         path=stub_dir(tmp_path, stubs, (*links, "cat", "grep")),  # what the hooks' shell runs
         home=tmp_path,
-        env={**env, **claude_session(system, CLAUDE), **(extra or {})},
+        env={**env, **claude_session(system, CLAUDE, *flags), **(extra or {})},
         proc=system,
     )
     return proc, doctor_lines(proc)
@@ -387,6 +387,23 @@ def test_a_relative_config_folder_is_missing(tmp_path, env):
     proc, found = doctor(tmp_path, args(restart_on_update=True), env, extra=extra)
     assert proc.returncode == 1 and found["session-file"][0] == "missing"
     assert "CLAUDE_CONFIG_DIR is a relative path" in found["session-file"][1]
+
+
+@pytest.mark.parametrize(
+    ("extra", "flags", "says"),
+    [
+        ({"CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1"}, (), "CLAUDE_CODE_SKIP_PROMPT_HISTORY is set"),
+        ({"CLAUDE_CODE_CHILD_SESSION": "1"}, (), "started inside another"),
+        ({}, ("--no-session-persistence",), "started with --no-session-persistence"),
+        ({"CLAUDE_CODE_SKIP_PROMPT_HISTORY": "0"}, (), None),
+    ],
+)
+def test_a_session_whose_messages_are_not_saved_is_missing(tmp_path, env, extra, flags, says):
+    """The hook holds it, so `ready` would promise a restart that never comes."""
+    argv = args(restart_on_update=True)
+    _, found = doctor(tmp_path, argv, env, extra=extra, flags=flags)
+    status, detail = found["session-file"]
+    assert status == ("missing" if says else "ok") and (says or "") in detail
 
 
 def test_running_the_doctor_leaves_no_bytecode(tmp_path, env):

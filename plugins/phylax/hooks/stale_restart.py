@@ -11,13 +11,13 @@ Two entry points share one safety check:
   of which idle_prompt carries; UserPromptSubmit clears that record so an interrupted turn,
   which skips Stop, leaves none.
 - `stale_restart.py handoff <plan>` runs in that window. It counts down (any key cancels),
-  re-checks the session, sends SIGTERM, waits for the process to exit, then respawns the
+  re-checks the session last of all, sends SIGTERM, waits for the process to exit, then respawns the
   old tmux pane with `claude --resume <id>`, or closes the old tab's shell and resumes in
   its own window, from the session's launch directory.
 
 It never sends SIGKILL, refuses when the pid's start time no longer matches the plan, and
-closes or respawns a shell only when the old session was its one child. A session with no
-saved transcript is left running, since `--resume` would not find it. The session file is
+closes or respawns a shell only when the old session was its one child. A session whose
+messages are not saved is left running, since `--resume` would lose them. The session file is
 undocumented Claude Code state; when a field is missing or unexpected, the check fails
 closed. Runs on the system python3, so it stays compatible with 3.9.
 """
@@ -65,6 +65,8 @@ FAMILIES = ("opus", "sonnet", "haiku", "fable")
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 MODES = {"default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions"}
 TRANSCRIPT_TAIL = 4 << 20
+# The words that switch a Claude Code variable on or off, in any casing (docs, env-vars).
+ON, OFF = {"1", "true", "yes", "on"}, {"", "0", "false", "no", "off"}
 # Background task statuses that mean the task has ended; any other status counts as running.
 ENDED = {"completed", "failed", "killed", "cancelled", "canceled", "stopped", "error", "done"}
 
@@ -332,22 +334,52 @@ def folder_blocker() -> str | None:
     """Why the session file cannot be relied on, or None. The setup doctor calls it too."""
     if SESSIONS.is_absolute():
         return None
-    return "CLAUDE_CONFIG_DIR is a relative path, so it moves with the current folder"
+    return "CLAUDE_CONFIG_DIR is a relative path and moves with the folder; make it absolute"
+
+
+def saving_blocker(pid: int) -> str | None:
+    """What can keep Claude Code from saving this session's messages, or None. An older
+    transcript can still be there, so the file does not tell. The setup doctor calls it too.
+
+    These are all the switches in Claude Code's docs (env-vars, cli-reference, and "Transcript
+    saving is off" in errors). A value the docs do not list counts as set.
+    """
+    if os.environ.get("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "").strip().lower() not in OFF:
+        return "CLAUDE_CODE_SKIP_PROMPT_HISTORY is set, so its messages are not saved"
+    if "--no-session-persistence" in arguments(pid):
+        return "it was started with --no-session-persistence, so its messages are not saved"
+    # Claude Code gives the marker to every hook, so only the session's own start tells.
+    inside = (process_env(pid, "CLAUDE_CODE_CHILD_SESSION") or "").strip().lower() not in OFF
+    forced = os.environ.get("CLAUDE_CODE_FORCE_SESSION_PERSISTENCE", "").strip().lower() in ON
+    if inside and not forced:
+        return (
+            "it was started inside another Claude Code session, which can keep its messages from"
+            " being saved; CLAUDE_CODE_FORCE_SESSION_PERSISTENCE=1 at its start saves them"
+        )
+    return None
 
 
 def transcript_blocker(path: object) -> str | None:
-    """Why `--resume` would find no conversation, or None.
+    """Why `--resume` could not read the conversation, or None.
 
-    Claude Code writes no transcript with CLAUDE_CODE_SKIP_PROMPT_HISTORY set. It writes
-    late, not never, so one that lags is there by the time a session has gone idle.
+    Claude Code writes the file late, so one that lags is there by the time a session has gone
+    idle. A link is followed, as Claude Code follows it when it opens the path.
     """
+    if not isinstance(path, str) or not path:
+        return "Claude Code named no transcript"
     try:
-        st = os.stat(path) if isinstance(path, str) else None
-    except (OSError, ValueError):
-        st = None
-    if st and stat.S_ISREG(st.st_mode) and st.st_size:
-        return None
-    return f"no saved transcript to resume (transcript_path: {path!a})"
+        # Without O_NONBLOCK, opening a pipe would wait for a writer.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return f"transcript {path!a} is not a file"
+            return None if os.read(fd, 1) else f"transcript {path!a} is empty"
+        finally:
+            os.close(fd)
+    except OSError as exc:
+        return f"transcript {path!a} cannot be read: {exc.strerror}"
+    except ValueError:
+        return f"transcript {path!a} cannot be read: not a path"
 
 
 def version_blocker(running: object, installed: str | None) -> str | None:
@@ -359,13 +391,18 @@ def version_blocker(running: object, installed: str | None) -> str | None:
     return None
 
 
-def carry_flags(pid: int) -> list[str]:
-    """The allowlisted launch flags from the running process's argv."""
+def arguments(pid: int) -> list[str]:
+    """What the running process was started with, after its name."""
     try:
         argv = (PROC / str(pid) / "cmdline").read_bytes().split(b"\0")
     except OSError:
         return []
-    args = [a.decode("utf-8", "surrogateescape") for a in argv[1:] if a]
+    return [a.decode("utf-8", "surrogateescape") for a in argv[1:] if a]
+
+
+def carry_flags(pid: int) -> list[str]:
+    """The allowlisted launch flags from the running process's argv."""
+    args = arguments(pid)
     out: list[str] = []
     i = 0
     while i < len(args):
@@ -666,12 +703,13 @@ def declined(session_id: str, installed: str) -> bool:
         return False
 
 
-def log_held(session_id: str, session: dict, why: str) -> None:
+def log_held(session_id: str, session: dict | None, why: str) -> None:
     """Log what holds a stale session, once per reason, so a restart that never comes can be read.
 
     Only a session an update is waiting for is logged: an up-to-date session's idle_prompts
-    are held too, and logging those would bury the ones that matter. The reason already
-    logged is compared first, so a hold that repeats costs no `claude --version`.
+    are held too, and logging those would bury the ones that matter. Without a session file
+    (None) that is not known, so the hold is logged. The reason already logged is compared
+    first, so a hold that repeats costs no `claude --version`.
     """
     held = held_path(session_id)
     try:
@@ -679,8 +717,9 @@ def log_held(session_id: str, session: dict, why: str) -> None:
             return
     except (OSError, ValueError):
         pass
-    if version_blocker(session.get("version"), installed_version(claude_path())):
-        return
+    if session is not None:
+        if version_blocker(session.get("version"), installed_version(claude_path())):
+            return
     held.write_text(why)
     log(f"{session_id} held: {why}")
 
@@ -722,6 +761,11 @@ def hook() -> int:
         return 0
     if event.get("notification_type") != "idle_prompt":
         return 0
+    moves = folder_blocker()
+    if moves:
+        # Before the session file is looked for: from another folder it is not found.
+        log_held(session_id, None, moves)
+        return 0
     session = session_for(session_id)
     # The file checks rule out most idle_prompts, so they run before `claude --version`, which
     # a turn hold reaches only once per reason (log_held).
@@ -729,7 +773,7 @@ def hook() -> int:
         return 0
     assert session is not None
     transcript = event.get("transcript_path")
-    held = turn_blocker(session) or folder_blocker() or transcript_blocker(transcript)
+    held = turn_blocker(session) or saving_blocker(session["pid"]) or transcript_blocker(transcript)
     if held:
         log_held(session_id, session, held)
         return 0
@@ -911,6 +955,11 @@ class Abort(Exception):
     """Stop the handoff and show the message once the plan slot is freed."""
 
 
+def refusal(session_id: str, why: str) -> Abort:
+    log(f"{session_id} handoff refused: {why}")
+    return Abort(f"Not restarting: {why}.")
+
+
 class Closed(Exception):
     """The countdown's tab or window was closed."""
 
@@ -954,6 +1003,18 @@ def handoff(plan_path: Path) -> int:
     return pause(message)
 
 
+def last_look(plan: dict) -> str | None:
+    """Why the session must not be stopped after all, or None. Reads local files only, so it
+    can be the last step before the signal; send() then checks the process once more."""
+    session = read_json(Path(plan["sessions"]) / f"{plan['pid']}.json")
+    planned = (
+        live_session(session, plan["sessionId"])
+        and session is not None
+        and session.get("procStart") == plan["procStart"]
+    )
+    return transcript_blocker(plan["transcript"]) or session_blocker(session if planned else None)
+
+
 def _handoff(plan: dict, plan_path: Path) -> int:
     sid, pid, start = plan["sessionId"], plan["pid"], plan["procStart"]
     label = plan.get("name") or sid
@@ -970,20 +1031,15 @@ def _handoff(plan: dict, plan_path: Path) -> int:
         (STATE / f"declined-{sid}").write_text(plan["installed"])
         log(f"{sid} cancelled at the countdown")
         raise Abort("Cancelled. This session stays as it is until the next update.")
-    session = read_json(Path(plan["sessions"]) / f"{pid}.json")
-    planned = (
-        live_session(session, sid) and session is not None and session.get("procStart") == start
-    )
-    why = (
-        session_blocker(session if planned else None)
-        or version_blocker(plan["version"], installed_version(plan["claude"]))
-        or (None if os.path.isdir(plan["cwd"]) else f"{plan['cwd']} no longer exists")
-        # Last, so nearest to the signal. A plan from an older hook has none, and is refused.
-        or transcript_blocker(plan.get("transcript"))
+    if "transcript" not in plan:
+        raise refusal(sid, "an older phylax wrote this plan, which does not name the transcript")
+    # Everything that can take seconds comes first: running `claude --version`, and tmux. The
+    # user can type meanwhile, so the session itself is looked at last.
+    why = version_blocker(plan["version"], installed_version(plan["claude"])) or (
+        None if os.path.isdir(plan["cwd"]) else f"{plan['cwd']} no longer exists"
     )
     if why:
-        log(f"{sid} handoff refused: {why}")
-        raise Abort(f"Not restarting: {why}.")
+        raise refusal(sid, why)
     respawn = plan.get("respawn") or {}
     pane, rshell = respawn.get("pane"), respawn.get("shell")
     # The session is the pane's first process; keep the pane when it exits.
@@ -992,21 +1048,30 @@ def _handoff(plan: dict, plan_path: Path) -> int:
         tmux("set-option", "-p", "-t", pane, "remain-on-exit", "on")
     shell = plan.get("closeShell")
     marker = STATE / f"close-{shell['pid']}" if shell else None
+
+    def undo() -> None:
+        if marker:
+            drop(marker)
+        if first and pane:
+            tmux("set-option", "-p", "-u", "-t", pane, "remain-on-exit")
+
     # From the close marker to the signal nothing may interrupt; after it, a closed window
     # no longer stops the handoff, which can still respawn a tmux pane.
     signal.pthread_sigmask(signal.SIG_BLOCK, INTERRUPTS)
     if marker:
         marker.touch()
+    why = last_look(plan)
+    if why:
+        undo()
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, INTERRUPTS)
+        raise refusal(sid, why)
     sent = send(pid, start, signal.SIGTERM)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     if not sent:
         signal.pthread_sigmask(signal.SIG_UNBLOCK, INTERRUPTS)
     # A process that exits just as the wait gives up still counts as stopped.
     if not sent or (not wait_exit(pid, start) and alive(pid, start)):
-        if marker:
-            drop(marker)
-        if first:
-            tmux("set-option", "-p", "-u", "-t", pane, "remain-on-exit")
+        undo()
         if sent:
             log(f"{sid} still running after SIGTERM; gave up waiting")
             raise Abort(
