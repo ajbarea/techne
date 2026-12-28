@@ -1261,6 +1261,17 @@ def test_a_record_with_no_turn_holds_the_session(sr, env, live):
     assert sr.saved_blocker(live, env["sessions"]) == "no turn seen"
 
 
+@pytest.mark.parametrize("step", ["s", "-"])
+def test_a_turn_during_a_slow_look_holds_the_session(tmux_env, sr, monkeypatch, step):
+    """A whole turn can run while a hung disk is read, and the session is idle again after it."""
+    talk = Talk(tmux_env).play("s")
+    plan = {"sessions": str(tmux_env["sessions"]), "pid": 4242, "procStart": "777"}
+    assert sr.last_look({**plan, "sessionId": SID}) is None
+    look = sr.unbroken
+    monkeypatch.setattr(sr, "unbroken", lambda *a: [look(*a), talk.play(step)][0])
+    assert sr.last_look({**plan, "sessionId": SID}) == "a turn began meanwhile"
+
+
 def test_the_last_look_reads_the_session_after_the_transcript(sr, env, live, monkeypatch):
     """Reading the transcript takes longest, and the user can type meanwhile."""
     put_session(env, live)

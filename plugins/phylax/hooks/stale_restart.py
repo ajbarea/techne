@@ -587,6 +587,8 @@ def saved_blocker(session: dict, sessions: Path) -> str | None:
         return f"transcript {path!a} is not named after this session"
     if not unbroken(marks[-1], newest(path, place), place):
         return f"transcript {path!a} does not end with this session's last turn, whole"
+    if read_json(watch_path(session["pid"], session["procStart"])) != seen:
+        return "a turn began meanwhile"
     return None
 
 
