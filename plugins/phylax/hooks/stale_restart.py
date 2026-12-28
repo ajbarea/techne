@@ -66,9 +66,12 @@ VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 # Session ids name state files, so anything but a plain id is ignored.
 SESSION_ID_RE = re.compile(r"[A-Za-z0-9-]+")
 SHELLS = {"bash", "zsh"}
-# Each message in a transcript names the one before it. The first one after a compaction names
-# that as its logical parent only.
-PARENT_RE = re.compile(rb'"(logicalP|p)arentUuid":\s*"([^"]+)"')
+# Each message in a transcript names the one before it. A compaction names none, but the last
+# message that it kept, which a resume brings back with the others it kept. Its logical parent is
+# often not in the file (57 of 295 real ones); that message was in all of them.
+PARENT_RE = re.compile(rb'"parentUuid":(\s*)"([^"]+)"')
+KEPT_RE = re.compile(rb'"tailUuid":(\s*)"([^"]+)"')
+COMPACTION = b'"compact_boundary"'
 MODEL_RE = re.compile(r"claude-[a-z0-9.-]+")
 FAMILIES = ("opus", "sonnet", "haiku", "fable")
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}
@@ -449,14 +452,12 @@ def unbroken(mark: dict, tip: int, place: int) -> bool:
                 if tip <= (done if reached else place):
                     return reached
                 begin = m.rfind(b"\n", 0, tip - 1) + 1
-                parent = PARENT_RE.search(m, begin, tip)
-                if parent is None:  # the first message
-                    return reached
-                at = m.rfind(b'"uuid":"%s"' % parent[2], 0, begin)
+                parent = PARENT_RE.search(m, begin, tip) or KEPT_RE.search(m, begin, tip)
+                if parent is None:  # the first message, or a compaction that does not say
+                    return reached and m.find(COMPACTION, begin, tip) < 0
+                at = m.rfind(b'"uuid":%s"%s"' % parent.groups(), 0, begin)
                 if at < 0:
-                    at = m.rfind(b'"uuid": "%s"' % parent[2], 0, begin)
-                if at < 0:  # a resume does not need what is before a compaction
-                    return reached and parent[1] == b"logicalP"
+                    return False
                 tip = m.find(b"\n", at) + 1
     except (OSError, ValueError):
         return False
@@ -561,12 +562,22 @@ def watch_blocker(session: dict) -> str | None:
 
 
 def open_elsewhere(session: dict, sessions: Path) -> str | None:
-    """Another live process has this conversation open, or None. The hook knows of those with
-    another config folder, whose session files are not in SESSIONS."""
+    """Another live process has this conversation open, or may have, or None. The hook knows of
+    those with another config folder, whose session files are not in SESSIONS."""
     for path in [*sessions.glob("*.json"), *STATE.glob("saved-*.json")]:
+        named = re.fullmatch(r"(?:saved-)?(\d+)(?:-(\d+))?", path.stem)
+        if named is None or int(named[1]) == session["pid"]:
+            continue
         other = read_json(path) or {}
-        if other.get("pid") != session["pid"] and live_session(other, session["sessionId"]):
-            return f"its conversation is open in process {other['pid']} too"
+        its, pid = other.get("sessionId"), int(named[1])
+        st, start = proc_stat(pid), other.get("procStart") or named[2]
+        # Some session files have no start time, so any process with that pid counts.
+        if st is None or not alive(pid, start or st[3]):
+            continue
+        if its == session["sessionId"]:
+            return f"its conversation is open in process {pid} too"
+        if not its:
+            return f"cannot tell whether process {pid} has its conversation open"
     return None
 
 

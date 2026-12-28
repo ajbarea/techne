@@ -9,6 +9,7 @@ child processes, since sending SIGTERM to the right pid, and nothing else, is th
 from __future__ import annotations
 
 import json
+import mmap
 import os
 import pathlib
 import pty
@@ -952,7 +953,11 @@ class Talk:
       q  a turn with a message sent while Claude works, saved
       l  a turn whose reply is saved after its Stop hook, and L  after the next event's hook
       C  /clear     R  /resume of another conversation     B  /branch
-      K  /compact   k  one that names a message before it that was never saved
+      K  /compact
+      k  one whose logical parent is not in the file, as in 57 of 295 real ones: only the last
+         message it kept is
+      Z  one that names no kept message, and z  one that names nothing
+      W  a turn that is compacted (k) in the middle, and w  one that lost a message before that
     """
 
     def __init__(self, env, source: str | None = "startup", pid: int = 4242, sid: str = SID):
@@ -997,14 +1002,20 @@ class Talk:
         self.say(OLDER if source == "resume" else "")
         self.fire("SessionStart", source=source)
 
+    def compact(self, step: str) -> None:
+        self.fire("SessionStart", source="compact")
+        cut = {"type": "system", "subtype": "compact_boundary", "parentUuid": None}
+        if step != "z":
+            cut["logicalParentUuid"] = self.last if step == "K" else "unsaved"
+        if step in "Kk":
+            cut["compactMetadata"] = {"preservedSegment": {"tailUuid": self.last}}
+        self.say(json.dumps(cut) + "\n" + user_line(f"compact-{self.n}", "summary"))
+
     def play(self, script: str) -> Talk:
         for step in script:
             self.n += 1
-            if step in "Kk":
-                self.fire("SessionStart", source="compact")
-                named = self.last if step == "K" else "unsaved"
-                cut = {"type": "system", "parentUuid": None, "logicalParentUuid": named}
-                self.say(json.dumps(cut) + "\n" + user_line(f"compact-{self.n}", "summary"))
+            if step in "KkZz":
+                self.compact(step)
             elif step in "CRB":
                 source = {"C": "clear", "R": "resume", "B": "fork"}[step]
                 self.move(f"{self.n:08d}-2222-3333-4444-555555555555", source)
@@ -1018,13 +1029,16 @@ class Talk:
         tools = user_line(prompt, [{"type": "tool_result", "content": "x"}])
         if step != "n":
             self.fire("UserPromptSubmit", prompt_id=prompt, prompt="hi")
-        self.say(user_line(prompt), step in "spinqlLem")
+        self.say(user_line(prompt), step in "spinqlLemwW")
         if step == "q":
             self.fire("UserPromptSubmit", prompt_id=prompt, prompt="and this")
-        self.say(tools, step in "srinqlL")
+        self.say(tools, step in "srinqlLW")
+        if step in "wW":
+            self.say(reply_line("Working."))
+            self.compact("k")
         if step in "ixe":
             return
-        reply = self.say(reply_line(), step in "srnqm")
+        reply = self.say(reply_line(), step in "srnqmwW")
         self.late = reply if step == "l" else ""
         self.fire("Stop", **{**QUIET_TURN, "session_id": self.sid, "prompt_id": prompt})
         self.late = reply if step == "L" else ""
@@ -1041,8 +1055,9 @@ class Talk:
         *((script, "moves") for script in ("s", "sss", "is", "ns", "sn", "q", "sqs", "sKs")),
         *((script, "moves") for script in ("Cs", "sCs", "sRs", "sBs", "l", "ls", "Ls", "sLs")),
         *((script, "held") for script in ("L", "L-", "L-s", "LL")),
-        *((script, "moves") for script in ("ks", "sks", "sK", "iis")),
-        *((script, "held") for script in ("sk", "m", "sm", "ms", "mss", "es", "ses", "ess", "mCs")),
+        *((script, "moves") for script in ("ks", "sks", "sK", "sk", "W", "WW", "iW", "iis")),
+        *((script, "held") for script in ("w", "sw", "ws", "eW", "mk", "sz", "szs", "sZ", "sZs")),
+        *((script, "held") for script in ("m", "sm", "ms", "mss", "es", "ses", "ess", "mCs")),
         *((script, "held") for script in ("-", "s-", "-s", "s-s", "s-sss", "xs", "sxs")),
         *((script, "held") for script in ("p", "ps", "r", "rs", "sps", "srs", "s-Ks")),
         *((script, "held") for script in ("-Cs", "s-Cs", "-Rs", "s-Bs", "sC", "C", "")),
@@ -1056,7 +1071,7 @@ def test_only_a_session_whose_every_turn_was_saved_moves(tmux_env, script, end):
     talk = Talk(tmux_env, source="resume").play(script)
     assert talk.idle() == end
     assert (len(calls(tmux_env)), "hook error" in hook_log(tmux_env)) == (end == "moves", False)
-    if set(script) & set("-xprem"):
+    if set(script) & set("-xpremwZz"):
         assert re.search("held: (a turn |.* last turn, whole)", hook_log(tmux_env))
 
 
@@ -1094,6 +1109,35 @@ def test_a_late_reply_says_nothing_about_another_transcript(tmux_env):
     talk.late = talk.say(user_line("new") + reply_line(), saved=False)
     talk.fire("Stop", **{**QUIET_TURN, "session_id": talk.sid, "prompt_id": "new"})
     assert talk.idle() == "moves"
+
+
+@pytest.mark.parametrize(("lag", "lost"), [("0", True), ("60", False)])
+def test_a_turn_that_never_comes_is_given_up(tmux_env, lag, lost):
+    """Not while Claude Code may still write it."""
+    tmux_env["lag"] = lag
+    Talk(tmux_env).play("-").fire("UserPromptSubmit", prompt_id="next")
+    seen = json.loads(seen_path(tmux_env, 4242, "777").read_text())
+    assert ("never reached" in (seen["lost"] or "")) == lost
+
+
+@pytest.mark.parametrize("separators", [(",", ":"), (", ", ": ")])
+def test_a_missing_message_costs_one_read(sr, tmp_path, monkeypatch, separators):
+    """The search for it goes to the start of a file that can be hundreds of MB."""
+    path, reads = tmp_path / "t.jsonl", []
+    lines = [
+        json.loads(x) for x in chained(user_line("a") + reply_line("A."), "gone")[0].splitlines()
+    ]
+    path.write_text("".join(json.dumps(x, separators=separators) + "\n" for x in lines))
+
+    class Counted(mmap.mmap):
+        def rfind(self, what, start, end):
+            reads.append(end) if b"gone" in what else None
+            return super().rfind(what, start, end)
+
+    monkeypatch.setattr(sr.mmap, "mmap", Counted)
+    size = path.stat().st_size
+    assert not sr.unbroken(sr.looked(str(path), 0), size, size)
+    assert len(reads) == 1
 
 
 def test_a_gap_is_not_forgotten(tmux_env):
@@ -1195,6 +1239,38 @@ def test_a_conversation_open_in_two_processes_is_held(tmux_env, live, sr, monkey
     assert "4250" in sr.last_look({**plan, "sessionId": SID})
     write_stat(tmux_env["proc"], 4250, "claude", 4000, "100")  # it ended, and the pid is reused
     assert talk.idle() == "moves"
+
+
+@pytest.mark.parametrize("name", ["4250.json", "saved-4250-99.json"])
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("{", "cannot tell whether process 4250 has"),
+        ("{}", "cannot tell whether process 4250 has"),
+        (f'{{"sessionId": "{SID}"}}', "its conversation is open in process 4250 too"),
+        (
+            f'{{"sessionId": "{SID}", "procStart": null}}',
+            "its conversation is open in process 4250",
+        ),
+        ('{"sessionId": "another"}', None),
+    ],
+)
+def test_a_process_that_may_have_the_conversation_holds_it(tmux_env, sr, live, name, text, why):
+    """A file that cannot be read, or that names no start time, as 11 of 52 real ones, says
+    nothing while its process runs."""
+    talk = Talk(tmux_env).play("s")
+    folder = tmux_env["state"] if "saved" in name else tmux_env["sessions"]
+    (folder / name).write_text(text)
+    assert sr.open_elsewhere(live, tmux_env["sessions"]) is None  # there is no such process
+    write_stat(tmux_env["proc"], 4250, "claude", 4000, "99")
+    assert why is None or why in sr.open_elsewhere(live, tmux_env["sessions"])
+    assert talk.idle() == ("held" if why else "moves")
+
+
+def test_a_damaged_record_of_a_reused_pid_holds_nothing(tmux_env):
+    write_stat(tmux_env["proc"], 4250, "claude", 4000, "100")
+    (tmux_env["state"] / "saved-4250-99.json").write_text("{")
+    assert Talk(tmux_env).play("s").idle() == "moves"
 
 
 def test_a_process_that_left_the_conversation_does_not_hold_it(tmux_env, live):
