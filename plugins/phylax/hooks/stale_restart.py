@@ -4,11 +4,12 @@
 Two entry points share one safety check:
 
 - `stale_restart.py` (no arguments) is the hook. On Notification `idle_prompt` it reads this
-  session's `~/.claude/sessions/<pid>.json`, and when the session is idle and the `claude`
-  on PATH is newer, it writes a plan and opens a tmux window or Windows Terminal tab running
-  the handoff. On Stop it records what the turn left running (background tasks, subagents,
-  session crons) and the effort and permission mode, none of which idle_prompt carries;
-  UserPromptSubmit clears that record so an interrupted turn, which skips Stop, leaves none.
+  session's `sessions/<pid>.json` in its config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`),
+  and when the session is idle and the `claude` on PATH is newer, it writes a plan and opens a
+  tmux window or Windows Terminal tab running the handoff. On Stop it records what the turn left
+  running (background tasks, subagents, session crons) and the effort and permission mode, none
+  of which idle_prompt carries; UserPromptSubmit clears that record so an interrupted turn,
+  which skips Stop, leaves none.
 - `stale_restart.py handoff <plan>` runs in that window. It counts down (any key cancels),
   re-checks the session, sends SIGTERM, waits for the process to exit, then respawns the
   old tmux pane with `claude --resume <id>`, or closes the old tab's shell and resumes in
@@ -36,8 +37,14 @@ import sys
 import time
 from pathlib import Path
 
+
+def config_folder() -> Path:
+    """The config folder of the session that fired this hook."""
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
 # Overridable so tests can point the check at fixture files.
-SESSIONS = Path(os.environ.get("PHYLAX_RESTART_SESSIONS") or Path.home() / ".claude" / "sessions")
+SESSIONS = Path(os.environ.get("PHYLAX_RESTART_SESSIONS") or config_folder() / "sessions")
 PROC = Path(os.environ.get("PHYLAX_RESTART_PROC") or "/proc")
 # The bash snippet in docs/configuration.md and resume_script() build the same path.
 STATE = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / f"phylax-restart-{os.getuid()}"
@@ -184,10 +191,11 @@ def live_session(data: dict | None, session_id: str) -> bool:
 
 
 def owner() -> int:
-    """The claude process that fired this hook: hooks.json execs python3, so the parent.
+    """The claude process that fired this hook. Claude Code names itself in CLAUDE_PID, since
+    2.1.214; without that it is taken for the parent, as hooks.json execs python3.
     A conversation can be open in two processes at once (`--resume` twice), so the session
     id alone does not say which process to act on."""
-    return int(os.environ.get("PHYLAX_RESTART_PARENT") or os.getppid())
+    return int(os.environ.get("CLAUDE_PID") or os.getppid())
 
 
 def session_for(session_id: str) -> dict | None:
@@ -446,7 +454,7 @@ def settings_model(flags: list[str], cwd: str) -> str | None:
     sources += [
         read_json(Path(cwd) / ".claude" / "settings.local.json"),
         read_json(Path(cwd) / ".claude" / "settings.json"),
-        read_json(Path.home() / ".claude" / "settings.json"),
+        read_json(config_folder() / "settings.json"),
     ]
     for source in sources:
         model = source.get("model") if isinstance(source, dict) else None
@@ -574,7 +582,11 @@ def pick_launcher(session: dict) -> str | None:
 
 
 def resume_args(plan: dict) -> list[str]:
-    return [plan["claude"], "--resume", plan["sessionId"], *plan["flags"]]
+    """The resume, in the old session's config folder: the new shell can have another one, and
+    the conversation is only in that of the session. `~/.claude` is not the same as unset."""
+    config = plan["config"]
+    env = [f"CLAUDE_CONFIG_DIR={config}"] if config else ["-u", "CLAUDE_CONFIG_DIR"]
+    return ["env", *env, plan["claude"], "--resume", plan["sessionId"], *plan["flags"]]
 
 
 def resume_script(plan: dict) -> str:
@@ -734,6 +746,8 @@ def hook() -> int:
         "version": session["version"],
         "installed": installed,
         "claude": claude,
+        "config": os.environ.get("CLAUDE_CONFIG_DIR"),
+        "sessions": str(SESSIONS),
         "flags": resume_flags(
             flags,
             event.get("transcript_path"),
@@ -931,7 +945,7 @@ def _handoff(plan: dict, plan_path: Path) -> int:
         (STATE / f"declined-{sid}").write_text(plan["installed"])
         log(f"{sid} cancelled at the countdown")
         raise Abort("Cancelled. This session stays as it is until the next update.")
-    session = read_json(SESSIONS / f"{pid}.json")
+    session = read_json(Path(plan["sessions"]) / f"{pid}.json")
     planned = (
         live_session(session, sid) and session is not None and session.get("procStart") == start
     )

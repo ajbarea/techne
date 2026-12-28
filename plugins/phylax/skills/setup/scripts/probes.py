@@ -421,6 +421,7 @@ def environment(
         XDG_RUNTIME_DIR=str(state / "run"),
         TMPDIR=str(state / "tmp"),
         PYTHONDONTWRITEBYTECODE="1",
+        CLAUDE_PID=str(os.getpid()),  # as Claude Code gives its own
     )
     if win:
         # The hooks take only a path that starts with `/` from XDG_STATE_HOME, and use HOME
@@ -588,6 +589,8 @@ def ask(
     if answer.kind != PASS:
         return answer
     if record.exists():
+        if not case.recorded and json.loads(record.read_text()).get("pid") != os.getpid():
+            return Answer(FAILED, "the hook took another process for the session, so it never acts")
         return Answer(RECORD)
     return Answer(CLEAR) if case.recorded else answer
 

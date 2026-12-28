@@ -19,7 +19,7 @@ Nothing leaves the machine by default. When `GITGUARDIAN_API_KEY` is set and `gg
 - `ok ... on and working` means every answer was right.
 - `missing ... on, but not working` names what was sent, what was expected and what came back.
 - `missing ... could not be tested` gives the reason.
-- `missing ... not proven` on an option means the answers were right, but `hooks.json` does not start its hooks as this version ships them. On another line it names what the doctor could not see.
+- `missing ... not proven` names what the doctor could not see.
 - `n/a` means off, not set (which is off), or switched off for every repo in the user's git config.
 
 The lines after them check what the options need. A `missing` or `optional` line is followed by `fix:` lines. The last line is `result: ready`, or `result: missing` with the names of the required checks that failed. The doctor exits 0 when nothing required is missing.
@@ -64,7 +64,8 @@ The user switches them on in `/config`. Then they run `/reload-plugins`, and you
 | `launcher` | restart_on_update is on | The restart works only in a session running inside tmux, or inside Windows Terminal under WSL. If tmux is missing, the user runs the install line with `!`. Then the user starts Claude Code inside tmux with `tmux new-session claude`, or under WSL opens it in Windows Terminal. |
 | `claude` | restart_on_update is on | The restart starts the `claude` on PATH. Run the fix line after the user approves. |
 | `budget` | budget_mode is on | `optional` until a snapshot exists: show the user the `fix:` line, which puts the snapshot in front of their status line command in `settings.json`, and edit it in only after they approve. `ok` names the level and the file read. |
-| `state-dir` | restart_on_update is on | Run the fix line it prints after the user approves. A folder owned by another user has no fix line; the user sets `XDG_RUNTIME_DIR` to a private folder. |
+| `session-file` | restart_on_update is on | The hook looks for `sessions/<pid>.json` in the session's `CLAUDE_CONFIG_DIR`, or in `~/.claude`, and does nothing without it. The user starts a new session. If the line stays, this Claude Code keeps the file elsewhere, and the user switches the option off. |
+| `state-dir` | restart_on_update is on | Run the fix line it prints after the user approves. A folder that belongs to another user or cannot be made has no fix line; the user sets `XDG_RUNTIME_DIR` to a private folder. |
 
 For `restart_on_update` under Windows Terminal, the old tab closes itself only with the shell snippet in [Restart on update](https://ajbarea.github.io/techne/configuration/#restart-on-update). Offer to show it.
 

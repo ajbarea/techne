@@ -50,7 +50,7 @@ IN_A_COMMAND = """
     CLAUDECODE CLAUDE_CODE_BRIDGE_SESSION_ID CLAUDE_CODE_CHILD_NOTES_DIR CLAUDE_CODE_CHILD_SESSION
     CLAUDE_CODE_EXECPATH CLAUDE_CODE_MESSAGING_TOKEN
     CLAUDE_CODE_PERSONS_COREDUMP_FILTER CLAUDE_CODE_SESSION_ATTENDED CLAUDE_CODE_SESSION_ID
-    CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS CLAUDE_CODE_SUPPRESS_SESSION_ATTRIBUTION CLAUDE_EFFORT
+    CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS CLAUDE_EFFORT
 """.split()
 
 
@@ -163,6 +163,7 @@ def test_an_ordinary_session_is_ready(world, flags):
     file = world.write("worker.json", {"crossSessionInbound": "x", "subagentPromptCacheTtl": "1h"})
     number = {"CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "3"}
     env = {"CLAUDE_CODE_ENABLE_TELEMETRY": "1", "FOO": "bar"}
+    env["CLAUDE_CODE_SUPPRESS_SESSION_ATTRIBUTION"] = "1"
     world.write(
         USER,
         {
@@ -197,14 +198,14 @@ def rows(*listed):
     return lambda world: setattr(world, "rows", list(listed))
 
 
-def linked_worktree(world, name="settings.local.json"):
+def linked_worktree(world, name="settings.local.json", data=NEW):
     """A worktree outside the main checkout's folder, made by git itself."""
     main, linked = world.top / "main", world.top / "elsewhere" / "linked"
     git = ["git", "-c", "user.name=x", "-c", "user.email=x@example.com"]
     subprocess.run([*git, "init", "-q", str(main)], check=True)
     subprocess.run([*git, "-C", str(main), "commit", "-q", "--allow-empty", "-m", "x"], check=True)
     subprocess.run([*git, "-C", str(main), "worktree", "add", "-q", str(linked)], check=True)
-    world.write(f"main/.claude/{name}", NEW)
+    world.write(f"main/.claude/{name}", data)
     world.start = linked
     world.session(folder=linked)
 
@@ -318,6 +319,18 @@ def replaced_link(world, file):
     link.symlink_to(old)
 
 
+def moved_folder(world, file):
+    """The file is in a folder behind two links, and the second now names another folder."""
+    for name in ("v1", "v2"):
+        world.write(f"{name}/s.json", {})
+    (world.top / "current").symlink_to("latest")
+    (world.top / "latest").symlink_to("v1")
+    world.session("--settings", str(world.top / "current" / "s.json"))
+    time.sleep(0.05)
+    (world.top / "latest").unlink()
+    (world.top / "latest").symlink_to("v2")
+
+
 def target_of_a_link(world, file):
     link = world.top / "link.json"
     link.symlink_to(file)
@@ -346,6 +359,7 @@ SEVERAL, NONE = "More than one phylax", "A phylax that is off or not installed"
 SYNCED = "A phylax from claude.ai"
 HIDDEN, PLACE = "The session's own process", "Where that process runs"
 ENV = "The variables that a hook gets"
+UNSAVED = "CLAUDE_CODE_SKIP_PROMPT_HISTORY"
 SAID = " is not known to leave the hooks alone"
 TAKEN = "config/plugins/synced/me/phylax~g2/.claude-plugin/plugin.json"
 # (the place, as the docs name it; what is planted; what a line then says)
@@ -387,6 +401,7 @@ CASES = [
     ),
     ("The main checkout's settings, in a worktree", broken_checkout, "could not name its main"),
     (BROKEN, writes(USER, "{"), USER + " could not be read"),
+    (BROKEN, writes(USER, "\n"), USER + " could not be read (the file is empty)"),
     (BROKEN, writes(POLICY, "[]"), POLICY + " could not be read (not an object)"),
     (BROKEN, writes(USER, {"env": 1}), USER + " could not be read (not an object)"),
     (BROKEN, lambda w: (w.top / USER).mkdir(parents=True), "(not a regular file)"),
@@ -409,6 +424,9 @@ CASES = [
     (VARIABLES, starts(CLAUDE_CODE_TOMORROW="0"), "TOMORROW in this session's environment" + SAID),
     (VARIABLES, starts(start={"CLAUDE_TOMORROW": "1"}), "TOMORROW in the start of this session"),
     (VARIABLES, starts(start={"CLAUDE_CODE_CHILD_SESSION": "1"}), "in the start of this session"),
+    # The session then writes no transcript, which a hook reads.
+    (VARIABLES, starts(start={UNSAVED: "1"}), UNSAVED + " in the start of this session" + SAID),
+    (VARIABLES, writes(USER, {"env": {UNSAVED: "1"}}), UNSAVED + " in the env block of {top}/"),
     (ENV, writes(SHARED, {"env": {"FOO": "secret"}}), "another FOO than the env block of {top}/"),
     (ENV, writes(LOCAL, {"env": {"PATH": "/nowhere"}}), "another PATH than the env block of {top}"),
     (ENV, in_a_subfolder(SHARED.replace("project", "project/src"), {"env": {"FOO": "1"}}), "FOO"),
@@ -450,9 +468,9 @@ CASES = [
     (SEVERAL, second_phylax, "several are enabled (mine@x, phylax@techne)"),
     (SEVERAL, rows(ROW, {"id": "phylax@inline", "installPath": "/no/such"}), "(phylax@inline, "),
     (SEVERAL, unreadable_manifest, "mine/.claude-plugin/plugin.json could not be read"),
-    (NONE, rows(BUILTIN), "none is enabled here"),
-    (NONE, rows({**ROW, "enabled": False}), "none is enabled here"),
-    (NONE, rows({**ROW, "projectPath": "/no/such"}), "none is enabled here"),
+    (NONE, rows(BUILTIN), "none is enabled in {top}/project"),
+    (NONE, rows({**ROW, "enabled": False}), "none is enabled in {top}/project"),
+    (NONE, rows({**ROW, "projectPath": "/no/such"}), "none is enabled in {top}/project"),
     (NONE, rows(), "Claude Code listed no plugins"),
     (NONE, lambda w: setattr(w, "rows", None), "gave no list"),
     (NONE, rows({**ROW, "errors": ["Hook load failed"]}), "whole: Hook load failed"),
@@ -474,6 +492,7 @@ CASES = [
     ("`--settings`", given_file(lambda w, f: f.write_text("{}")), "changed since this session"),
     ("`--settings`", given_file(lambda w, f: f.unlink()), "changed since this session"),
     ("`--settings`", given_file(replaced_link), "changed since this session"),
+    ("`--settings`", given_file(moved_folder), "changed since this session"),
     ("`--settings`", given_file(target_of_a_link), "changed since this session"),
     ("`--settings`", without_a_socket, "changed since this session"),
     (HIDDEN, not_a_process, "the process of this session is hidden"),
@@ -547,6 +566,15 @@ def test_the_running_program_is_asked_with_the_settings_of_the_session(world):
     assert world.quiet == {"1"}  # no question goes to the network
 
 
+def test_a_settings_file_behind_links_that_stayed_is_known(world):
+    world.write("v1/s.json", {})
+    (world.top / "latest").symlink_to("v1")
+    (world.top / "current").symlink_to("latest")
+    time.sleep(0.05)
+    world.session("--settings", str(world.top / "current" / "s.json"))
+    assert ready(world), world.lines()
+
+
 def test_no_question_to_claude_code_waits_long(world):
     real, waits = world.host.d.run, []
 
@@ -587,6 +615,30 @@ def test_claude_code_is_asked_in_the_first_folder_and_in_the_current_one(world):
     assert world.lines()[1].status == "missing"
     world.start = world.project / "src"
     assert world.lines()[1].status == "ok"
+
+
+def test_a_plugin_of_the_main_checkout_reaches_a_worktree_beside_it(world):
+    linked_worktree(world, data={"enabledPlugins": {PLUGIN: True, "other@x": True}})
+    main = {"scope": "local", "projectPath": str(world.top / "main")}
+    other = {"id": "other@x", "enabled": True, "installPath": "/no/such"}
+    world.rows = [{**ROW, **main}, {**other, **main}]
+    assert ready(world), world.lines()
+
+
+def test_a_plugin_of_the_first_folder_can_be_off_in_the_current_one(world):
+    """Claude Code lists it there as disabled, so it is not one that the list leaves out."""
+    world.write(LOCAL, {"enabledPlugins": {"other@x": True}})
+    world.start = world.top / "home"
+    row = {"id": "other@x", "installPath": "/no/such", "projectPath": str(world.project)}
+    real = world.host.ask
+    monkeypatch = world.monkeypatch
+
+    def ask(*given):
+        _, problems = real(*given)
+        return [ROW, {**row, "enabled": pathlib.Path.cwd() == world.project}], problems
+
+    monkeypatch.setattr(world.host, "ask", ask)
+    assert ready(world), world.lines()
 
 
 def test_the_folder_a_session_started_in_has_to_be_known(world):

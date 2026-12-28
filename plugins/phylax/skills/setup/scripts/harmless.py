@@ -31,6 +31,7 @@ _FLAGS = {
     "the check reads what it gives, and hands it to Claude Code": "--settings=1",
 }
 
+# Left out on purpose: those that change what a hook reads, such as the transcript.
 _VARIABLES = {
     "the check starts each call through it": "CLAUDE_CODE_SHELL_PREFIX",
     "picks the model, its provider or its effort": """
@@ -54,8 +55,10 @@ _VARIABLES = {
         CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_DISABLE_CLAUDE_MDS CLAUDE_CODE_DISABLE_CRON
         CLAUDE_CODE_DISABLE_BACKGROUND_TASKS CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS
         CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING CLAUDE_CODE_ENABLE_TASKS CLAUDE_CODE_SHELL
-        CLAUDE_CODE_SKIP_PROMPT_HISTORY CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR
-        CLAUDE_CODE_PLUGIN_PREFER_HTTPS""",
+        CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR CLAUDE_CODE_PLUGIN_PREFER_HTTPS""",
+    # Not in the docs, so judged by its name and by the `attribution` setting's sessionUrl.
+    "leaves the link to the session out of commits and pull requests": """
+        CLAUDE_CODE_SUPPRESS_SESSION_ATTRIBUTION""",
 }
 
 # The keys of the settings reference that are left out, on purpose: `agent` (an agent has tool rules
@@ -131,7 +134,8 @@ VARIABLES = {name for names in _VARIABLES.values() for name in names.split()}
 SETTINGS = {name for names in _SETTINGS.values() for name in names.split()}
 # Harmless while it is `false`, which is what Claude Code does without it.
 WHEN_FALSE = {"disableAllHooks", "allowManagedHooksOnly"}
-# Harmless where the session was started: the check and Claude Code then read the same folder.
+# Harmless where the session was started: the hooks, the check and Claude Code then read the same
+# folder.
 AT_START = {"CLAUDE_CONFIG_DIR", "CLAUDECODE"}
 # What Claude Code puts into each command it starts. It tells the command about the session, so it
 # changes nothing in the session itself.
@@ -139,8 +143,8 @@ IN_A_COMMAND = {
     *("CLAUDE_PID", "CLAUDE_EFFORT", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH"),
     *("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_BRIDGE_SESSION_ID"),
     *("CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"),
-    # Not in the docs; seen in commands of 2.1.357 and not in the session's own start.
+    # Not in the docs; seen in commands of 2.1.357, and neither in the session's own start nor in
+    # its settings.
     *("CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_PERSONS_COREDUMP_FILTER"),
     *("CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_STARTER_READS_FOLDER_SETTINGS"),
-    "CLAUDE_CODE_SUPPRESS_SESSION_ATTRIBUTION",
 }

@@ -99,6 +99,8 @@ def load(path: Path) -> dict:
         return {}
     if len(text) > LIMIT:
         raise ValueError("too large")
+    if not text.strip():
+        raise ValueError("the file is empty")
     return checked(plistlib.loads(text)) if path.suffix == ".plist" else parsed(text)
 
 
@@ -132,10 +134,11 @@ def registry(hive: str) -> dict:
     return parsed(found.group(1))
 
 
-def main_checkout(folder: Path, env: Mapping[str, str]) -> list[Path]:
+def main_checkout(folder: Path) -> list[Path]:
     """The main checkout of FOLDER's repository, whose local settings its worktrees use."""
     git = d.which("git")
     argv = [git or "git", "-C", str(folder), "rev-parse", "--git-common-dir"]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     code, out = d.run(argv, merge_stderr=False, env=env)
     if code == 0:
         return [Path(os.path.normpath(folder / out.strip())).parent]
@@ -162,10 +165,9 @@ def files(folders: Sequence[Path], user: Path) -> dict[Path, int]:
         drop_ins = top / "managed-settings.d"
         names = os.listdir(drop_ins) if drop_ins.exists() else []
         found.update({drop_ins / name: whose for name in names if name.endswith(".json")})
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     shared, local = Path(".claude/settings.json"), Path(".claude/settings.local.json")
     for folder in folders:
-        main = main_checkout(folder, env)
+        main = main_checkout(folder)
         for path in (folder / shared, folder / local, *(top / local for top in main)):
             found[path] = PROJECT
         for path in (top / name for top in (*folder.parents, *main) for name in (shared, local)):
@@ -351,9 +353,13 @@ def flags_of(process: Process) -> tuple[list[str], list[Problem]]:
 
 
 def changed_since(path: str, began: float | None) -> bool:
-    """Whether the file PATH, or the link it is, can have changed since the time BEGAN."""
+    """Whether the file PATH, or a link on the way to it, can have changed since the time BEGAN."""
     try:
-        times = os.lstat(path).st_ctime, os.stat(path).st_ctime
+        times, ways = [os.stat(path).st_ctime], [Path(path)]
+        for way in ways:  # a link adds the way it names
+            for link in filter(Path.is_symlink, (way, *way.parents)):
+                times.append(os.lstat(link).st_ctime)
+                ways.append(link.parent / os.readlink(link))
     except OSError:
         return True
     return began is None or max(times) > began
@@ -442,11 +448,14 @@ def look(start: Path, project: str) -> Look:
             plugins, found = ask(session, given, box)
             lists.append((folder, plugins))
             problems += found
-            shown = {r.get("id") for r in plugins if applies(r, folder)}
+            # One that is listed as off here can be on in the other folder.
+            here = [r for r in plugins if r.get("enabled") is False or applies(r, folder)]
+            shown = {r.get("id") for r in here}
             hidden = [i for i in settings.enabled if i not in shown and not i.endswith("@synced")]
             for name in hidden if plugins else ():
                 where = f"{name}, enabled in {settings.enabled[name]}"
-                why = f"{where}, is not in `claude plugin list`, which can miss a plugin that loads"
+                why = f"{where}, is not installed for {folder} in `claude plugin list`, which can"
+                why += " miss a plugin that loads"
                 problems.append(Problem(why, PLUGIN))
     finally:
         os.chdir(before)
@@ -531,10 +540,17 @@ def is_phylax(row: Mapping) -> bool:
 
 
 def applies(row: Mapping, start: Path) -> bool:
-    """Whether an install reaches sessions in START: a project's own reaches only that project."""
+    """Whether an install reaches sessions in START: a project's own reaches only that project and
+    the worktrees of its repository.
+    https://code.claude.com/docs/en/worktrees#what-worktrees-share-with-the-main-checkout"""
     project = row.get("projectPath")
-    folders = [os.path.realpath(folder) for folder in (start, *start.parents)]
-    return not project or os.path.realpath(project) in folders
+    if not project:
+        return True
+    try:
+        main = main_checkout(start)
+    except ValueError:  # files() names it
+        main = []
+    return os.path.realpath(project) in map(os.path.realpath, (start, *start.parents, *main))
 
 
 def installed(plugin: Path, seen: Look) -> d.Check:
@@ -556,7 +572,9 @@ def installed(plugin: Path, seen: Look) -> d.Check:
             return bad(str(exc), "fix: ask the user to reinstall that plugin with /plugin")
         ids = sorted({str(r.get("id")) for r in mine})
         if len(ids) != 1:
-            which = f"several are enabled ({', '.join(ids)})" if ids else "none is enabled here"
+            which = (
+                f"several are enabled ({', '.join(ids)})" if ids else f"none is enabled in {start}"
+            )
             return bad(f"a session runs one phylax, and {which}", ONE)
         if any(r.get("scope") == "project" and ids[0].endswith("@skills-dir") for r in mine):
             return bad("a project's own phylax runs only once you trust the folder", ONE)

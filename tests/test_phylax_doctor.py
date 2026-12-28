@@ -15,6 +15,7 @@ from conftest import (
     HOOK_PYTHON,
     MACHINE_PATH,
     ROOT,
+    SESSION_FILE,
     _load,
     claude_session,
     claude_stub,
@@ -63,11 +64,13 @@ def args(**on):
 
 @pytest.fixture
 def env(tmp_path):
-    proc = tmp_path / "proc"
-    proc.mkdir()
-    runtime = tmp_path / "run"
+    runtime, system = tmp_path / "run", tmp_path / "system"
     runtime.mkdir()
-    return {"PHYLAX_RESTART_PROC": str(proc), "XDG_RUNTIME_DIR": str(runtime)}
+    return {
+        "PHYLAX_RESTART_PROC": str(system),  # as doctor() makes it
+        "PHYLAX_RESTART_SESSIONS": str(system / "sessions"),
+        "XDG_RUNTIME_DIR": str(runtime),
+    }
 
 
 def doctor(tmp_path, argv, env, stubs=STUBS, links=("git",), extra=None):
@@ -104,6 +107,7 @@ def test_all_off_is_ready_and_checks_nothing_else(tmp_path, env):
         "proc",
         "launcher",
         "claude",
+        "session-file",
         "state-dir",
         "budget",
         "denied-calls",
@@ -144,6 +148,7 @@ def test_a_value_the_hooks_do_not_read_as_true_is_named_and_off(tmp_path, env, o
         "proc",
         "launcher",
         "claude",
+        "session-file",
         "state-dir",
         "budget",
         "denied-calls",
@@ -327,6 +332,49 @@ def test_state_dir_is_read_only_and_judged_by_state_ok(tmp_path, env):
     proc, found = doctor(tmp_path, args(restart_on_update=True), env)
     assert found["state-dir"][0] == "missing" and "symlink" in found["state-dir"][1]
     assert f"  fix: rm {path}" in proc.stdout.splitlines()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write anywhere")
+@pytest.mark.parametrize("runtime", ["gone", "locked", "rel", "a file"])
+def test_a_state_dir_that_cannot_be_made_is_missing(tmp_path, env, runtime):
+    """The hook would do nothing, and say nothing."""
+    (tmp_path / "locked").mkdir(mode=0o500)
+    # The hook starts in whatever folder the session is in, so one it made here is no use there.
+    (tmp_path / "rel" / os.path.basename(state_dir(env))).mkdir(parents=True, mode=0o700)
+    (tmp_path / "a file").write_text("")
+    where = runtime if runtime == "rel" else str(tmp_path / runtime)
+    proc, found = doctor(
+        tmp_path, args(restart_on_update=True), env, extra={"XDG_RUNTIME_DIR": where}
+    )
+    assert proc.returncode == 1 and found["state-dir"][0] == "missing"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write anywhere")
+def test_a_state_dir_the_hook_cannot_write_is_missing(tmp_path, env):
+    os.mkdir(state_dir(env), 0o500)
+    proc, found = doctor(tmp_path, args(restart_on_update=True), env)
+    assert found["state-dir"][0] == "missing"
+    assert f"  fix: chmod 700 {state_dir(env)}" in proc.stdout.splitlines()
+
+
+def test_the_session_file_is_looked_for_where_the_hook_looks(tmp_path, env):
+    """In the config folder of the session, and only when it is about this session."""
+    del env["PHYLAX_RESTART_SESSIONS"]
+    config = {"CLAUDE_CONFIG_DIR": str(tmp_path / "work")}
+
+    def line(folder, extra, **over):
+        path = tmp_path / folder / "sessions" / "42.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({**SESSION_FILE, **over}))
+        _, found = doctor(tmp_path, args(restart_on_update=True), env, extra=extra)
+        path.unlink()
+        return found["session-file"]
+
+    assert line("work", config) == ("ok", str(tmp_path / "work" / "sessions" / "42.json"))
+    assert line(".claude", {})[0] == "ok"
+    assert line(".claude", config)[0] == line("work", {})[0] == "missing"
+    assert line(".claude", {}, sessionId="another")[0] == "missing"
+    assert line(".claude", {}, procStart="8")[0] == "missing"
 
 
 def test_running_the_doctor_leaves_no_bytecode(tmp_path, env):

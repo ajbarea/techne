@@ -72,7 +72,9 @@ FAIL_CLOSED_ADDED = (2, 1, 295)
 TEST_GGSHIELD = "test_ggshield=true"
 HOOK_FALLBACK = "the command hook runs the guards on any version"
 RESTART_OFF = "restart_on_update is off"
-RESTART_LINES = ("proc", "launcher", "claude", "state-dir")
+RESTART_LINES = ("proc", "launcher", "claude", "session-file", "state-dir")
+# This session, which look() takes out of the environment: the hook gets both from Claude Code.
+PID, SESSION = (os.environ.get(name, "") for name in ("CLAUDE_PID", "CLAUDE_CODE_SESSION_ID"))
 NOT_SEEN = (
     "this check starts the hooks itself, so it cannot see whether Claude Code obeys them in this"
     " session, the guard mod at work, what a folder added with /add-dir switches on, or what the"
@@ -351,15 +353,31 @@ def launcher(platform: d.Platform) -> d.Check:
     return d.Check(d.MISSING, "launcher", detail, (*fixes, "fix: tmux new-session claude"))
 
 
+def session_file() -> d.Check:
+    """Judged by the hook's own live_session(), in the folder where the hook looks."""
+    module = stale_restart()
+    path = module.SESSIONS / f"{PID}.json"
+    if module.live_session(module.read_json(path), SESSION):
+        return d.Check(d.OK, "session-file", str(path))
+    detail = f"{path} does not describe this session, so the hook never restarts it"
+    return d.Check(d.MISSING, "session-file", detail, (host.NEW,))
+
+
 def state_dir() -> d.Check:
     """Judged by the hook's own state_ok(), without creating the directory."""
     module = stale_restart()
     path = module.STATE
     quoted = shlex.quote(str(path))
+    own = "set XDG_RUNTIME_DIR to a directory of your own"
+    lost = f"{path} is not a folder that the hook can make and find again; {own}"
+    if not path.is_absolute():
+        return d.Check(d.MISSING, "state-dir", lost)
     try:
         st = os.lstat(path)
     except FileNotFoundError:
-        return d.Check(d.OK, "state-dir", f"{path} is created on first use")
+        if os.access(path.parent, os.W_OK | os.X_OK):
+            return d.Check(d.OK, "state-dir", f"{path} is created on first use")
+        return d.Check(d.MISSING, "state-dir", lost)
     except OSError as exc:
         return d.Check(d.MISSING, "state-dir", f"{path}: {exc.strerror}")
     if stat.S_ISLNK(st.st_mode):
@@ -371,11 +389,10 @@ def state_dir() -> d.Check:
         return d.Check(
             d.MISSING,
             "state-dir",
-            f"{path} belongs to another user, so the hook ignores it;"
-            " set XDG_RUNTIME_DIR to a directory of your own",
+            f"{path} belongs to another user, so the hook ignores it; {own}",
         )
-    if not module.state_ok(path):
-        detail = f"{path} is open to other users"
+    if not module.state_ok(path) or not os.access(path, os.R_OK | os.W_OK | os.X_OK):
+        detail = f"{path} is open to other users, or not to you"
         return d.Check(d.MISSING, "state-dir", detail, (f"fix: chmod 700 {quoted}",))
     return d.Check(d.OK, "state-dir", str(path))
 
@@ -524,6 +541,7 @@ def checks(
             d.program(
                 platform, "claude", "claude", why="restart_on_update starts the claude on PATH"
             ),
+            d.guarded("session-file", True, session_file),
             d.guarded("state-dir", True, state_dir),
         ]
     else:

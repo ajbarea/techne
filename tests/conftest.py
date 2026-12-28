@@ -258,7 +258,13 @@ def run_doctor(
 
 
 # What a Bash command gets from Claude Code and the session's own process does not have.
-IN_A_COMMAND = ("CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET")
+IN_A_COMMAND = (
+    *("CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET"),
+    "CLAUDE_CODE_SESSION_ID",
+)
+# The file Claude Code keeps for that session, and its line in /proc.
+SESSION_FILE = {"pid": 42, "procStart": "7", "sessionId": "0b7c", "kind": "interactive"}
+STAT = f"42 (claude) S 1 {'0 ' * 17}7 0 0\n"
 
 
 def write_words(path: pathlib.Path, words: Iterable[str]) -> None:
@@ -267,7 +273,8 @@ def write_words(path: pathlib.Path, words: Iterable[str]) -> None:
 
 def claude_session(proc: pathlib.Path, stub: str, *flags: str, **env: str) -> Mapping[str, str]:
     """What a Bash command gets from the Claude Code session it runs in. The session is described in
-    PROC as in Linux's /proc: it starts now, with FLAGS and ENV, and its program is STUB."""
+    PROC as in Linux's /proc: it starts now, with FLAGS and ENV, and its program is STUB. Its
+    session file is in PROC too, which PHYLAX_RESTART_SESSIONS can name."""
     program, folder = proc.with_name(f"{proc.name}-claude"), proc / "42"
     shutil.rmtree(proc, ignore_errors=True)
     for process in (folder, proc / "self"):
@@ -281,9 +288,12 @@ def claude_session(proc: pathlib.Path, stub: str, *flags: str, **env: str) -> Ma
     write_words(folder / "cmdline", ["claude", *flags])
     write_words(folder / "environ", [f"{k}={v}" for k, v in env.items()])
     (folder / "exe").symlink_to(program)
+    (folder / "stat").write_text(STAT)
+    (proc / "sessions").mkdir()
+    (proc / "sessions" / "42.json").write_text(json.dumps(SESSION_FILE))
     socket = proc / "42.sock"
     socket.write_text("")
-    return {**env, **dict(zip(IN_A_COMMAND, ("42", "cli", str(socket)), strict=True))}
+    return {**env, **dict(zip(IN_A_COMMAND, ("42", "cli", str(socket), "0b7c"), strict=True))}
 
 
 def claude_stub(

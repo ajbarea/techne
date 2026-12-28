@@ -62,11 +62,11 @@ def check(
     stubs = {"claude": claude, "tmux": "echo 'tmux 3.4'"}
     if python:
         stubs["python3"] = python
-    proc, runtime, system = home / "proc", home / "run", home / "stub-system" / "proc"
-    for folder in (proc, runtime):
-        folder.mkdir(exist_ok=True)
+    runtime, system = home / "run", home / "stub-system" / "proc"
+    runtime.mkdir(exist_ok=True)
     base = {
-        "PHYLAX_RESTART_PROC": str(proc),
+        "PHYLAX_RESTART_PROC": str(system),
+        "PHYLAX_RESTART_SESSIONS": str(system / "sessions"),
         "XDG_RUNTIME_DIR": str(runtime),
         "TMUX_PANE": "%3",
         "GIT_CEILING_DIRECTORIES": str(home.parent),
@@ -449,11 +449,11 @@ def test_a_hook_runs_through_the_users_shell_prefix(tmp_path, plugin):
     """Claude Code gives each hook's command to CLAUDE_CODE_SHELL_PREFIX, which may not run it."""
     wrapper = tmp_path / "my logger"
 
-    def run(text, prefix):
+    def run(text, prefix, option="block_pkill_full"):
         wrapper.write_text(text)
         wrapper.chmod(0o755)
         env = {"CLAUDE_CODE_SHELL_PREFIX": prefix}
-        return check(plugin, tmp_path, options=["block_pkill_full"], env=env)[1]["block_pkill_full"]
+        return check(plugin, tmp_path, options=[option], env=env)[1][option]
 
     log = tmp_path / "log"
     runs = f'#!/bin/sh\necho "$1" >> {shlex.quote(str(log))}\nexec /bin/sh -c "$1"\n'
@@ -463,6 +463,12 @@ def test_a_hook_runs_through_the_users_shell_prefix(tmp_path, plugin):
     assert status == "missing" and "it went through" in detail
     status, detail = run(runs, "env X=1 sh -c")
     assert status == "missing" and "could not be tested: CLAUDE_CODE_SHELL_PREFIX" in detail
+    # The restart has to know the session's process, which such a wrapper stands in front of.
+    waits = '#!/bin/sh\n{}/bin/sh -c "$1"\nexit $?\n'
+    for text in (runs, waits.format("")):
+        assert run(text, str(wrapper), "restart_on_update")[0] == "ok"
+    status, detail = run(waits.format("unset CLAUDE_PID\n"), str(wrapper), "restart_on_update")
+    assert status == "missing" and "took another process for the session" in detail
 
 
 def test_a_guard_switched_off_in_this_repo_is_tested_and_named(tmp_path, plugin):
