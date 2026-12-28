@@ -18,7 +18,8 @@ Two entry points share one safety check:
 
 It never sends SIGKILL, refuses when the pid's start time no longer matches the plan, and
 closes or respawns a shell only when the old session was its one child. It moves a session only
-when every turn was seen in the transcript, since `--resume` would lose the others. The session
+when every turn was seen in the transcript and a resume would follow them, not those of another
+process with the same conversation. The session
 file and the transcript's lines are undocumented Claude Code state; when a field is missing or
 unexpected, the check fails closed. Runs on the system python3, so it stays compatible with 3.9.
 """

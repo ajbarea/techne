@@ -1042,7 +1042,7 @@ class Talk:
         *((script, "moves") for script in ("Cs", "sCs", "sRs", "sBs", "l", "ls", "Ls", "sLs")),
         *((script, "held") for script in ("L", "L-", "L-s", "LL")),
         *((script, "moves") for script in ("ks", "sks", "sK", "iis")),
-        *((script, "held") for script in ("m", "sm", "ms", "mss", "es", "ses", "ess", "mCs")),
+        *((script, "held") for script in ("sk", "m", "sm", "ms", "mss", "es", "ses", "ess", "mCs")),
         *((script, "held") for script in ("-", "s-", "-s", "s-s", "s-sss", "xs", "sxs")),
         *((script, "held") for script in ("p", "ps", "r", "rs", "sps", "srs", "s-Ks")),
         *((script, "held") for script in ("-Cs", "s-Cs", "-Rs", "s-Bs", "sC", "C", "")),
@@ -1119,10 +1119,26 @@ def test_a_transcript_replaced_in_the_middle_of_a_turn_is_noticed(tmux_env, how,
         talk.path.unlink()
     else:
         talk.path.write_text(old if how == "put back older" else "")
-    talk.say(reply_line("x" * 9000) + reply_line())
+    talk.say(reply_line("a") + reply_line("x" * 9000) + reply_line())
     talk.fire("Stop", **{**QUIET_TURN, "prompt_id": "p"})
     assert talk.idle() == "held"
     assert talk.play("s").idle() == "held"
+
+
+def test_what_was_checked_or_loaded_before_is_not_read_again(tmux_env):
+    """A gap that was there when this process resumed the conversation costs nothing now, and a
+    look at a transcript of hundreds of MB goes back one turn."""
+    talk = Talk(tmux_env, source=None)
+    talk.say(user_line("lost"), saved=False)
+    talk.say(reply_line())
+    talk.fire("SessionStart", source="resume")
+    talk.play("s")
+    first = talk.path.stat().st_size
+    talk.write('{"type": "mode"}\n' * 999)
+    talk.play("ss")
+    text = talk.path.read_text()
+    talk.path.write_text(text[: first - 999].replace("uuid", "gone") + text[first - 999 :])
+    assert talk.play("s").idle() == "moves"
 
 
 def test_a_turn_without_an_id_is_held(tmux_env):
@@ -1162,7 +1178,7 @@ def test_sessions_side_by_side_are_judged_apart(tmux_env, live, folders):
 
 
 @pytest.mark.parametrize("known_by", ["its session file", "the hook"])
-def test_a_conversation_open_in_two_processes_is_held(tmux_env, live, sr, known_by):
+def test_a_conversation_open_in_two_processes_is_held(tmux_env, live, sr, monkeypatch, known_by):
     """`--continue` twice: one file, and the resume follows whichever of them wrote last. The other
     can write between the last look and the signal. With another config folder that links to the
     same transcripts, only the hook knows of it."""
@@ -1175,6 +1191,7 @@ def test_a_conversation_open_in_two_processes_is_held(tmux_env, live, sr, known_
     assert talk.idle() == "held"
     assert "held: its conversation is open in process 4250 too" in hook_log(tmux_env)
     plan = {"sessions": str(tmux_env["sessions"]), "pid": 4242, "procStart": "777"}
+    monkeypatch.setattr(sr, "SESSIONS", tmux_env["home"])  # the window has its own environment
     assert "4250" in sr.last_look({**plan, "sessionId": SID})
     write_stat(tmux_env["proc"], 4250, "claude", 4000, "100")  # it ended, and the pid is reused
     assert talk.idle() == "moves"
@@ -1197,6 +1214,7 @@ COMMAND = user_line("command", "<command-name>/model</command-name>")
         (COMMAND, False, "held"),
         (user_line("theirs"), False, "held"),
         (reply_line("theirs"), False, "held"),
+        (user_line("theirs").replace("{", '{"parentUuid": null, ', 1), False, "held"),
         (user_line("theirs").replace("{", '{"isSidechain": true, ', 1), False, "moves"),
         ('{"type": "system"}\n', False, "moves"),
     ],
@@ -1299,8 +1317,10 @@ def test_a_record_that_cannot_be_kept_vouches_for_nothing(sr, env, live, monkeyp
     with pytest.raises(ZeroDivisionError):
         sr.watch(QUIET_TURN, "Stop", 4242)
     assert not path.exists() and "no full record" in sr.watch_blocker(live)
+    monkeypatch.undo()
     for cut_off in ('{"pid": 42', "{}"):
         path.write_text(cut_off)
+        assert sr.watched(QUIET_TURN, "Stop", sr.read_json(path)) == {"lost": sr.UNSEEN}
         assert "no full record" in sr.saved_blocker(live, env["sessions"])
 
 
