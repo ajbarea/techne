@@ -32,7 +32,7 @@ Install each with `/plugin install <plugin>@techne`, then run its setup.
 | Triage an idea against prior work | [`heuresis`](plugins/heuresis.md) | `/heuresis:setup` | `/heuresis:idea --now <your idea>` |
 | Read and draft Gmail across accounts | [`epistole`](plugins/epistole.md) | `/epistole:setup` | `/epistole:catch-me-up` |
 | Check a Brightspace course site | [`schole`](plugins/schole.md) | `/schole:setup` | `/schole:courses` |
-| Block attribution lines, guard commits, restart on update | [`phylax`](plugins/phylax.md) | switch options on in `/config`, then `/phylax:setup` | `/phylax:setup` shows what is on |
+| Block attribution lines, guard commits, restart on update | [`phylax`](plugins/phylax.md) | switch options on in `/config`, then `/phylax:setup` | `/phylax:setup` tests what is on |
 | Hear a gist of each reply (WSL2 only) | [`keryx`](plugins/keryx.md) | `keryx status` | speaks the next reply |
 
 Each plugin's page under [Plugins](plugins/techne.md) lists what it needs, its commands, and its fixes.

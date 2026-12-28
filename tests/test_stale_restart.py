@@ -38,7 +38,7 @@ QUIET_TURN = {
     "session_crons": [],
 }
 IDLE = {"hook_event_name": "Notification", "notification_type": "idle_prompt", "session_id": SID}
-WSL = {"WSL_DISTRO_NAME": "Ubuntu", "WT_SESSION": "x", "PHYLAX_RESTART_PARENT": "4242"}
+WSL = {"WSL_DISTRO_NAME": "Ubuntu", "WT_SESSION": "x", "CLAUDE_PID": "4242"}
 TMUX_STUB = (
     'case "$1" in display-message) echo "$STUB_PANE_PID" ;; '
     '*) echo "tmux $*" >> "$STUB_LOG" ;; esac'
@@ -105,9 +105,10 @@ def env(tmp_path, sr, monkeypatch):
     monkeypatch.setattr(sr, "PROC", proc)
     monkeypatch.setattr(sr, "STATE", state)
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+    for name in ("ANTHROPIC_MODEL", "CLAUDE_CONFIG_DIR", "CLAUDE_PID"):
+        monkeypatch.delenv(name, raising=False)
     sub = hook_env(
-        drop=("TMUX", "WT_", "WSL_", "ANTHROPIC_MODEL"),
+        drop=("TMUX", "WT_", "WSL_", "ANTHROPIC_MODEL", "CLAUDE_CONFIG_DIR", "CLAUDE_PID"),
         PATH=f"{bin_}:/usr/bin:/bin",
         HOME=str(home),
         PHYLAX_RESTART_SESSIONS=str(sessions),
@@ -249,10 +250,10 @@ def test_session_for_takes_only_the_hooks_parent(sr, env, monkeypatch):
     for pid in (4242, 4250):
         write_stat(env["proc"], pid, "claude", 1, str(pid))
         put_session(env, session(pid, str(pid)))
-    monkeypatch.setenv("PHYLAX_RESTART_PARENT", "4250")
+    monkeypatch.setenv("CLAUDE_PID", "4250")
     assert sr.session_for(SID)["pid"] == 4250
     assert sr.session_for("other") is None
-    monkeypatch.setenv("PHYLAX_RESTART_PARENT", "4241")  # no session file
+    monkeypatch.setenv("CLAUDE_PID", "4241")  # no session file
     assert sr.session_for(SID) is None
     put_session(env, session(4241, "1"))  # a file, but no such process
     assert sr.session_for(SID) is None
@@ -521,8 +522,12 @@ def test_tmux_pane(sr, value, pane):
 
 def test_resume_script_quotes_and_closes_on_marker(sr):
     plan = {"claude": "/bin/claude", "sessionId": SID, "flags": ["--plugin-dir", "/a b"]}
-    script = sr.resume_script(plan)
-    assert script.startswith(f"/bin/claude --resume {SID} --plugin-dir '/a b'; ")
+    script = sr.resume_script({**plan, "config": "/c d"})
+    resume = f"/bin/claude --resume {SID} --plugin-dir '/a b'; "
+    assert script.startswith(f"env 'CLAUDE_CONFIG_DIR=/c d' {resume}")
+    assert sr.resume_script({**plan, "config": None}).startswith(
+        f"env -u CLAUDE_CONFIG_DIR {resume}"
+    )
     assert '"${XDG_RUNTIME_DIR:-/tmp}/phylax-restart-$(id -u)/close-$$"' in script
     assert script.endswith('exec "$0" -l')
 
@@ -587,7 +592,7 @@ def tmux_env(env, live):
     """A stale idle session that is tmux pane %3's first process, with a logging tmux stub."""
     stub(env["bin"] / "tmux", TMUX_STUB)
     env["env"]["STUB_PANE_PID"] = "4242"
-    env["env"]["PHYLAX_RESTART_PARENT"] = "4242"
+    env["env"]["CLAUDE_PID"] = "4242"
     live["tmux"] = "work:@0.%3"
     put_session(env, live)
     write_cmdline(env["proc"], 4242, ["claude", "--model", "opus", "hello"])
@@ -613,6 +618,34 @@ def test_hook_launches_one_handoff_and_says_so(tmux_env):
     # A second idle_prompt while the handoff is pending launches nothing.
     assert run_hook(tmux_env, IDLE) is None
     assert len(calls(tmux_env)) == 1
+
+
+def test_a_session_with_a_config_folder_of_its_own_is_found_and_resumed_in_it(
+    tmux_env, live, old_claude
+):
+    """The window of the handoff can have another folder, or none."""
+    config, env = tmux_env["tmp"] / "work", tmux_env["env"]
+    (config / "sessions").mkdir(parents=True)
+    (config / "settings.json").write_text('{"model": "sonnet"}')
+    del env["PHYLAX_RESTART_SESSIONS"]
+    transcript = write_transcript(tmux_env["tmp"] / "t.jsonl", ["claude-sonnet-5-5"])
+    write_cmdline(tmux_env["proc"], 4242, ["claude"])
+    event = {**IDLE, "transcript_path": transcript}
+    own = {"CLAUDE_CONFIG_DIR": str(config)}
+    assert run_hook(tmux_env, event, own) is None
+    (config / "sessions" / "4242.json").write_text(json.dumps(live))
+    assert run_hook(tmux_env, event, own) is not None
+    plan = plan_of(tmux_env)
+    assert plan["config"] == str(config) and "--model" not in plan["flags"]
+
+    real = session(old_claude.pid, real_start(old_claude.pid))
+    (config / "sessions" / f"{old_claude.pid}.json").write_text(json.dumps(real))
+    write_turn(tmux_env, old_claude.pid, tasks=0)
+    kept = {key: plan[key] for key in ("config", "sessions")}
+    env["CLAUDE_CONFIG_DIR"] = str(tmux_env["tmp"] / "another")
+    proc = run_handoff(tmux_env, write_plan(tmux_env, old_claude.pid, **kept))
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert f"env CLAUDE_CONFIG_DIR={config} " in calls(tmux_env)[-1]
 
 
 def test_hook_plan_carries_the_live_effort_and_mode(tmux_env):
@@ -690,7 +723,7 @@ def test_hook_does_nothing_in_a_state_dir_it_does_not_own(tmux_env):
         tmux_env["state"].chmod(0o700)
 
 
-PARENT = {"PHYLAX_RESTART_PARENT": "4242"}
+PARENT = {"CLAUDE_PID": "4242"}
 
 
 def test_hook_notices_an_unsupported_terminal_once(env, live):
@@ -855,6 +888,8 @@ def write_plan(env, child_pid: int, **over) -> pathlib.Path:
         "version": OLD,
         "installed": NEW,
         "claude": str(env["bin"] / "claude"),
+        "config": None,
+        "sessions": str(env["sessions"]),
         "flags": ["--model", "opus"],
         "launcher": "wt",
         "tmux": None,
@@ -912,7 +947,8 @@ def test_handoff_stops_the_old_process_and_resumes(env, old_claude):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert old_claude.wait(timeout=5) == -signal.SIGTERM
     (call,) = calls(env)
-    assert call.startswith(f"shell -lic {env['bin']}/claude --resume {SID} --model opus; ")
+    resume = f"{env['bin']}/claude --resume {SID} --model opus; "
+    assert call.startswith(f"shell -lic env -u CLAUDE_CONFIG_DIR {resume}")
     assert not plan.exists()
 
 

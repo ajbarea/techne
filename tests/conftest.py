@@ -218,8 +218,12 @@ def run_doctor(
     home: pathlib.Path,
     cwd: pathlib.Path | None = None,
     env: Mapping[str, str] | None = None,
+    proc: pathlib.Path | None = None,
+    start: Mapping[str, str | None] | None = None,
 ) -> subprocess.CompletedProcess:
-    """Run a doctor the way the setup skill does: on the system python3, in a bare env."""
+    """Run a doctor the way the setup skill does: on the system python3, in a bare env. phylax's
+    looks for its session in PROC, a stand-in for /proc made by claude_session(). That session has
+    the same env, with START over it, where None takes a variable out."""
     base = {
         "PATH": path,
         "HOME": str(home),
@@ -228,14 +232,87 @@ def run_doctor(
         "TECHNE_DOCTOR_WSL": "0",
         "PLAYWRIGHT_BROWSERS_PATH": str(home / "ms-playwright"),
     }
+    argv = [str(script)]
+    env = {**base, **(env or {})}
+    if proc:
+        told = {k: v for k, v in env.items() if k not in IN_A_COMMAND} | dict(start or {})
+        words = [f"{name}={value}" for name, value in told.items() if value is not None]
+        write_words(proc / "42" / "environ", words)
+        folders = [str(script.parent), str(script.parents[3] / "_shared")]
+        # Whether later imports write caches is again up to the doctor.
+        code = (
+            f"import runpy, sys; sys.path[:0] = {folders}; sys.dont_write_bytecode = True;"
+            f" import installed, pathlib; installed.PROC = pathlib.Path({str(proc)!r});"
+            " sys.dont_write_bytecode = False; del sys.argv[0];"
+            " runpy.run_path(sys.argv[0], run_name='__main__')"
+        )
+        argv = ["-c", code, str(script)]
     return subprocess.run(
-        [HOOK_PYTHON, str(script), *args],
+        [HOOK_PYTHON, *argv, *args],
         cwd=cwd or home,
-        env={**base, **(env or {})},
+        env=env,
         capture_output=True,
         text=True,
         timeout=60,
     )
+
+
+# What a Bash command gets from Claude Code and the session's own process does not have.
+IN_A_COMMAND = (
+    *("CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET"),
+    "CLAUDE_CODE_SESSION_ID",
+)
+# The file Claude Code keeps for that session, and its line in /proc.
+SESSION_FILE = {"pid": 42, "procStart": "7", "sessionId": "0b7c", "kind": "interactive"}
+STAT = f"42 (claude) S 1 {'0 ' * 17}7 0 0\n"
+
+
+def write_words(path: pathlib.Path, words: Iterable[str]) -> None:
+    path.write_bytes(b"".join(os.fsencode(word) + b"\0" for word in words))
+
+
+def claude_session(proc: pathlib.Path, stub: str, *flags: str, **env: str) -> Mapping[str, str]:
+    """What a Bash command gets from the Claude Code session it runs in. The session is described in
+    PROC as in Linux's /proc: it starts now, with FLAGS and ENV, and its program is STUB. Its
+    session file is in PROC too, which PHYLAX_RESTART_SESSIONS can name."""
+    program, folder = proc.with_name(f"{proc.name}-claude"), proc / "42"
+    shutil.rmtree(proc, ignore_errors=True)
+    for process in (folder, proc / "self"):
+        (process / "ns").mkdir(parents=True)
+        (process / "ns" / "mnt").symlink_to("mnt:[1]")
+        (process / "root").symlink_to("/")
+        (process / "limits").write_text("Max processes 100 100 processes\n")
+        (process / "status").write_text("Name:\tx\nUmask:\t0022\nUid:\t1\t1\t1\t1\n")
+    program.write_text(f"#!/bin/sh\n{stub}\n")
+    program.chmod(0o755)
+    write_words(folder / "cmdline", ["claude", *flags])
+    write_words(folder / "environ", [f"{k}={v}" for k, v in env.items()])
+    (folder / "exe").symlink_to(program)
+    (folder / "stat").write_text(STAT)
+    (proc / "sessions").mkdir()
+    (proc / "sessions" / "42.json").write_text(json.dumps(SESSION_FILE))
+    socket = proc / "42.sock"
+    socket.write_text("")
+    return {**env, **dict(zip(IN_A_COMMAND, ("42", "cli", str(socket), "0b7c"), strict=True))}
+
+
+def claude_stub(
+    plugins: list[dict] | None, version: str = "2.1.296", invalid: Iterable[str] = ()
+) -> str:
+    """A stand-in for the claude command, whose `plugin list --json` names PLUGINS and whose
+    `doctor` names the INVALID settings, or the bad file the setup doctor makes to try it."""
+    listed = shlex.quote(json.dumps(plugins))
+    head = "Claude Code doctor\n\nInvalid settings\n"
+    bad = shlex.quote(head + "".join(f"- {line}\n" for line in invalid) + "\nend")
+    own = shlex.quote(head + "- settings.json \u203a disableAllHooks: Expected boolean\n\nend")
+    return f"""case "$*" in
+*"plugin list --json") printf '%s\\n' {listed} ;;
+*doctor)
+  line= file=$CLAUDE_CONFIG_DIR/settings.json
+  [ ! -f "$file" ] || IFS= read -r line < "$file"
+  case $line in *'"a text"'*) printf '%s\\n' {own} ;; *) printf '%s\\n' {bad} ;; esac ;;
+*) echo "{version} (Claude Code)" ;;
+esac"""
 
 
 def doctor_lines(proc: subprocess.CompletedProcess) -> dict[str, tuple[str, str]]:

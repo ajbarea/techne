@@ -1,10 +1,10 @@
 # phylax setup runbook
 
-This is the setup guide for phylax, written for an agent guiding a user. Every phylax option is off until the user switches it on. Run the doctor first; it prints each option's value and checks only what the options that are on need. The setup skill gives the doctor command.
+This is the setup guide for phylax, written for an agent guiding a user. Every phylax option is off until the user switches it on. Run the doctor first; it proves that each option that is on works, and checks only what those options need. The setup skill gives the doctor command.
 
 ## Rules
 
-- The doctor only reads. Run it again after each change.
+- The doctor changes no setting, repository or log of the user's. Its test calls use a temporary folder, which it deletes. Run it again after each change.
 - The user switches options on and off in `/config`, under the phylax plugin's options. Do not edit settings files for them.
 - The user runs every fix line that contains `sudo`, `xcode-select --install` or a Homebrew cask (a cask install asks for the admin password). In Claude Code they type it after `!`, for example `!sudo apt install tmux`.
 - You may run any other fix line after the user approves, such as the Claude Code installer, `claude update`, `rm` and `chmod`.
@@ -12,7 +12,19 @@ This is the setup guide for phylax, written for an agent guiding a user. Every p
 
 ## 1. Run the doctor
 
-The first lines are the options, one per option. `ok` means on; `n/a` means off, or not set, which is off. The lines after them check what the options need. A `missing` or `optional` line is followed by `fix:` lines. The last line is `result: ready`, or `result: missing` with the names of the required checks that failed. The doctor exits 0 when nothing required is missing.
+The first lines are the options, one per option. For each option that is on, the doctor starts the hook as `hooks/hooks.json` does and sends it at least one call it must act on and one it must leave alone. No command in these calls is run. It also compares every file in `hooks/` with the one this version ships.
+
+Nothing leaves the machine by default. When `GITGUARDIAN_API_KEY` is set and `ggshield` is installed, ggshield scans the user's commits, but the doctor tests `block_secrets` with gitleaks and says so on the `block_secrets` and `ggshield` lines. To test ggshield, add `test_ggshield=true` to the doctor command. That sends a made-up key to GitGuardian, so ask the user first.
+
+- `ok ... on and working` means every answer was right.
+- `missing ... on, but not working` names what was sent, what was expected and what came back.
+- `missing ... could not be tested` gives the reason.
+- `missing ... not proven` names what the doctor could not see.
+- `n/a` means off, not set (which is off), or switched off for every repo in the user's git config.
+
+The lines after them check what the options need. A `missing` or `optional` line is followed by `fix:` lines. The last line is `result: ready`, or `result: missing` with the names of the required checks that failed. The doctor exits 0 when nothing required is missing.
+
+Tell the user what `ready` does not prove, as the `not-seen` line says: the doctor starts the hooks itself, so it cannot see whether Claude Code obeys them in this session, and a few calls do not prove that a guard catches every form of a command.
 
 If the shell says `python3` is not found, the doctor cannot start. The user installs it with `sudo apt install python3` on Debian or Ubuntu, or `xcode-select --install` on macOS.
 
@@ -39,15 +51,21 @@ The user switches them on in `/config`. Then they run `/reload-plugins`, and you
 
 | Check | When it matters | What to do |
 | --- | --- | --- |
-| `mod` | a guard is on | Claude Code 2.1.287 or later runs the guards from a mod, and 2.1.288 fixed that mod breaking Bash in worktree subagents. An older version still runs them from the command hook, so this line is optional. Run the fix line after the user approves; `claude update` moves to the newest version, and the mod loads after the user restarts Claude Code. |
+| an option's own line | the option is on | Fix the other `missing` lines first: a guard fails while `python3`, `git` or `gitleaks` is missing. If the line stays, the installed copy is broken. The user reinstalls phylax in `/plugin`, then runs `/reload-plugins`. |
+| `hooks-file` | any option is on | A file in `hooks/` is not the one this version ships, and the line names it. The user reinstalls phylax in `/plugin`, then runs `/reload-plugins`. |
+| `hooks-on` | any option is on | `not proven` names each part of the session that `harmless.py` does not list: a settings key, start flag or `CLAUDE*` variable, or a settings file that is not read whole or has changed since the session read it. On macOS and Windows it is always `not proven`, since they do not show what the hooks get. It can still be harmless, so do not call it a fault. Follow the `fix:` line; the user decides whether to change a setting. Outside a Claude Code session the doctor cannot see the flags, so run it through the setup skill. All parts are in [What `ready` needs](https://ajbarea.github.io/techne/skills/phylax-setup/#what-ready-needs). |
+| `installed` | any option is on | `claude plugin list` does not show exactly one enabled phylax with the hooks the doctor tested. When it shows another copy, the user runs `/reload-plugins`, then you run the setup skill again. When it shows several, the user keeps one in `/plugin`. |
+| `mod` | a guard is on | Claude Code 2.1.287 or later runs the guards from a mod, and 2.1.288 fixed that mod breaking Bash in worktree subagents. An older version still runs them from the command hook, so this line is optional, as it is when the tested copy has no mod. The doctor does not run the mod. Run the fix line after the user approves; `claude update` moves to the newest version, and the mod loads after the user restarts Claude Code. |
 | `fail-closed` | a refusing guard is on | Claude Code 2.1.295 or later honours the hooks' `onFailure`, so a guard that crashes or times out refuses the call. An older version lets that call run, so this line is optional. Run the fix line after the user approves; `claude update` moves to the newest version. |
 | `python3` | any option is on | The hooks run on the system python3, 3.9 or newer. The user runs a `sudo` or `xcode-select --install` line with `!`. Run the `uv python install --default 3.12 && uv python update-shell` line after the user approves. |
 | `git` | a guard is on | The user runs the fix line with `!`. |
+| `ggshield` | block_secrets is on | `optional` when ggshield scans the user's commits and was not tested. See step 1. |
 | `proc` | restart_on_update is on | macOS and native Windows have no `/proc`. The user switches the option off there. |
 | `launcher` | restart_on_update is on | The restart works only in a session running inside tmux, or inside Windows Terminal under WSL. If tmux is missing, the user runs the install line with `!`. Then the user starts Claude Code inside tmux with `tmux new-session claude`, or under WSL opens it in Windows Terminal. |
 | `claude` | restart_on_update is on | The restart starts the `claude` on PATH. Run the fix line after the user approves. |
 | `budget` | budget_mode is on | `optional` until a snapshot exists: show the user the `fix:` line, which puts the snapshot in front of their status line command in `settings.json`, and edit it in only after they approve. `ok` names the level and the file read. |
-| `state-dir` | restart_on_update is on | Run the fix line it prints after the user approves. A folder owned by another user has no fix line; the user sets `XDG_RUNTIME_DIR` to a private folder. |
+| `session-file` | restart_on_update is on | The hook looks for `sessions/<pid>.json` in the session's `CLAUDE_CONFIG_DIR`, or in `~/.claude`, and does nothing without it. The user starts a new session. If the line stays, this Claude Code keeps the file elsewhere, and the user switches the option off. |
+| `state-dir` | restart_on_update is on | Run the fix line it prints after the user approves. A folder that belongs to another user or cannot be made has no fix line; the user sets `XDG_RUNTIME_DIR` to a private folder. |
 
 For `restart_on_update` under Windows Terminal, the old tab closes itself only with the shell snippet in [Restart on update](https://ajbarea.github.io/techne/configuration/#restart-on-update). Offer to show it.
 
