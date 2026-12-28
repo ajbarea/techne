@@ -67,7 +67,7 @@ SESSION_ID_RE = re.compile(r"[A-Za-z0-9-]+")
 SHELLS = {"bash", "zsh"}
 # Each message in a transcript names the one before it. The first one after a compaction names
 # that as its logical parent only.
-PARENT_RE = re.compile(rb'"(?:logicalP|p)arentUuid":\s*"([^"]+)"')
+PARENT_RE = re.compile(rb'"(logicalP|p)arentUuid":\s*"([^"]+)"')
 MODEL_RE = re.compile(r"claude-[a-z0-9.-]+")
 FAMILIES = ("opus", "sonnet", "haiku", "fable")
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}
@@ -75,6 +75,8 @@ MODES = {"default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions
 # Bytes of a transcript that one look reads, and the longest line it takes. A prompt with images
 # is one line, and an API request holds 32 MB at most.
 WINDOW, LONGEST_LINE = 4 << 20, 32 << 20
+# Bytes that tell a transcript from one put in its place.
+SEAM = 4096
 # How far before the end of the transcript a reply can start when its Stop hook runs.
 REPLY_ROOM = 1 << 20
 # Claude Code writes the transcript late (docs, hooks). A turn that is not there after this many
@@ -413,25 +415,50 @@ def in_transcript(mark: dict) -> int:
 
 def newest(path: str, place: int) -> int:
     """Where the last message after PLACE ends, or PLACE. A resume goes up from that message."""
-    for end, entry in entries(path, place):
-        place = place if entry.get("isSidechain") else end
+    try:
+        for end, entry in entries(path, place):
+            place = place if entry.get("isSidechain") else end
+    except OSError:
+        return 0
     return place
 
 
-def follows(path: str, tip: int, place: int) -> bool:
-    """The message that ends at TIP comes after the one that ends at PLACE, from parent to parent,
-    as a resume reads them. Another process can have added a branch of its own."""
-    with opened(path) as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
-        while tip > place:
-            begin = m.rfind(b"\n", 0, tip - 1) + 1
-            parent = PARENT_RE.search(m, begin, tip)
-            if parent is None:
-                return False
-            at = m.rfind(b'"uuid":"%s"' % parent[1], 0, begin)
-            if at < 0:
-                at = m.rfind(b'"uuid": "%s"' % parent[1], 0, begin)
-            tip = m.find(b"\n", at) + 1 if at >= 0 else 0
-        return tip == place
+def looked(path: str, at: int) -> dict:
+    """The transcript is known up to AT. The digest of what is before AT tells it from a file put
+    in its place, which can be longer, and to which ext4 gives the old inode number."""
+    last = b""
+    if at:
+        with opened(path) as f:
+            f.seek(max(0, at - SEAM))
+            last = f.read(min(at, SEAM))
+    return {"path": path, "done": at, "seam": hashlib.sha256(last).hexdigest()}
+
+
+def unbroken(mark: dict, tip: int, place: int) -> bool:
+    """Go up from the message that ends at TIP, as a resume does, from parent to parent. The reply
+    of MARK, which ends at PLACE, is on the way, and no message is missing from there up to what
+    was looked at before."""
+    path, done, reached = mark["path"], mark["done"], False
+    try:
+        if looked(path, done)["seam"] != mark["seam"]:
+            return False
+        with opened(path) as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            while True:
+                reached = reached or tip == place
+                if tip <= (done if reached else place):
+                    return reached
+                begin = m.rfind(b"\n", 0, tip - 1) + 1
+                parent = PARENT_RE.search(m, begin, tip)
+                if parent is None:  # the first message
+                    return reached
+                at = m.rfind(b'"uuid":"%s"' % parent[2], 0, begin)
+                if at < 0:
+                    at = m.rfind(b'"uuid": "%s"' % parent[2], 0, begin)
+                if at < 0:  # a resume does not need what is before a compaction
+                    return reached and parent[1] == b"logicalP"
+                tip = m.find(b"\n", at) + 1
+    except (OSError, ValueError):
+        return False
 
 
 def watch_path(pid: object, start: object) -> Path:
@@ -473,43 +500,54 @@ def watch(event: dict, name: str, pid: int) -> None:
 
 def watched(event: dict, name: str, seen: dict | None) -> dict | None:
     """SEEN after EVENT."""
-    if name == "SessionStart" and not seen:
-        new = {"lost": None, "prompt": None, "at": 0, "marks": []}
-        return new if event.get("source") in LOADED else None
-    if not seen:
-        return {"lost": UNSEEN}
-    if seen["lost"] or name == "SessionStart":
-        return seen
-    prompt, reply = event.get("prompt_id"), event.get("last_assistant_message")
-    if not isinstance(prompt, str):
-        return {"lost": "Claude Code gives hooks no prompt_id, which needs 2.1.196"}
     transcript = str(event.get("transcript_path"))
-    now, late, found = time.monotonic(), [], 0
-    for mark in seen["marks"]:
-        if os.path.basename(mark["path"]) == os.path.basename(transcript):
-            mark["path"] = transcript  # it moves with the session's folder
-        place = in_transcript(mark)
-        if place:
-            found = place if mark["path"] == transcript else found
-        else:
-            if now - mark["time"] > LAG:
-                return {"lost": f"a turn never reached transcript {mark['path']!a}"}
-            late.append(mark)
     try:
         size = os.stat(transcript).st_size
     except (OSError, ValueError):
         size = 0
+    if name == "SessionStart" and not seen:
+        new = {"lost": None, "prompt": None, "at": size, "marks": [], **looked(transcript, size)}
+        return new if event.get("source") in LOADED else None
+    if not seen:
+        return {"lost": UNSEEN}
+    if seen["lost"]:
+        return seen
+    if os.path.basename(seen["path"]) != os.path.basename(transcript):
+        start = 0 if name == "Stop" else size
+        seen = {**seen, "at": start, **looked(transcript, start)}
+    seen["path"] = transcript  # it moves with the session's folder
+    if name == "SessionStart":
+        return seen
+    prompt, reply = event.get("prompt_id"), event.get("last_assistant_message")
+    if not isinstance(prompt, str):
+        return {"lost": "Claude Code gives hooks no prompt_id, which needs 2.1.196"}
+    now, late, found = time.monotonic(), [], 0
+    for mark in seen["marks"]:
+        if os.path.basename(mark["path"]) == os.path.basename(transcript):
+            mark["path"] = transcript
+        place = in_transcript(mark)
+        if not place:
+            if now - mark["time"] > LAG:
+                return {"lost": f"a turn never reached transcript {mark['path']!a}"}
+            late.append(mark)
+            continue
+        if mark["reply"] and not unbroken(mark, place, place):
+            return {"lost": f"a turn is only in part in transcript {mark['path']!a}"}
+        if mark["path"] == transcript:
+            found = place
+            seen |= looked(transcript, place) if mark["reply"] else {}
     # What a turn writes comes after what was there at the event before it, and after what earlier
     # turns wrote late: two replies can read the same.
     before = max(found, seen["at"]) if name == "Stop" else size
-    mark = {"path": transcript, "time": now, "at": before, "prompt": None, "reply": None}
+    known = {key: seen[key] for key in ("path", "done", "seam")}
+    mark = {**known, "time": now, "at": before, "prompt": None, "reply": None}
     # A message sent while Claude works joins the running turn and carries its prompt_id.
     if prompt != seen["prompt"]:
         late.append({**mark, "prompt": prompt})
     if name == "Stop":
         text = digest(reply) if isinstance(reply, str) and reply.strip() else None
         late.append({**mark, "at": max(before, size - REPLY_ROOM), "reply": text})
-    return {"lost": None, "prompt": prompt, "at": size, "marks": late}
+    return {"lost": None, "prompt": prompt, "at": size, "marks": late, **known}
 
 
 UNSEEN = "phylax has no full record of its turns, so it cannot tell whether every one was saved"
@@ -547,12 +585,9 @@ def saved_blocker(session: dict, sessions: Path) -> str | None:
             return f"a turn is not in transcript {path!a}"
     if os.path.basename(path) != f"{session['sessionId']}.jsonl":
         return f"transcript {path!a} is not named after this session"
-    try:
-        if follows(path, newest(path, place), place):
-            return None
-    except (OSError, ValueError):
-        pass
-    return f"transcript {path!a} does not end with this session's last turn"
+    if not unbroken(marks[-1], newest(path, place), place):
+        return f"transcript {path!a} does not end with this session's last turn, whole"
+    return None
 
 
 NOT_NEWER = "installed version is not newer"

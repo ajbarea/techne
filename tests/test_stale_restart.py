@@ -12,6 +12,7 @@ import json
 import os
 import pathlib
 import pty
+import re
 import shlex
 import shutil
 import signal
@@ -207,7 +208,7 @@ def write_seen(env, sr, pid: int, start: str, path: str) -> None:
     """The hook has followed the process from its start, through the turn QUIET_TURN ends."""
     seen = None
     env["state"].mkdir(mode=0o700, exist_ok=True)
-    fresh = {"lost": None, "prompt": None, "at": 0, "marks": []}
+    fresh = {"lost": None, "prompt": None, "at": 0, "marks": [], **sr.looked(path, 0)}
     seen = sr.watched({**QUIET_TURN, "transcript_path": path}, "Stop", fresh)
     seen_path(env, pid, start).write_text(json.dumps(seen))
 
@@ -945,10 +946,13 @@ class Talk:
       s  a turn, saved                      -  a turn, not saved
       p  a turn of which only the prompt is saved     r  only the reply and tool results
       i  a turn that Esc ends, saved        x  one that Esc ends, not saved
+      e  a turn that Esc or an API error ends, saved but for its last messages
+      m  a turn, saved but for a message in the middle
       n  a turn started by Claude Code that runs no UserPromptSubmit hook, saved
       q  a turn with a message sent while Claude works, saved
       l  a turn whose reply is saved after its Stop hook, and L  after the next event's hook
-      C  /clear     R  /resume of another conversation     K  /compact     B  /branch
+      C  /clear     R  /resume of another conversation     B  /branch
+      K  /compact   k  one that names a message before it that was never saved
     """
 
     def __init__(self, env, source: str | None = "startup", pid: int = 4242, sid: str = SID):
@@ -996,9 +1000,10 @@ class Talk:
     def play(self, script: str) -> Talk:
         for step in script:
             self.n += 1
-            if step == "K":
+            if step in "Kk":
                 self.fire("SessionStart", source="compact")
-                cut = {"type": "system", "parentUuid": None, "logicalParentUuid": self.last}
+                named = self.last if step == "K" else "unsaved"
+                cut = {"type": "system", "parentUuid": None, "logicalParentUuid": named}
                 self.say(json.dumps(cut) + "\n" + user_line(f"compact-{self.n}", "summary"))
             elif step in "CRB":
                 source = {"C": "clear", "R": "resume", "B": "fork"}[step]
@@ -1013,13 +1018,13 @@ class Talk:
         tools = user_line(prompt, [{"type": "tool_result", "content": "x"}])
         if step != "n":
             self.fire("UserPromptSubmit", prompt_id=prompt, prompt="hi")
-        self.say(user_line(prompt), step in "spinqlL")
+        self.say(user_line(prompt), step in "spinqlLem")
         if step == "q":
             self.fire("UserPromptSubmit", prompt_id=prompt, prompt="and this")
         self.say(tools, step in "srinqlL")
-        if step in "ix":
+        if step in "ixe":
             return
-        reply = self.say(reply_line(), step in "srnq")
+        reply = self.say(reply_line(), step in "srnqm")
         self.late = reply if step == "l" else ""
         self.fire("Stop", **{**QUIET_TURN, "session_id": self.sid, "prompt_id": prompt})
         self.late = reply if step == "L" else ""
@@ -1036,6 +1041,8 @@ class Talk:
         *((script, "moves") for script in ("s", "sss", "is", "ns", "sn", "q", "sqs", "sKs")),
         *((script, "moves") for script in ("Cs", "sCs", "sRs", "sBs", "l", "ls", "Ls", "sLs")),
         *((script, "held") for script in ("L", "L-", "L-s", "LL")),
+        *((script, "moves") for script in ("ks", "sks", "sK", "iis")),
+        *((script, "held") for script in ("m", "sm", "ms", "mss", "es", "ses", "ess", "mCs")),
         *((script, "held") for script in ("-", "s-", "-s", "s-s", "s-sss", "xs", "sxs")),
         *((script, "held") for script in ("p", "ps", "r", "rs", "sps", "srs", "s-Ks")),
         *((script, "held") for script in ("-Cs", "s-Cs", "-Rs", "s-Bs", "sC", "C", "")),
@@ -1049,8 +1056,8 @@ def test_only_a_session_whose_every_turn_was_saved_moves(tmux_env, script, end):
     talk = Talk(tmux_env, source="resume").play(script)
     assert talk.idle() == end
     assert (len(calls(tmux_env)), "hook error" in hook_log(tmux_env)) == (end == "moves", False)
-    if set(script) & set("-xpr"):
-        assert "held: a turn " in hook_log(tmux_env)
+    if set(script) & set("-xprem"):
+        assert re.search("held: (a turn |.* last turn, whole)", hook_log(tmux_env))
 
 
 @pytest.mark.parametrize(
@@ -1087,6 +1094,35 @@ def test_a_late_reply_says_nothing_about_another_transcript(tmux_env):
     talk.late = talk.say(user_line("new") + reply_line(), saved=False)
     talk.fire("Stop", **{**QUIET_TURN, "session_id": talk.sid, "prompt_id": "new"})
     assert talk.idle() == "moves"
+
+
+def test_a_gap_is_not_forgotten(tmux_env):
+    """However much is saved after it."""
+    talk = Talk(tmux_env).play("em")
+    for _ in range(2):
+        talk.write('{"type": "mode"}\n' * (5 << 16))
+        talk.play("s")
+    assert talk.idle() == "held"
+    assert "held: a turn is only in part in transcript" in hook_log(tmux_env)
+
+
+@pytest.mark.parametrize("how", ["removed", "emptied", "put back older"])
+@pytest.mark.parametrize("script", ["", "s"])
+def test_a_transcript_replaced_in_the_middle_of_a_turn_is_noticed(tmux_env, how, script):
+    """It can be longer than before when the turn ends. ext4 gives a new file the old inode."""
+    talk = Talk(tmux_env).play("s")
+    old = talk.path.read_text()
+    talk.play(script).fire("UserPromptSubmit", prompt_id="p")
+    talk.say(user_line("p"))
+    talk.fire("UserPromptSubmit", prompt_id="p")  # a message sent while Claude works
+    if how == "removed":
+        talk.path.unlink()
+    else:
+        talk.path.write_text(old if how == "put back older" else "")
+    talk.say(reply_line("x" * 9000) + reply_line())
+    talk.fire("Stop", **{**QUIET_TURN, "prompt_id": "p"})
+    assert talk.idle() == "held"
+    assert talk.play("s").idle() == "held"
 
 
 def test_a_turn_without_an_id_is_held(tmux_env):
@@ -1180,7 +1216,7 @@ def test_a_turn_from_an_older_message_is_still_the_newest(tmux_env):
     """As after a rewind, or after another process wrote to the file and went."""
     talk = Talk(tmux_env).play("s")
     before = talk.last
-    talk.play("ss")
+    talk.play("s").write('{"type": "mode"}\n' * (5 << 16))
     talk.last = before
     assert talk.play("s").idle() == "moves"
 
