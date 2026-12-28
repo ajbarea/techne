@@ -121,7 +121,10 @@ def env(tmp_path, sr, monkeypatch):
         STUB_LOG=str(tmp_path / "stub.log"),
         SHELL="/bin/bash",
     )
+    saved = tmp_path / "saved.jsonl"
+    write_transcript(saved, [])
     return {
+        "transcript": str(saved),
         "sessions": sessions,
         "proc": proc,
         "bin": bin_,
@@ -574,6 +577,8 @@ def test_tmux_launch_argv_opens_a_window_in_the_same_session(sr, tmp_path):
 
 
 def run_hook(env, event: dict, extra_env: dict | None = None) -> dict | None:
+    """Every event names the saved transcript, as Claude Code's do, unless the test says else."""
+    event = {"transcript_path": env["transcript"], **event}
     proc = subprocess.run(
         [HOOK_PYTHON, str(SCRIPT)],
         input=json.dumps(event),
@@ -788,6 +793,49 @@ def test_hook_logs_nothing_for_a_held_session_with_no_update_waiting(env, sr, li
     assert hook_log(env) == ""
 
 
+def unsaved(env, how: str) -> str | None:
+    """A `transcript_path` with no conversation behind it."""
+    empty = env["tmp"] / "empty.jsonl"
+    empty.write_text("")
+    return {
+        "no field": None,
+        "empty field": "",
+        "no file": str(env["tmp"] / "gone.jsonl"),
+        "empty file": str(empty),
+        "folder": str(env["tmp"]),
+        "bad name": "a\0b",
+    }[how]
+
+
+UNSAVED = ("no field", "empty field", "no file", "empty file", "folder", "bad name")
+
+
+@pytest.mark.parametrize("how", UNSAVED)
+def test_a_session_with_no_saved_transcript_is_left_running(tmux_env, how):
+    """CLAUDE_CODE_SKIP_PROMPT_HISTORY=1 saves none, so `--resume` would find nothing."""
+    event = {**IDLE, "transcript_path": unsaved(tmux_env, how)}
+    assert run_hook(tmux_env, event) is None
+    assert run_hook(tmux_env, event) is None
+    assert calls(tmux_env) == []
+    assert not (tmux_env["state"] / f"plan-{SID}.json").exists()
+    assert hook_log(tmux_env).count(f"{SID} held: no saved transcript to resume") == 1
+    assert "hook error" not in hook_log(tmux_env)
+    # Saved after all: the session moves, and the plan names the file for the handoff.
+    assert run_hook(tmux_env, IDLE) is not None
+    assert plan_of(tmux_env)["transcript"] == tmux_env["transcript"]
+
+
+def test_a_relative_config_folder_holds_the_session(tmux_env, live):
+    """Such a folder is another one as soon as the session changes directory."""
+    env = tmux_env["env"]
+    del env["PHYLAX_RESTART_SESSIONS"]
+    relative = os.path.relpath(tmux_env["tmp"])
+    assert run_hook(tmux_env, IDLE, {"CLAUDE_CONFIG_DIR": relative}) is None
+    assert calls(tmux_env) == []
+    assert "held: CLAUDE_CONFIG_DIR is a relative path" in hook_log(tmux_env)
+    assert run_hook(tmux_env, IDLE, {"CLAUDE_CONFIG_DIR": str(tmux_env["tmp"])}) is not None
+
+
 def test_hook_skips_a_cwd_wt_cannot_pass(env, live):
     stub(env["bin"] / "wt.exe", 'echo "wt $*" >> "$STUB_LOG"')
     tab(env)
@@ -890,6 +938,7 @@ def write_plan(env, child_pid: int, **over) -> pathlib.Path:
         "claude": str(env["bin"] / "claude"),
         "config": None,
         "sessions": str(env["sessions"]),
+        "transcript": env["transcript"],
         "flags": ["--model", "opus"],
         "launcher": "wt",
         "tmux": None,
@@ -987,6 +1036,53 @@ def test_handoff_rechecks_the_turn(env, old_claude):
     proc = run_handoff(env, write_plan(env, old_claude.pid))
     assert proc.returncode == 1
     assert old_claude.poll() is None
+
+
+@pytest.mark.parametrize("how", UNSAVED)
+def test_handoff_rechecks_the_transcript(env, old_claude, how):
+    put_real_session(env, old_claude)
+    proc = run_handoff(env, write_plan(env, old_claude.pid, transcript=unsaved(env, how)))
+    assert (proc.returncode, proc.stderr) == (1, "")
+    assert "Not restarting: no saved transcript to resume" in proc.stdout
+    assert old_claude.poll() is None
+    assert calls(env) == []
+    assert "handoff refused: no saved transcript to resume" in hook_log(env)
+    assert not (env["state"] / f"declined-{SID}").exists()
+
+
+def test_a_plan_from_before_the_transcript_check_stops_nothing(env, old_claude):
+    """An older hook wrote it, and this file runs it after a plugin update."""
+    put_real_session(env, old_claude)
+    path = write_plan(env, old_claude.pid)
+    plan = json.loads(path.read_text())
+    del plan["transcript"]
+    path.write_text(json.dumps(plan))
+    proc = run_handoff(env, path)
+    assert (proc.returncode, proc.stderr) == (1, "")
+    assert "Not restarting: no saved transcript to resume" in proc.stdout
+    assert old_claude.poll() is None
+    assert not path.exists()
+
+
+@pytest.mark.serial
+def test_a_transcript_that_goes_during_the_countdown_keeps_the_session(env, old_claude):
+    put_real_session(env, old_claude)
+    proc = subprocess.Popen(
+        [HOOK_PYTHON, "-u", str(SCRIPT), "handoff", str(write_plan(env, old_claude.pid))],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        text=True,
+        env={**env["env"], "PHYLAX_RESTART_PROC": "/proc", "PHYLAX_RESTART_COUNTDOWN": "3"},
+    )
+    assert proc.stdout is not None
+    # Its first line comes after the plan is read and before the countdown.
+    assert proc.stdout.readline().startswith("phylax: moving")
+    os.unlink(env["transcript"])
+    out, _ = proc.communicate(timeout=20)
+    assert proc.returncode == 1
+    assert "Not restarting: no saved transcript to resume" in out
+    assert old_claude.poll() is None
+    assert calls(env) == []
 
 
 def test_handoff_refuses_a_shared_state_dir(env, old_claude):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Restart an idle Claude Code session onto the installed binary, keeping the conversation.
+"""Restart an idle Claude Code session onto the installed binary, from its saved transcript.
 
 Two entry points share one safety check:
 
@@ -16,7 +16,8 @@ Two entry points share one safety check:
   its own window, from the session's launch directory.
 
 It never sends SIGKILL, refuses when the pid's start time no longer matches the plan, and
-closes or respawns a shell only when the old session was its one child. The session file is
+closes or respawns a shell only when the old session was its one child. A session with no
+saved transcript is left running, since `--resume` would not find it. The session file is
 undocumented Claude Code state; when a field is missing or unexpected, the check fails
 closed. Runs on the system python3, so it stays compatible with 3.9.
 """
@@ -325,6 +326,28 @@ def turn_blocker(session: dict) -> str | None:
         # Session crons (/loop, CronCreate) live in the process and end with it.
         return f"session crons: {turn.get('crons')}"
     return None
+
+
+def folder_blocker() -> str | None:
+    """Why the session file cannot be relied on, or None. The setup doctor calls it too."""
+    if SESSIONS.is_absolute():
+        return None
+    return "CLAUDE_CONFIG_DIR is a relative path, so it moves with the current folder"
+
+
+def transcript_blocker(path: object) -> str | None:
+    """Why `--resume` would find no conversation, or None.
+
+    Claude Code writes no transcript with CLAUDE_CODE_SKIP_PROMPT_HISTORY set. It writes
+    late, not never, so one that lags is there by the time a session has gone idle.
+    """
+    try:
+        st = os.stat(path) if isinstance(path, str) else None
+    except (OSError, ValueError):
+        st = None
+    if st and stat.S_ISREG(st.st_mode) and st.st_size:
+        return None
+    return f"no saved transcript to resume (transcript_path: {path!a})"
 
 
 def version_blocker(running: object, installed: str | None) -> str | None:
@@ -705,7 +728,8 @@ def hook() -> int:
     if process_blocker(session):
         return 0
     assert session is not None
-    held = turn_blocker(session)
+    transcript = event.get("transcript_path")
+    held = turn_blocker(session) or folder_blocker() or transcript_blocker(transcript)
     if held:
         log_held(session_id, session, held)
         return 0
@@ -748,9 +772,10 @@ def hook() -> int:
         "claude": claude,
         "config": os.environ.get("CLAUDE_CONFIG_DIR"),
         "sessions": str(SESSIONS),
+        "transcript": transcript,
         "flags": resume_flags(
             flags,
-            event.get("transcript_path"),
+            transcript,
             last_turn(session_id),
             cwd,
             process_env(session["pid"], "ANTHROPIC_MODEL"),
@@ -953,6 +978,8 @@ def _handoff(plan: dict, plan_path: Path) -> int:
         session_blocker(session if planned else None)
         or version_blocker(plan["version"], installed_version(plan["claude"]))
         or (None if os.path.isdir(plan["cwd"]) else f"{plan['cwd']} no longer exists")
+        # Last, so nearest to the signal. A plan from an older hook has none, and is refused.
+        or transcript_blocker(plan.get("transcript"))
     )
     if why:
         log(f"{sid} handoff refused: {why}")

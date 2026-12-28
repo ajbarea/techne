@@ -133,13 +133,15 @@ Its limits:
 
 ## Restart on update
 
-Claude Code updates itself on disk, but an open session keeps running the old binary until you restart it. With `restart_on_update` switched on in `/config`, phylax restarts an idle session onto the installed version and keeps the conversation.
+Claude Code updates itself on disk, but an open session keeps running the old binary until you restart it. With `restart_on_update` switched on in `/config`, phylax restarts an idle session onto the installed version and resumes the conversation from its saved transcript. A session that has none is left running.
 
 It runs on the `idle_prompt` notification, which Claude Code sends about a minute after a turn ends, and only when you appear to be away from that terminal and have not typed since. A session in the tab you are looking at is not restarted, and Claude Code does not send the notification again when you leave later, so that session moves after its next reply. The hook goes ahead only when all of these hold:
 
 - The `claude` on `PATH` is a newer version than the session runs. A session on a newer build is never moved to an older one.
 - The session's own `sessions/<pid>.json`, in its `CLAUDE_CONFIG_DIR` or else in `~/.claude`, reads `idle`, the session is interactive, and its pid still belongs to the process that wrote the file.
 - The session's last turn, ended in this same process, finished with no background task or subagent running and no session cron (`/loop`, CronCreate) scheduled, as the `Stop` hook reports them. A session cron ends with the process, so a session that has one is not restarted. Submitting a prompt clears that record until the turn ends, so a turn you interrupt with Esc, which skips `Stop`, leaves nothing to go on, and the session waits for its next completed turn.
+- The session's transcript, which Claude Code names to the hook as [`transcript_path`](https://code.claude.com/docs/en/hooks#common-input-fields), is a file with something in it. Without one, `--resume` [would not find the session](https://code.claude.com/docs/en/errors#transcript-saving-is-off-skip-prompt-history), as with `CLAUDE_CODE_SKIP_PROMPT_HISTORY=1`.
+- `CLAUDE_CONFIG_DIR`, when set, is an absolute path. A relative one names another folder once the session changes directory.
 
 It then opens a new tmux window, when the session runs in tmux, or a new Windows Terminal tab, when it runs in WSL. That window counts down 15 seconds, and any key cancels. A cancel holds until the next update. When the countdown ends, the handoff checks every condition again, then:
 
@@ -151,7 +153,7 @@ The resumed session keeps the effort and permission mode its last turn ended wit
 
 When Claude exits in the new tab, you are left in a login shell, as before.
 
-When a newer version is installed but the last turn holds the session (a background task, a subagent or a session cron still running, no completed turn recorded, or the turn recorded by another process), the hook writes the reason to its log, `$XDG_RUNTIME_DIR/phylax-restart-<uid>/log`. Each hold is logged once, and again when its reason changes or after it has lifted, so the log answers why a session has not moved.
+When a newer version is installed but something holds the session (a background task, a subagent or a session cron still running, no completed turn recorded, the turn recorded by another process, no saved transcript, or a relative `CLAUDE_CONFIG_DIR`), the hook writes the reason to its log, `$XDG_RUNTIME_DIR/phylax-restart-<uid>/log`. Each hold is logged once, and again when its reason changes or after it has lifted, so the log answers why a session has not moved.
 
 A launcher that fails (tmux or `wt.exe` exiting non-zero) frees the next idle prompt to try again. A launch that reports success but whose handoff never runs, such as a Windows Terminal tab that timed out, holds that session for 10 minutes before the next attempt.
 
@@ -179,6 +181,7 @@ Without it, the handoff sends the shell SIGHUP, and the tab stays open showing t
 ### Limits
 
 - The session file is undocumented Claude Code state. When a field is missing or changes meaning, the check fails and nothing restarts.
+- The resumed session holds what its transcript holds. A message that Claude Code could not save, for example [on a full disk](https://code.claude.com/docs/en/errors#transcript-writes-are-failing), is lost on restart.
 - Text typed into the prompt but not sent is lost on restart. The countdown takes focus, so a key pressed in the new tab cancels the restart.
 - A session whose directory path contains `;` is not restarted under Windows Terminal, which reads `;` as a separator between its own commands.
 - `restart_on_update` works on Linux and WSL only, since it reads `/proc`. It needs `python3` 3.9 or newer, and `tmux`, or `wt.exe` under WSL. It keeps its state and a log in `$XDG_RUNTIME_DIR/phylax-restart-<uid>/`, or under `/tmp` when that is unset, and does nothing unless that directory is yours and private.

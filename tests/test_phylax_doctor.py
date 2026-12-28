@@ -377,6 +377,18 @@ def test_the_session_file_is_looked_for_where_the_hook_looks(tmp_path, env):
     assert line(".claude", {}, procStart="8")[0] == "missing"
 
 
+def test_a_relative_config_folder_is_missing(tmp_path, env):
+    """The hook finds nothing there once the session stands in another folder."""
+    del env["PHYLAX_RESTART_SESSIONS"]
+    path = tmp_path / "work" / "sessions" / "42.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(SESSION_FILE))
+    extra = {"CLAUDE_CONFIG_DIR": os.path.relpath(tmp_path / "work")}
+    proc, found = doctor(tmp_path, args(restart_on_update=True), env, extra=extra)
+    assert proc.returncode == 1 and found["session-file"][0] == "missing"
+    assert "CLAUDE_CONFIG_DIR is a relative path" in found["session-file"][1]
+
+
 def test_running_the_doctor_leaves_no_bytecode(tmp_path, env):
     plugin = tmp_path / "plugin" / "phylax"
     shutil.copytree(

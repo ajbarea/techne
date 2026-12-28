@@ -357,6 +357,9 @@ def session_file() -> d.Check:
     """Judged by the hook's own live_session(), in the folder where the hook looks."""
     module = stale_restart()
     path = module.SESSIONS / f"{PID}.json"
+    why = module.folder_blocker()
+    if why:
+        return d.Check(d.MISSING, "session-file", f"{why}; use an absolute path", (host.NEW,))
     if module.live_session(module.read_json(path), SESSION):
         return d.Check(d.OK, "session-file", str(path))
     detail = f"{path} does not describe this session, so the hook never restarts it"
