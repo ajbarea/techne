@@ -17,6 +17,7 @@ import shutil
 import signal
 import subprocess
 import time
+import uuid
 
 import pytest
 from conftest import HOOK_PYTHON, _load, hook_env, hook_handlers, hook_shell
@@ -174,10 +175,27 @@ def reply_line(text: str = SAID, model: str = "claude-opus-5-5") -> str:
     return json.dumps({"type": "assistant", "message": message}) + "\n"
 
 
+OLDER = user_line("older") + reply_line()
+
+
+def chained(text: str, after: str | None = None) -> tuple[str, str | None]:
+    """TEXT as Claude Code writes it, each message naming the one before it, from AFTER on; and
+    the last one's id."""
+    out = []
+    for line in text.splitlines(keepends=True):
+        if '"message"' in line or '"system"' in line:
+            entry = {"parentUuid": after, **json.loads(line), "uuid": str(uuid.uuid4())}
+            after = entry["uuid"]
+            line = json.dumps(entry, separators=(",", ":")) + "\n"
+        out.append(line)
+    return "".join(out), after
+
+
 def write_transcript(path: pathlib.Path, models: list[str]) -> str:
     """The turn QUIET_TURN ends, in replies by MODELS."""
     replies = [reply_line(model=m) for m in models or ["<synthetic>"]]
-    path.write_text(user_line() + "".join(replies) + '{"type": "system", "content": "assistant"}\n')
+    end = '{"type": "system", "content": "assistant"}\n'
+    path.write_text(chained(user_line() + "".join(replies) + end)[0])
     return str(path)
 
 
@@ -189,8 +207,8 @@ def write_seen(env, sr, pid: int, start: str, path: str) -> None:
     """The hook has followed the process from its start, through the turn QUIET_TURN ends."""
     seen = None
     env["state"].mkdir(mode=0o700, exist_ok=True)
-    fresh = {"pid": pid, "lost": None, "prompt": None, "at": 0, "marks": []}
-    seen = sr.watched({**QUIET_TURN, "transcript_path": path}, "Stop", pid, fresh)
+    fresh = {"lost": None, "prompt": None, "at": 0, "marks": []}
+    seen = sr.watched({**QUIET_TURN, "transcript_path": path}, "Stop", fresh)
     seen_path(env, pid, start).write_text(json.dumps(seen))
 
 
@@ -851,7 +869,7 @@ UNREAD = ("no field", "no file", "dangling link", "folder", "pipe", "locked", "b
 HOLLOW = {
     "empty": "",
     "one byte": "x",
-    "cut line": user_line() + reply_line()[:-9],
+    "cut line": chained(user_line() + reply_line())[0][:-9],
     "NULs": "\0" * 4096,
     "metadata only": f'{{"type": "last-prompt", "promptId": "{PROMPT}", "lastPrompt": "user"}}\n',
     "not an object": '["assistant"]\n["user"]\n',
@@ -885,7 +903,7 @@ def unsaved(env, how: str) -> str:
     elif how == "pipe":
         os.mkfifo(path)
     elif how != "no file":
-        path.write_text(HOLLOW.get(how, user_line() + reply_line()))
+        path.write_text(HOLLOW.get(how, chained(user_line() + reply_line())[0]))
     if how == "locked":
         path.chmod(0)
     return str(path)
@@ -935,12 +953,14 @@ class Talk:
 
     def __init__(self, env, source: str | None = "startup", pid: int = 4242, sid: str = SID):
         self.env, self.pid, self.sid, self.n, self.late = env, pid, sid, 0, ""
+        self.last: str | None = None  # the newest message, saved or not
         (env["state"] / f"turn-{sid}.json").unlink(missing_ok=True)
         for path in env["state"].glob(f"saved-{pid}-*.json"):
             path.unlink()
         self.path = env["tmp"] / "projects" / f"{sid}.jsonl"
         self.path.parent.mkdir(exist_ok=True)
-        self.path.write_text(user_line("older") + reply_line())  # a conversation that is resumed
+        self.path.write_text("")
+        self.say(OLDER)  # a conversation that is resumed
         if source:
             self.fire("SessionStart", source=source)
 
@@ -957,12 +977,20 @@ class Talk:
         with self.path.open("a") as f:
             f.write(text)
 
+    def say(self, text: str, saved: bool = True) -> str:
+        text, self.last = chained(text, self.last)
+        self.write(text if saved else "")
+        return text
+
     def move(self, sid: str, source: str) -> None:
         self.fire("SessionEnd", reason={"clear": "clear"}.get(source, "resume"))
         old = json.loads((self.env["sessions"] / f"{self.pid}.json").read_text())
         put_session(self.env, {**old, "sessionId": sid})
+        saved = self.path.read_text() if source == "fork" else ""
         self.sid, self.path = sid, self.path.with_name(f"{sid}.jsonl")
-        self.path.touch()
+        self.path.write_text(saved)
+        self.last = self.last if saved else None
+        self.say(OLDER if source == "resume" else "")
         self.fire("SessionStart", source=source)
 
     def play(self, script: str) -> Talk:
@@ -970,7 +998,8 @@ class Talk:
             self.n += 1
             if step == "K":
                 self.fire("SessionStart", source="compact")
-                self.write(user_line(f"compact-{self.n}", "summary"))
+                cut = {"type": "system", "parentUuid": None, "logicalParentUuid": self.last}
+                self.say(json.dumps(cut) + "\n" + user_line(f"compact-{self.n}", "summary"))
             elif step in "CRB":
                 source = {"C": "clear", "R": "resume", "B": "fork"}[step]
                 self.move(f"{self.n:08d}-2222-3333-4444-555555555555", source)
@@ -980,18 +1009,17 @@ class Talk:
 
     def turn(self, step: str) -> None:
         # Every reply reads the same, as "Done." does, so an earlier one must not count.
-        prompt, reply = f"prompt-{self.n}", reply_line()
+        prompt = f"prompt-{self.n}"
         tools = user_line(prompt, [{"type": "tool_result", "content": "x"}])
         if step != "n":
             self.fire("UserPromptSubmit", prompt_id=prompt, prompt="hi")
-        self.write(user_line(prompt) if step in "spinqlL" else "")
+        self.say(user_line(prompt), step in "spinqlL")
         if step == "q":
             self.fire("UserPromptSubmit", prompt_id=prompt, prompt="and this")
-        self.write(tools if step in "srinqlL" else "")
+        self.say(tools, step in "srinqlL")
         if step in "ix":
             return
-        if step in "srnq":
-            self.write(reply)
+        reply = self.say(reply_line(), step in "srnq")
         self.late = reply if step == "l" else ""
         self.fire("Stop", **{**QUIET_TURN, "session_id": self.sid, "prompt_id": prompt})
         self.late = reply if step == "L" else ""
@@ -1050,13 +1078,13 @@ def test_a_late_reply_says_nothing_about_another_transcript(tmux_env):
     """Its place in the old conversation's long file is past the end of the new one."""
     tmux_env["lag"] = "60"
     talk = Talk(tmux_env)
-    talk.write(user_line("long", "x" * 9000))
+    talk.say(user_line("long", "x" * 9000))
     talk.turn("p")
     old = talk.path
     talk.play("C").fire("UserPromptSubmit", prompt_id="new")
     with old.open("a") as f:
         f.write(reply_line())
-    talk.late = user_line("new") + reply_line()
+    talk.late = talk.say(user_line("new") + reply_line(), saved=False)
     talk.fire("Stop", **{**QUIET_TURN, "session_id": talk.sid, "prompt_id": "new"})
     assert talk.idle() == "moves"
 
@@ -1097,17 +1125,64 @@ def test_sessions_side_by_side_are_judged_apart(tmux_env, live, folders):
     assert (two.idle(), one.idle()) == ("held", "moves")
 
 
-def test_two_processes_with_one_conversation_are_judged_apart(tmux_env, live):
-    """`--resume` twice: both write to one file, and only one of them saves."""
+@pytest.mark.parametrize("known_by", ["its session file", "the hook"])
+def test_a_conversation_open_in_two_processes_is_held(tmux_env, live, sr, known_by):
+    """`--continue` twice: one file, and the resume follows whichever of them wrote last. The other
+    can write between the last look and the signal. With another config folder that links to the
+    same transcripts, only the hook knows of it."""
+    write_stat(tmux_env["proc"], 4250, "claude", 4000, "99")
+    if known_by == "the hook":
+        Talk(tmux_env, pid=4250)
+    else:
+        put_session(tmux_env, {**live, "pid": 4250, "procStart": "99", "kind": "print"})
+    talk = Talk(tmux_env).play("s")
+    assert talk.idle() == "held"
+    assert "held: its conversation is open in process 4250 too" in hook_log(tmux_env)
+    plan = {"sessions": str(tmux_env["sessions"]), "pid": 4242, "procStart": "777"}
+    assert "4250" in sr.last_look({**plan, "sessionId": SID})
+    write_stat(tmux_env["proc"], 4250, "claude", 4000, "100")  # it ended, and the pid is reused
+    assert talk.idle() == "moves"
+
+
+def test_a_process_that_left_the_conversation_does_not_hold_it(tmux_env, live):
     write_stat(tmux_env["proc"], 4250, "claude", 4000, "99")
     put_session(tmux_env, {**live, "pid": 4250, "procStart": "99"})
-    one, two = Talk(tmux_env), Talk(tmux_env, pid=4250)
-    two.n = 50
-    one.play("s")
-    two.play("-")
-    assert two.idle() == "held"
-    one.play("s")
-    assert one.idle() == "moves"
+    Talk(tmux_env, pid=4250).play("C")
+    assert Talk(tmux_env).play("s").idle() == "moves"
+
+
+COMMAND = user_line("command", "<command-name>/model</command-name>")
+
+
+@pytest.mark.parametrize(
+    ("line", "own", "end"),
+    [
+        (COMMAND, True, "moves"),
+        (COMMAND, False, "held"),
+        (user_line("theirs"), False, "held"),
+        (reply_line("theirs"), False, "held"),
+        (user_line("theirs").replace("{", '{"isSidechain": true, ', 1), False, "moves"),
+        ('{"type": "system"}\n', False, "moves"),
+    ],
+)
+def test_the_newest_message_must_follow_this_sessions_last_turn(tmux_env, line, own, end):
+    """The resume goes up from the newest one. A second process, gone by now, left a turn that Esc
+    ended, or a local command, which no hook tells of. A subagent's message does not count."""
+    talk = Talk(tmux_env)
+    before = talk.last
+    talk.play("ss")
+    talk.write(chained(line, talk.last if own else before)[0])
+    assert talk.idle() == end
+    assert ("does not end with this session's last turn" in hook_log(tmux_env)) == (end == "held")
+
+
+def test_a_turn_from_an_older_message_is_still_the_newest(tmux_env):
+    """As after a rewind, or after another process wrote to the file and went."""
+    talk = Talk(tmux_env).play("s")
+    before = talk.last
+    talk.play("ss")
+    talk.last = before
+    assert talk.play("s").idle() == "moves"
 
 
 @pytest.mark.parametrize("size", [0, 1 << 20, 9 << 20])
@@ -1117,7 +1192,7 @@ def test_a_turn_is_found_wherever_the_file_has_grown_to(tmux_env, sr, size):
     talk = Talk(tmux_env)
     talk.write(filler)
     talk.fire("UserPromptSubmit", prompt_id="p")
-    talk.write(user_line("p") + filler + reply_line())
+    talk.say(user_line("p") + filler + reply_line())
     talk.fire("Stop", **{**QUIET_TURN, "prompt_id": "p"})
     talk.write(filler)
     assert talk.idle() == "moves"
@@ -1147,7 +1222,7 @@ def test_only_the_turn_itself_is_found(sr, tmp_path):
 
 def test_a_record_with_no_turn_holds_the_session(sr, env, live):
     seen_path(env, 4242, "777").write_text('{"lost": null, "marks": []}')
-    assert sr.saved_blocker(live) == "no turn seen"
+    assert sr.saved_blocker(live, env["sessions"]) == "no turn seen"
 
 
 def test_the_last_look_reads_the_session_after_the_transcript(sr, env, live, monkeypatch):
@@ -1155,7 +1230,9 @@ def test_the_last_look_reads_the_session_after_the_transcript(sr, env, live, mon
     put_session(env, live)
     plan = {"sessions": str(env["sessions"]), "pid": 4242, "procStart": "777", "sessionId": SID}
     assert sr.last_look(plan) is None
-    monkeypatch.setattr(sr, "saved_blocker", lambda _: put_session(env, {**live, "status": "busy"}))
+    monkeypatch.setattr(
+        sr, "saved_blocker", lambda *_: put_session(env, {**live, "status": "busy"})
+    )
     assert sr.last_look(plan) == "status is 'busy', not idle"
 
 
@@ -1177,13 +1254,13 @@ def test_a_record_that_cannot_be_kept_vouches_for_nothing(sr, env, live, monkeyp
     assert not path.exists() and "no full record" in sr.watch_blocker(live)
     for cut_off in ('{"pid": 42', "{}"):
         path.write_text(cut_off)
-        assert "no full record" in sr.saved_blocker(live)
+        assert "no full record" in sr.saved_blocker(live, env["sessions"])
 
 
 def test_a_hook_killed_at_any_point_holds_the_session(sr, env, live, monkeypatch):
     """Claude Code kills a hook at its time limit, as when the disk hangs. It runs no handler."""
     path, there = seen_path(env, 4242, "777"), []
-    assert sr.saved_blocker(live) is None
+    assert sr.saved_blocker(live, env["sessions"]) is None
     look = sr.in_transcript
     monkeypatch.setattr(sr, "in_transcript", lambda m: there.append(path.exists()) or look(m))
     sr.watch(QUIET_TURN, "Stop", 4242)
@@ -1202,7 +1279,7 @@ def test_two_hooks_at_once_never_drop_a_turn(sr, env, live, monkeypatch):
 
     monkeypatch.setattr(sr, "watched", beside)
     sr.watch(QUIET_TURN, "Stop", 4242)
-    assert path.exists() and "no full record" in sr.saved_blocker(live)
+    assert path.exists() and "no full record" in sr.saved_blocker(live, env["sessions"])
 
 
 def test_a_reply_is_kept_as_a_digest_only(tmux_env):

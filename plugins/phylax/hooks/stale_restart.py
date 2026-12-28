@@ -28,6 +28,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import mmap
 import os
 import re
 import select
@@ -40,6 +41,7 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import BinaryIO
 
 
 def config_folder() -> Path:
@@ -63,6 +65,9 @@ VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 # Session ids name state files, so anything but a plain id is ignored.
 SESSION_ID_RE = re.compile(r"[A-Za-z0-9-]+")
 SHELLS = {"bash", "zsh"}
+# Each message in a transcript names the one before it. The first one after a compaction names
+# that as its logical parent only.
+PARENT_RE = re.compile(rb'"(?:logicalP|p)arentUuid":\s*"([^"]+)"')
 MODEL_RE = re.compile(r"claude-[a-z0-9.-]+")
 FAMILIES = ("opus", "sonnet", "haiku", "fable")
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}
@@ -350,11 +355,15 @@ def folder_blocker() -> str | None:
     return "CLAUDE_CONFIG_DIR is a relative path and moves with the folder; make it absolute"
 
 
+def opened(path: str) -> BinaryIO:
+    # Without O_NONBLOCK, opening a pipe would wait for a writer.
+    return open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK))
+
+
 def entries(path: str, at: int | None = None) -> Iterator[tuple[int, dict]]:
     """The user and assistant lines in WINDOW bytes of a transcript, from AT or at its end, each
     with the place where it ends."""
-    # Without O_NONBLOCK, opening a pipe would wait for a writer.
-    with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as f:
+    with opened(path) as f:
         end = f.seek(0, os.SEEK_END)
         start = place = f.seek(max(0, end - WINDOW) if at is None else at)
         while place < start + WINDOW:
@@ -402,6 +411,29 @@ def in_transcript(mark: dict) -> int:
     return 0
 
 
+def newest(path: str, place: int) -> int:
+    """Where the last message after PLACE ends, or PLACE. A resume goes up from that message."""
+    for end, entry in entries(path, place):
+        place = place if entry.get("isSidechain") else end
+    return place
+
+
+def follows(path: str, tip: int, place: int) -> bool:
+    """The message that ends at TIP comes after the one that ends at PLACE, from parent to parent,
+    as a resume reads them. Another process can have added a branch of its own."""
+    with opened(path) as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+        while tip > place:
+            begin = m.rfind(b"\n", 0, tip - 1) + 1
+            parent = PARENT_RE.search(m, begin, tip)
+            if parent is None:
+                return False
+            at = m.rfind(b'"uuid":"%s"' % parent[1], 0, begin)
+            if at < 0:
+                at = m.rfind(b'"uuid": "%s"' % parent[1], 0, begin)
+            tip = m.find(b"\n", at) + 1 if at >= 0 else 0
+        return tip == place
+
+
 def watch_path(pid: object, start: object) -> Path:
     return STATE / f"saved-{pid}-{start}.json"
 
@@ -417,11 +449,6 @@ def watch(event: dict, name: str, pid: int) -> None:
     if st is None:
         return
     path = watch_path(pid, st[3])
-    if name == "SessionStart":
-        if event.get("source") in LOADED and not path.exists():
-            new = {"pid": pid, "lost": None, "prompt": None, "at": 0, "marks": []}
-            path.write_text(json.dumps(new))
-        return
     # No record means held, so there is none while this runs: Claude Code can kill the hook at its
     # time limit, and the old record would vouch for a turn it does not know. Only one hook gets
     # the record. One that runs beside it leaves the session held, and that is not written over.
@@ -431,24 +458,31 @@ def watch(event: dict, name: str, pid: int) -> None:
         seen = read_json(taken)
     except FileNotFoundError:
         seen = None
-    new = json.dumps(watched(event, name, pid, seen))
+    new = watched(event, name, seen)
     drop(taken)
+    if new is None:
+        return
+    # As in a session file, so another process can see that it has this conversation open.
+    new |= {"pid": pid, "procStart": st[3], "sessionId": event.get("session_id")}
     try:
         with open(path, "x" if seen else "w") as f:
-            f.write(new)
+            f.write(json.dumps(new))
     except FileExistsError:
         pass
 
 
-def watched(event: dict, name: str, pid: int, seen: dict | None) -> dict:
+def watched(event: dict, name: str, seen: dict | None) -> dict | None:
     """SEEN after EVENT."""
+    if name == "SessionStart" and not seen:
+        new = {"lost": None, "prompt": None, "at": 0, "marks": []}
+        return new if event.get("source") in LOADED else None
     if not seen:
-        return {"pid": pid, "lost": UNSEEN}
-    if seen["lost"]:
+        return {"lost": UNSEEN}
+    if seen["lost"] or name == "SessionStart":
         return seen
     prompt, reply = event.get("prompt_id"), event.get("last_assistant_message")
     if not isinstance(prompt, str):
-        return {"pid": pid, "lost": "Claude Code gives hooks no prompt_id, which needs 2.1.196"}
+        return {"lost": "Claude Code gives hooks no prompt_id, which needs 2.1.196"}
     transcript = str(event.get("transcript_path"))
     now, late, found = time.monotonic(), [], 0
     for mark in seen["marks"]:
@@ -459,7 +493,7 @@ def watched(event: dict, name: str, pid: int, seen: dict | None) -> dict:
             found = place if mark["path"] == transcript else found
         else:
             if now - mark["time"] > LAG:
-                return {"pid": pid, "lost": f"a turn never reached transcript {mark['path']!a}"}
+                return {"lost": f"a turn never reached transcript {mark['path']!a}"}
             late.append(mark)
     try:
         size = os.stat(transcript).st_size
@@ -475,7 +509,7 @@ def watched(event: dict, name: str, pid: int, seen: dict | None) -> dict:
     if name == "Stop":
         text = digest(reply) if isinstance(reply, str) and reply.strip() else None
         late.append({**mark, "at": max(before, size - REPLY_ROOM), "reply": text})
-    return {"pid": pid, "lost": None, "prompt": prompt, "at": size, "marks": late}
+    return {"lost": None, "prompt": prompt, "at": size, "marks": late}
 
 
 UNSEEN = "phylax has no full record of its turns, so it cannot tell whether every one was saved"
@@ -487,21 +521,38 @@ def watch_blocker(session: dict) -> str | None:
     return seen["lost"] if seen else UNSEEN
 
 
-def saved_blocker(session: dict) -> str | None:
+def open_elsewhere(session: dict, sessions: Path) -> str | None:
+    """Another live process has this conversation open, or None. The hook knows of those with
+    another config folder, whose session files are not in SESSIONS."""
+    for path in [*sessions.glob("*.json"), *STATE.glob("saved-*.json")]:
+        other = read_json(path) or {}
+        if other.get("pid") != session["pid"] and live_session(other, session["sessionId"]):
+            return f"its conversation is open in process {other['pid']} too"
+    return None
+
+
+def saved_blocker(session: dict, sessions: Path) -> str | None:
     """Why `--resume` would not bring back every turn of this session, or None."""
-    why = watch_blocker(session)
+    why = watch_blocker(session) or open_elsewhere(session, sessions)
     if why:
         return why
     seen = read_json(watch_path(session["pid"], session["procStart"])) or {}
     marks = seen.get("marks")
     if not marks:
         return "no turn seen"
+    path, place = "", 0
     for mark in marks:
-        if not in_transcript(mark):
-            return f"a turn is not in transcript {mark['path']!a}"
-    if os.path.basename(marks[-1]["path"]) != f"{session['sessionId']}.jsonl":
-        return f"transcript {marks[-1]['path']!a} is not named after this session"
-    return None
+        path, place = mark["path"], in_transcript(mark)
+        if not place:
+            return f"a turn is not in transcript {path!a}"
+    if os.path.basename(path) != f"{session['sessionId']}.jsonl":
+        return f"transcript {path!a} is not named after this session"
+    try:
+        if follows(path, newest(path, place), place):
+            return None
+    except (OSError, ValueError):
+        pass
+    return f"transcript {path!a} does not end with this session's last turn"
 
 
 NOT_NEWER = "installed version is not newer"
@@ -891,7 +942,7 @@ def hook() -> int:
     if process_blocker(session):
         return 0
     assert session is not None
-    held = turn_blocker(session) or saved_blocker(session)
+    held = turn_blocker(session) or saved_blocker(session, SESSIONS)
     if held:
         log_held(session_id, session, held)
         return 0
@@ -1130,9 +1181,9 @@ def last_look(plan: dict) -> str | None:
             return None
         return session if session.get("procStart") == plan["procStart"] else None
 
-    session = planned()
+    session, sessions = planned(), Path(plan["sessions"])
     # The transcript takes longest to read, so the session's state is looked at after it.
-    return (saved_blocker(session) if session else None) or session_blocker(planned())
+    return (saved_blocker(session, sessions) if session else None) or session_blocker(planned())
 
 
 def _handoff(plan: dict, plan_path: Path) -> int:
