@@ -36,6 +36,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 
@@ -65,8 +66,10 @@ FAMILIES = ("opus", "sonnet", "haiku", "fable")
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 MODES = {"default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions"}
 TRANSCRIPT_TAIL = 4 << 20
-# The words that switch a Claude Code variable on or off, in any casing (docs, env-vars).
-ON, OFF = {"1", "true", "yes", "on"}, {"", "0", "false", "no", "off"}
+# What keeps Claude Code from saving a session's messages: this variable, and before 2.1.337 being
+# started inside another session, which this marker shows (docs, "Session saving warnings").
+SKIP, CHILD = "CLAUDE_CODE_SKIP_PROMPT_HISTORY", "CLAUDE_CODE_CHILD_SESSION"
+SAVES_CHILD = (2, 1, 337)
 # Background task statuses that mean the task has ended; any other status counts as running.
 ENDED = {"completed", "failed", "killed", "cancelled", "canceled", "stopped", "error", "done"}
 
@@ -337,49 +340,59 @@ def folder_blocker() -> str | None:
     return "CLAUDE_CONFIG_DIR is a relative path and moves with the folder; make it absolute"
 
 
-def saving_blocker(pid: int) -> str | None:
-    """What can keep Claude Code from saving this session's messages, or None. An older
-    transcript can still be there, so the file does not tell. The setup doctor calls it too.
+def switched_on(value: str | None) -> bool:
+    """A value that Claude Code's docs (env-vars) do not list counts as on."""
+    return (value or "").strip().lower() not in {"", "0", "false", "no", "off"}
 
-    These are all the switches in Claude Code's docs (env-vars, cli-reference, and "Transcript
-    saving is off" in errors). A value the docs do not list counts as set.
-    """
-    if os.environ.get("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "").strip().lower() not in OFF:
-        return "CLAUDE_CODE_SKIP_PROMPT_HISTORY is set, so its messages are not saved"
-    if "--no-session-persistence" in arguments(pid):
-        return "it was started with --no-session-persistence, so its messages are not saved"
-    # Claude Code gives the marker to every hook, so only the session's own start tells.
-    inside = (process_env(pid, "CLAUDE_CODE_CHILD_SESSION") or "").strip().lower() not in OFF
-    forced = os.environ.get("CLAUDE_CODE_FORCE_SESSION_PERSISTENCE", "").strip().lower() in ON
-    if inside and not forced:
-        return (
-            "it was started inside another Claude Code session, which can keep its messages from"
-            " being saved; CLAUDE_CODE_FORCE_SESSION_PERSISTENCE=1 at its start saves them"
-        )
+
+def saving_blocker(session: dict) -> str | None:
+    """Why messages of this session are not in its transcript, or None. An older transcript can
+    still be there, so the file does not tell. The setup doctor calls it too."""
+    start = environment(session["pid"])
+    if start is None:
+        return "the environment it was started with cannot be read"
+    # A settings file can switch saving on again, but messages from before are not saved later.
+    if any(switched_on(env.get(SKIP)) for env in (start, os.environ)):
+        return f"{SKIP} is or was set, so its transcript lacks messages"
+    # Only the start tells: Claude Code gives the marker to every hook.
+    if switched_on(start.get(CHILD)) and (version_key(session.get("version")) or ()) < SAVES_CHILD:
+        return "it was started inside another session, which Claude Code saves only since 2.1.337"
     return None
 
 
-def transcript_blocker(path: object) -> str | None:
-    """Why `--resume` could not read the conversation, or None.
+def messages(path: str) -> Iterator[dict]:
+    """The user and assistant lines at the end of a transcript, newest first."""
+    # Without O_NONBLOCK, opening a pipe would wait for a writer.
+    with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as f:
+        f.seek(max(0, f.seek(0, os.SEEK_END) - TRANSCRIPT_TAIL))
+        lines = f.read(TRANSCRIPT_TAIL).splitlines()
+    for line in reversed(lines):
+        if b'"user"' not in line and b'"assistant"' not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("type") in ("user", "assistant"):
+            yield entry
+
+
+def transcript_blocker(path: object, session_id: str) -> str | None:
+    """Why `--resume` would not find this session's conversation, or None.
 
     Claude Code writes the file late, so one that lags is there by the time a session has gone
     idle. A link is followed, as Claude Code follows it when it opens the path.
     """
-    if not isinstance(path, str) or not path:
+    if not isinstance(path, str):
         return "Claude Code named no transcript"
+    if os.path.basename(path) != f"{session_id}.jsonl":
+        return f"transcript {path!a} is not named after this session"
     try:
-        # Without O_NONBLOCK, opening a pipe would wait for a writer.
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return f"transcript {path!a} is not a file"
-            return None if os.read(fd, 1) else f"transcript {path!a} is empty"
-        finally:
-            os.close(fd)
-    except OSError as exc:
-        return f"transcript {path!a} cannot be read: {exc.strerror}"
-    except ValueError:
-        return f"transcript {path!a} cannot be read: not a path"
+        if any(entry.get("sessionId", session_id) == session_id for entry in messages(path)):
+            return None
+    except (OSError, ValueError) as exc:
+        return f"transcript {path!a} cannot be read: {getattr(exc, 'strerror', None) or exc}"
+    return f"transcript {path!a} has no message of this session"
 
 
 def version_blocker(running: object, installed: str | None) -> str | None:
@@ -391,18 +404,13 @@ def version_blocker(running: object, installed: str | None) -> str | None:
     return None
 
 
-def arguments(pid: int) -> list[str]:
-    """What the running process was started with, after its name."""
+def carry_flags(pid: int) -> list[str]:
+    """The allowlisted launch flags from the running process's argv."""
     try:
         argv = (PROC / str(pid) / "cmdline").read_bytes().split(b"\0")
     except OSError:
         return []
-    return [a.decode("utf-8", "surrogateescape") for a in argv[1:] if a]
-
-
-def carry_flags(pid: int) -> list[str]:
-    """The allowlisted launch flags from the running process's argv."""
-    args = arguments(pid)
+    args = [a.decode("utf-8", "surrogateescape") for a in argv[1:] if a]
     out: list[str] = []
     i = 0
     while i < len(args):
@@ -431,25 +439,15 @@ def last_model(transcript: object) -> str | None:
     if not isinstance(transcript, str):
         return None
     try:
-        with open(transcript, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - TRANSCRIPT_TAIL))
-            lines = f.read().splitlines()
+        for entry in messages(transcript):
+            message = entry.get("message")
+            model = message.get("model") if isinstance(message, dict) else None
+            # Claude Code writes "<synthetic>" for replies it makes up itself.
+            if entry["type"] == "assistant" and isinstance(model, str):
+                if MODEL_RE.fullmatch(model):
+                    return model
     except OSError:
-        return None
-    for line in reversed(lines):
-        if b'"assistant"' not in line:
-            continue
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        message = entry.get("message") if isinstance(entry, dict) else None
-        model = message.get("model") if isinstance(message, dict) else None
-        # Claude Code writes "<synthetic>" for replies it makes up itself.
-        if entry.get("type") == "assistant" and isinstance(model, str):
-            if MODEL_RE.fullmatch(model):
-                return model
+        pass
     return None
 
 
@@ -490,16 +488,18 @@ def families(model: str) -> set[str]:
     return found
 
 
-def process_env(pid: int, name: str) -> str | None:
+def environment(pid: int) -> dict[str, str] | None:
+    """What the process was started with, or None when that cannot be read."""
     try:
         raw = (PROC / str(pid) / "environ").read_bytes()
     except OSError:
         return None
-    prefix = name.encode() + b"="
-    for item in raw.split(b"\0"):
-        if item.startswith(prefix):
-            return item[len(prefix) :].decode("utf-8", "surrogateescape") or None
-    return None
+    items = (item.decode("utf-8", "surrogateescape").partition("=") for item in raw.split(b"\0"))
+    return {name: value for name, _, value in items}
+
+
+def process_env(pid: int, name: str) -> str | None:
+    return (environment(pid) or {}).get(name) or None
 
 
 def settings_model(flags: list[str], cwd: str) -> str | None:
@@ -643,9 +643,11 @@ def pick_launcher(session: dict) -> str | None:
 
 def resume_args(plan: dict) -> list[str]:
     """The resume, in the old session's config folder: the new shell can have another one, and
-    the conversation is only in that of the session. `~/.claude` is not the same as unset."""
+    the conversation is only in that of the session. `~/.claude` is not the same as unset.
+    Only a session that saves is stopped, so nothing in the new shell may switch saving off."""
     config = plan["config"]
-    env = [f"CLAUDE_CONFIG_DIR={config}"] if config else ["-u", "CLAUDE_CONFIG_DIR"]
+    env = ["-u", SKIP, "-u", CHILD]
+    env += [f"CLAUDE_CONFIG_DIR={config}"] if config else ["-u", "CLAUDE_CONFIG_DIR"]
     return ["env", *env, plan["claude"], "--resume", plan["sessionId"], *plan["flags"]]
 
 
@@ -773,7 +775,11 @@ def hook() -> int:
         return 0
     assert session is not None
     transcript = event.get("transcript_path")
-    held = turn_blocker(session) or saving_blocker(session["pid"]) or transcript_blocker(transcript)
+    held = (
+        turn_blocker(session)
+        or saving_blocker(session)
+        or transcript_blocker(transcript, session_id)
+    )
     if held:
         log_held(session_id, session, held)
         return 0
@@ -1012,7 +1018,9 @@ def last_look(plan: dict) -> str | None:
         and session is not None
         and session.get("procStart") == plan["procStart"]
     )
-    return transcript_blocker(plan["transcript"]) or session_blocker(session if planned else None)
+    return transcript_blocker(plan["transcript"], plan["sessionId"]) or session_blocker(
+        session if planned else None
+    )
 
 
 def _handoff(plan: dict, plan_path: Path) -> int:

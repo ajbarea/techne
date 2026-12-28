@@ -361,8 +361,9 @@ def session_file() -> d.Check:
     why = module.folder_blocker()
     if why:
         return d.Check(d.MISSING, "session-file", why, (host.NEW,))
-    if module.live_session(module.read_json(path), SESSION):
-        why = module.saving_blocker(int(PID))
+    session = module.read_json(path)
+    if module.live_session(session, SESSION):
+        why = module.saving_blocker(session)
         if why:
             why = f"the hook never restarts this session: {why}"
             return d.Check(d.MISSING, "session-file", why, (host.NEW,))

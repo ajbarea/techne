@@ -38,6 +38,8 @@ QUIET_TURN = {
     "session_crons": [],
 }
 IDLE = {"hook_event_name": "Notification", "notification_type": "idle_prompt", "session_id": SID}
+# Only a session that saves is stopped, so nothing in the new window may keep it from saving.
+SAVES = "-u CLAUDE_CODE_SKIP_PROMPT_HISTORY -u CLAUDE_CODE_CHILD_SESSION"
 WSL = {"WSL_DISTRO_NAME": "Ubuntu", "WT_SESSION": "x", "CLAUDE_PID": "4242"}
 TMUX_STUB = (
     'case "$1" in display-message) echo "$STUB_PANE_PID" ;; '
@@ -59,6 +61,7 @@ def stub(path: pathlib.Path, body: str) -> pathlib.Path:
 def write_stat(proc: pathlib.Path, pid: int, comm: str, ppid: int, start: str, state="S"):
     d = proc / str(pid)
     d.mkdir(parents=True, exist_ok=True)
+    (d / "environ").write_bytes(b"HOME=/home/u\0")
     # Fields 5..21 between ppid and starttime are irrelevant to the hook.
     fields = [str(pid), f"({comm})", state, str(ppid)] + ["0"] * 17 + [start, "0", "0"]
     (d / "stat").write_text(" ".join(fields) + "\n")
@@ -121,7 +124,7 @@ def env(tmp_path, sr, monkeypatch):
         STUB_LOG=str(tmp_path / "stub.log"),
         SHELL="/bin/bash",
     )
-    saved = tmp_path / "saved.jsonl"
+    saved = tmp_path / f"{SID}.jsonl"
     write_transcript(saved, [])
     return {
         "transcript": str(saved),
@@ -527,12 +530,25 @@ def test_resume_script_quotes_and_closes_on_marker(sr):
     plan = {"claude": "/bin/claude", "sessionId": SID, "flags": ["--plugin-dir", "/a b"]}
     script = sr.resume_script({**plan, "config": "/c d"})
     resume = f"/bin/claude --resume {SID} --plugin-dir '/a b'; "
-    assert script.startswith(f"env 'CLAUDE_CONFIG_DIR=/c d' {resume}")
+    assert script.startswith(f"env {SAVES} 'CLAUDE_CONFIG_DIR=/c d' {resume}")
     assert sr.resume_script({**plan, "config": None}).startswith(
-        f"env -u CLAUDE_CONFIG_DIR {resume}"
+        f"env {SAVES} -u CLAUDE_CONFIG_DIR {resume}"
     )
     assert '"${XDG_RUNTIME_DIR:-/tmp}/phylax-restart-$(id -u)/close-$$"' in script
     assert script.endswith('exec "$0" -l')
+
+
+def test_the_resumed_session_saves_whatever_the_new_window_holds(env, old_claude):
+    """The window has the environment of the tmux server, not that of the stopped session."""
+    put_real_session(env, old_claude)
+    claude = stub(
+        env["tmp"] / "claude", f'case $1 in --version) echo {NEW} ;; *) env > "$STUB_LOG" ;; esac'
+    )
+    plan = write_plan(env, old_claude.pid, claude=str(claude), shell="/bin/bash")
+    proc = run_handoff(env, plan, **{SKIP: "1", CHILD: "1"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    names = {line.partition("=")[0] for line in calls(env)}
+    assert "HOME" in names and not names & {SKIP, CHILD}
 
 
 def test_resume_script_marker_matches_the_hook_state_dir(tmp_path):
@@ -586,6 +602,7 @@ def run_hook(env, event: dict, extra_env: dict | None = None) -> dict | None:
         text=True,
         env={**env["env"], **(extra_env or {})},
         check=False,
+        timeout=30,
     )
     assert proc.returncode == 0, proc.stderr
     assert proc.stderr == ""
@@ -633,7 +650,7 @@ def test_a_session_with_a_config_folder_of_its_own_is_found_and_resumed_in_it(
     (config / "sessions").mkdir(parents=True)
     (config / "settings.json").write_text('{"model": "sonnet"}')
     del env["PHYLAX_RESTART_SESSIONS"]
-    transcript = write_transcript(tmux_env["tmp"] / "t.jsonl", ["claude-sonnet-5-5"])
+    transcript = write_transcript(tmux_env["tmp"] / f"{SID}.jsonl", ["claude-sonnet-5-5"])
     write_cmdline(tmux_env["proc"], 4242, ["claude"])
     event = {**IDLE, "transcript_path": transcript}
     own = {"CLAUDE_CONFIG_DIR": str(config)}
@@ -650,13 +667,13 @@ def test_a_session_with_a_config_folder_of_its_own_is_found_and_resumed_in_it(
     env["CLAUDE_CONFIG_DIR"] = str(tmux_env["tmp"] / "another")
     proc = run_handoff(tmux_env, write_plan(tmux_env, old_claude.pid, **kept))
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert f"env CLAUDE_CONFIG_DIR={config} " in calls(tmux_env)[-1]
+    assert f"env {SAVES} CLAUDE_CONFIG_DIR={config} " in calls(tmux_env)[-1]
 
 
 def test_hook_plan_carries_the_live_effort_and_mode(tmux_env):
     turn = {**QUIET_TURN, "effort": {"level": "high"}, "permission_mode": "bypassPermissions"}
     assert run_hook(tmux_env, turn) is None
-    t = write_transcript(tmux_env["tmp"] / "t.jsonl", ["claude-opus-5-5"])
+    t = write_transcript(tmux_env["tmp"] / f"{SID}.jsonl", ["claude-opus-5-5"])
     assert run_hook(tmux_env, {**IDLE, "transcript_path": t}) is not None
     assert plan_of(tmux_env)["flags"] == [
         "--model",
@@ -793,41 +810,52 @@ def test_hook_logs_nothing_for_a_held_session_with_no_update_waiting(env, sr, li
     assert hook_log(env) == ""
 
 
-def unsaved(env, how: str) -> str | None:
-    """A `transcript_path` with no conversation behind it."""
-    empty, locked, link, pipe = (env["tmp"] / n for n in ("empty", "locked", "link", "pipe"))
-    empty.write_text("")
-    locked.write_text("x")
-    locked.chmod(0)
-    link.symlink_to(env["tmp"] / "gone.jsonl")
-    os.mkfifo(pipe)
-    return {
-        "locked": str(locked),
-        "dangling link": str(link),
-        "pipe": str(pipe),
-        "failing read": "/proc/self/mem",  # opens as a file, and its first byte cannot be read
-        "no field": None,
-        "empty field": "",
-        "no file": str(env["tmp"] / "gone.jsonl"),
-        "empty file": str(empty),
-        "folder": str(env["tmp"]),
-        "bad name": "a\0b",
-    }[how]
-
-
-UNSAVED = {
+REPLY = '{"type": "assistant", "sessionId": "%s", "message": {}}\n'
+UNREAD = {
     "no field": "Claude Code named no transcript",
-    "empty field": "Claude Code named no transcript",
     "no file": "cannot be read: No such file",
-    "empty file": "is empty",
-    "folder": "is not a file",
-    "bad name": "cannot be read: not a path",
     "dangling link": "cannot be read: No such file",
-    "pipe": "is not a file",
+    "folder": "cannot be read: Is a directory",
+    "pipe": "cannot be read: File or stream is not seekable",
     "locked": "cannot be read: Permission denied",
-    "failing read": "cannot be read: Input/output error",
+    "bad name": "cannot be read: embedded null byte",
+    "another session's": "is not named after this session",
 }
+# What a file named after the session can hold and still not be its conversation.
+HOLLOW = {
+    "empty": "",
+    "one byte": "x",
+    "cut line": REPLY[:30],
+    "NULs": "\0" * 4096,
+    "metadata only": '{"type": "last-prompt", "lastPrompt": "user"}\n',
+    "not an object": '["assistant"]\n',
+    "a line of another session": REPLY % "99999999-0000-0000-0000-000000000000",
+}
+UNSAVED = {**UNREAD, **dict.fromkeys(HOLLOW, "has no message of this session")}
 AS_ROOT = os.geteuid() == 0
+
+
+def unsaved(env, how: str) -> str | None:
+    """A `transcript_path` with no conversation of this session behind it."""
+    path = env["tmp"] / "other" / f"{SID}.jsonl"
+    path.parent.mkdir()
+    if how == "no field":
+        return None
+    if how == "bad name":
+        return f"a\0b/{SID}.jsonl"
+    if how == "another session's":
+        path = path.with_name("99999999-0000-0000-0000-000000000000.jsonl")
+    if how == "dangling link":
+        path.symlink_to(env["tmp"] / "gone.jsonl")
+    elif how == "folder":
+        path.mkdir()
+    elif how == "pipe":
+        os.mkfifo(path)
+    elif how != "no file":
+        path.write_text(HOLLOW.get(how, REPLY % SID))
+    if how == "locked":
+        path.chmod(0)
+    return str(path)
 
 
 @pytest.mark.parametrize("how", UNSAVED)
@@ -850,8 +878,9 @@ def test_a_session_with_no_saved_transcript_is_left_running(tmux_env, how):
 
 def test_a_link_to_a_saved_transcript_is_followed(tmux_env, old_claude):
     """Claude Code opens the path it names, so a link there leads it to the same file."""
-    link = tmux_env["tmp"] / "link.jsonl"
-    link.symlink_to(tmux_env["transcript"])
+    link = tmux_env["tmp"] / "links" / f"{SID}.jsonl"
+    link.parent.mkdir()
+    link.symlink_to(os.path.realpath(tmux_env["transcript"]))
     assert run_hook(tmux_env, {**IDLE, "transcript_path": str(link)}) is not None
     put_real_session(tmux_env, old_claude)
     proc = run_handoff(tmux_env, write_plan(tmux_env, old_claude.pid, transcript=str(link)))
@@ -859,13 +888,25 @@ def test_a_link_to_a_saved_transcript_is_followed(tmux_env, old_claude):
     assert old_claude.wait(timeout=5) == -signal.SIGTERM
 
 
-SKIP, CHILD, FORCE = (
-    "CLAUDE_CODE_SKIP_PROMPT_HISTORY",
-    "CLAUDE_CODE_CHILD_SESSION",
-    "CLAUDE_CODE_FORCE_SESSION_PERSISTENCE",
-)
+def test_only_the_end_of_a_long_transcript_is_read(sr, env):
+    """Its last messages are there. A transcript can be hundreds of MB."""
+    path = pathlib.Path(env["transcript"])
+    metadata = b'{"type": "mode"}\n' * (sr.TRANSCRIPT_TAIL // 17 + 1)
+    path.write_bytes(metadata + (REPLY % SID).encode())
+    assert sr.transcript_blocker(str(path), SID) is None
+    path.write_bytes((REPLY % SID).encode() + metadata)
+    assert "has no message" in sr.transcript_blocker(str(path), SID)
 
 
+SKIP, CHILD = "CLAUDE_CODE_SKIP_PROMPT_HISTORY", "CLAUDE_CODE_CHILD_SESSION"
+
+
+def started_with(env, **variables: str) -> None:
+    words = b"".join(f"{k}={v}\0".encode() for k, v in variables.items())
+    (env["proc"] / "4242" / "environ").write_bytes(words)
+
+
+@pytest.mark.parametrize("where", ["start", "now"])
 @pytest.mark.parametrize(
     ("value", "off"),
     [
@@ -873,35 +914,44 @@ SKIP, CHILD, FORCE = (
         *((v, False) for v in ("", "0", "false", "No", "OFF")),
     ],
 )
-def test_a_session_whose_saving_is_off_is_left_running(tmux_env, value, off):
-    """An older transcript is there, but it lacks this process's messages."""
-    out = run_hook(tmux_env, IDLE, {SKIP: value})
+def test_a_session_whose_saving_is_off_is_left_running(tmux_env, where, value, off):
+    """An older transcript is there, but it lacks this process's messages. Those from before a
+    settings file switched saving on again are not saved later."""
+    now = {SKIP: value} if where == "now" else {SKIP: "0"}
+    if where == "start":
+        started_with(tmux_env, **{SKIP: value})
+    out = run_hook(tmux_env, IDLE, now)
     assert (out is None) == off
-    assert (f"held: {SKIP} is set" in hook_log(tmux_env)) == off
+    assert (f"held: {SKIP} is or was set" in hook_log(tmux_env)) == off
     assert bool(calls(tmux_env)) != off
 
 
 @pytest.mark.parametrize(
-    ("start", "here", "held"),
+    ("version", "marker", "held"),
     [
-        ({CHILD: "1"}, {}, True),
-        ({CHILD: "1"}, {FORCE: "1"}, False),
-        ({CHILD: "1"}, {FORCE: "0"}, True),
-        ({CHILD: "0"}, {}, False),
-        ({}, {CHILD: "1"}, False),  # every hook gets it from its own session
+        ("2.1.336", "1", True),
+        ("2.1.337", "1", False),
+        ("2.1.336", "0", False),
+        (None, "1", True),
     ],
 )
-def test_a_session_started_inside_another_can_have_saving_off(tmux_env, start, here, held):
-    words = b"".join(f"{k}={v}\0".encode() for k, v in start.items())
-    (tmux_env["proc"] / "4242" / "environ").write_bytes(words)
-    assert (run_hook(tmux_env, IDLE, here) is None) == held
-    assert ("held: it was started inside another" in hook_log(tmux_env)) == held
+def test_an_old_claude_code_does_not_save_a_session_inside_another(
+    sr, env, live, version, marker, held
+):
+    """Since 2.1.337 it does (Claude Code's docs, errors)."""
+    started_with(env, **{CHILD: marker})
+    why = sr.saving_blocker({**live, "version": version})
+    assert ("inside another" in why) if held else why is None
 
 
-def test_the_flag_that_switches_saving_off_holds_the_session(tmux_env):
-    write_cmdline(tmux_env["proc"], 4242, ["claude", "--no-session-persistence"])
+def test_the_marker_that_every_hook_gets_holds_nothing(tmux_env):
+    assert run_hook(tmux_env, IDLE, {CHILD: "1"}) is not None
+
+
+def test_a_start_that_cannot_be_read_holds_the_session(tmux_env):
+    (tmux_env["proc"] / "4242" / "environ").unlink()
     assert run_hook(tmux_env, IDLE) is None
-    assert "held: it was started with --no-session-persistence" in hook_log(tmux_env)
+    assert "held: the environment it was started with cannot be read" in hook_log(tmux_env)
 
 
 @pytest.mark.parametrize("folder", ["home", "."])
@@ -1079,7 +1129,7 @@ def test_handoff_stops_the_old_process_and_resumes(env, old_claude):
     assert old_claude.wait(timeout=5) == -signal.SIGTERM
     (call,) = calls(env)
     resume = f"{env['bin']}/claude --resume {SID} --model opus; "
-    assert call.startswith(f"shell -lic env -u CLAUDE_CONFIG_DIR {resume}")
+    assert call.startswith(f"shell -lic env {SAVES} -u CLAUDE_CONFIG_DIR {resume}")
     assert not plan.exists()
 
 

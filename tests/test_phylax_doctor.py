@@ -73,7 +73,7 @@ def env(tmp_path):
     }
 
 
-def doctor(tmp_path, argv, env, stubs=STUBS, links=("git",), extra=None, flags=()):
+def doctor(tmp_path, argv, env, stubs=STUBS, links=("git",), extra=None):
     system = tmp_path / "system"
     proc = run_doctor(
         DOCTOR,
@@ -81,7 +81,7 @@ def doctor(tmp_path, argv, env, stubs=STUBS, links=("git",), extra=None, flags=(
         f"project={tmp_path}",
         path=stub_dir(tmp_path, stubs, (*links, "cat", "grep")),  # what the hooks' shell runs
         home=tmp_path,
-        env={**env, **claude_session(system, CLAUDE, *flags), **(extra or {})},
+        env={**env, **claude_session(system, CLAUDE), **(extra or {})},
         proc=system,
     )
     return proc, doctor_lines(proc)
@@ -390,18 +390,16 @@ def test_a_relative_config_folder_is_missing(tmp_path, env):
 
 
 @pytest.mark.parametrize(
-    ("extra", "flags", "says"),
+    ("extra", "says"),
     [
-        ({"CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1"}, (), "CLAUDE_CODE_SKIP_PROMPT_HISTORY is set"),
-        ({"CLAUDE_CODE_CHILD_SESSION": "1"}, (), "started inside another"),
-        ({}, ("--no-session-persistence",), "started with --no-session-persistence"),
-        ({"CLAUDE_CODE_SKIP_PROMPT_HISTORY": "0"}, (), None),
+        ({"CLAUDE_CODE_SKIP_PROMPT_HISTORY": "1"}, "CLAUDE_CODE_SKIP_PROMPT_HISTORY is or was set"),
+        ({"CLAUDE_CODE_SKIP_PROMPT_HISTORY": "0"}, None),
+        ({"CLAUDE_CODE_CHILD_SESSION": "1"}, "inside another"),  # its file names no version
     ],
 )
-def test_a_session_whose_messages_are_not_saved_is_missing(tmp_path, env, extra, flags, says):
+def test_a_session_whose_messages_are_not_saved_is_missing(tmp_path, env, extra, says):
     """The hook holds it, so `ready` would promise a restart that never comes."""
-    argv = args(restart_on_update=True)
-    _, found = doctor(tmp_path, argv, env, extra=extra, flags=flags)
+    _, found = doctor(tmp_path, args(restart_on_update=True), env, extra=extra)
     status, detail = found["session-file"]
     assert status == ("missing" if says else "ok") and (says or "") in detail
 
