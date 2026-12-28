@@ -744,6 +744,7 @@ def test_prompt_submit_clears_the_turn_so_an_interrupted_turn_blocks(tmux_env):
 def test_session_end_removes_its_state(tmux_env):
     for stem in ("notice", "declined"):
         (tmux_env["state"] / f"{stem}-{SID}").write_text("x")
+    seen_path(tmux_env, 4242, "777").with_suffix(".taken").write_text("{}")  # by a killed hook
     end = {"hook_event_name": "SessionEnd", "session_id": SID, "reason": "prompt_input_exit"}
     assert run_hook(tmux_env, end) is None
     assert sorted(p.name for p in tmux_env["state"].iterdir()) == []
@@ -1042,7 +1043,7 @@ def test_a_process_not_followed_from_its_start_is_held(tmux_env, source, script,
     What /clear leaves is not known either once a turn was met unprepared."""
     talk = Talk(tmux_env, source=source).play(script)
     assert talk.idle() == end
-    assert ("held: phylax did not see it start" in hook_log(tmux_env)) == (end == "held")
+    assert ("held: phylax has no full record" in hook_log(tmux_env)) == (end == "held")
 
 
 def test_a_late_reply_says_nothing_about_another_transcript(tmux_env):
@@ -1173,9 +1174,35 @@ def test_a_record_that_cannot_be_kept_vouches_for_nothing(sr, env, live, monkeyp
     monkeypatch.setattr(sr, "watched", lambda *_: 1 / 0)
     with pytest.raises(ZeroDivisionError):
         sr.watch(QUIET_TURN, "Stop", 4242)
-    assert not path.exists() and "did not see it start" in sr.watch_blocker(live)
-    path.write_text('{"pid": 42')  # cut off by a full disk
-    assert "did not see it start" in sr.watch_blocker(live)
+    assert not path.exists() and "no full record" in sr.watch_blocker(live)
+    for cut_off in ('{"pid": 42', "{}"):
+        path.write_text(cut_off)
+        assert "no full record" in sr.saved_blocker(live)
+
+
+def test_a_hook_killed_at_any_point_holds_the_session(sr, env, live, monkeypatch):
+    """Claude Code kills a hook at its time limit, as when the disk hangs. It runs no handler."""
+    path, there = seen_path(env, 4242, "777"), []
+    assert sr.saved_blocker(live) is None
+    look = sr.in_transcript
+    monkeypatch.setattr(sr, "in_transcript", lambda m: there.append(path.exists()) or look(m))
+    sr.watch(QUIET_TURN, "Stop", 4242)
+    assert there == [False] * len(there) != []
+    assert path.exists()
+
+
+def test_two_hooks_at_once_never_drop_a_turn(sr, env, live, monkeypatch):
+    """The one that finds no record leaves the session held, whichever ends last."""
+    path, look = seen_path(env, 4242, "777"), sr.watched
+
+    def beside(*args):
+        monkeypatch.setattr(sr, "watched", look)
+        sr.watch({**QUIET_TURN, "prompt_id": "other"}, "UserPromptSubmit", 4242)
+        return look(*args)
+
+    monkeypatch.setattr(sr, "watched", beside)
+    sr.watch(QUIET_TURN, "Stop", 4242)
+    assert path.exists() and "no full record" in sr.saved_blocker(live)
 
 
 def test_a_reply_is_kept_as_a_digest_only(tmux_env):
@@ -1427,7 +1454,7 @@ def test_handoff_refuses_a_process_it_has_no_record_of(env, old_claude):
     seen_path(env, old_claude.pid, real_start(old_claude.pid)).unlink()
     proc = run_handoff(env, write_plan(env, old_claude.pid))
     assert (proc.returncode, proc.stderr) == (1, "")
-    assert "Not restarting: phylax did not see it start" in proc.stdout
+    assert "Not restarting: phylax has no full record" in proc.stdout
     assert old_claude.poll() is None
 
 

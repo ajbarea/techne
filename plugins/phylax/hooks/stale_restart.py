@@ -422,16 +422,27 @@ def watch(event: dict, name: str, pid: int) -> None:
             new = {"pid": pid, "lost": None, "prompt": None, "at": 0, "marks": []}
             path.write_text(json.dumps(new))
         return
+    # No record means held, so there is none while this runs: Claude Code can kill the hook at its
+    # time limit, and the old record would vouch for a turn it does not know. Only one hook gets
+    # the record. One that runs beside it leaves the session held, and that is not written over.
+    taken = path.with_suffix(".taken")
     try:
-        path.write_text(json.dumps(watched(event, name, pid, read_json(path))))
-    except BaseException:
-        drop(path)  # an old record would vouch for a turn it does not know
-        raise
+        os.replace(path, taken)
+        seen = read_json(taken)
+    except FileNotFoundError:
+        seen = None
+    new = json.dumps(watched(event, name, pid, seen))
+    drop(taken)
+    try:
+        with open(path, "x" if seen else "w") as f:
+            f.write(new)
+    except FileExistsError:
+        pass
 
 
 def watched(event: dict, name: str, pid: int, seen: dict | None) -> dict:
     """SEEN after EVENT."""
-    if seen is None:
+    if not seen:
         return {"pid": pid, "lost": UNSEEN}
     if seen["lost"]:
         return seen
@@ -467,13 +478,13 @@ def watched(event: dict, name: str, pid: int, seen: dict | None) -> dict:
     return {"pid": pid, "lost": None, "prompt": prompt, "at": size, "marks": late}
 
 
-UNSEEN = "phylax did not see it start, so it cannot tell whether every turn was saved"
+UNSEEN = "phylax has no full record of its turns, so it cannot tell whether every one was saved"
 
 
 def watch_blocker(session: dict) -> str | None:
     """Why this process is never restarted, or None. The setup doctor calls it too."""
     seen = read_json(watch_path(session.get("pid"), session.get("procStart")))
-    return UNSEEN if seen is None else seen["lost"]
+    return seen["lost"] if seen else UNSEEN
 
 
 def saved_blocker(session: dict) -> str | None:
@@ -865,6 +876,7 @@ def hook() -> int:
         st = proc_stat(owner())
         if st and event.get("reason") not in ("clear", "resume"):
             drop(watch_path(owner(), st[3]))
+            drop(watch_path(owner(), st[3]).with_suffix(".taken"))
         return 0
     if event.get("notification_type") != "idle_prompt":
         return 0

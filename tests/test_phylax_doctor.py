@@ -398,7 +398,7 @@ def test_a_relative_config_folder_is_missing(tmp_path, env):
     [
         (None, "ok", "42.json"),
         ("a turn never reached transcript 'x'", "missing", "restarts this session: a turn never"),
-        ("no record", "missing", "phylax did not see it start"),
+        ("no record", "missing", "phylax has no full record"),
     ],
 )
 def test_a_session_the_hook_never_restarts_is_missing(tmp_path, env, lost, status, says):
