@@ -30,7 +30,7 @@ The calls are harmless. No command in them is run, the repositories they name ar
 
 If `ggshield` scans your commits, the doctor tests `block_secrets` with gitleaks instead and says that ggshield was not tested. To test it, ask Claude to run the doctor with `test_ggshield=true`, which sends the made-up key to GitGuardian.
 
-For `restart_on_update` the doctor tests only the record of a turn: written when the turn ends, dropped when the next one starts or the session ends. It does not move a session.
+For `restart_on_update` the doctor tests only the hook's records: one made when a session starts, and one of a turn, written when the turn ends and dropped when the next one starts or the session ends. It does not move a session.
 
 The other lines check what the options that are on need.
 
@@ -45,7 +45,7 @@ The other lines check what the options that are on need.
 | `git` | A git guard is on. |
 | `gitleaks` | `block_secrets` is on. 8.19 or newer. |
 | `ggshield` | `block_secrets` is on. `optional` when ggshield scans your commits and was not tested; the `block_secrets` line then says `tested with gitleaks only`. |
-| `proc`, `launcher`, `claude`, `session-file`, `state-dir` | `restart_on_update` is on: `/proc`, tmux or Windows Terminal, the `claude` on PATH, the file Claude Code keeps for this session and whether its messages are saved, and a private state folder that the hook can make and write. |
+| `proc`, `launcher`, `claude`, `session-file`, `state-dir` | `restart_on_update` is on: `/proc`, tmux or Windows Terminal, the `claude` on PATH, the file Claude Code keeps for this session, whether the hook has followed it from its start and found its turns saved, and a private state folder that the hook can make and write. |
 | `email-timezone` | `email_greeting` is on: the time zone it reads the clock in, and whether this system knows it. |
 | `budget` | `budget_mode` is on: the level it reads now and the usage file, whether this session is routed by it (background, interactive or opted in), and any running `/phylax:budget off` pause; or the status line step to add when no snapshot exists yet. |
 | `denied-calls` | A guard that refuses is on: how many calls it refused in the last 7 days, and the log's path. |

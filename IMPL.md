@@ -2,13 +2,13 @@
 
 Branch `fix/restart-725`, one PR to techne. Closes #725.
 
-- Done: `transcript_blocker()` in `plugins/phylax/hooks/stale_restart.py` holds a session whose `transcript_path` is not its own file or has no message of it in the last 4 MiB. `saving_blocker()` holds one whose messages were not all saved, and `folder_blocker()` one with a relative `CLAUDE_CONFIG_DIR`; the doctor's `session-file` line asks both. A plan without the path is refused.
+- The rule since review round 3: positive evidence. `watch()` in `plugins/phylax/hooks/stale_restart.py` follows each process from `SessionStart` and keeps, per turn, a mark for the prompt (`prompt_id`) and one for the last reply (a digest). `in_transcript()` looks for a mark from the place in the file where its turn began. `saved_blocker()` holds a session unless all marks are found; a missing one marks the process for good. It replaced the checks for `CLAUDE_CODE_SKIP_PROMPT_HISTORY`, the child marker and the version. The resume still unsets both variables.
+- The doctor's `session-file` line asks `watch_blocker()` and `folder_blocker()`.
 - In `_handoff()`, every step that can take seconds (`claude --version`, tmux) comes before `last_look()`: transcript, idle, last turn. Then `send()` checks the process and signals it. Keep new slow steps above `last_look()`.
-- Done, review rounds 1 and 2: every finding and nit fixed, each with a test. Since Claude Code 2.1.337 a session inside another one is saved, so that rule holds only older versions. The resume unsets what can switch saving off.
+- Not checked live: that a hook's `prompt_id` is the `promptId` of the transcript's lines. The docs do not say it. If it is not, every session is held, and the log says so.
 - After any change in `hooks/`: `cd plugins/phylax/hooks && git ls-files | xargs sha256sum > ../skills/setup/scripts/hooks.sha256`.
 - Next: CI green, a fresh reader's review, merge.
 - Verify: `uv run pytest -q tests/test_stale_restart.py tests/test_phylax_doctor.py tests/test_phylax_probes.py tests/test_phylax_reach.py tests/test_phylax_conformance.py`, the same with `TECHNE_GUARD_PYTHON` set to a Python 3.9, then `make lint` and `make guards`.
-- Not here: a transcript that is there but misses the latest messages.
 
 ## Carried over from main, still open
 

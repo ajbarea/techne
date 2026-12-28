@@ -27,19 +27,25 @@ SCRIPT = PLUGIN / "hooks" / "stale_restart.py"
 HOOKS_JSON = PLUGIN / "hooks" / "hooks.json"
 MANIFEST = PLUGIN / ".claude-plugin" / "plugin.json"
 OPTION = "restart_on_update"
-EVENTS = ("Notification", "Stop", "UserPromptSubmit", "SessionEnd")
+EVENTS = ("SessionStart", "Notification", "Stop", "UserPromptSubmit", "SessionEnd")
 
 OLD, NEW = "2.1.287", "2.1.288"
 SID = "11111111-2222-3333-4444-555555555555"
+OTHER = "99999999-2222-3333-4444-555555555555"
+PROMPT = "aaaaaaaa-0000-4000-8000-000000000001"
+SAID = "All done."
 QUIET_TURN = {
     "hook_event_name": "Stop",
     "session_id": SID,
+    "prompt_id": PROMPT,
+    "last_assistant_message": SAID,
     "background_tasks": [],
     "session_crons": [],
 }
 IDLE = {"hook_event_name": "Notification", "notification_type": "idle_prompt", "session_id": SID}
 # Only a session that saves is stopped, so nothing in the new window may keep it from saving.
-SAVES = "-u CLAUDE_CODE_SKIP_PROMPT_HISTORY -u CLAUDE_CODE_CHILD_SESSION"
+SKIP, CHILD = "CLAUDE_CODE_SKIP_PROMPT_HISTORY", "CLAUDE_CODE_CHILD_SESSION"
+SAVES = f"-u {SKIP} -u {CHILD}"
 WSL = {"WSL_DISTRO_NAME": "Ubuntu", "WT_SESSION": "x", "CLAUDE_PID": "4242"}
 TMUX_STUB = (
     'case "$1" in display-message) echo "$STUB_PANE_PID" ;; '
@@ -127,6 +133,7 @@ def env(tmp_path, sr, monkeypatch):
     saved = tmp_path / f"{SID}.jsonl"
     write_transcript(saved, [])
     return {
+        "sr": sr,
         "transcript": str(saved),
         "sessions": sessions,
         "proc": proc,
@@ -157,13 +164,34 @@ def user_settings(env, model: str) -> None:
     (env["home"] / ".claude" / "settings.json").write_text(json.dumps({"model": model}))
 
 
+def user_line(prompt: str = PROMPT, content: object = "hi") -> str:
+    message = {"role": "user", "content": content}
+    return json.dumps({"type": "user", "promptId": prompt, "message": message}) + "\n"
+
+
+def reply_line(text: str = SAID, model: str = "claude-opus-5-5") -> str:
+    message = {"model": model, "content": [{"type": "text", "text": text}]}
+    return json.dumps({"type": "assistant", "message": message}) + "\n"
+
+
 def write_transcript(path: pathlib.Path, models: list[str]) -> str:
-    lines = [json.dumps({"type": "user", "message": {"role": "user", "content": "hi"}})]
-    for m in models:
-        lines.append(json.dumps({"type": "assistant", "message": {"model": m, "content": []}}))
-    lines.append(json.dumps({"type": "system", "content": "assistant"}))
-    path.write_text("\n".join(lines) + "\n")
+    """The turn QUIET_TURN ends, in replies by MODELS."""
+    replies = [reply_line(model=m) for m in models or ["<synthetic>"]]
+    path.write_text(user_line() + "".join(replies) + '{"type": "system", "content": "assistant"}\n')
     return str(path)
+
+
+def seen_path(env, pid: int, start: str) -> pathlib.Path:
+    return env["state"] / f"saved-{pid}-{start}.json"
+
+
+def write_seen(env, sr, pid: int, start: str, path: str) -> None:
+    """The hook has followed the process from its start, through the turn QUIET_TURN ends."""
+    seen = None
+    env["state"].mkdir(mode=0o700, exist_ok=True)
+    fresh = {"pid": pid, "lost": None, "prompt": None, "at": 0, "marks": []}
+    seen = sr.watched({**QUIET_TURN, "transcript_path": path}, "Stop", pid, fresh)
+    seen_path(env, pid, start).write_text(json.dumps(seen))
 
 
 # --- the safety check ----------------------------------------------------------
@@ -174,6 +202,7 @@ def live(env, sr):
     """A fake live claude process 4242 with start time 777, after a quiet turn."""
     write_stat(env["proc"], 4242, "claude", 4000, "777")
     sr.record_turn(QUIET_TURN, SID, 4242)
+    write_seen(env, sr, 4242, "777", env["transcript"])
     return session(4242, "777")
 
 
@@ -593,8 +622,9 @@ def test_tmux_launch_argv_opens_a_window_in_the_same_session(sr, tmp_path):
 
 
 def run_hook(env, event: dict, extra_env: dict | None = None) -> dict | None:
-    """Every event names the saved transcript, as Claude Code's do, unless the test says else."""
-    event = {"transcript_path": env["transcript"], **event}
+    """Every event names the prompt and the saved transcript, as Claude Code's do, unless the
+    test says else."""
+    event = {"transcript_path": env["transcript"], "prompt_id": PROMPT, **event}
     proc = subprocess.run(
         [HOOK_PYTHON, str(SCRIPT)],
         input=json.dumps(event),
@@ -663,6 +693,7 @@ def test_a_session_with_a_config_folder_of_its_own_is_found_and_resumed_in_it(
     real = session(old_claude.pid, real_start(old_claude.pid))
     (config / "sessions" / f"{old_claude.pid}.json").write_text(json.dumps(real))
     write_turn(tmux_env, old_claude.pid, tasks=0)
+    write_seen(tmux_env, tmux_env["sr"], old_claude.pid, real["procStart"], transcript)
     kept = {key: plan[key] for key in ("config", "sessions")}
     env["CLAUDE_CONFIG_DIR"] = str(tmux_env["tmp"] / "another")
     proc = run_handoff(tmux_env, write_plan(tmux_env, old_claude.pid, **kept))
@@ -674,6 +705,7 @@ def test_hook_plan_carries_the_live_effort_and_mode(tmux_env):
     turn = {**QUIET_TURN, "effort": {"level": "high"}, "permission_mode": "bypassPermissions"}
     assert run_hook(tmux_env, turn) is None
     t = write_transcript(tmux_env["tmp"] / f"{SID}.jsonl", ["claude-opus-5-5"])
+    write_seen(tmux_env, tmux_env["sr"], 4242, "777", t)
     assert run_hook(tmux_env, {**IDLE, "transcript_path": t}) is not None
     assert plan_of(tmux_env)["flags"] == [
         "--model",
@@ -703,6 +735,8 @@ def test_prompt_submit_clears_the_turn_so_an_interrupted_turn_blocks(tmux_env):
     assert run_hook(tmux_env, {**IDLE, "hook_event_name": "UserPromptSubmit"}) is None
     assert not (tmux_env["state"] / f"turn-{SID}.json").exists()
     assert run_hook(tmux_env, IDLE) is None  # Esc skipped Stop: nothing recorded
+    with open(tmux_env["transcript"], "a") as f:
+        f.write(reply_line())
     assert run_hook(tmux_env, QUIET_TURN) is None
     assert run_hook(tmux_env, IDLE) is not None
 
@@ -710,7 +744,8 @@ def test_prompt_submit_clears_the_turn_so_an_interrupted_turn_blocks(tmux_env):
 def test_session_end_removes_its_state(tmux_env):
     for stem in ("notice", "declined"):
         (tmux_env["state"] / f"{stem}-{SID}").write_text("x")
-    assert run_hook(tmux_env, {"hook_event_name": "SessionEnd", "session_id": SID}) is None
+    end = {"hook_event_name": "SessionEnd", "session_id": SID, "reason": "prompt_input_exit"}
+    assert run_hook(tmux_env, end) is None
     assert sorted(p.name for p in tmux_env["state"].iterdir()) == []
 
 
@@ -810,41 +845,38 @@ def test_hook_logs_nothing_for_a_held_session_with_no_update_waiting(env, sr, li
     assert hook_log(env) == ""
 
 
-REPLY = '{"type": "assistant", "sessionId": "%s", "message": {}}\n'
-UNREAD = {
-    "no field": "Claude Code named no transcript",
-    "no file": "cannot be read: No such file",
-    "dangling link": "cannot be read: No such file",
-    "folder": "cannot be read: Is a directory",
-    "pipe": "cannot be read: File or stream is not seekable",
-    "locked": "cannot be read: Permission denied",
-    "bad name": "cannot be read: embedded null byte",
-    "another session's": "is not named after this session",
-}
+UNREAD = ("no field", "no file", "dangling link", "folder", "pipe", "locked", "bad name")
 # What a file named after the session can hold and still not be its conversation.
 HOLLOW = {
     "empty": "",
     "one byte": "x",
-    "cut line": REPLY[:30],
+    "cut line": user_line() + reply_line()[:-9],
     "NULs": "\0" * 4096,
-    "metadata only": '{"type": "last-prompt", "lastPrompt": "user"}\n',
-    "not an object": '["assistant"]\n',
-    "a line of another session": REPLY % "99999999-0000-0000-0000-000000000000",
+    "metadata only": f'{{"type": "last-prompt", "promptId": "{PROMPT}", "lastPrompt": "user"}}\n',
+    "not an object": '["assistant"]\n["user"]\n',
+    "an older conversation": user_line("older") + reply_line("Older."),
+    "the prompt alone": user_line(),
+    "the reply alone": reply_line(),
+    "tool results and the reply": user_line(content=[{"type": "tool_result"}]) + reply_line(),
 }
-UNSAVED = {**UNREAD, **dict.fromkeys(HOLLOW, "has no message of this session")}
+GONE = "a turn is not in transcript "
+UNSAVED = {
+    **dict.fromkeys((*UNREAD, *HOLLOW), GONE),
+    "another session's": "is not named after this session",
+}
 AS_ROOT = os.geteuid() == 0
 
 
-def unsaved(env, how: str) -> str | None:
-    """A `transcript_path` with no conversation of this session behind it."""
+def unsaved(env, how: str) -> str:
+    """A `transcript_path` without the last turn of this session behind it."""
     path = env["tmp"] / "other" / f"{SID}.jsonl"
     path.parent.mkdir()
     if how == "no field":
-        return None
+        return str(None)
     if how == "bad name":
         return f"a\0b/{SID}.jsonl"
     if how == "another session's":
-        path = path.with_name("99999999-0000-0000-0000-000000000000.jsonl")
+        path = path.with_name(f"{OTHER}.jsonl")
     if how == "dangling link":
         path.symlink_to(env["tmp"] / "gone.jsonl")
     elif how == "folder":
@@ -852,28 +884,26 @@ def unsaved(env, how: str) -> str | None:
     elif how == "pipe":
         os.mkfifo(path)
     elif how != "no file":
-        path.write_text(HOLLOW.get(how, REPLY % SID))
+        path.write_text(HOLLOW.get(how, user_line() + reply_line()))
     if how == "locked":
         path.chmod(0)
     return str(path)
 
 
 @pytest.mark.parametrize("how", UNSAVED)
-def test_a_session_with_no_saved_transcript_is_left_running(tmux_env, how):
-    """`--resume` would find nothing."""
+def test_a_turn_that_is_not_in_the_transcript_holds_the_session(tmux_env, how):
+    """`--resume` would not bring it back."""
     if how == "locked" and AS_ROOT:
         pytest.skip("root may read anything")
-    event = {**IDLE, "transcript_path": unsaved(tmux_env, how)}
-    assert run_hook(tmux_env, event) is None
-    assert run_hook(tmux_env, event) is None
+    path = unsaved(tmux_env, how)
+    write_seen(tmux_env, tmux_env["sr"], 4242, "777", path)
+    assert run_hook(tmux_env, {**IDLE, "transcript_path": path}) is None
+    assert run_hook(tmux_env, {**IDLE, "transcript_path": path}) is None
     assert calls(tmux_env) == []
     assert not (tmux_env["state"] / f"plan-{SID}.json").exists()
     assert hook_log(tmux_env).count(f"{SID} held: ") == 1
     assert UNSAVED[how] in hook_log(tmux_env)
     assert "hook error" not in hook_log(tmux_env)
-    # Saved after all: the session moves, and the plan names the file for the handoff.
-    assert run_hook(tmux_env, IDLE) is not None
-    assert plan_of(tmux_env)["transcript"] == tmux_env["transcript"]
 
 
 def test_a_link_to_a_saved_transcript_is_followed(tmux_env, old_claude):
@@ -881,77 +911,284 @@ def test_a_link_to_a_saved_transcript_is_followed(tmux_env, old_claude):
     link = tmux_env["tmp"] / "links" / f"{SID}.jsonl"
     link.parent.mkdir()
     link.symlink_to(os.path.realpath(tmux_env["transcript"]))
+    write_seen(tmux_env, tmux_env["sr"], 4242, "777", str(link))
     assert run_hook(tmux_env, {**IDLE, "transcript_path": str(link)}) is not None
-    put_real_session(tmux_env, old_claude)
-    proc = run_handoff(tmux_env, write_plan(tmux_env, old_claude.pid, transcript=str(link)))
+    put_real_session(tmux_env, old_claude, transcript=str(link))
+    proc = run_handoff(tmux_env, write_plan(tmux_env, old_claude.pid))
     assert proc.returncode == 0, proc.stdout
     assert old_claude.wait(timeout=5) == -signal.SIGTERM
 
 
-def test_only_the_end_of_a_long_transcript_is_read(sr, env):
-    """Its last messages are there. A transcript can be hundreds of MB."""
-    path = pathlib.Path(env["transcript"])
-    metadata = b'{"type": "mode"}\n' * (sr.TRANSCRIPT_TAIL // 17 + 1)
-    path.write_bytes(metadata + (REPLY % SID).encode())
-    assert sr.transcript_blocker(str(path), SID) is None
-    path.write_bytes((REPLY % SID).encode() + metadata)
-    assert "has no message" in sr.transcript_blocker(str(path), SID)
+class Talk:
+    """A Claude Code process as the hook meets it: its events, and what it saves of each turn.
+
+    Each character of a script is one step:
+      s  a turn, saved                      -  a turn, not saved
+      p  a turn of which only the prompt is saved     r  only the reply and tool results
+      i  a turn that Esc ends, saved        x  one that Esc ends, not saved
+      n  a turn started by Claude Code that runs no UserPromptSubmit hook, saved
+      q  a turn with a message sent while Claude works, saved
+      l  a turn whose reply is saved after its Stop hook, and L  after the next event's hook
+      C  /clear     R  /resume of another conversation     K  /compact     B  /branch
+    """
+
+    def __init__(self, env, source: str | None = "startup", pid: int = 4242, sid: str = SID):
+        self.env, self.pid, self.sid, self.n, self.late = env, pid, sid, 0, ""
+        (env["state"] / f"turn-{sid}.json").unlink(missing_ok=True)
+        for path in env["state"].glob(f"saved-{pid}-*.json"):
+            path.unlink()
+        self.path = env["tmp"] / "projects" / f"{sid}.jsonl"
+        self.path.parent.mkdir(exist_ok=True)
+        self.path.write_text(user_line("older") + reply_line())  # a conversation that is resumed
+        if source:
+            self.fire("SessionStart", source=source)
+
+    def fire(self, name: str, **fields) -> dict | None:
+        event = {"hook_event_name": name, "session_id": self.sid, **fields}
+        event["transcript_path"] = str(self.path)
+        extra = {"CLAUDE_PID": str(self.pid), "PHYLAX_RESTART_LAG": self.env.get("lag", "0")}
+        out = run_hook(self.env, event, extra)
+        self.write(self.late)
+        self.late = ""
+        return out
+
+    def write(self, text: str) -> None:
+        with self.path.open("a") as f:
+            f.write(text)
+
+    def move(self, sid: str, source: str) -> None:
+        self.fire("SessionEnd", reason={"clear": "clear"}.get(source, "resume"))
+        old = json.loads((self.env["sessions"] / f"{self.pid}.json").read_text())
+        put_session(self.env, {**old, "sessionId": sid})
+        self.sid, self.path = sid, self.path.with_name(f"{sid}.jsonl")
+        self.path.touch()
+        self.fire("SessionStart", source=source)
+
+    def play(self, script: str) -> Talk:
+        for step in script:
+            self.n += 1
+            if step == "K":
+                self.fire("SessionStart", source="compact")
+                self.write(user_line(f"compact-{self.n}", "summary"))
+            elif step in "CRB":
+                source = {"C": "clear", "R": "resume", "B": "fork"}[step]
+                self.move(f"{self.n:08d}-2222-3333-4444-555555555555", source)
+            else:
+                self.turn(step)
+        return self
+
+    def turn(self, step: str) -> None:
+        # Every reply reads the same, as "Done." does, so an earlier one must not count.
+        prompt, reply = f"prompt-{self.n}", reply_line()
+        tools = user_line(prompt, [{"type": "tool_result", "content": "x"}])
+        if step != "n":
+            self.fire("UserPromptSubmit", prompt_id=prompt, prompt="hi")
+        self.write(user_line(prompt) if step in "spinqlL" else "")
+        if step == "q":
+            self.fire("UserPromptSubmit", prompt_id=prompt, prompt="and this")
+        self.write(tools if step in "srinqlL" else "")
+        if step in "ix":
+            return
+        if step in "srnq":
+            self.write(reply)
+        self.late = reply if step == "l" else ""
+        self.fire("Stop", **{**QUIET_TURN, "session_id": self.sid, "prompt_id": prompt})
+        self.late = reply if step == "L" else ""
+
+    def idle(self) -> str:
+        """What the hook does when the session goes idle."""
+        out = self.fire("Notification", notification_type="idle_prompt")
+        return "moves" if out and "moving this session" in out["systemMessage"] else "held"
 
 
-SKIP, CHILD = "CLAUDE_CODE_SKIP_PROMPT_HISTORY", "CLAUDE_CODE_CHILD_SESSION"
-
-
-def started_with(env, **variables: str) -> None:
-    words = b"".join(f"{k}={v}\0".encode() for k, v in variables.items())
-    (env["proc"] / "4242" / "environ").write_bytes(words)
-
-
-@pytest.mark.parametrize("where", ["start", "now"])
 @pytest.mark.parametrize(
-    ("value", "off"),
+    ("script", "end"),
     [
-        *((v, True) for v in ("1", "true", "YES", "On", "2")),  # 2 is in no list, so it holds
-        *((v, False) for v in ("", "0", "false", "No", "OFF")),
+        *((script, "moves") for script in ("s", "sss", "is", "ns", "sn", "q", "sqs", "sKs")),
+        *((script, "moves") for script in ("Cs", "sCs", "sRs", "sBs", "l", "ls", "Ls", "sLs")),
+        *((script, "held") for script in ("L", "L-", "L-s", "LL")),
+        *((script, "held") for script in ("-", "s-", "-s", "s-s", "s-sss", "xs", "sxs")),
+        *((script, "held") for script in ("p", "ps", "r", "rs", "sps", "srs", "s-Ks")),
+        *((script, "held") for script in ("-Cs", "s-Cs", "-Rs", "s-Bs", "sC", "C", "")),
     ],
 )
-def test_a_session_whose_saving_is_off_is_left_running(tmux_env, where, value, off):
-    """An older transcript is there, but it lacks this process's messages. Those from before a
-    settings file switched saving on again are not saved later."""
-    now = {SKIP: value} if where == "now" else {SKIP: "0"}
-    if where == "start":
-        started_with(tmux_env, **{SKIP: value})
-    out = run_hook(tmux_env, IDLE, now)
-    assert (out is None) == off
-    assert (f"held: {SKIP} is or was set" in hook_log(tmux_env)) == off
-    assert bool(calls(tmux_env)) != off
+def test_only_a_session_whose_every_turn_was_saved_moves(tmux_env, script, end):
+    """Whatever kept one from being saved: a setting changed in the middle, an outer session that
+    does not save, a full disk."""
+    if set(script) & set("lL"):  # late, but within the time Claude Code may take
+        tmux_env["lag"] = "60"
+    talk = Talk(tmux_env, source="resume").play(script)
+    assert talk.idle() == end
+    assert (len(calls(tmux_env)), "hook error" in hook_log(tmux_env)) == (end == "moves", False)
+    if set(script) & set("-xpr"):
+        assert "held: a turn " in hook_log(tmux_env)
 
 
 @pytest.mark.parametrize(
-    ("version", "marker", "held"),
+    ("source", "script", "end"),
     [
-        ("2.1.336", "1", True),
-        ("2.1.337", "1", False),
-        ("2.1.336", "0", False),
-        (None, "1", True),
+        ("startup", "s", "moves"),
+        ("resume", "s", "moves"),
+        ("clear", "s", "moves"),
+        ("fork", "s", "held"),
+        ("compact", "s", "held"),
+        (None, "ss", "held"),
+        (None, "sCs", "held"),
+        (None, "Cs", "moves"),  # /clear left nothing in it but this turn
     ],
 )
-def test_an_old_claude_code_does_not_save_a_session_inside_another(
-    sr, env, live, version, marker, held
-):
-    """Since 2.1.337 it does (Claude Code's docs, errors)."""
-    started_with(env, **{CHILD: marker})
-    why = sr.saving_blocker({**live, "version": version})
-    assert ("inside another" in why) if held else why is None
+def test_a_process_not_followed_from_its_start_is_held(tmux_env, source, script, end):
+    """The hook came in the middle, as after /reload-plugins, and turns before it may be unsaved.
+    What /clear leaves is not known either once a turn was met unprepared."""
+    talk = Talk(tmux_env, source=source).play(script)
+    assert talk.idle() == end
+    assert ("held: phylax did not see it start" in hook_log(tmux_env)) == (end == "held")
 
 
-def test_the_marker_that_every_hook_gets_holds_nothing(tmux_env):
-    assert run_hook(tmux_env, IDLE, {CHILD: "1"}) is not None
+def test_a_late_reply_says_nothing_about_another_transcript(tmux_env):
+    """Its place in the old conversation's long file is past the end of the new one."""
+    tmux_env["lag"] = "60"
+    talk = Talk(tmux_env)
+    talk.write(user_line("long", "x" * 9000))
+    talk.turn("p")
+    old = talk.path
+    talk.play("C").fire("UserPromptSubmit", prompt_id="new")
+    with old.open("a") as f:
+        f.write(reply_line())
+    talk.late = user_line("new") + reply_line()
+    talk.fire("Stop", **{**QUIET_TURN, "session_id": talk.sid, "prompt_id": "new"})
+    assert talk.idle() == "moves"
 
 
-def test_a_start_that_cannot_be_read_holds_the_session(tmux_env):
-    (tmux_env["proc"] / "4242" / "environ").unlink()
-    assert run_hook(tmux_env, IDLE) is None
-    assert "held: the environment it was started with cannot be read" in hook_log(tmux_env)
+def test_a_turn_without_an_id_is_held(tmux_env):
+    """Claude Code before 2.1.196 names no prompt."""
+    talk = Talk(tmux_env)
+    talk.fire("UserPromptSubmit", prompt_id=None)
+    talk.fire("Stop", **{**QUIET_TURN, "prompt_id": None})
+    assert talk.idle() == "held"
+    assert "no prompt_id" in hook_log(tmux_env)
+
+
+@pytest.mark.parametrize("reply", [None, "", " \n"])
+def test_a_turn_with_no_reply_text_is_held(tmux_env, reply):
+    """Nothing shows that its end was saved."""
+    talk = Talk(tmux_env)
+    talk.fire("UserPromptSubmit", prompt_id="p")
+    talk.write(user_line("p") + reply_line("") + reply_line(" "))
+    talk.fire("Stop", **{**QUIET_TURN, "prompt_id": "p", "last_assistant_message": reply})
+    assert talk.idle() == "held"
+
+
+@pytest.mark.parametrize("folders", ["one", "two"])
+def test_sessions_side_by_side_are_judged_apart(tmux_env, live, folders):
+    """In one project folder, or in a config folder each."""
+    write_stat(tmux_env["proc"], 4250, "claude", 4000, "99")
+    second = {**tmux_env}
+    if folders == "two":
+        second["sessions"] = tmux_env["tmp"] / "sessions-2"
+        second["sessions"].mkdir()
+        second["env"] = {**tmux_env["env"], "PHYLAX_RESTART_SESSIONS": str(second["sessions"])}
+    put_session(second, {**live, "pid": 4250, "procStart": "99", "sessionId": OTHER})
+    one, two = Talk(tmux_env), Talk(second, pid=4250, sid=OTHER)
+    one.play("s")
+    two.play("-")
+    one.play("s")
+    assert (two.idle(), one.idle()) == ("held", "moves")
+
+
+def test_two_processes_with_one_conversation_are_judged_apart(tmux_env, live):
+    """`--resume` twice: both write to one file, and only one of them saves."""
+    write_stat(tmux_env["proc"], 4250, "claude", 4000, "99")
+    put_session(tmux_env, {**live, "pid": 4250, "procStart": "99"})
+    one, two = Talk(tmux_env), Talk(tmux_env, pid=4250)
+    two.n = 50
+    one.play("s")
+    two.play("-")
+    assert two.idle() == "held"
+    one.play("s")
+    assert one.idle() == "moves"
+
+
+@pytest.mark.parametrize("size", [0, 1 << 20, 9 << 20])
+def test_a_turn_is_found_wherever_the_file_has_grown_to(tmux_env, sr, size):
+    """Its place is kept, so a transcript of hundreds of MB costs no more to look at."""
+    filler = '{"type": "mode"}\n' * (size // 17 + 1)
+    talk = Talk(tmux_env)
+    talk.write(filler)
+    talk.fire("UserPromptSubmit", prompt_id="p")
+    talk.write(user_line("p") + filler + reply_line())
+    talk.fire("Stop", **{**QUIET_TURN, "prompt_id": "p"})
+    talk.write(filler)
+    assert talk.idle() == "moves"
+
+
+def test_one_look_reads_a_bounded_part(sr, tmp_path):
+    path = tmp_path / "t.jsonl"
+    line = '{"type": "mode"}\n'
+    for before, seen in ((sr.WINDOW - 99, True), (sr.WINDOW + 99, False)):
+        path.write_text(line * (before // len(line)) + user_line())
+        mark = {"path": str(path), "at": 0, "prompt": PROMPT, "reply": None}
+        assert bool(sr.in_transcript(mark)) == seen
+    # A prompt with images is one line, and can be longer than that.
+    path.write_text(user_line(content="x" * (sr.WINDOW + 99)))
+    assert sr.in_transcript(mark)
+
+
+def test_only_the_turn_itself_is_found(sr, tmp_path):
+    """Another process can write to the same file, and a line can be cut or still growing."""
+    path = tmp_path / "t.jsonl"
+    path.write_text(user_line()[9:] + reply_line()[:-9] + "\n" + user_line("b") + reply_line("B."))
+    for prompt, text, there in (("b", "B.", True), (PROMPT, SAID, False)):
+        mark = {"path": str(path), "at": 0, "prompt": None, "reply": None}
+        assert bool(sr.in_transcript({**mark, "prompt": prompt})) == there
+        assert bool(sr.in_transcript({**mark, "reply": sr.digest(text)})) == there
+
+
+def test_a_record_with_no_turn_holds_the_session(sr, env, live):
+    seen_path(env, 4242, "777").write_text('{"lost": null, "marks": []}')
+    assert sr.saved_blocker(live) == "no turn seen"
+
+
+def test_the_last_look_reads_the_session_after_the_transcript(sr, env, live, monkeypatch):
+    """Reading the transcript takes longest, and the user can type meanwhile."""
+    put_session(env, live)
+    plan = {"sessions": str(env["sessions"]), "pid": 4242, "procStart": "777", "sessionId": SID}
+    assert sr.last_look(plan) is None
+    monkeypatch.setattr(sr, "saved_blocker", lambda _: put_session(env, {**live, "status": "busy"}))
+    assert sr.last_look(plan) == "status is 'busy', not idle"
+
+
+def test_a_transcript_that_moves_with_the_session_is_followed(tmux_env):
+    """The next event names its new place."""
+    talk = Talk(tmux_env).play("s")
+    moved = talk.path.parent / "elsewhere" / talk.path.name
+    moved.parent.mkdir()
+    talk.path = talk.path.rename(moved)
+    assert talk.play("s").idle() == "moves"
+
+
+def test_a_record_that_cannot_be_kept_vouches_for_nothing(sr, env, live, monkeypatch):
+    path = seen_path(env, 4242, "777")
+    assert path.exists() and sr.watch_blocker(live) is None
+    monkeypatch.setattr(sr, "watched", lambda *_: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        sr.watch(QUIET_TURN, "Stop", 4242)
+    assert not path.exists() and "did not see it start" in sr.watch_blocker(live)
+    path.write_text('{"pid": 42')  # cut off by a full disk
+    assert "did not see it start" in sr.watch_blocker(live)
+
+
+def test_a_reply_is_kept_as_a_digest_only(tmux_env):
+    """The user may have switched saving off on purpose."""
+    Talk(tmux_env).play("s")
+    kept = "".join(p.read_text() for p in tmux_env["state"].iterdir())
+    assert '"reply": "' in kept and SAID not in kept
+
+
+def test_a_held_session_of_unknown_version_is_logged(tmux_env, live):
+    put_session(tmux_env, {**live, "version": None})
+    assert Talk(tmux_env).play("-").idle() == "held"
+    assert "held: a turn " in hook_log(tmux_env)
 
 
 @pytest.mark.parametrize("folder", ["home", "."])
@@ -1070,7 +1307,6 @@ def write_plan(env, child_pid: int, **over) -> pathlib.Path:
         "claude": str(env["bin"] / "claude"),
         "config": None,
         "sessions": str(env["sessions"]),
-        "transcript": env["transcript"],
         "flags": ["--model", "opus"],
         "launcher": "wt",
         "tmux": None,
@@ -1107,9 +1343,10 @@ def run_handoff(env, plan: pathlib.Path, **extra) -> subprocess.CompletedProcess
     )
 
 
-def put_real_session(env, child, **over) -> None:
+def put_real_session(env, child, transcript: str | None = None, **over) -> None:
     put_session(env, session(child.pid, real_start(child.pid), **over))
     write_turn(env, child.pid, tasks=0)
+    write_seen(env, env["sr"], child.pid, real_start(child.pid), transcript or env["transcript"])
 
 
 def write_turn(env, pid: int, tasks: int) -> None:
@@ -1174,8 +1411,8 @@ def test_handoff_rechecks_the_turn(env, old_claude):
 def test_handoff_rechecks_the_transcript(env, old_claude, how):
     if how == "locked" and AS_ROOT:
         pytest.skip("root may read anything")
-    put_real_session(env, old_claude)
-    proc = run_handoff(env, write_plan(env, old_claude.pid, transcript=unsaved(env, how)))
+    put_real_session(env, old_claude, transcript=unsaved(env, how))
+    proc = run_handoff(env, write_plan(env, old_claude.pid))
     assert (proc.returncode, proc.stderr) == (1, "")
     assert "Not restarting: " in proc.stdout and UNSAVED[how] in proc.stdout
     assert old_claude.poll() is None
@@ -1184,18 +1421,14 @@ def test_handoff_rechecks_the_transcript(env, old_claude, how):
     assert not (env["state"] / f"declined-{SID}").exists()
 
 
-def test_a_plan_from_before_the_transcript_check_stops_nothing(env, old_claude):
-    """An older hook wrote it, and this file runs it after a plugin update."""
+def test_handoff_refuses_a_process_it_has_no_record_of(env, old_claude):
+    """An older phylax wrote the plan, and this file runs it after a plugin update."""
     put_real_session(env, old_claude)
-    path = write_plan(env, old_claude.pid)
-    plan = json.loads(path.read_text())
-    del plan["transcript"]
-    path.write_text(json.dumps(plan))
-    proc = run_handoff(env, path)
+    seen_path(env, old_claude.pid, real_start(old_claude.pid)).unlink()
+    proc = run_handoff(env, write_plan(env, old_claude.pid))
     assert (proc.returncode, proc.stderr) == (1, "")
-    assert "Not restarting: an older phylax wrote this plan" in proc.stdout
+    assert "Not restarting: phylax did not see it start" in proc.stdout
     assert old_claude.poll() is None
-    assert not path.exists()
 
 
 def slow_step(env, step: str, change: str) -> dict:
@@ -1219,7 +1452,7 @@ def test_what_changes_during_a_slow_step_still_stops_the_restart(env, old_claude
     change, reason = {
         "busy": (f"sed -i s/idle/busy/ {path}", "status is 'busy'"),
         "prompt": (f"rm {turn}", "no completed turn recorded"),
-        "transcript": (f"rm {env['transcript']}", "cannot be read"),
+        "transcript": (f"rm {env['transcript']}", GONE),
     }[what]
     proc = run_handoff(env, write_plan(env, old_claude.pid, **slow_step(env, step, change)))
     assert (proc.returncode, proc.stderr) == (1, "")
@@ -1254,7 +1487,7 @@ def test_a_transcript_that_goes_during_the_countdown_keeps_the_session(env, old_
     os.unlink(env["transcript"])
     out, _ = proc.communicate(timeout=20)
     assert proc.returncode == 1
-    assert "Not restarting: " in out and "cannot be read: No such file" in out
+    assert f"Not restarting: {GONE}" in out
     assert old_claude.poll() is None
     assert calls(env) == []
 

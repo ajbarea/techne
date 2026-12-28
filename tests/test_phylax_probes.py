@@ -18,6 +18,7 @@ from conftest import (
     claude_session,
     claude_stub,
     doctor_lines,
+    followed_session,
     run_doctor,
     stub_dir,
 )
@@ -123,6 +124,7 @@ def test_a_working_install_is_ready_and_the_check_leaves_no_trace(tmp_path, plug
     log = home / ".local" / "state" / "phylax" / "denied-calls.jsonl"
     log.parent.mkdir(parents=True)
     log.write_text("")
+    followed_session(home / "run")
     before = files(home), files(plugin)
     done, found = check(plugin, home, env={"TMPDIR": str(tmp)})
     assert failed(found) == set(), done.stdout
@@ -205,7 +207,7 @@ def test_each_event_of_an_option_is_run(tmp_path, plugin, event):
     options = ["restart_on_update", "budget_mode"]
     done, found = check(plugin, tmp_path, options=options)
     serves = {
-        "SessionStart": {"budget_mode"},
+        "SessionStart": set(options),
         "UserPromptSubmit": set(options),
         "SessionEnd": {"restart_on_update"},
         "Stop": {"restart_on_update"},

@@ -9,22 +9,24 @@ Two entry points share one safety check:
   tmux window or Windows Terminal tab running the handoff. On Stop it records what the turn left
   running (background tasks, subagents, session crons) and the effort and permission mode, none
   of which idle_prompt carries; UserPromptSubmit clears that record so an interrupted turn,
-  which skips Stop, leaves none.
+  which skips Stop, leaves none. From SessionStart on, it also keeps what each turn must have
+  left in the transcript (watch()).
 - `stale_restart.py handoff <plan>` runs in that window. It counts down (any key cancels),
   re-checks the session last of all, sends SIGTERM, waits for the process to exit, then respawns the
   old tmux pane with `claude --resume <id>`, or closes the old tab's shell and resumes in
   its own window, from the session's launch directory.
 
 It never sends SIGKILL, refuses when the pid's start time no longer matches the plan, and
-closes or respawns a shell only when the old session was its one child. A session whose
-messages are not saved is left running, since `--resume` would lose them. The session file is
-undocumented Claude Code state; when a field is missing or unexpected, the check fails
-closed. Runs on the system python3, so it stays compatible with 3.9.
+closes or respawns a shell only when the old session was its one child. It moves a session only
+when every turn was seen in the transcript, since `--resume` would lose the others. The session
+file and the transcript's lines are undocumented Claude Code state; when a field is missing or
+unexpected, the check fails closed. Runs on the system python3, so it stays compatible with 3.9.
 """
 
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import re
@@ -65,11 +67,19 @@ MODEL_RE = re.compile(r"claude-[a-z0-9.-]+")
 FAMILIES = ("opus", "sonnet", "haiku", "fable")
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 MODES = {"default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions"}
-TRANSCRIPT_TAIL = 4 << 20
-# What keeps Claude Code from saving a session's messages: this variable, and before 2.1.337 being
-# started inside another session, which this marker shows (docs, "Session saving warnings").
-SKIP, CHILD = "CLAUDE_CODE_SKIP_PROMPT_HISTORY", "CLAUDE_CODE_CHILD_SESSION"
-SAVES_CHILD = (2, 1, 337)
+# Bytes of a transcript that one look reads, and the longest line it takes. A prompt with images
+# is one line, and an API request holds 32 MB at most.
+WINDOW, LONGEST_LINE = 4 << 20, 32 << 20
+# How far before the end of the transcript a reply can start when its Stop hook runs.
+REPLY_ROOM = 1 << 20
+# Claude Code writes the transcript late (docs, hooks). A turn that is not there after this many
+# seconds counts as never saved.
+LAG = float(os.environ.get("PHYLAX_RESTART_LAG", "10"))
+# How a conversation gets into a process with nothing unsaved in it: new, or from its transcript.
+# A fork inside a process can hold turns that no transcript has.
+LOADED = {"startup", "resume", "clear"}
+# Variables that keep Claude Code from saving a session (docs, "Session saving warnings").
+UNSAVING = ("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "CLAUDE_CODE_CHILD_SESSION")
 # Background task statuses that mean the task has ended; any other status counts as running.
 ENDED = {"completed", "failed", "killed", "cancelled", "canceled", "stopped", "error", "done"}
 
@@ -340,59 +350,150 @@ def folder_blocker() -> str | None:
     return "CLAUDE_CONFIG_DIR is a relative path and moves with the folder; make it absolute"
 
 
-def switched_on(value: str | None) -> bool:
-    """A value that Claude Code's docs (env-vars) do not list counts as on."""
-    return (value or "").strip().lower() not in {"", "0", "false", "no", "off"}
+def entries(path: str, at: int | None = None) -> Iterator[tuple[int, dict]]:
+    """The user and assistant lines in WINDOW bytes of a transcript, from AT or at its end, each
+    with the place where it ends."""
+    # Without O_NONBLOCK, opening a pipe would wait for a writer.
+    with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as f:
+        end = f.seek(0, os.SEEK_END)
+        start = place = f.seek(max(0, end - WINDOW) if at is None else at)
+        while place < start + WINDOW:
+            line = f.readline(LONGEST_LINE)
+            if not line:
+                return
+            place += len(line)
+            if b'"user"' not in line and b'"assistant"' not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:  # a line that is being written, or that WINDOW starts inside
+                continue
+            if isinstance(entry, dict) and entry.get("type") in ("user", "assistant"):
+                yield place, entry
 
 
-def saving_blocker(session: dict) -> str | None:
-    """Why messages of this session are not in its transcript, or None. An older transcript can
-    still be there, so the file does not tell. The setup doctor calls it too."""
-    start = environment(session["pid"])
-    if start is None:
-        return "the environment it was started with cannot be read"
-    # A settings file can switch saving on again, but messages from before are not saved later.
-    if any(switched_on(env.get(SKIP)) for env in (start, os.environ)):
-        return f"{SKIP} is or was set, so its transcript lacks messages"
-    # Only the start tells: Claude Code gives the marker to every hook.
-    if switched_on(start.get(CHILD)) and (version_key(session.get("version")) or ()) < SAVES_CHILD:
-        return "it was started inside another session, which Claude Code saves only since 2.1.337"
+def blocks(entry: dict) -> list[dict]:
+    """What the message of a transcript line holds. A typed prompt can be a plain string."""
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def digest(text: str) -> str:
+    """A reply is kept as this only: the user may have switched saving off on purpose."""
+    return hashlib.sha256(text.strip().encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def in_transcript(mark: dict) -> int:
+    """Where in its transcript the prompt or the reply that MARK stands for ends, or 0."""
+    try:
+        for place, entry in entries(mark["path"], mark["at"]):
+            held = blocks(entry)
+            if entry["type"] == "assistant":
+                texts = [b["text"] for b in held if isinstance(b.get("text"), str)]
+                if mark["reply"] and mark["reply"] in map(digest, texts):
+                    return place
+            # The results of the turn's tool calls carry its prompt's id too.
+            elif mark["prompt"] and entry.get("promptId") == mark["prompt"]:
+                if all(b.get("type") != "tool_result" for b in held):
+                    return place
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def watch_path(pid: object, start: object) -> Path:
+    return STATE / f"saved-{pid}-{start}.json"
+
+
+def watch(event: dict, name: str, pid: int) -> None:
+    """Follow whether each turn of this process reaches the transcript.
+
+    A turn leaves two marks: its prompt, by id, and at Stop its last reply. The file is written
+    late, so a mark is looked for at the next events, and again right before a restart. One
+    turn that never comes marks the process for good: no later turn brings its messages back.
+    """
+    st = proc_stat(pid)
+    if st is None:
+        return
+    path = watch_path(pid, st[3])
+    if name == "SessionStart":
+        if event.get("source") in LOADED and not path.exists():
+            new = {"pid": pid, "lost": None, "prompt": None, "at": 0, "marks": []}
+            path.write_text(json.dumps(new))
+        return
+    try:
+        path.write_text(json.dumps(watched(event, name, pid, read_json(path))))
+    except BaseException:
+        drop(path)  # an old record would vouch for a turn it does not know
+        raise
+
+
+def watched(event: dict, name: str, pid: int, seen: dict | None) -> dict:
+    """SEEN after EVENT."""
+    if seen is None:
+        return {"pid": pid, "lost": UNSEEN}
+    if seen["lost"]:
+        return seen
+    prompt, reply = event.get("prompt_id"), event.get("last_assistant_message")
+    if not isinstance(prompt, str):
+        return {"pid": pid, "lost": "Claude Code gives hooks no prompt_id, which needs 2.1.196"}
+    transcript = str(event.get("transcript_path"))
+    now, late, found = time.monotonic(), [], 0
+    for mark in seen["marks"]:
+        if os.path.basename(mark["path"]) == os.path.basename(transcript):
+            mark["path"] = transcript  # it moves with the session's folder
+        place = in_transcript(mark)
+        if place:
+            found = place if mark["path"] == transcript else found
+        else:
+            if now - mark["time"] > LAG:
+                return {"pid": pid, "lost": f"a turn never reached transcript {mark['path']!a}"}
+            late.append(mark)
+    try:
+        size = os.stat(transcript).st_size
+    except (OSError, ValueError):
+        size = 0
+    # What a turn writes comes after what was there at the event before it, and after what earlier
+    # turns wrote late: two replies can read the same.
+    before = max(found, seen["at"]) if name == "Stop" else size
+    mark = {"path": transcript, "time": now, "at": before, "prompt": None, "reply": None}
+    # A message sent while Claude works joins the running turn and carries its prompt_id.
+    if prompt != seen["prompt"]:
+        late.append({**mark, "prompt": prompt})
+    if name == "Stop":
+        text = digest(reply) if isinstance(reply, str) and reply.strip() else None
+        late.append({**mark, "at": max(before, size - REPLY_ROOM), "reply": text})
+    return {"pid": pid, "lost": None, "prompt": prompt, "at": size, "marks": late}
+
+
+UNSEEN = "phylax did not see it start, so it cannot tell whether every turn was saved"
+
+
+def watch_blocker(session: dict) -> str | None:
+    """Why this process is never restarted, or None. The setup doctor calls it too."""
+    seen = read_json(watch_path(session.get("pid"), session.get("procStart")))
+    return UNSEEN if seen is None else seen["lost"]
+
+
+def saved_blocker(session: dict) -> str | None:
+    """Why `--resume` would not bring back every turn of this session, or None."""
+    why = watch_blocker(session)
+    if why:
+        return why
+    seen = read_json(watch_path(session["pid"], session["procStart"])) or {}
+    marks = seen.get("marks")
+    if not marks:
+        return "no turn seen"
+    for mark in marks:
+        if not in_transcript(mark):
+            return f"a turn is not in transcript {mark['path']!a}"
+    if os.path.basename(marks[-1]["path"]) != f"{session['sessionId']}.jsonl":
+        return f"transcript {marks[-1]['path']!a} is not named after this session"
     return None
 
 
-def messages(path: str) -> Iterator[dict]:
-    """The user and assistant lines at the end of a transcript, newest first."""
-    # Without O_NONBLOCK, opening a pipe would wait for a writer.
-    with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as f:
-        f.seek(max(0, f.seek(0, os.SEEK_END) - TRANSCRIPT_TAIL))
-        lines = f.read(TRANSCRIPT_TAIL).splitlines()
-    for line in reversed(lines):
-        if b'"user"' not in line and b'"assistant"' not in line:
-            continue
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(entry, dict) and entry.get("type") in ("user", "assistant"):
-            yield entry
-
-
-def transcript_blocker(path: object, session_id: str) -> str | None:
-    """Why `--resume` would not find this session's conversation, or None.
-
-    Claude Code writes the file late, so one that lags is there by the time a session has gone
-    idle. A link is followed, as Claude Code follows it when it opens the path.
-    """
-    if not isinstance(path, str):
-        return "Claude Code named no transcript"
-    if os.path.basename(path) != f"{session_id}.jsonl":
-        return f"transcript {path!a} is not named after this session"
-    try:
-        if any(entry.get("sessionId", session_id) == session_id for entry in messages(path)):
-            return None
-    except (OSError, ValueError) as exc:
-        return f"transcript {path!a} cannot be read: {getattr(exc, 'strerror', None) or exc}"
-    return f"transcript {path!a} has no message of this session"
+NOT_NEWER = "installed version is not newer"
 
 
 def version_blocker(running: object, installed: str | None) -> str | None:
@@ -400,7 +501,7 @@ def version_blocker(running: object, installed: str | None) -> str | None:
     if have is None or new is None:
         return "version unknown"
     if new <= have:
-        return "installed version is not newer"
+        return NOT_NEWER
     return None
 
 
@@ -436,19 +537,17 @@ def carry_flags(pid: int) -> list[str]:
 
 def last_model(transcript: object) -> str | None:
     """The model of the session's latest reply, read from the end of its transcript."""
-    if not isinstance(transcript, str):
-        return None
+    last = None
     try:
-        for entry in messages(transcript):
+        for _, entry in entries(transcript) if isinstance(transcript, str) else ():
             message = entry.get("message")
             model = message.get("model") if isinstance(message, dict) else None
             # Claude Code writes "<synthetic>" for replies it makes up itself.
             if entry["type"] == "assistant" and isinstance(model, str):
-                if MODEL_RE.fullmatch(model):
-                    return model
+                last = model if MODEL_RE.fullmatch(model) else last
     except OSError:
         pass
-    return None
+    return last
 
 
 def without(flags: list[str], name: str) -> list[str]:
@@ -488,18 +587,16 @@ def families(model: str) -> set[str]:
     return found
 
 
-def environment(pid: int) -> dict[str, str] | None:
-    """What the process was started with, or None when that cannot be read."""
+def process_env(pid: int, name: str) -> str | None:
     try:
         raw = (PROC / str(pid) / "environ").read_bytes()
     except OSError:
         return None
-    items = (item.decode("utf-8", "surrogateescape").partition("=") for item in raw.split(b"\0"))
-    return {name: value for name, _, value in items}
-
-
-def process_env(pid: int, name: str) -> str | None:
-    return (environment(pid) or {}).get(name) or None
+    prefix = name.encode() + b"="
+    for item in raw.split(b"\0"):
+        if item.startswith(prefix):
+            return item[len(prefix) :].decode("utf-8", "surrogateescape") or None
+    return None
 
 
 def settings_model(flags: list[str], cwd: str) -> str | None:
@@ -646,7 +743,7 @@ def resume_args(plan: dict) -> list[str]:
     the conversation is only in that of the session. `~/.claude` is not the same as unset.
     Only a session that saves is stopped, so nothing in the new shell may switch saving off."""
     config = plan["config"]
-    env = ["-u", SKIP, "-u", CHILD]
+    env = [word for name in UNSAVING for word in ("-u", name)]
     env += [f"CLAUDE_CONFIG_DIR={config}"] if config else ["-u", "CLAUDE_CONFIG_DIR"]
     return ["env", *env, plan["claude"], "--resume", plan["sessionId"], *plan["flags"]]
 
@@ -720,7 +817,7 @@ def log_held(session_id: str, session: dict | None, why: str) -> None:
     except (OSError, ValueError):
         pass
     if session is not None:
-        if version_blocker(session.get("version"), installed_version(claude_path())):
+        if version_blocker(session.get("version"), installed_version(claude_path())) == NOT_NEWER:
             return
     held.write_text(why)
     log(f"{session_id} held: {why}")
@@ -748,6 +845,10 @@ def hook() -> int:
     if not state_ok(STATE):
         return 0
     name = event.get("hook_event_name")
+    if name in ("SessionStart", "UserPromptSubmit", "Stop"):
+        watch(event, name, owner())
+    if name == "SessionStart":
+        return 0
     if name == "Stop":
         record_turn(event, session_id, owner())
         return 0
@@ -760,6 +861,10 @@ def hook() -> int:
         drop(STATE / f"notice-{session_id}")
         drop(STATE / f"declined-{session_id}")
         drop(held_path(session_id))
+        # After /clear and /resume the process goes on, and so does what is known about it.
+        st = proc_stat(owner())
+        if st and event.get("reason") not in ("clear", "resume"):
+            drop(watch_path(owner(), st[3]))
         return 0
     if event.get("notification_type") != "idle_prompt":
         return 0
@@ -774,12 +879,7 @@ def hook() -> int:
     if process_blocker(session):
         return 0
     assert session is not None
-    transcript = event.get("transcript_path")
-    held = (
-        turn_blocker(session)
-        or saving_blocker(session)
-        or transcript_blocker(transcript, session_id)
-    )
+    held = turn_blocker(session) or saved_blocker(session)
     if held:
         log_held(session_id, session, held)
         return 0
@@ -822,10 +922,9 @@ def hook() -> int:
         "claude": claude,
         "config": os.environ.get("CLAUDE_CONFIG_DIR"),
         "sessions": str(SESSIONS),
-        "transcript": transcript,
         "flags": resume_flags(
             flags,
-            transcript,
+            event.get("transcript_path"),
             last_turn(session_id),
             cwd,
             process_env(session["pid"], "ANTHROPIC_MODEL"),
@@ -1012,15 +1111,16 @@ def handoff(plan_path: Path) -> int:
 def last_look(plan: dict) -> str | None:
     """Why the session must not be stopped after all, or None. Reads local files only, so it
     can be the last step before the signal; send() then checks the process once more."""
-    session = read_json(Path(plan["sessions"]) / f"{plan['pid']}.json")
-    planned = (
-        live_session(session, plan["sessionId"])
-        and session is not None
-        and session.get("procStart") == plan["procStart"]
-    )
-    return transcript_blocker(plan["transcript"], plan["sessionId"]) or session_blocker(
-        session if planned else None
-    )
+
+    def planned() -> dict | None:
+        session = read_json(Path(plan["sessions"]) / f"{plan['pid']}.json")
+        if session is None or not live_session(session, plan["sessionId"]):
+            return None
+        return session if session.get("procStart") == plan["procStart"] else None
+
+    session = planned()
+    # The transcript takes longest to read, so the session's state is looked at after it.
+    return (saved_blocker(session) if session else None) or session_blocker(planned())
 
 
 def _handoff(plan: dict, plan_path: Path) -> int:
@@ -1039,8 +1139,6 @@ def _handoff(plan: dict, plan_path: Path) -> int:
         (STATE / f"declined-{sid}").write_text(plan["installed"])
         log(f"{sid} cancelled at the countdown")
         raise Abort("Cancelled. This session stays as it is until the next update.")
-    if "transcript" not in plan:
-        raise refusal(sid, "an older phylax wrote this plan, which does not name the transcript")
     # Everything that can take seconds comes first: running `claude --version`, and tmux. The
     # user can type meanwhile, so the session itself is looked at last.
     why = version_blocker(plan["version"], installed_version(plan["claude"])) or (

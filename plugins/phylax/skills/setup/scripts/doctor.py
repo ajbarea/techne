@@ -363,7 +363,7 @@ def session_file() -> d.Check:
         return d.Check(d.MISSING, "session-file", why, (host.NEW,))
     session = module.read_json(path)
     if module.live_session(session, SESSION):
-        why = module.saving_blocker(session)
+        why = module.watch_blocker(session)
         if why:
             why = f"the hook never restarts this session: {why}"
             return d.Check(d.MISSING, "session-file", why, (host.NEW,))
