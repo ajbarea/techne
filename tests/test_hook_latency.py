@@ -162,7 +162,7 @@ CASES = [
         "phylax",
         "UserPromptSubmit",
         None,
-        "stale_restart.py",
+        "restart_hook.py",
         {"hook_event_name": "UserPromptSubmit", "prompt": "hello"},
         {"restart_on_update": "true"},
     ),

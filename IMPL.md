@@ -1,15 +1,16 @@
-# `/phylax:setup` proves that each guard works
+# phylax restarts only a session that can be resumed
 
-Branch `fix/health-probe`, one PR to techne. Part of #645.
+Branch `fix/restart-725`, one PR to techne. Closes #725.
 
-- Done: `plugins/phylax/skills/setup/scripts/probes.py` holds the bad and good calls for each on/off option and sends them through `hooks.json` in a temporary folder. An answer counts only in the exact shape phylax gives. `hooks.sha256` holds a digest of each file in `hooks/`; the doctor names every file that differs and is then not ready. `installed.py` says `ready` only when every start flag, `CLAUDE*` variable and settings key of the session is in `harmless.py`, every settings file is read whole, and one phylax is enabled. It asks the program the session runs (`claude plugin list --json`, `claude doctor`). It also gives the environment that a hook gets: `/proc/PID/environ` of the session with each `env` block over it. The doctor makes that its own before it runs a call or a tool check. Without `/proc` (macOS, Windows) `hooks-on` is never proven. The made-up key goes to ggshield only with `test_ggshield=true`.
-- After any change in `hooks/`: `cd plugins/phylax/hooks && git ls-files | xargs sha256sum > ../skills/setup/scripts/hooks.sha256`. Tests fail until then, and until each new hook has a call or a line in `NOT_RUN` (`tests/test_phylax_conformance.py`).
-- A flag, variable or key that a normal session has and the doctor names: add it to `harmless.py` under its reason, after a look at Claude Code's docs. A new place that holds settings: a row in `CASES` (`tests/test_phylax_reach.py`) and one in the table of `docs/skills/phylax-setup.md`. A test holds them equal.
-- Done, review rounds 1 to 6: every finding and nit fixed, each with a test. Round 4 replaced the lists of switches by one list of harmless parts; round 5 tests in the hooks' environment. Round 6: the restart follows `CLAUDE_CONFIG_DIR`, also in the handoff and the resume, and takes its session from `CLAUDE_PID`; the doctor has a `session-file` line and checks that the state folder can be made and written; plugins of the main checkout count in its worktrees.
-- Next: CI green, a fresh reader's review of round 6, merge.
-- Verify: `uv run pytest -q tests/test_phylax_probes.py tests/test_phylax_reach.py tests/test_phylax_doctor.py tests/test_phylax_conformance.py`, the same with `TECHNE_GUARD_PYTHON` set to a Python 3.9, then `make lint` and `make guards`.
-- Not here: #645 also asks for a message at the moment hooks are turned off in a session. The doctor sees the setting only when it runs.
-- Not tried: Windows and macOS. The registry and the configuration profile have tests on Linux only.
+- The rule since review round 3: positive evidence. `watch()` in `plugins/phylax/hooks/stale_restart.py` follows each process from `SessionStart` and keeps, per turn, a mark for the prompt (`prompt_id`) and one for the last reply (a digest). `in_transcript()` looks for a mark from the place in the file where its turn began. `saved_blocker()` holds a session unless all marks are found; a missing one marks the process for good. It replaced the checks for `CLAUDE_CODE_SKIP_PROMPT_HISTORY`, the child marker and the version. The resume still unsets both variables.
+- The hook runs before every prompt, so `restart_hook.py` is only an entry: python3 keeps the bytecode of the module `stale_restart.py`, not that of a script. Import what only a restart needs inside its function.
+- The doctor's `session-file` line asks `watch_blocker()` and `folder_blocker()`.
+- In `_handoff()`, every step that can take seconds (`claude --version`, tmux) comes before `last_look()`: transcript, idle, last turn. Then `send()` checks the process and signals it. Keep new slow steps above `last_look()`.
+- Since review round 4: `unbroken()` goes up from the last reply, from `parentUuid` to `parentUuid`, to the place that was checked before, and compares the 4 KiB before that place. At a compaction it goes on from `preservedSegment.tailUuid`, which was in the file in all 295 real ones; `logicalParentUuid` was not in 57. `newest()` gives the message a resume starts from. `open_elsewhere()` looks for a second process with the conversation. `watch()` takes the record away while it reads, so a killed hook leaves the session held.
+- Checked live on 2.1.357: a hook's `prompt_id` is the `promptId` of the transcript's user line.
+- After any change in `hooks/`: `cd plugins/phylax/hooks && git ls-files | xargs sha256sum > ../skills/setup/scripts/hooks.sha256`.
+- Next: CI green, a fresh reader's review, merge.
+- Verify: `uv run pytest -q tests/test_stale_restart.py tests/test_phylax_doctor.py tests/test_phylax_probes.py tests/test_phylax_reach.py tests/test_phylax_conformance.py`, the same with `TECHNE_GUARD_PYTHON` set to a Python 3.9, then `make lint` and `make guards`.
 
 ## Carried over from main, still open
 
@@ -18,3 +19,4 @@ Branch `fix/health-probe`, one PR to techne. Part of #645.
 - Cleanup (#687, #693 and #699 are merged): `--auto`, `--apply` and clean mode stay banned for everyone until the orchestrator says the ban is over. Until then the survey runs on real repos with `--no-fetch` only, from the installed copy.
 - Next cleanup slice: keep some finished worktrees on purpose with `git worktree lock --reason`, and show the reason in the report. Then move klepsydra's pin in `scripts/ci-gate-finished.sh`; klepsydra#621 and #1064 hold that state.
 - Tests and mutants of `hygiene.py` run only in a `bwrap` box without `/home`, `/mnt` or the network. The recipe and the tools are in `~/.local/state/fleet-orchestrator/` (`sandbox-destructive-tests.md`, `hygiene-box/`).
+- `/phylax:setup` (#716 is merged): #645 also asks for a message at the moment hooks are turned off in a session. The doctor sees the setting only when it runs. Not tried on Windows and macOS.

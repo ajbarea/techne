@@ -20,6 +20,7 @@ from conftest import (
     claude_session,
     claude_stub,
     doctor_lines,
+    followed_session,
     run_doctor,
     stub_dir,
 )
@@ -248,12 +249,14 @@ WT = {"WSL_DISTRO_NAME": "Ubuntu", "WT_SESSION": "abc", "TECHNE_DOCTOR_WSL": "1"
 
 
 def test_launcher_ok_inside_tmux(tmp_path, env):
+    followed_session(tmp_path / "run")
     proc, found = doctor(tmp_path, args(restart_on_update=True), env, extra={"TMUX_PANE": "%3"})
     assert found["launcher"][0] == "ok" and "tmux" in found["launcher"][1]
     assert proc.returncode == 0
 
 
 def test_launcher_ok_inside_windows_terminal_under_wsl(tmp_path, env):
+    followed_session(tmp_path / "run")
     stubs = {**NO_TMUX, "wt.exe": "exit 0"}
     proc, found = doctor(tmp_path, args(restart_on_update=True), env, stubs=stubs, extra=WT)
     assert found["launcher"][0] == "ok" and "Windows Terminal" in found["launcher"][1]
@@ -361,6 +364,7 @@ def test_the_session_file_is_looked_for_where_the_hook_looks(tmp_path, env):
     """In the config folder of the session, and only when it is about this session."""
     del env["PHYLAX_RESTART_SESSIONS"]
     config = {"CLAUDE_CONFIG_DIR": str(tmp_path / "work")}
+    followed_session(tmp_path / "run")
 
     def line(folder, extra, **over):
         path = tmp_path / folder / "sessions" / "42.json"
@@ -375,6 +379,34 @@ def test_the_session_file_is_looked_for_where_the_hook_looks(tmp_path, env):
     assert line(".claude", config)[0] == line("work", {})[0] == "missing"
     assert line(".claude", {}, sessionId="another")[0] == "missing"
     assert line(".claude", {}, procStart="8")[0] == "missing"
+
+
+def test_a_relative_config_folder_is_missing(tmp_path, env):
+    """The hook finds nothing there once the session stands in another folder."""
+    del env["PHYLAX_RESTART_SESSIONS"]
+    path = tmp_path / "work" / "sessions" / "42.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(SESSION_FILE))
+    extra = {"CLAUDE_CONFIG_DIR": os.path.relpath(tmp_path / "work")}
+    proc, found = doctor(tmp_path, args(restart_on_update=True), env, extra=extra)
+    assert proc.returncode == 1 and found["session-file"][0] == "missing"
+    assert "CLAUDE_CONFIG_DIR is a relative path" in found["session-file"][1]
+
+
+@pytest.mark.parametrize(
+    ("lost", "status", "says"),
+    [
+        (None, "ok", "42.json"),
+        ("a turn never reached transcript 'x'", "missing", "restarts this session: a turn never"),
+        ("no record", "missing", "phylax has no full record"),
+    ],
+)
+def test_a_session_the_hook_never_restarts_is_missing(tmp_path, env, lost, status, says):
+    """`ready` would promise a restart that never comes."""
+    if lost != "no record":
+        followed_session(tmp_path / "run", lost)
+    _, found = doctor(tmp_path, args(restart_on_update=True), env)
+    assert found["session-file"][0] == status and says in found["session-file"][1]
 
 
 def test_running_the_doctor_leaves_no_bytecode(tmp_path, env):

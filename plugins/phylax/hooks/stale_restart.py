@@ -1,41 +1,45 @@
 #!/usr/bin/env python3
-"""Restart an idle Claude Code session onto the installed binary, keeping the conversation.
+"""Restart an idle Claude Code session onto the installed binary, from its saved transcript.
 
 Two entry points share one safety check:
 
-- `stale_restart.py` (no arguments) is the hook. On Notification `idle_prompt` it reads this
+- `restart_hook.py` is the hook, and runs main() here. On Notification `idle_prompt` it reads this
   session's `sessions/<pid>.json` in its config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`),
   and when the session is idle and the `claude` on PATH is newer, it writes a plan and opens a
   tmux window or Windows Terminal tab running the handoff. On Stop it records what the turn left
   running (background tasks, subagents, session crons) and the effort and permission mode, none
   of which idle_prompt carries; UserPromptSubmit clears that record so an interrupted turn,
-  which skips Stop, leaves none.
+  which skips Stop, leaves none. From SessionStart on, it also keeps what each turn must have
+  left in the transcript (watch()).
 - `stale_restart.py handoff <plan>` runs in that window. It counts down (any key cancels),
-  re-checks the session, sends SIGTERM, waits for the process to exit, then respawns the
+  re-checks the session last of all, sends SIGTERM, waits for the process to exit, then respawns the
   old tmux pane with `claude --resume <id>`, or closes the old tab's shell and resumes in
   its own window, from the session's launch directory.
 
 It never sends SIGKILL, refuses when the pid's start time no longer matches the plan, and
-closes or respawns a shell only when the old session was its one child. The session file is
-undocumented Claude Code state; when a field is missing or unexpected, the check fails
-closed. Runs on the system python3, so it stays compatible with 3.9.
+closes or respawns a shell only when the old session was its one child. It moves a session only
+when every turn was seen in the transcript and a resume would follow them, not those of another
+process with the same conversation. The session
+file and the transcript's lines are undocumented Claude Code state; when a field is missing or
+unexpected, the check fails closed. Runs on the system python3, so it stays compatible with 3.9.
 """
 
 from __future__ import annotations
 
 import errno
+import io
 import json
 import os
 import re
 import select
-import shlex
-import shutil
 import signal
 import stat
-import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
+
+# The hook runs before every prompt, so a module that only the restart needs is imported there.
 
 
 def config_folder() -> Path:
@@ -55,15 +59,35 @@ SHELL_WAIT = float(os.environ.get("PHYLAX_RESTART_SHELL_WAIT", "3"))
 LATE_WAIT = float(os.environ.get("PHYLAX_RESTART_LATE_WAIT", "60"))
 # A plan whose handoff never ran (the launcher failed silently) stops blocking after this.
 PLAN_TTL = 600
-VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+VERSION = r"(\d+)\.(\d+)\.(\d+)"
 # Session ids name state files, so anything but a plain id is ignored.
 SESSION_ID_RE = re.compile(r"[A-Za-z0-9-]+")
 SHELLS = {"bash", "zsh"}
-MODEL_RE = re.compile(r"claude-[a-z0-9.-]+")
+# Each message in a transcript names the one before it. A compaction names none, but the last
+# message that it kept, which a resume brings back with the others it kept. Its logical parent is
+# often not in the file (57 of 295 real ones); that message was in all of them.
+PARENT = rb'"parentUuid":(\s*)"([^"]+)"'
+KEPT = rb'"tailUuid":(\s*)"([^"]+)"'
+COMPACTION = b'"compact_boundary"'
+MODEL = r"claude-[a-z0-9.-]+"
 FAMILIES = ("opus", "sonnet", "haiku", "fable")
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 MODES = {"default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions"}
-TRANSCRIPT_TAIL = 4 << 20
+# Bytes of a transcript that one look reads, and the longest line it takes. A prompt with images
+# is one line, and an API request holds 32 MB at most.
+WINDOW, LONGEST_LINE = 4 << 20, 32 << 20
+# Bytes that tell a transcript from one put in its place.
+SEAM = 4096
+# How far before the end of the transcript a reply can start when its Stop hook runs.
+REPLY_ROOM = 1 << 20
+# Claude Code writes the transcript late (docs, hooks). A turn that is not there after this many
+# seconds counts as never saved.
+LAG = float(os.environ.get("PHYLAX_RESTART_LAG", "10"))
+# How a conversation gets into a process with nothing unsaved in it: new, or from its transcript.
+# A fork inside a process can hold turns that no transcript has.
+LOADED = {"startup", "resume", "clear"}
+# Variables that keep Claude Code from saving a session (docs, "Session saving warnings").
+UNSAVING = ("CLAUDE_CODE_SKIP_PROMPT_HISTORY", "CLAUDE_CODE_CHILD_SESSION")
 # Background task statuses that mean the task has ended; any other status counts as running.
 ENDED = {"completed", "failed", "killed", "cancelled", "canceled", "stopped", "error", "done"}
 
@@ -233,6 +257,8 @@ def send(pid: int, start: str, sig: int) -> bool:
 
 
 def claude_path() -> str | None:
+    import shutil
+
     found = shutil.which("claude")
     return os.path.abspath(found) if found else None
 
@@ -241,20 +267,22 @@ def installed_version(path: str | None) -> str | None:
     """The version the `claude` on PATH would start, without running it when possible."""
     if not path:
         return None
+    import subprocess
+
     real = Path(os.path.realpath(path))
     # Native installs symlink ~/.local/bin/claude to .../claude/versions/<version>.
-    if real.parent.name == "versions" and VERSION_RE.fullmatch(real.name):
+    if real.parent.name == "versions" and re.fullmatch(VERSION, real.name):
         return real.name
     try:
         out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return None
-    m = VERSION_RE.search(out)
+    m = re.search(VERSION, out)
     return m.group(0) if m else None
 
 
 def version_key(version: object) -> tuple[int, ...] | None:
-    m = VERSION_RE.fullmatch(version) if isinstance(version, str) else None
+    m = re.fullmatch(VERSION, version) if isinstance(version, str) else None
     return tuple(int(g) for g in m.groups()) if m else None
 
 
@@ -327,12 +355,272 @@ def turn_blocker(session: dict) -> str | None:
     return None
 
 
+def folder_blocker() -> str | None:
+    """Why the session file cannot be relied on, or None. The setup doctor calls it too."""
+    if SESSIONS.is_absolute():
+        return None
+    return "CLAUDE_CONFIG_DIR is a relative path and moves with the folder; make it absolute"
+
+
+def opened(path: str) -> io.BufferedReader:
+    # Without O_NONBLOCK, opening a pipe would wait for a writer.
+    return open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK))
+
+
+def entries(path: str, at: int | None = None) -> Iterator[tuple[int, dict]]:
+    """The user and assistant lines in WINDOW bytes of a transcript, from AT or at its end, each
+    with the place where it ends."""
+    with opened(path) as f:
+        end = f.seek(0, os.SEEK_END)
+        start = place = f.seek(max(0, end - WINDOW) if at is None else at)
+        while place < start + WINDOW:
+            line = f.readline(LONGEST_LINE)
+            if not line:
+                return
+            place += len(line)
+            if b'"user"' not in line and b'"assistant"' not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:  # a line that is being written, or that WINDOW starts inside
+                continue
+            if isinstance(entry, dict) and entry.get("type") in ("user", "assistant"):
+                yield place, entry
+
+
+def blocks(entry: dict) -> list[dict]:
+    """What the message of a transcript line holds. A typed prompt can be a plain string."""
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+
+
+def digest(text: str) -> str:
+    """A reply is kept as this only: the user may have switched saving off on purpose."""
+    import hashlib
+
+    return hashlib.sha256(text.strip().encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def in_transcript(mark: dict) -> int:
+    """Where in its transcript the prompt or the reply that MARK stands for ends, or 0."""
+    try:
+        for place, entry in entries(mark["path"], mark["at"]):
+            held = blocks(entry)
+            if entry["type"] == "assistant":
+                texts = [b["text"] for b in held if isinstance(b.get("text"), str)]
+                if mark["reply"] and mark["reply"] in map(digest, texts):
+                    return place
+            # The results of the turn's tool calls carry its prompt's id too.
+            elif mark["prompt"] and entry.get("promptId") == mark["prompt"]:
+                if all(b.get("type") != "tool_result" for b in held):
+                    return place
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def newest(path: str, place: int) -> int:
+    """Where the last message after PLACE ends, or PLACE. A resume goes up from that message."""
+    try:
+        for end, entry in entries(path, place):
+            place = place if entry.get("isSidechain") else end
+    except OSError:
+        return 0
+    return place
+
+
+def looked(path: str, at: int) -> dict:
+    """The transcript is known up to AT. The digest of what is before AT tells it from a file put
+    in its place, which can be longer, and to which ext4 gives the old inode number."""
+    import hashlib
+
+    last = b""
+    if at:
+        with opened(path) as f:
+            f.seek(max(0, at - SEAM))
+            last = f.read(min(at, SEAM))
+    return {"path": path, "done": at, "seam": hashlib.sha256(last).hexdigest()}
+
+
+def unbroken(mark: dict, tip: int, place: int) -> bool:
+    """Go up from the message that ends at TIP, as a resume does, from parent to parent. The reply
+    of MARK, which ends at PLACE, is on the way, and no message is missing from there up to what
+    was looked at before."""
+    import mmap
+
+    named, kept = re.compile(PARENT), re.compile(KEPT)
+    path, done, reached = mark["path"], mark["done"], False
+    try:
+        if looked(path, done)["seam"] != mark["seam"]:
+            return False
+        with opened(path) as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            while True:
+                reached = reached or tip == place
+                if tip <= (done if reached else place):
+                    return reached
+                begin = m.rfind(b"\n", 0, tip - 1) + 1
+                parent = named.search(m, begin, tip) or kept.search(m, begin, tip)
+                if parent is None:  # the first message, or a compaction that does not say
+                    return reached and m.find(COMPACTION, begin, tip) < 0
+                at = m.rfind(b'"uuid":%s"%s"' % parent.groups(), 0, begin)
+                if at < 0:
+                    return False
+                tip = m.find(b"\n", at) + 1
+    except (OSError, ValueError):
+        return False
+
+
+def watch_path(pid: object, start: object) -> Path:
+    return STATE / f"saved-{pid}-{start}.json"
+
+
+def watch(event: dict, name: str, pid: int) -> None:
+    """Follow whether each turn of this process reaches the transcript.
+
+    A turn leaves two marks: its prompt, by id, and at Stop its last reply. The file is written
+    late, so a mark is looked for at the next events, and again right before a restart. One
+    turn that never comes marks the process for good: no later turn brings its messages back.
+    """
+    st = proc_stat(pid)
+    if st is None:
+        return
+    path = watch_path(pid, st[3])
+    # No record means held, so there is none while this runs: Claude Code can kill the hook at its
+    # time limit, and the old record would vouch for a turn it does not know. Only one hook gets
+    # the record. One that runs beside it leaves the session held, and that is not written over.
+    taken = path.with_suffix(".taken")
+    try:
+        os.replace(path, taken)
+        seen = read_json(taken)
+    except FileNotFoundError:
+        seen = None
+    new = watched(event, name, seen)
+    drop(taken)
+    if new is None:
+        return
+    # As in a session file, so another process can see that it has this conversation open.
+    new |= {"pid": pid, "procStart": st[3], "sessionId": event.get("session_id")}
+    try:
+        with open(path, "x" if seen else "w") as f:
+            f.write(json.dumps(new))
+    except FileExistsError:
+        pass
+
+
+def watched(event: dict, name: str, seen: dict | None) -> dict | None:
+    """SEEN after EVENT."""
+    transcript = str(event.get("transcript_path"))
+    try:
+        size = os.stat(transcript).st_size
+    except (OSError, ValueError):
+        size = 0
+    if name == "SessionStart" and not seen:
+        new = {"lost": None, "prompt": None, "at": size, "marks": [], **looked(transcript, size)}
+        return new if event.get("source") in LOADED else None
+    if not seen:
+        return {"lost": UNSEEN}
+    if seen["lost"]:
+        return seen
+    if os.path.basename(seen["path"]) != os.path.basename(transcript):
+        start = 0 if name == "Stop" else size
+        seen = {**seen, "at": start, **looked(transcript, start)}
+    seen["path"] = transcript  # it moves with the session's folder
+    if name == "SessionStart":
+        return seen
+    prompt, reply = event.get("prompt_id"), event.get("last_assistant_message")
+    if not isinstance(prompt, str):
+        return {"lost": "Claude Code gives hooks no prompt_id, which needs 2.1.196"}
+    now, late, found = time.monotonic(), [], 0
+    for mark in seen["marks"]:
+        if os.path.basename(mark["path"]) == os.path.basename(transcript):
+            mark["path"] = transcript
+        place = in_transcript(mark)
+        if not place:
+            if now - mark["time"] > LAG:
+                return {"lost": f"a turn never reached transcript {mark['path']!a}"}
+            late.append(mark)
+            continue
+        if mark["reply"] and not unbroken(mark, place, place):
+            return {"lost": f"a turn is only in part in transcript {mark['path']!a}"}
+        if mark["path"] == transcript:
+            found = place
+            seen |= looked(transcript, place) if mark["reply"] else {}
+    # What a turn writes comes after what was there at the event before it, and after what earlier
+    # turns wrote late: two replies can read the same.
+    before = max(found, seen["at"]) if name == "Stop" else size
+    known = {key: seen[key] for key in ("path", "done", "seam")}
+    mark = {**known, "time": now, "at": before, "prompt": None, "reply": None}
+    # A message sent while Claude works joins the running turn and carries its prompt_id.
+    if prompt != seen["prompt"]:
+        late.append({**mark, "prompt": prompt})
+    if name == "Stop":
+        text = digest(reply) if isinstance(reply, str) and reply.strip() else None
+        late.append({**mark, "at": max(before, size - REPLY_ROOM), "reply": text})
+    return {"lost": None, "prompt": prompt, "at": size, "marks": late, **known}
+
+
+UNSEEN = "phylax has no full record of its turns, so it cannot tell whether every one was saved"
+
+
+def watch_blocker(session: dict) -> str | None:
+    """Why this process is never restarted, or None. The setup doctor calls it too."""
+    seen = read_json(watch_path(session.get("pid"), session.get("procStart")))
+    return seen["lost"] if seen else UNSEEN
+
+
+def open_elsewhere(session: dict, sessions: Path) -> str | None:
+    """Another live process has this conversation open, or may have, or None. The hook knows of
+    those with another config folder, whose session files are not in SESSIONS."""
+    for path in [*sessions.glob("*.json"), *STATE.glob("saved-*.json")]:
+        named = re.fullmatch(r"(?:saved-)?(\d+)(?:-(\d+))?", path.stem)
+        if named is None or int(named[1]) == session["pid"]:
+            continue
+        other = read_json(path) or {}
+        its, pid = other.get("sessionId"), int(named[1])
+        st, start = proc_stat(pid), other.get("procStart") or named[2]
+        # Some session files have no start time, so any process with that pid counts.
+        if st is None or not alive(pid, start or st[3]):
+            continue
+        if its == session["sessionId"]:
+            return f"its conversation is open in process {pid} too"
+        if not its:
+            return f"cannot tell whether process {pid} has its conversation open"
+    return None
+
+
+def saved_blocker(session: dict, sessions: Path) -> str | None:
+    """Why `--resume` would not bring back every turn of this session, or None."""
+    why = watch_blocker(session) or open_elsewhere(session, sessions)
+    if why:
+        return why
+    seen = read_json(watch_path(session["pid"], session["procStart"])) or {}
+    marks = seen.get("marks")
+    if not marks:
+        return "no turn seen"
+    path, place = "", 0
+    for mark in marks:
+        path, place = mark["path"], in_transcript(mark)
+        if not place:
+            return f"a turn is not in transcript {path!a}"
+    if os.path.basename(path) != f"{session['sessionId']}.jsonl":
+        return f"transcript {path!a} is not named after this session"
+    if not unbroken(marks[-1], newest(path, place), place):
+        return f"transcript {path!a} does not end with this session's last turn, whole"
+    if read_json(watch_path(session["pid"], session["procStart"])) != seen:
+        return "a turn began meanwhile"
+    return None
+
+
+NOT_NEWER = "installed version is not newer"
+
+
 def version_blocker(running: object, installed: str | None) -> str | None:
     have, new = version_key(running), version_key(installed)
     if have is None or new is None:
         return "version unknown"
     if new <= have:
-        return "installed version is not newer"
+        return NOT_NEWER
     return None
 
 
@@ -368,29 +656,17 @@ def carry_flags(pid: int) -> list[str]:
 
 def last_model(transcript: object) -> str | None:
     """The model of the session's latest reply, read from the end of its transcript."""
-    if not isinstance(transcript, str):
-        return None
+    last = None
     try:
-        with open(transcript, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - TRANSCRIPT_TAIL))
-            lines = f.read().splitlines()
+        for _, entry in entries(transcript) if isinstance(transcript, str) else ():
+            message = entry.get("message")
+            model = message.get("model") if isinstance(message, dict) else None
+            # Claude Code writes "<synthetic>" for replies it makes up itself.
+            if entry["type"] == "assistant" and isinstance(model, str):
+                last = model if re.fullmatch(MODEL, model) else last
     except OSError:
-        return None
-    for line in reversed(lines):
-        if b'"assistant"' not in line:
-            continue
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        message = entry.get("message") if isinstance(entry, dict) else None
-        model = message.get("model") if isinstance(message, dict) else None
-        # Claude Code writes "<synthetic>" for replies it makes up itself.
-        if entry.get("type") == "assistant" and isinstance(model, str):
-            if MODEL_RE.fullmatch(model):
-                return model
-    return None
+        pass
+    return last
 
 
 def without(flags: list[str], name: str) -> list[str]:
@@ -540,6 +816,8 @@ def tmux_pane(session: dict) -> str | None:
 
 
 def tmux_out(*args: str) -> str | None:
+    import subprocess
+
     try:
         proc = subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
@@ -569,6 +847,8 @@ def respawnable_pane(session: dict) -> dict | None:
 
 def launcher_for(in_tmux_pane: bool) -> str | None:
     """The launcher this process's environment allows: the setup doctor calls it too."""
+    import shutil
+
     if in_tmux_pane and shutil.which("tmux"):
         return "tmux"
     wsl = os.environ.get("WSL_DISTRO_NAME") and os.environ.get("WT_SESSION")
@@ -583,9 +863,11 @@ def pick_launcher(session: dict) -> str | None:
 
 def resume_args(plan: dict) -> list[str]:
     """The resume, in the old session's config folder: the new shell can have another one, and
-    the conversation is only in that of the session. `~/.claude` is not the same as unset."""
+    the conversation is only in that of the session. `~/.claude` is not the same as unset.
+    Only a session that saves is stopped, so nothing in the new shell may switch saving off."""
     config = plan["config"]
-    env = [f"CLAUDE_CONFIG_DIR={config}"] if config else ["-u", "CLAUDE_CONFIG_DIR"]
+    env = [word for name in UNSAVING for word in ("-u", name)]
+    env += [f"CLAUDE_CONFIG_DIR={config}"] if config else ["-u", "CLAUDE_CONFIG_DIR"]
     return ["env", *env, plan["claude"], "--resume", plan["sessionId"], *plan["flags"]]
 
 
@@ -596,12 +878,16 @@ def resume_script(plan: dict) -> str:
     a Windows Terminal tab closes itself (closeOnExit closes only on exit code 0). The
     marker path is expanded by this shell, so it matches the state dir its session uses.
     """
+    import shlex
+
     cmd = shlex.join(resume_args(plan))
     marker = '"${XDG_RUNTIME_DIR:-/tmp}/phylax-restart-$(id -u)/close-$$"'
     return f'{cmd}; if [ -e {marker} ]; then rm -f {marker}; exit 0; fi; exec "$0" -l'
 
 
 def launch_argv(launcher: str, plan: dict, plan_path: Path) -> list[str] | None:
+    import shlex
+
     handoff = shlex.join([sys.executable, os.path.abspath(__file__), "handoff", str(plan_path)])
     if launcher == "tmux":
         session_name = plan["tmux"].partition(":")[0]
@@ -643,12 +929,13 @@ def declined(session_id: str, installed: str) -> bool:
         return False
 
 
-def log_held(session_id: str, session: dict, why: str) -> None:
+def log_held(session_id: str, session: dict | None, why: str) -> None:
     """Log what holds a stale session, once per reason, so a restart that never comes can be read.
 
     Only a session an update is waiting for is logged: an up-to-date session's idle_prompts
-    are held too, and logging those would bury the ones that matter. The reason already
-    logged is compared first, so a hold that repeats costs no `claude --version`.
+    are held too, and logging those would bury the ones that matter. Without a session file
+    (None) that is not known, so the hold is logged. The reason already logged is compared
+    first, so a hold that repeats costs no `claude --version`.
     """
     held = held_path(session_id)
     try:
@@ -656,8 +943,9 @@ def log_held(session_id: str, session: dict, why: str) -> None:
             return
     except (OSError, ValueError):
         pass
-    if version_blocker(session.get("version"), installed_version(claude_path())):
-        return
+    if session is not None:
+        if version_blocker(session.get("version"), installed_version(claude_path())) == NOT_NEWER:
+            return
     held.write_text(why)
     log(f"{session_id} held: {why}")
 
@@ -684,6 +972,10 @@ def hook() -> int:
     if not state_ok(STATE):
         return 0
     name = event.get("hook_event_name")
+    if name in ("SessionStart", "UserPromptSubmit", "Stop"):
+        watch(event, name, owner())
+    if name == "SessionStart":
+        return 0
     if name == "Stop":
         record_turn(event, session_id, owner())
         return 0
@@ -696,8 +988,18 @@ def hook() -> int:
         drop(STATE / f"notice-{session_id}")
         drop(STATE / f"declined-{session_id}")
         drop(held_path(session_id))
+        # After /clear and /resume the process goes on, and so does what is known about it.
+        st = proc_stat(owner())
+        if st and event.get("reason") not in ("clear", "resume"):
+            drop(watch_path(owner(), st[3]))
+            drop(watch_path(owner(), st[3]).with_suffix(".taken"))
         return 0
     if event.get("notification_type") != "idle_prompt":
+        return 0
+    moves = folder_blocker()
+    if moves:
+        # Before the session file is looked for: from another folder it is not found.
+        log_held(session_id, None, moves)
         return 0
     session = session_for(session_id)
     # The file checks rule out most idle_prompts, so they run before `claude --version`, which
@@ -705,7 +1007,7 @@ def hook() -> int:
     if process_blocker(session):
         return 0
     assert session is not None
-    held = turn_blocker(session)
+    held = turn_blocker(session) or saved_blocker(session, SESSIONS)
     if held:
         log_held(session_id, session, held)
         return 0
@@ -734,6 +1036,9 @@ def hook() -> int:
     plan_path = take_plan_slot(session_id)
     if plan_path is None:
         return 0
+    import shutil
+    import subprocess
+
     login = os.path.basename(os.environ.get("SHELL", ""))
     cwd = session.get("cwd") or event.get("cwd") or os.getcwd()
     flags = carry_flags(session["pid"])
@@ -886,6 +1191,11 @@ class Abort(Exception):
     """Stop the handoff and show the message once the plan slot is freed."""
 
 
+def refusal(session_id: str, why: str) -> Abort:
+    log(f"{session_id} handoff refused: {why}")
+    return Abort(f"Not restarting: {why}.")
+
+
 class Closed(Exception):
     """The countdown's tab or window was closed."""
 
@@ -929,6 +1239,21 @@ def handoff(plan_path: Path) -> int:
     return pause(message)
 
 
+def last_look(plan: dict) -> str | None:
+    """Why the session must not be stopped after all, or None. Reads local files only, so it
+    can be the last step before the signal; send() then checks the process once more."""
+
+    def planned() -> dict | None:
+        session = read_json(Path(plan["sessions"]) / f"{plan['pid']}.json")
+        if session is None or not live_session(session, plan["sessionId"]):
+            return None
+        return session if session.get("procStart") == plan["procStart"] else None
+
+    session, sessions = planned(), Path(plan["sessions"])
+    # The transcript takes longest to read, so the session's state is looked at after it.
+    return (saved_blocker(session, sessions) if session else None) or session_blocker(planned())
+
+
 def _handoff(plan: dict, plan_path: Path) -> int:
     sid, pid, start = plan["sessionId"], plan["pid"], plan["procStart"]
     label = plan.get("name") or sid
@@ -945,18 +1270,13 @@ def _handoff(plan: dict, plan_path: Path) -> int:
         (STATE / f"declined-{sid}").write_text(plan["installed"])
         log(f"{sid} cancelled at the countdown")
         raise Abort("Cancelled. This session stays as it is until the next update.")
-    session = read_json(Path(plan["sessions"]) / f"{pid}.json")
-    planned = (
-        live_session(session, sid) and session is not None and session.get("procStart") == start
-    )
-    why = (
-        session_blocker(session if planned else None)
-        or version_blocker(plan["version"], installed_version(plan["claude"]))
-        or (None if os.path.isdir(plan["cwd"]) else f"{plan['cwd']} no longer exists")
+    # Everything that can take seconds comes first: running `claude --version`, and tmux. The
+    # user can type meanwhile, so the session itself is looked at last.
+    why = version_blocker(plan["version"], installed_version(plan["claude"])) or (
+        None if os.path.isdir(plan["cwd"]) else f"{plan['cwd']} no longer exists"
     )
     if why:
-        log(f"{sid} handoff refused: {why}")
-        raise Abort(f"Not restarting: {why}.")
+        raise refusal(sid, why)
     respawn = plan.get("respawn") or {}
     pane, rshell = respawn.get("pane"), respawn.get("shell")
     # The session is the pane's first process; keep the pane when it exits.
@@ -965,21 +1285,30 @@ def _handoff(plan: dict, plan_path: Path) -> int:
         tmux("set-option", "-p", "-t", pane, "remain-on-exit", "on")
     shell = plan.get("closeShell")
     marker = STATE / f"close-{shell['pid']}" if shell else None
+
+    def undo() -> None:
+        if marker:
+            drop(marker)
+        if first and pane:
+            tmux("set-option", "-p", "-u", "-t", pane, "remain-on-exit")
+
     # From the close marker to the signal nothing may interrupt; after it, a closed window
     # no longer stops the handoff, which can still respawn a tmux pane.
     signal.pthread_sigmask(signal.SIG_BLOCK, INTERRUPTS)
     if marker:
         marker.touch()
+    why = last_look(plan)
+    if why:
+        undo()
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, INTERRUPTS)
+        raise refusal(sid, why)
     sent = send(pid, start, signal.SIGTERM)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     if not sent:
         signal.pthread_sigmask(signal.SIG_UNBLOCK, INTERRUPTS)
     # A process that exits just as the wait gives up still counts as stopped.
     if not sent or (not wait_exit(pid, start) and alive(pid, start)):
-        if marker:
-            drop(marker)
-        if first:
-            tmux("set-option", "-p", "-u", "-t", pane, "remain-on-exit")
+        undo()
         if sent:
             log(f"{sid} still running after SIGTERM; gave up waiting")
             raise Abort(
@@ -1043,6 +1372,8 @@ def close_old(
 
 
 def resume_command(plan: dict) -> str:
+    import shlex
+
     return f"cd {shlex.quote(plan['cwd'])} && {shlex.join(resume_args(plan))}"
 
 

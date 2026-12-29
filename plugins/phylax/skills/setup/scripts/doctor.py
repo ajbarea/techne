@@ -354,10 +354,19 @@ def launcher(platform: d.Platform) -> d.Check:
 
 
 def session_file() -> d.Check:
-    """Judged by the hook's own live_session(), in the folder where the hook looks."""
+    """Judged by the hook's own live_session(), in the folder where the hook looks, and by what
+    makes the hook hold this session for as long as it runs."""
     module = stale_restart()
     path = module.SESSIONS / f"{PID}.json"
-    if module.live_session(module.read_json(path), SESSION):
+    why = module.folder_blocker()
+    if why:
+        return d.Check(d.MISSING, "session-file", why, (host.NEW,))
+    session = module.read_json(path)
+    if module.live_session(session, SESSION):
+        why = module.watch_blocker(session)
+        if why:
+            why = f"the hook never restarts this session: {why}"
+            return d.Check(d.MISSING, "session-file", why, (host.NEW,))
         return d.Check(d.OK, "session-file", str(path))
     detail = f"{path} does not describe this session, so the hook never restarts it"
     return d.Check(d.MISSING, "session-file", detail, (host.NEW,))

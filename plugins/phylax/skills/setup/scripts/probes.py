@@ -283,8 +283,10 @@ def sent_drafts(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
 
 
 def restart(folder: Path, values: Mapping[str, str]) -> tuple[Case, ...]:
-    """The turn record the restart relies on. The restart itself would move a session."""
+    """The records the restart relies on. The restart itself would move a session."""
+    new = {"source": "startup"}
     return (
+        Case("the start of a session", RECORD, folder, event="SessionStart", fields=new),
         Case("the end of a turn", RECORD, folder, event="Stop"),
         Case("the start of a turn", CLEAR, folder, event="UserPromptSubmit", recorded=True),
         Case("the end of a session", CLEAR, folder, event="SessionEnd", recorded=True),
@@ -588,6 +590,8 @@ def ask(
     answer = first([start(handler, case, stdin, env) for handler in handlers])
     if answer.kind != PASS:
         return answer
+    if case.event == "SessionStart":  # kept by process, not by session
+        record = next(record.parent.glob("saved-*.json"), record)
     if record.exists():
         if not case.recorded and json.loads(record.read_text()).get("pid") != os.getpid():
             return Answer(FAILED, "the hook took another process for the session, so it never acts")

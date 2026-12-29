@@ -267,6 +267,14 @@ SESSION_FILE = {"pid": 42, "procStart": "7", "sessionId": "0b7c", "kind": "inter
 STAT = f"42 (claude) S 1 {'0 ' * 17}7 0 0\n"
 
 
+def followed_session(runtime: pathlib.Path, lost: str | None = None) -> None:
+    """What the restart hook keeps in RUNTIME about that session's process, once it has followed it
+    from its start. LOST says why it will never restart it."""
+    folder = runtime / f"phylax-restart-{os.getuid()}"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (folder / "saved-42-7.json").write_text(json.dumps({"lost": lost}))
+
+
 def write_words(path: pathlib.Path, words: Iterable[str]) -> None:
     path.write_bytes(b"".join(os.fsencode(word) + b"\0" for word in words))
 
