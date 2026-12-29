@@ -61,7 +61,7 @@ GUARD_SKIP := ':!Makefile' ':!ROADMAP.md' ':!.claude/skill-context.md'
 # The SHA-256 of each phylax hook as this version ships it, which /phylax:setup compares with the
 # installed ones. Files not yet in git count, so a new hook is not forgotten.
 HOOK_DIGESTS := plugins/phylax/skills/setup/scripts/hooks.sha256
-hook_digests = cd plugins/phylax/hooks && git ls-files --cached --others --exclude-standard | LC_ALL=C sort -u | xargs sha256sum
+hook_digests = cd plugins/phylax/hooks && git ls-files --cached --others --exclude-standard | LC_ALL=C sort -u | while read -r f; do [ ! -f "$$f" ] || sha256sum "$$f" || exit 1; done
 
 hook-digests:           ## Write phylax's hooks.sha256 again, after any change to one of its hooks
 	@new="$$($(hook_digests))" && printf '%s\n' "$$new" >$(HOOK_DIGESTS)

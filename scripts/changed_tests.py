@@ -7,7 +7,8 @@ Usage: make test-changed [PART=I/N]
 The changed files are those of the branch since it left REF, with what is not committed yet. The
 tests of a file are:
 
-- a test file: itself; tests/conftest.py: the tests that use what changed in it;
+- a test file: itself and those that import it; tests/conftest.py: the tests that use what changed
+  in it;
 - a hook module under mutation testing: the tests [tool.techne.mutation] in pyproject.toml gives
   it, the same selection CI's mutation shards use (scripts/mutation.py);
 - any file: the tests that name it, by themselves or through a name conftest.py defines. If none
@@ -32,6 +33,7 @@ import argparse
 import ast
 import collections
 import contextlib
+import fnmatch
 import functools
 import json
 import math
@@ -83,7 +85,8 @@ def changes(base: str, root: pathlib.Path) -> tuple[str, list[str]]:
     fork = fork.strip()
     found = git(root, "diff", "-z", "--name-only", "--no-renames", "--no-ext-diff", fork, "--")
     found += git(root, "ls-files", "-z", "--others", "--exclude-standard")
-    return fork, sorted(set(found))
+    # A repository inside this one, not in git, is given as a folder.
+    return fork, sorted({name.rstrip("/") for name in found})
 
 
 def used(node: ast.AST) -> set[str]:
@@ -189,24 +192,26 @@ class Selection:
         shared = {name for text, own in self.shared_text if names(text) for name in own}
         return found | self.users(shared)[0] if shared else found
 
-    def of_conftest(self, lines: set[int]) -> set[str]:
-        """The tests that use what LINES of conftest.py define: all of them for a fixture that
-        every test gets, a pytest hook, or a statement that defines nothing."""
+    def of_conftest(self, before: str) -> set[str]:
+        """The tests that use what conftest.py defines in another way than its text BEFORE did, or
+        no longer: all of them for a fixture that every test gets, a pytest hook, or a statement
+        that defines nothing. A comment is no change."""
+        was = {ast.dump(node): node for node in ast.parse(before).body}
+        now = {ast.dump(node): node for node, _, _ in self.shared}
         names: set[str] = set()
-        for node, own, _ in self.shared:
-            first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
-            if lines.isdisjoint(range(first, (node.end_lineno or first) + 1)):
-                continue
+        for text in was.keys() ^ now.keys():
+            node = was.get(text) or now[text]
             if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
                 continue  # the docstring
-            if not own:
+            if not defined(node):
                 return set(self.tests)
-            names |= own
+            names |= defined(node)
         tests, reached = self.users(names)
-        for node, own, _ in self.shared:
+        for node in (*was.values(), *now.values()):
             decorators = map(ast.unparse, getattr(node, "decorator_list", []))
             every = any("autouse=True" in d for d in decorators)
-            if own & reached and (every or any(n.startswith("pytest_") for n in own)):
+            hook = any(name.startswith("pytest_") for name in defined(node))
+            if defined(node) & reached and (every or hook):
                 return set(self.tests)
         return tests
 
@@ -215,12 +220,14 @@ class Selection:
         if path == CONFTEST:
             if fork is None or not (self.root / path).is_file():
                 return set(self.tests)
-            return self.of_conftest(mutation.changed_lines(fork, path, self.root))
-        if path in self.tests:
-            return {path}
+            return self.of_conftest("\0".join(git(self.root, "show", f"{fork}:{path}")))
         listed = [tests for at, tests in self.folders.items()
-                  if path == at or (at.endswith("/") and path.startswith(at))]  # fmt: skip
+                  if fnmatch.fnmatchcase(path, at + "*" if at.endswith("/") else at)]  # fmt: skip
         walkers = {test for tests in listed for test in tests}
+        if path in self.tests:
+            stem = re.escape(pathlib.PurePosixPath(path).stem)
+            imports = re.compile(rf"^\s*(?:from|import)\b.*\b{stem}\b", re.MULTILINE)
+            return {path} | walkers | {n for n, t in self.tests.items() if imports.search(t)}
         if EVERY in walkers:
             return set(self.tests)
         if TEST_FILE.search(path):  # a test file that is gone
@@ -236,7 +243,7 @@ class Selection:
             at, _, name = at.rpartition("/")
             if self.folder_names[name] == 1:
                 found = self.naming(f"{at}/{name}", folder=True)
-        if not found and not listed:
+        if not found and not listed and (self.root / path).exists():
             raise Undecided(
                 f"no test names {path}, nor the code that uses it. Name its tests in"
                 " [tool.techne.test-changed] in pyproject.toml ([] when there are none)"
@@ -249,6 +256,8 @@ def durations(root: pathlib.Path) -> dict[str, float]:
         return json.loads((root / DURATIONS).read_text())
     except FileNotFoundError:
         return {}
+    except ValueError as exc:
+        raise Undecided(f"{DURATIONS} cannot be read: {exc}") from exc
 
 
 def record(results: pathlib.Path, root: pathlib.Path) -> int:
@@ -297,9 +306,11 @@ def short(names: Iterable[str]) -> str:
 def run(tests: list[str], root: pathlib.Path, limit: float) -> int:
     """`make test-unit` on TESTS; its process group is ended at LIMIT, or when this is stopped."""
     argv = ["make", "-s", "test-unit", f"TEST_FILES={' '.join(tests)}"]
-    outer = ("MAKEFLAGS", "MFLAGS", "MAKELEVEL")  # of the make that started this
+    # Of the make that started this, and flags that could make the run test less than it says.
+    outer = ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "PYTEST_ARGS", "PYTEST_ADDOPTS")
     env = {k: v for k, v in os.environ.items() if k not in outer}
-    before = signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))
+    ends = (signal.SIGTERM, signal.SIGHUP)
+    before = [signal.signal(sent, lambda sent, _: sys.exit(128 + sent)) for sent in ends]
     proc = subprocess.Popen(argv, cwd=root, env=env, start_new_session=True)
     try:
         return 0 if proc.wait(timeout=limit) == 0 else 1
@@ -315,7 +326,8 @@ def run(tests: list[str], root: pathlib.Path, limit: float) -> int:
         return 4
     finally:
         mutation.kill_group(proc)
-        signal.signal(signal.SIGTERM, before)
+        for sent, handler in zip(ends, before, strict=True):
+            signal.signal(sent, handler)
 
 
 def main(argv: list[str] | None = None, root: pathlib.Path = ROOT) -> int:
@@ -335,7 +347,7 @@ def main(argv: list[str] | None = None, root: pathlib.Path = ROOT) -> int:
     undecided = []
     try:
         fork, changed = changes(args.base, root)
-        selection = Selection(root)
+        selection, known = Selection(root), durations(root)
         for path in changed:
             try:
                 for test in selection.of(path, fork):
@@ -348,7 +360,7 @@ def main(argv: list[str] | None = None, root: pathlib.Path = ROOT) -> int:
         print("FAIL: cannot tell which tests to run:", *undecided, sep="\n  ", file=sys.stderr)
         return 2
     print(f"{len(changed)} files differ from {args.base} ({fork[:9]})")
-    known, count = durations(root), workers()
+    count = workers()
     took = {test: known.get(test, UNKNOWN) for test in why}
     needed = estimate(took.values(), count)
     print(f"left to CI, which runs every test: {short(selection.tests.keys() - why) or 'none'}")

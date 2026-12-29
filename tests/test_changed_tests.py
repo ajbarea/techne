@@ -151,6 +151,20 @@ def test_what_main_got_since_the_branch_left_it_is_no_change(repo, capsys):
     assert picked(repo, capsys) == {"run"}
 
 
+def test_code_that_is_gone_with_its_only_test_needs_no_test(repo, capsys):
+    (repo / "plugins/q/run.py").unlink()
+    (repo / "tests/test_q.py").unlink()
+    assert picked(repo, capsys) == set()
+
+
+def test_a_test_file_brings_the_tests_that_import_it(repo, capsys):
+    (repo / "tests/test_other.py").write_text("from test_q import RUN\ndef test_a(): pass\n")
+    git(repo, "commit", "-qam", "y")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    touch(repo, "tests/test_q.py")
+    assert picked(repo, capsys) == {"q", "other"}
+
+
 def test_a_test_file_that_is_gone_is_not_run(repo, capsys):
     (repo / "tests/test_q.py").unlink()
     assert picked(repo, capsys) == set()
@@ -163,9 +177,13 @@ def test_a_test_file_that_is_gone_is_not_run(repo, capsys):
         ("p/lib.py", "p/lib.py2", {"lib"}),
         ("return 2", "return 3", EVERY),  # a fixture every test gets
         ("import pytest", "import os, pytest", EVERY),  # what the fixtures stand on
+        ("def lib()", "def lib2()", {"lib"}),  # its tests still ask for the old name
+        ("autouse=True", "autouse=False", EVERY),
+        ("import pytest\n", "import pytest\n\n# a remark\n", set()),
     ],
 )
 def test_a_change_in_conftest_reaches_the_tests_that_use_it(repo, capsys, old, new, tests):
+    git(repo, "config", "diff.external", "true")  # as difftastic is set up: it hides the diff
     path = repo / "tests/conftest.py"
     assert path.read_text().count(old) == 1
     path.write_text(path.read_text().replace(old, new))
@@ -179,6 +197,24 @@ def test_a_file_nothing_names_is_said_and_fails(repo, capsys):
     said = capsys.readouterr()
     assert "no test names plugins/p/lost.py" in said.err and "test-changed" in said.err
     assert "run now" not in said.out
+
+
+def test_times_that_cannot_be_read_are_said_and_fail(repo, capsys):
+    (repo / "tests/durations.json").write_text("<<<<<<< HEAD")
+    assert ct.main([], repo) == 2
+    assert "durations.json" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["PYTEST_ARGS", "PYTEST_ADDOPTS"])
+def test_a_flag_left_in_the_shell_does_not_empty_the_run(repo, monkeypatch, capfd, name):
+    recipe = "test-unit:\n\t@{python} -m pytest -q $(PYTEST_ARGS) $(TEST_FILES)\n"
+    (repo / "Makefile").write_text(recipe.replace("{python}", sys.executable))
+    git(repo, "commit", "-qam", "y")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (repo / "tests/test_q.py").write_text("def test_a(): assert False\n")
+    monkeypatch.setenv(name, "--collect-only")
+    assert ct.main([], repo) == 1
+    assert "1 failed" in capfd.readouterr().out
 
 
 def test_a_base_that_is_not_there_fails(repo, capsys):
@@ -259,16 +295,18 @@ def test_a_run_past_the_limit_is_stopped_with_all_it_started(repo, tmp_path, mon
     assert_gone(pid_in(pid))
 
 
-def test_a_command_that_is_ended_leaves_no_test_running(repo, tmp_path):
-    """An agent's own time limit ends this command, not a process group beside it."""
+@pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGHUP])
+def test_a_command_that_is_ended_leaves_no_test_running(repo, tmp_path, sent):
+    """An agent's own time limit, or a closed terminal, ends this command, not a process group
+    beside it."""
     pid = tmp_path / "pid"
     (repo / "tests/test_q.py").write_text(SLOW.format(pid=str(pid)))
     code = "import sys, changed_tests as c, pathlib as p; sys.exit(c.main([], p.Path(sys.argv[1])))"
     env = {**os.environ, "PYTHONPATH": SCRIPTS}
     with subprocess.Popen([sys.executable, "-c", code, str(repo)], env=env) as proc:
         child = pid_in(pid)
-        proc.send_signal(signal.SIGTERM)
-        assert proc.wait(timeout=20) == 128 + signal.SIGTERM
+        proc.send_signal(sent)
+        assert proc.wait(timeout=20) == 128 + sent
     assert_gone(child)
 
 
@@ -305,7 +343,7 @@ def test_every_file_of_the_repo_has_an_answer(here):
 
 def test_the_table_names_files_that_exist(here):
     for at, tests in here.folders.items():
-        assert (ROOT / at).exists(), at
+        assert list(ROOT.glob(at.rstrip("/"))), at
         assert all((ROOT / test).exists() for test in tests), at
 
 
@@ -326,7 +364,7 @@ def test_known_files_reach_their_tests(here, path, test):
 # --- make guards and the digests of phylax's hooks -----------------------------------------
 
 
-@pytest.mark.parametrize("change", ["none", "edit", "new", "gone"])
+@pytest.mark.parametrize("change", ["none", "edit", "new", "gone", "gone from the disk"])
 def test_guards_compares_the_hooks_with_their_digests(tmp_path, change):
     hooks = tmp_path / "plugins" / "phylax" / "hooks"
     hooks.mkdir(parents=True)
@@ -357,6 +395,8 @@ def test_guards_compares_the_hooks_with_their_digests(tmp_path, change):
         (hooks / "c.py").write_text("# c\n")
     elif change == "gone":
         git(tmp_path, "rm", "-qf", "plugins/phylax/hooks/b.py")
+    elif change != "none":
+        (hooks / "b.py").unlink()
     done = make("guards")
     assert (done.returncode == 0) is (change == "none"), done.stderr
     if change != "none":

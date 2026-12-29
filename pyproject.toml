@@ -142,10 +142,11 @@ extra-paths = ["scripts", "tests", "plugins/epistole", "plugins/heuresis", "plug
 "plugins/graphe/_shared/lesson_link.py" = ["tests/test_lesson_link.py"]
 
 # scripts/changed_tests.py (`make test-changed`): the tests to run for a change in a folder (a key
-# that ends in `/`) or to a file, beside those that name the file. They read the whole folder, or
+# that ends in `/`) or to a file (`*` is any text), beside those that name the file. They read the whole folder, or
 # copy it. `tests/` stands for every test, [] says that no test reads the file.
 [tool.techne.test-changed]
 "uv.lock" = ["tests/"]
+"tests/*test_*.py" = ["tests/test_serial_marks.py"]
 "docs/" = [
     "tests/test_docs_coverage.py",
     "tests/test_docs_nav.py",
