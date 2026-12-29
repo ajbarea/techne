@@ -4,10 +4,10 @@ Facts, from https://code.claude.com/docs/en/code-review-customize (read 2026-12-
 - A review reads REVIEW.md from the default or base branch, never from the pull request, so merge it first.
 - Lowered severities, exclusions and the nit cap count only from a protected default branch: a
   classic protection rule, or a ruleset that restricts updates or requires a pull request with one approval.
-- A line holding only an at sign and a file name includes that file. It must sit beside REVIEW.md, on a
-  protected branch, at most eight of them and 150,000 bytes in all. One file with no includes always works.
+- A line holding only an at sign and a file name includes that file. It must sit beside REVIEW.md (or be a
+  project skill's SKILL.md), on a protected branch, at most eight of them and 150,000 bytes in all. One file with no includes always works.
 - Past 64 Markdown links to other files, the whole REVIEW.md is skipped.
-- `/code-review medium` reads the root file as of your last fetch of origin.
+- `/code-review medium` reads the root file as of your last fetch of origin, in Claude Code 2.1.333 or later.
 -->
 
 # Review instructions

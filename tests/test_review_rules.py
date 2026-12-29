@@ -10,10 +10,15 @@ from __future__ import annotations
 import pathlib
 import re
 import subprocess
+import sys
 
 import pytest
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts"))
+import review_loop_mine
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+
 SKILL_DIR = ROOT / "plugins" / "techne" / "skills" / "elenchus"
 SKILL = SKILL_DIR / "SKILL.md"
 CATALOG = SKILL_DIR / "references" / "bug-classes.md"
@@ -21,9 +26,13 @@ TEMPLATE = SKILL_DIR / "references" / "review-template.md"
 REVIEW = ROOT / "REVIEW.md"
 CLASS_REF_RE = re.compile(r"\bclass `([a-z0-9-]+)`")
 
-# `/review` is an alias. A path (`x/code-review`, `/review/a`, `/code-review-local`) is no call.
-CALL_RE = re.compile(r"(?<![\w./:~-])/(?:code-)?review(?![\w/-]|\.\w)")
-LEVEL_RE = re.compile(r"\s+(?:low|medium|high|xhigh|max|ultra)\b")
+# `/review` is an alias, read only in backticks or at the start of a line, since a web route has the
+# same spelling. The skill uses two levels, so a call names one of them, first. Not read: a mention
+# without the slash ("the code-review skill").
+CALL_RE = re.compile(
+    r"(?<![\w./~-])/code-review(?![\w/-]|\.\w)|(?:(?<=`)|^)/review(?![\w/-]|\.\w)", re.M
+)
+LEVEL_RE = re.compile(r"(?:[ \t]+|[ \t]*\n[ \t]*)(?:medium|ultra)(?![\w-])")
 # Records of past runs, and declarations Claude Code writes.
 NOT_OURS = ("quality/results/", "quality/review-loop/", "scripts/mod-types/", "tests/")
 
@@ -38,7 +47,17 @@ def bare_calls(text: str) -> list[str]:
 
 @pytest.mark.parametrize(
     "text",
-    ["run `/code-review` now", "/code-review 12", "/code-review\n", "/code-review.", "`/review`"],
+    [
+        "run `/code-review` now",
+        "/code-review 12",
+        "/code-review.",
+        "run:/code-review 3",
+        "`/review`",
+        "/review 12",
+        "/code-review max",
+        "/code-review medium-sized changes",
+        "/code-review\n\nmedium tier",
+    ],
 )
 def test_a_call_without_a_level_is_found(text):
     assert bare_calls(text)
@@ -53,6 +72,7 @@ def test_a_call_without_a_level_is_found(text):
         "https://code.claude.com/docs/en/code-review-local",
         "https://claude.com/product/code-review",
         "docs/review/a.md and /review/a and /review.md",
+        "app.get('/review') serves the /review page",
     ],
 )
 def test_a_call_with_a_level_or_a_path_is_not(text):
@@ -82,26 +102,60 @@ def test_every_code_review_call_in_techne_names_its_level():
     assert not found, "\n".join(found)
 
 
-def loop_text() -> str:
+def section(heading: str) -> str:
     text = SKILL.read_text(encoding="utf-8")
-    return text.split("## When the review loop ends\n")[1].split("\n## ")[0]
+    return text.split(f"## {heading}\n")[1].split("\n## ")[0]
 
 
-def test_a_later_round_is_narrow_and_its_brief_names_both_commits():
-    skill, loop = SKILL.read_text(encoding="utf-8"), loop_text()
+# One key sentence a rule: taking it out, or turning it round, fails here.
+RULES = {
+    "narrow": "a later round reads what changed since.** Its scope is `git diff <last",
+    "untouched rest": "It does not go through the untouched rest again",
+    "empty range": "an empty range reviews nothing",
+    "last whole read": "One exception: work reviewed until clean (see **Pause when it runs long**) stops only",
+    "sweep": "looks for the same class across the whole PR, fixes every instance and lists",
+    "sweep checked": "The next reader checks that list",
+    "no repeats": "**No finding is reported twice.**",
+    "approach": "From the third round that has new Blocking or Should-fix findings, the report",
+    "approach pauses": "or when a reader says the approach itself should change",
+    "pre-existing": "**A `Pre-existing` finding does not hold the merge.**",
+    "pre-existing exception": "only when the PR claims to fix exactly that",
+}
+
+
+@pytest.mark.parametrize("rule", RULES)
+def test_the_loop_section_states_the_rule_once(rule):
+    assert section("When the review loop ends").count(RULES[rule]) == 1
+
+
+def test_no_older_rule_contradicts_the_narrow_round():
+    skill = SKILL.read_text(encoding="utf-8")
     assert "fresh full pass" not in skill
-    assert "<last reviewed head>..<head>" in loop
-    # The prompt the author hands over carries what the loop section asks for.
-    prompt = skill.split("You are the dispatched reader for techne:elenchus.")[1].split('."')[0]
-    for part in ("Round:", "<last reviewed head>", "<head>", "Places swept", "Findings so far"):
+    # A narrow round finds little but the last fix's bugs, so that alone is no sign to pause.
+    assert "two rounds in a row" not in skill
+
+
+def test_a_finding_needs_an_anchor_and_evidence():
+    report = section("Output format")
+    assert "or the tag `Pre-existing`" in report
+    assert "a quoted path through the code, never a name alone" in report
+    assert "Without an anchor and evidence it is not a finding" in report
+
+
+def reader_prompt() -> str:
+    skill = SKILL.read_text(encoding="utf-8")
+    return skill.split('"You are the dispatched reader for techne:elenchus.')[1].split('."')[0]
+
+
+def test_the_brief_names_both_commits_and_what_came_before():
+    prompt = reader_prompt()
+    for part in ("<last reviewed head>..<head>", "Findings so far:", "Places swept:"):
         assert part in prompt, part
 
 
-def test_pre_existing_is_a_tag_that_does_not_hold_the_merge():
-    skill = SKILL.read_text(encoding="utf-8")
-    report = skill.split("## Output format\n")[1].split("\n## ")[0]
-    assert "`Pre-existing`" in report
-    assert "**Evidence**" in report
+def test_the_miner_reads_the_round_from_the_brief():
+    prompt = reader_prompt().replace("<n>", "3").replace("<each with its round", "r1 <each")
+    assert review_loop_mine.round_of(prompt) == 3
 
 
 def common(text: str) -> str:

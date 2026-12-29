@@ -41,7 +41,7 @@ When one of these finds a fault, look for the same fault in the rest of the pull
 
 - Skip `uv.lock`, `quality/results/`, `scripts/mod-types/` and `plugins/graphe/skills/slides/templates/web/vendor/`.
 - `plugins/*/skills/**/*.md` is what an agent follows, so read it as code. Two rules that contradict each other, a command that does not run as written, or a step that no role is told to take is Important.
-- A hook in `plugins/phylax/hooks/` runs on every tool call: a network call, a walk of a folder or a chain of subprocesses before the trigger is known is Important (class `hot-path-latency`). It also has to run on Python 3.9.
+- A `PreToolUse` hook in `plugins/phylax/hooks/` runs before every Bash or Agent call: a network call, a walk of a folder or a chain of subprocesses before its trigger is known is Important (class `hot-path-latency`). Every hook has to run on Python 3.9.
 - A guard that refuses commands needs a test of harmless commands that look alike (class `over-broad-trigger`).
 - A private repository's name anywhere in the change is Important.
 - When a skill's behaviour changes, its page under `docs/skills/` says so in the same pull request.

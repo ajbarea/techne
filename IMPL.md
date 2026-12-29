@@ -1,11 +1,13 @@
-# An agent can run the tests of its change in one command
+# A review loop that ends sooner and still finds the bugs
 
-Branch `headless-techne-suite`, one PR to techne. Closes #734.
+Branch `headless-techne-rounds`, one PR to techne, for #569.
 
-- Done: `make test-changed` (`scripts/changed_tests.py`, table `[tool.techne.test-changed]`, times in `tests/durations.json`). `make guards` compares phylax's hooks with `hooks.sha256`, and `make hook-digests` writes it. The fold-back tests no longer visit every entry of `/tmp`. No doctor test asks this machine's Windows for its policy.
+- Done: in elenchus, a round after the first reads what changed since the last reviewed head, work reviewed until clean gets a last read of the whole change, a finding starts a sweep, nothing is reported twice, and `Pre-existing` does not hold the merge. `REVIEW.md` and its template. A question on moved tests in the catalog. `tests/test_review_rules.py` holds them.
+- Tried: a round-2 review of #737 from the new brief found the fault its real second round found.
 - Next: CI green, review, merge.
 - Verify: `make test-changed`, `make lint`, `make guards`.
-- Later: `test_slides_web.py` (about 800 s of work) and `test_mutation.py` (about 290 s) are the slowest files left. Refresh the times with `make test-unit PYTEST_JUNIT_DIR=DIR`, then `uv run python scripts/changed_tests.py --record DIR`.
+- Open in #569: the measures (rounds to clean, findings acted on, the eval of past incidents), `REVIEW.md` in the other repos, `/security-review` as a gate.
+- Later, from #737: `test_slides_web.py` and `test_mutation.py` are the slowest test files. Refresh the times with `make test-unit PYTEST_JUNIT_DIR=DIR`, then `uv run python scripts/changed_tests.py --record DIR`.
 
 ## Carried over from main, still open
 
