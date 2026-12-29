@@ -3,7 +3,7 @@
 
 Every class of bug this fleet has already paid for once. Authors walk it before asking for review; readers walk it while reviewing and tag each Blocking or Should-fix finding with its class slug. A finding that fits no class is tagged `new: <short name>`, and the daily fold-back adds it here from the findings ledger (see **After merge** in SKILL.md).
 
-The **core rubric** (classes 1 to 9) is walked on every review: for each, find the falsifying case or clear it explicitly. The **learned classes** are walked where the diff touches their trigger: a parser, a hook, a destructive op, a test of async work, a released artifact, a sweep, a command the agent itself runs.
+The **core rubric** (classes 1 to 9) is walked on every review: for each, find the falsifying case or clear it explicitly. The **learned classes** are walked where the diff touches their trigger: a parser, a hook, a destructive op, a test of async work, a moved test, a released artifact, a sweep, a command the agent itself runs.
 
 Each class has the same four fields:
 
@@ -181,8 +181,8 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 ### vacuous-guard: A guard or check that cannot fail
 
 - **Symptom:** a check passes everywhere, including on the case it was written to reject, while tests are green and the prose calls it enforced.
-- **Question:** what input makes this guard fail, and has anyone switched off the thing it protects and watched a test go red?
-- **Guard:** a mutation check: flip each guard condition in turn and confirm a test fails (mutmut for Python, Stryker for JS and TS, or by hand for a few conditions); assert that edit scripts changed the file. A budget read from a tool (strace, a profiler) also runs with the tool stubbed (`STRACE=false`) and on the old code: zero or an unchanged count fails ([Tessl](https://tessl.io/registry/testland/perf-budget-gate/quality)).
+- **Question:** what input makes this guard fail, and has anyone switched off the thing it protects and watched a test go red? When a change moves, ports or rewrites a test, does the new test still fail on everything the old one caught?
+- **Guard:** a mutation check: flip each guard condition in turn and confirm a test fails (mutmut, Stryker, or by hand), against both versions of a moved test; assert that edit scripts changed the file. A budget read from a tool (strace, a profiler) also runs with the tool stubbed (`STRACE=false`) and on the old code: zero or an unchanged count fails ([Tessl](https://tessl.io/registry/testland/perf-budget-gate/quality)).
 - **Incidents:** techne#201 r2 (2026-10-24): reverting two doctor `is True` gates to `bool` left every test green; klepsydra#497 r1 (2026-11-20): a fork budget passed with `STRACE=false` and on main, which forked as often on its two-file fixture; sphragis#335 r3 (2026-12-25): a record was tested at rank 32 only, so always writing 32 passed.
 
 ### instance-patch: The same fix again instead of a guard

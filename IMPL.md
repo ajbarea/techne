@@ -1,13 +1,16 @@
-# epistole shows a reply written below or between quotes
+# A review loop that ends sooner and still finds the bugs
 
-Branch `headless-techne-replies`, PR #735. Closes #733 and #736.
+Branch `headless-techne-rounds`, one PR to techne, for #569.
 
-- Done: `read_thread` hides no line a person wrote without a line that says so. It trims only quotes and strict "On <date>, <name> wrote:" lines, shows every text part in order, counts the parts it leaves out, and stops fetching when the answer is full or the network fails. The tool's own lines stand outside the wrapper.
-- Checked on a real mailbox: replies, bounces and text attachments. Next: CI green, merge, then update the installed epistole plugin.
-- Verify: `uv run pytest -q tests/test_epistole_mime.py tests/test_epistole_server.py`, then `make lint` and `make guards`.
+- Done: in elenchus, a round after the first reads what changed since the last reviewed head, work reviewed until clean gets a last read of the whole change, a finding starts a sweep, nothing is reported twice, and `Pre-existing` does not hold the merge. `REVIEW.md` and its template. A question on moved tests in the catalog. `tests/test_review_rules.py` holds them.
+- Tried: a round-2 review of #737 from the new brief found the fault its real second round found.
+- Next: CI green, review, merge.
+- Verify: `make test-changed`, `make lint`, `make guards`.
+- Open in #569: the measures (rounds to clean, findings acted on, the eval of past incidents), `REVIEW.md` in the other repos, `/security-review` as a gate.
 
 ## Carried over from main, still open
 
+- epistole (#735 is merged): update the installed epistole plugin.
 - Tests of a change (#737 is merged): `test_slides_web.py` (about 800 s of work) and `test_mutation.py` (about 290 s) are the slowest files left. Refresh the times with `make test-unit PYTEST_JUNIT_DIR=DIR`, then `uv run python scripts/changed_tests.py --record DIR`.
 - Fold-back (#715 is merged): update the installed techne plugin, since the timer runs that copy. Not checked live: a real session on the new plan, and a real repair. Decided: a long window is not cut into parts.
 - #705 (PR #706) is merged. Still asked for: run the recent ideas' paper searches again from the ideas repository. `plugins/techne/_shared/scholarly.py` is the copy to edit; graphe and heuresis hold copies, compared by `make guards`.

@@ -4,7 +4,7 @@ description: "Review a change adversarially before merge: reproduce the load-bea
 
 # `techne:elenchus`
 
-Adversarial pre-merge code review. Drives an independent review sized to the change's risk (a fresh reviewer, plus `/code-review` at `medium` for a risky change), then runs the three passes diff-reading skips and applies a fixed bug-class rubric.
+Adversarial pre-merge code review. Drives an independent review sized to the change's risk (a fresh reviewer, plus `/code-review medium` for a risky change), then runs the three passes diff-reading skips and applies a fixed bug-class rubric.
 
 Part of [techne](../plugins/techne.md): `/plugin install techne@techne`, then `/techne:setup`.
 ἔλεγχος is the Socratic cross-examination: you do not confirm what the author meant, you hunt the one input that refutes the claim the change rests on.
@@ -25,11 +25,11 @@ Part of [techne](../plugins/techne.md): `/plugin install techne@techne`, then `/
 
 The model that writes a change is a poor judge of it: the author reviews what they intended, under ship-it momentum, against a mental model that hides what the code actually does. The fix is not a smarter model but an independent reader running a fixed protocol against the whole repo, reproducing as it goes.
 
-Independence is restored mechanically, not by willpower. On your own change you do not review it: elenchus dispatches a fresh reviewer that never saw the authorship story, relays its report, and runs the review loop. On someone else's change you are the independent reader and run every step yourself. The cost scales with risk. The high tier adds `/code-review` at `medium` for any change that is a new subsystem, touches persisted state, crosses a security, privacy, access or governance boundary, ships to a sensitive target, or adds a destructive operation or feeds one, whatever the diff's size; `ultra` runs a billed multi-agent cloud review that you launch yourself, and the skill recommends it rather than starting it. Everything else gets the light tier, the fresh reviewer alone. When unsure, the high tier. A review whose agents errored is rerun, not counted as clean. Never hand-read your own diff and call it reviewed.
+Independence is restored mechanically, not by willpower. On your own change you do not review it: elenchus dispatches a fresh reviewer that never saw the authorship story, relays its report, and runs the review loop. On someone else's change you are the independent reader and run every step yourself. The cost scales with risk. The high tier adds `/code-review medium` for any change that is a new subsystem, touches persisted state, crosses a security, privacy, access or governance boundary, ships to a sensitive target, or adds a destructive operation or feeds one, whatever the diff's size; `ultra` runs a billed multi-agent cloud review that you launch yourself, and the skill recommends it rather than starting it. Everything else gets the light tier, the fresh reviewer alone. When unsure, the high tier. A review whose agents errored is rerun, not counted as clean. Never hand-read your own diff and call it reviewed.
 
 ## The three passes
 
-`/code-review` does not force these, so elenchus adds them:
+`/code-review medium` does not force these, so elenchus adds them:
 
 1. **Reproduce the load-bearing claim**: run it; check the null, empty, zero-rows, and boundary cells.
 2. **Trace every consumer** of every changed symbol across the whole repo.
@@ -55,7 +55,7 @@ The learned classes are walked where the diff touches their trigger: a hook's mo
 
 The author walks the catalog's questions against the diff before the first round. Code that parses another language or format (bash, a regex, TOML, paths) gets a differential or property test against the real implementation, and each guard gets a mutation check: flip its condition and confirm a test goes red. Findings the author defers go in a ledger in the PR body, or in IMPL.md before a PR, which reviewers read and do not re-report.
 
-Every finding is marked CONFIRMED when it was reproduced or PLAUSIBLE when it was reasoned but not run. The review also states what it could not verify.
+Every finding names a `file:line` and shows its evidence: a command, a failing test or a quoted path through the code. It is marked CONFIRMED when it was reproduced or PLAUSIBLE when it was reasoned but not run. The review also states what it could not verify.
 
 ## What it posts
 
@@ -71,7 +71,13 @@ Skipped when there is no open PR, or when you say to keep the review local.
 
 ## When the review loop ends
 
-Each round is a fresh reader, handed the diff and the open findings, never a resumed one. Review, fix and review again while a round has a reproduced blocking or should-fix finding on an input that a caller in the repo or a documented usage can produce. The PR's owner makes each fix, with a regression test in CI where the finding is testable. Each round tries once to reproduce every unproven blocking or should-fix finding; one that still fails is recorded as open and holds the merge. Open findings go in the review comment on someone else's PR, or in the linked issue on your own when one exists, so a waiting PR says why it waits; "keep it local" keeps them in the session. A class that comes back in a later round is not patched again: the fix becomes structural (one shared helper, a canonical format, delegating to the real parser), with a test that sweeps the class. A long loop pauses for your go-ahead: past the budget you set, in rounds or reviewer working time (unset, it follows the stakes: three rounds for docs and small edits, the first clean round within five for substantive code and paper changes, until clean for registered study rules, governance, security, destructive operations and whatever you ask; fixes made after the last round get one verify round), or when two rounds in a row find only bugs the previous fix introduced. After merge, the catalog learns from the review without anyone folding it in by hand (next section).
+Each round is a fresh reader, never a resumed one. Round 1 reads the whole change. A later round reads what changed since the last reviewed head, the open findings, and whatever that change touches; its brief names both commits. Work reviewed until clean gets one more read of the whole change before it stops, because a narrow round cannot see a fault that round 1 missed.
+
+- **A finding starts a sweep.** The author looks for the same class across the whole pull request before pushing the fix and lists the places looked at. The next reader checks that list.
+- **No finding is reported twice.** From the third round with new blocking or should-fix findings, the reader also says whether the approach itself should change.
+- **`Pre-existing`** tags a fault the default branch already had, and that the change neither worsens nor newly reaches. It goes to an issue and does not hold the merge, unless the pull request claims to fix exactly that.
+
+Review, fix and review again while a round has a reproduced blocking or should-fix finding on an input that a caller in the repo or a documented usage can produce. The PR's owner makes each fix, with a regression test in CI where the finding is testable. Each round tries once to reproduce every unproven blocking or should-fix finding; one that still fails is recorded as open and holds the merge. Open findings go in the review comment on someone else's PR, or in the linked issue on your own when one exists, so a waiting PR says why it waits; "keep it local" keeps them in the session. A class that comes back in a later round is not patched again: the fix becomes structural (one shared helper, a canonical format, delegating to the real parser), with a test that sweeps the class. A long loop pauses for your go-ahead: past the budget you set, in rounds or reviewer working time (unset, it follows the stakes: three rounds for docs and small edits, the first clean round within five for substantive code and paper changes, until clean for registered study rules, governance, security, destructive operations and whatever you ask; fixes made after the last round get one verify round), or when a reader says the approach itself should change. After merge, the catalog learns from the review without anyone folding it in by hand (next section).
 
 ## The findings ledger
 
@@ -135,7 +141,7 @@ The job logs to `~/.local/state/elenchus/foldback.log`, and a run that fails als
 
 ## Configuration
 
-Reads optional per-repo hints from the `## elenchus` section of `.claude/skill-context.md`, as committed on the default branch's commit (full commit ids from the host, never a ref name; the working tree's copy is never loaded), so a pull request cannot soften its own review: known destructive operations, load-bearing surfaces, reproduce recipes, and what "the feature works" means in this repo. Falls back to `## audit`, `## theoros`, then the `Makefile`. Runs without any config. `scripts/own_checks.py` lists the files a change edits that are part of its own checks (CI, hooks, tests, tool config at the repo root or in any package's folder, review rules, and any file the base's workflows, git hooks or tool config runs), which the report flags one by one.
+Reads optional per-repo hints from the `## elenchus` section of `.claude/skill-context.md`, as committed on the default branch's commit (full commit ids from the host, never a ref name; the working tree's copy is never loaded), so a pull request cannot soften its own review: known destructive operations, load-bearing surfaces, reproduce recipes, and what "the feature works" means in this repo. Falls back to `## audit`, `## theoros`, then the `Makefile`. Runs without any config. For [`/code-review medium`](https://code.claude.com/docs/en/code-review-local) and Anthropic's managed reviews, a repo can add a root `REVIEW.md` from the skill's [template](https://github.com/ajbarea/techne/blob/main/plugins/techne/skills/elenchus/references/review-template.md). `scripts/own_checks.py` lists the files a change edits that are part of its own checks (CI, hooks, tests, tool config at the repo root or in any package's folder, review rules, and any file the base's workflows, git hooks or tool config runs), which the report flags one by one.
 
 ## See also
 
