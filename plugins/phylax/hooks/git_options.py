@@ -15,9 +15,11 @@ COMMITS_MD = "block_commits_md"
 MAIN_CHECKOUT = "warn_main_checkout_commit"
 SECRETS = "block_secrets"
 BODIES = "block_long_bodies"
-OPTIONS = (ATTRIBUTION, COMMITS_MD, MAIN_CHECKOUT, SECRETS, BODIES)
+SKIPPED = "block_skipped_hooks"
+PIPED = "block_piped_gate"
+OPTIONS = (ATTRIBUTION, COMMITS_MD, MAIN_CHECKOUT, SECRETS, BODIES, SKIPPED, PIPED)
 # The guards that refuse a command; MAIN_CHECKOUT only warns.
-BLOCKING = (ATTRIBUTION, COMMITS_MD, SECRETS, BODIES)
+BLOCKING = (ATTRIBUTION, COMMITS_MD, SECRETS, BODIES, SKIPPED, PIPED)
 # command_shapes.py's options: they refuse a command shape, git or not, and read no repo.
 BACKGROUND_LOOPS = "block_background_loops"
 PKILL_FULL = "block_pkill_full"

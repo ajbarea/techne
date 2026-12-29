@@ -26,7 +26,9 @@ from git_options import (
     BODIES,
     COMMITS_MD,
     MAIN_CHECKOUT,
+    PIPED,
     SECRETS,
+    SKIPPED,
     blocking_on,
     failed,
     option_on,
@@ -816,6 +818,8 @@ class Command:
         self.repo_args: list[str] = []
         self.sub = ""
         self.args: list[str] = []
+        # Its `-c` and `--config-env` options, each with its value.
+        self.config: list[tuple[str, str]] = []
 
 
 def parse_git(argv: list[str], cwd: Path, env: dict[str, str]) -> Command | None:
@@ -829,11 +833,15 @@ def parse_git(argv: list[str], cwd: Path, env: dict[str, str]) -> Command | None
                 cmd.cwd = resolve_dir(cmd.cwd, value, env)
             elif tok in {"--git-dir", "--work-tree"}:
                 cmd.repo_args += [tok, str(cmd.cwd / os.path.expanduser(value))]
+            elif tok in {"-c", "--config-env"}:
+                cmd.config.append((tok, value))
             i += 2
             continue
         if tok.startswith(("--git-dir=", "--work-tree=")):
             name, _, value = tok.partition("=")
             cmd.repo_args += [name, str(cmd.cwd / os.path.expanduser(value))]
+        elif tok.startswith("--config-env="):
+            cmd.config.append(("--config-env", tok.partition("=")[2]))
         elif not tok.startswith("-"):
             cmd.sub = tok
             cmd.args = argv[i + 1 :]
@@ -877,7 +885,12 @@ def resolve_alias(cmd: Command) -> None:
             return
         words = shlex.split(alias)
         while words and (words[0] in ALIAS_OPTIONS or words[0].startswith(ALIAS_OPTION_PREFIXES)):
-            words = words[1 + ALIAS_OPTIONS.get(words[0], False) :]
+            valued = ALIAS_OPTIONS.get(words[0], False)
+            if valued and len(words) > 1:
+                cmd.config.append((words[0], words[1]))
+            elif words[0].startswith("--config-env="):
+                cmd.config.append(("--config-env", words[0].partition("=")[2]))
+            words = words[1 + valued :]
         if not words or words[0].startswith("-"):
             return  # an option git refuses before an alias's command
         cmd.sub, cmd.args = words[0], words[1:] + cmd.args
@@ -1026,6 +1039,42 @@ def parse_gh_pr(args: list[str], words: tuple[str, ...] = ()) -> tuple[list[str]
     return texts, files
 
 
+def gh_words(argv: list[str]) -> tuple[list[str], list[int], str | None]:
+    """The subcommand words of a gh command (`pr`, `merge`), where each sits in ARGV, and a word
+    before the subcommand this check cannot know, if there is one."""
+    words: list[str] = []
+    at: list[int] = []
+    i = 1
+    unknown = None  # a word before the subcommand this check cannot know
+    while i < len(argv) and len(words) < 2:
+        tok = argv[i]
+        if tok == "":
+            i += 1  # cobra skips an empty argument when it looks for the subcommand
+            continue
+        # Only where the next word decides the subcommand; `--name=$V` stays one option.
+        option = tok.startswith("-") and (
+            "=" in tok or (len(tok) > 2 and tok[1].isalpha())  # `-R$R` is one option
+        )
+        if ("$" in tok or "`" in tok) and not option and words in ([], ["pr"], ["issue"]):
+            unknown = tok
+            break
+        if tok in GH_GLOBAL_VALUE_FLAGS:
+            i += 2
+            continue
+        # Before the subcommand gh (cobra) takes an option it does not know there as
+        # one with a value, `gh pr -b TEXT comment 3`: so does this, and `gh_body`
+        # reads every option in the command as gh then does.
+        long_bare = tok.startswith("--") and "=" not in tok and tok != "--"
+        if long_bare or (len(tok) == 2 and tok[0] == "-" and tok != "--"):
+            i += 2
+            continue
+        if not tok.startswith("-"):
+            words.append(tok)
+            at.append(i)
+        i += 1
+    return words, at, unknown
+
+
 class Verdict:
     def __init__(self, agy: bool = False) -> None:
         self.denies: list[str] = []
@@ -1080,6 +1129,10 @@ class Guards:
         self.created_scratch: list[str] = []
         self.writer_text = ""
         self.errors: list[str] = []
+        # The variables this command line gives the git command being checked.
+        self.sets: dict[str, str] = {}
+        # piped_gate.hidden(): the commands a check's lost status lets run, and that check.
+        self.hidden: dict[tuple[str, str], str] = {}
         self.verdict = Verdict()
         self._repo_off: dict[tuple[str, tuple[str, ...]], set[str]] = {}
 
@@ -1399,6 +1452,37 @@ class Guards:
         )
         self.verdict.deny(SECRETS, why)
 
+    def check_skipped_hooks(self, cmd: Command, env: dict[str, str]) -> None:
+        if not option_on(SKIPPED):
+            return
+        import hook_skips
+
+        def top() -> Path:
+            return (self.toplevel(cmd) if cmd.cwd.is_dir() else None) or cmd.cwd
+
+        why = hook_skips.reason(cmd, top, self.sets, env, self.written)
+        if why and self.enabled(SKIPPED, cmd):
+            self.verdict.deny(
+                SKIPPED,
+                f"phylax: {why}. Run the command with the hooks on and fix what they report; if a "
+                "hook is slow, let the command run in the background, or report the hook so it "
+                "gets faster.",
+            )
+
+    def check_piped_gate(
+        self, gate: tuple[str, str], shown: str, cmd: Command, local: bool = True
+    ) -> None:
+        check = self.hidden.get(gate)
+        if check is None or not self.enabled(PIPED, cmd, local):
+            return
+        check = check if len(check) <= 60 else check[:57] + "..."
+        self.verdict.deny(
+            PIPED,
+            f"phylax: `{shown}` would run even when `{check}` fails, since the pipe after it "
+            "replaces its exit status. Write the output to a file, keep the exit code, then read "
+            f"the file: `CHECK > out.log 2>&1; rc=$?; tail out.log; [ $rc -eq 0 ] && {shown}`.",
+        )
+
     def check_main_checkout(self, cmd: Command) -> None:
         if not self.enabled(MAIN_CHECKOUT, cmd):
             return
@@ -1439,16 +1523,18 @@ class Guards:
         # Each variable as written before its heredocs are filled in and its files read,
         # for the body check alone (`raw_value`); `env` holds what bash would.
         raw: dict[str, str] = {}
-        stack: list[tuple[Path, dict[str, str], dict[str, str]]] = []
+        stack: list[tuple[Path, dict[str, str], dict[str, str], dict[str, str]]] = []
+        # What this command line exports, so its later commands get it.
+        exported: dict[str, str] = {}
         dirstack: list[Path] = []
         for k, (argv, chdirs) in enumerate(unwrapped):
             group = groups[k]
             if group == [PUSH]:
-                stack.append((cwd, dict(env), dict(raw)))
+                stack.append((cwd, dict(env), dict(raw), dict(exported)))
                 continue
             if group == [POP]:
                 if stack:
-                    cwd, env, raw = stack.pop()
+                    cwd, env, raw, exported = stack.pop()
                 continue
             words = group[group[0] in DECLARERS :] if group else []
             if words and all(ASSIGNMENT_RE.match(t) for t in words):
@@ -1466,10 +1552,17 @@ class Guards:
                     written = held + written
                     raw[name] = written
                     env[name] = self.fill(written)
+                    if group[0] == "export" or name in exported or name in os.environ:
+                        exported[name] = env[name]
                 continue
             if not argv:
                 continue
             name = Path(argv[0]).name
+            if name == "export":  # `export NAME`, of a variable set before
+                exported.update({a: env[a] for a in argv[1:] if a in env})
+            elif name == "unset":
+                for a in argv[1:]:
+                    exported.pop(a, None)
             if name not in {"git", "gh"}:
                 self.note_created(group, argv, cwd)
             run_cwd = cwd
@@ -1511,6 +1604,10 @@ class Guards:
                 and self.stdin_other[1][:1] in {"<", "&", "("}
             )
             self.raw = raw
+            plain = drop_redirections(group)
+            ahead = [t.partition("=") for t in plain[: len(plain) - len(argv)]]
+            here = {n: expand(v, env) for n, eq, v in ahead if ASSIGNMENT_RE.match(n + eq)}
+            self.sets = {**exported, **here}
             try:
                 if name == "git":
                     self.check_git(argv, run_cwd, env)
@@ -1585,7 +1682,11 @@ class Guards:
         cmd = parse_git(argv, cwd, env)
         if cmd is None:
             return
+        typed = cmd.sub
         resolve_alias(cmd)
+        self.check_skipped_hooks(cmd, env)
+        if cmd.sub in {"commit", "push"}:
+            self.check_piped_gate(("git", typed), f"git {cmd.sub}", cmd)
         if cmd.sub in ADD_SUBCOMMANDS:
             self.pending_adds.append(cmd)
             self.check_add(cmd)
@@ -1613,39 +1714,12 @@ class Guards:
         self.git_before = True
 
     def check_gh(self, argv: list[str], cwd: Path, env: dict[str, str]) -> None:
-        words: list[str] = []
-        at: list[int] = []  # where each subcommand word sits in argv
-        i = 1
-        unknown = None  # a word before the subcommand this check cannot know
-        while i < len(argv) and len(words) < 2:
-            tok = argv[i]
-            if tok == "":
-                i += 1  # cobra skips an empty argument when it looks for the subcommand
-                continue
-            # Only where the next word decides the subcommand; `--name=$V` stays one option.
-            option = tok.startswith("-") and (
-                "=" in tok or (len(tok) > 2 and tok[1].isalpha())  # `-R$R` is one option
-            )
-            if ("$" in tok or "`" in tok) and not option and words in ([], ["pr"], ["issue"]):
-                unknown = tok
-                break
-            if tok in GH_GLOBAL_VALUE_FLAGS:
-                i += 2
-                continue
-            # Before the subcommand gh (cobra) takes an option it does not know there as
-            # one with a value, `gh pr -b TEXT comment 3`: so does this, and `gh_body`
-            # reads every option in the command as gh then does.
-            long_bare = tok.startswith("--") and "=" not in tok and tok != "--"
-            if long_bare or (len(tok) == 2 and tok[0] == "-" and tok != "--"):
-                i += 2
-                continue
-            if not tok.startswith("-"):
-                words.append(tok)
-                at.append(i)
-            i += 1
+        words, at, unknown = gh_words(argv)
         # gh (cobra) drops the subcommand words and parses the rest, so an option just
         # before one takes the word after it: `gh pr -b review TEXT 1`.
         rest = [a for j, a in enumerate(argv) if j and j not in at]
+        if words == ["pr", "merge"]:
+            self.check_piped_gate(("gh", "pr merge"), "gh pr merge", Command(cwd), local=False)
         if unknown is not None:
             on = [g for g in (BODIES, ATTRIBUTION) if self.enabled(g, Command(cwd), local=False)]
             if on:
@@ -2061,6 +2135,10 @@ def check(data: dict, raw: str) -> int:
             if guards.enabled(ATTRIBUTION, Command(cwd)):
                 guards.check_attribution("this command", [raw], [], cwd, "", [], {})
             tokens = rough_tokenize(stripped)
+        if option_on(PIPED) and "|" in stripped:
+            import piped_gate
+
+            guards.hidden = piped_gate.hidden(stripped)
         guards.run(split_subcommands(tokens), cwd)
     except Exception as exc:
         guards.errors.append(str(exc))

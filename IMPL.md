@@ -1,13 +1,15 @@
-# epistole shows a reply written below or between quotes
+# phylax: two guards, for skipped hooks and for a commit gated on a piped check
 
-Branch `headless-techne-replies`, PR #735. Closes #733 and #736.
+Branch `headless-techne-hooks`. Closes #236.
 
-- Done: `read_thread` hides no line a person wrote without a line that says so. It trims only quotes and strict "On <date>, <name> wrote:" lines, shows every text part in order, counts the parts it leaves out, and stops fetching when the answer is full or the network fails. The tool's own lines stand outside the wrapper.
-- Checked on a real mailbox: replies, bounces and text attachments. Next: CI green, merge, then update the installed epistole plugin.
-- Verify: `uv run pytest -q tests/test_epistole_mime.py tests/test_epistole_server.py`, then `make lint` and `make guards`.
+- Done: `block_skipped_hooks` (`hooks/hook_skips.py`) and `block_piped_gate` (`hooks/piped_gate.py`), both off by default and called from `git_checks.py`. Every option list, the doctor's test calls and the docs carry both.
+- Rule: git decides which hooks folder is read, and the tests compare each verdict with real git and real bash.
+- Next: review rounds until one is clean, CI green, merge. The orchestrator switches the options on after the merge.
+- Verify: `uv run pytest -q tests/test_hook_skips.py tests/test_piped_gate.py`, then `make lint` and `make guards`.
 
 ## Carried over from main, still open
 
+- epistole reply reading (#735 is merged): update the installed epistole plugin.
 - Tests of a change (#737 is merged): `test_slides_web.py` (about 800 s of work) and `test_mutation.py` (about 290 s) are the slowest files left. Refresh the times with `make test-unit PYTEST_JUNIT_DIR=DIR`, then `uv run python scripts/changed_tests.py --record DIR`.
 - Fold-back (#715 is merged): update the installed techne plugin, since the timer runs that copy. Not checked live: a real session on the new plan, and a real repair. Decided: a long window is not cut into parts.
 - #705 (PR #706) is merged. Still asked for: run the recent ideas' paper searches again from the ideas repository. `plugins/techne/_shared/scholarly.py` is the copy to edit; graphe and heuresis hold copies, compared by `make guards`.

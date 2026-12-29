@@ -33,6 +33,8 @@ GIT = {
     "warn_main_checkout_commit",
     "block_secrets",
     "block_long_bodies",
+    "block_skipped_hooks",
+    "block_piped_gate",
 }
 BASH = GIT | {"block_background_loops", "block_pkill_full"}
 PYTHON = f'exec {shlex.quote(HOOK_PYTHON)} "$@"'

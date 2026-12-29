@@ -39,7 +39,7 @@ The other lines check what the options that are on need.
 | `hooks-file` | Any option is on. Compares every file in the plugin's `hooks/` folder with the digest this version ships, so it also covers the guard mod and the hooks the doctor does not run. A line ending is no difference. |
 | `hooks-on` | Any option is on. Says whether every start flag, `CLAUDE*` variable and settings key of the session [is known](#what-ready-needs) to leave the hooks alone, and whether the doctor could see what the hooks get. |
 | `installed` | Any option is on. Checks that `claude plugin list` shows one enabled phylax, and that its hooks are those the doctor tested. |
-| `mod` | A git guard is on (`block_attribution_trailers`, `block_commits_md`, `warn_main_checkout_commit`, `block_secrets` or `block_long_bodies`). Claude Code 2.1.287 or later runs the guards from a mod, and 2.1.288 fixed that mod breaking Bash in worktree subagents. Older versions run them from the command hook, so this line is optional. It also says when the tested copy has no mod. |
+| `mod` | A git guard is on (`block_attribution_trailers`, `block_commits_md`, `warn_main_checkout_commit`, `block_secrets`, `block_long_bodies`, `block_skipped_hooks` or `block_piped_gate`). Claude Code 2.1.287 or later runs the guards from a mod, and 2.1.288 fixed that mod breaking Bash in worktree subagents. Older versions run them from the command hook, so this line is optional. It also says when the tested copy has no mod. |
 | `fail-closed` | A guard that refuses is on. Claude Code 2.1.295 or later refuses the call when the guard itself crashes; older versions may let it run, so this line is optional. |
 | `python3` | Any option is on. 3.9 or newer. |
 | `git` | A git guard is on. |

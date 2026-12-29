@@ -90,7 +90,11 @@ extra-paths = ["scripts", "tests", "plugins/epistole", "plugins/heuresis", "plug
     "tests/test_phylax_options.py",
     "tests/test_command_shapes_golden.py",
     "tests/test_phylax_probes.py",
+    "tests/test_hook_skips.py",
+    "tests/test_piped_gate.py",
 ]
+"plugins/phylax/hooks/hook_skips.py" = ["tests/test_hook_skips.py"]
+"plugins/phylax/hooks/piped_gate.py" = ["tests/test_piped_gate.py"]
 "plugins/phylax/hooks/body_gate.py" = [
     "tests/test_body_gate.py",
     "tests/test_denial_log.py",

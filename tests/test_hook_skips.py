@@ -1,0 +1,278 @@
+"""block_skipped_hooks: the guard refuses a git command when, and only when, git skips the hooks.
+
+Each command is judged by the guard as Claude Code runs it, then run by bash in a throwaway
+repository whose hooks write their name to a file. The hook managers' switches are read by the
+manager's own script, which these repositories lack: there a hook that reads the switch stands in.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import re
+import subprocess
+from typing import NamedTuple
+
+import pytest
+from conftest import _load, hook_env
+from test_git_guards import denied, run_hook
+
+SKIPPED = "block_skipped_hooks"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+HOOKS = (
+    "pre-commit",
+    "commit-msg",
+    "pre-push",
+    "pre-merge-commit",
+    "pre-rebase",
+    "applypatch-msg",
+    "pre-applypatch",
+)
+SWITCH = (
+    '[ "$HUSKY" = 0 ] || [ -n "$SKIP" ] || [ -n "$PRE_COMMIT_ALLOW_NO_CONFIG" ] || '
+    '[ "$LEFTHOOK" = 0 ] || [ "$LEFTHOOK" = false ] || [ -n "$LEFTHOOK_EXCLUDE" ] || '
+    '[ "${SKIP_SIMPLE_GIT_HOOKS:-0}" != 0 ] || [ "${OVERCOMMIT_DISABLE:-0}" != 0 ] || '
+    '[ -n "$ONLY" ]'
+)
+
+
+class World(NamedTuple):
+    repo: pathlib.Path
+    ran: pathlib.Path
+    env: dict[str, str]
+
+    def bash(self, command: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", "-c", command], cwd=self.repo, env=self.env, capture_output=True, text=True
+        )
+
+    def skipped(self, command: str) -> bool:
+        """Whether COMMAND, really run, did its work with no hook run."""
+        self.ran.unlink(missing_ok=True)
+        return self.bash(command).returncode == 0 and not self.ran.exists()
+
+
+@pytest.fixture
+def world(tmp_path) -> World:
+    """main with one commit more than side's base, a branch `side`, a patch, a staged file, a
+    remote, a folder `good` with a working hook and an empty folder `empty`."""
+    repo, ran = tmp_path / "repo", tmp_path / "ran"
+    env = {k: v for k, v in hook_env([SKIPPED]).items() if not k.startswith("GIT_")}
+    env |= {f"GIT_{r}_{f}": "t@t" for r in ("AUTHOR", "COMMITTER") for f in ("NAME", "EMAIL")}
+    env |= {"HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1", "GIT_EDITOR": "true"}
+    repo.mkdir()
+    w = World(repo, ran, env)
+    made = w.bash(
+        "set -e; git init -q -b main; git init -q --bare ../o.git; git remote add o ../o.git\n"
+        "echo a >a; git add a; git commit -qm a; git push -q o main; git checkout -q -b side\n"
+        "echo s >s; git add s; git commit -qm s; git format-patch -q -1 -o ..\n"
+        "git checkout -q main; "
+        "echo b >b; git add b; git commit -qm b; mkdir ../empty ../good\n"
+        "git config alias.ci commit\n"
+        "git config alias.quick 'commit --no-verify'; git config alias.off "
+        "'-c core.hooksPath=/dev/null commit'"
+    )
+    assert made.returncode == 0, made.stderr
+    for name in HOOKS:
+        for folder in (repo / ".git" / "hooks", tmp_path / "good"):
+            hook = folder / name
+            hook.write_text(f"#!/bin/sh\n{SWITCH} && exit 0\necho {name} >>'{ran}'\n")
+            hook.chmod(0o755)
+    return w
+
+
+def refused(world: World, command: str) -> str | None:
+    return denied(run_hook(command, world.repo, on=[SKIPPED]))
+
+
+COUNT = "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath"
+STAGE = "echo c >c && git add c && "
+SKIPS = [
+    "git commit --no-verify -m x",
+    "git commit -m x --no-verify",
+    "git commit -n -m x",
+    "git commit -nm x",
+    "git commit -anm x",
+    "git commit -m x --no-veri",
+    "git commit -m x --verify --no-verify",
+    "git commit -m x a c -n",
+    "git ci -n -m x",
+    "git quick -m x",
+    "git off -m x",
+    "F=--no-verify; git commit $F -m x",
+    "timeout 60 git commit -nm x",
+    "(cd . && git commit -nm x)",
+    "git -C . commit -nm x",
+    "git -c core.hooksPath=/dev/null commit -m x",
+    "git -c CORE.HOOKSPATH=../empty commit -m x",
+    "git -c core.hooksPath= commit -m x",
+    "E=../empty; git -c core.hooksPath=$E commit -m x",
+    "E=/dev/null git --config-env=core.hooksPath=E commit -m x",
+    "E=/dev/null git --config-env core.hooksPath=E commit -m x",
+    f"{COUNT} GIT_CONFIG_VALUE_0=/dev/null git commit -m x",
+    f"export {COUNT} GIT_CONFIG_VALUE_0=; git commit -m x",
+    "GIT_CONFIG_PARAMETERS=\"'core.hooksPath'='/dev/null'\" git commit -m x",
+    "git config core.hooksPath /dev/null && git commit -m x",
+    "git config --local core.hookspath ../empty && git commit -m x",
+    "git config --global core.hooksPath ../missing && git commit -m x",
+    "git config --add core.hooksPath '' && git commit -m x",
+    "git config set core.hooksPath /dev/null && git commit -m x",
+    "HUSKY=0 git commit -m x",
+    "env HUSKY=0 git commit -m x",
+    "export HUSKY=0 && git commit -m x",
+    "HUSKY=0; export HUSKY; git commit -m x",
+    "SKIP=flake8 git commit -m x",
+    "PRE_COMMIT_ALLOW_NO_CONFIG=1 git commit -m x",
+    "LEFTHOOK=0 git commit -m x",
+    "LEFTHOOK=false git commit -m x",
+    "LEFTHOOK_EXCLUDE=lint git commit -m x",
+    "SKIP_SIMPLE_GIT_HOOKS=1 git commit -m x",
+    "OVERCOMMIT_DISABLE=1 git commit -m x",
+    "ONLY=RuboCop git commit -m x",
+]
+RUNS = [
+    "git commit -m '--no-verify is banned'",
+    "git commit -m --no-verify",
+    "git commit -m '-n'",
+    "git commit -m -n",
+    "git commit --message -n",
+    "git commit --mess --no-verify",
+    "git commit -m x --no-verify --verify",
+    "git commit -m x -n --veri",
+    'M="fix -n and --no-verify"; git commit -m "$M"',
+    "git commit -F - <<'EOF'\ngit commit --no-verify\nEOF",
+    "git commit -m \"$(cat <<'EOF'\nuse git commit -n\nEOF\n)\"",
+    "touch ./-n && git add -- -n && git commit -m x -- -n",
+    "git commit -m x # --no-verify",
+    "git -c core.hooksPath=.git/hooks commit -m x",
+    "git -c core.hooksPath=$PWD/.git/hooks commit -m x",
+    "git -c user.name=me commit -m x",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=me git commit -m x",
+    "git config core.hooksPath ../good && git commit -m x",
+    "git config core.hooksPath .git/hooks && git commit -m x",
+    "mkdir .new && cp ../good/* .new && cat ../good/pre-commit >.new/pre-commit && "
+    "chmod +x .new/pre-commit && git config core.hooksPath .new && git commit -m x",
+    "HUSKY=1 git commit -m x",
+    "HUSKY=0; git commit -m x",
+    "export HUSKY=0; unset HUSKY; git commit -m x",
+    "(export HUSKY=0); git commit -m x",
+    "HUSKY=0 true && git commit -m x",
+    "SKIP= git commit -m x",
+    "LEFTHOOK=1 git commit -m x",
+]
+
+
+@pytest.mark.parametrize("command", SKIPS)
+def test_a_commit_that_skips_the_hooks_is_refused(world, command):
+    reason = refused(world, STAGE + command)
+    assert reason and "hooks on" in reason and "background" in reason
+    assert world.skipped(STAGE + command)
+
+
+@pytest.mark.parametrize("command", RUNS)
+def test_a_commit_that_runs_the_hooks_passes(world, command):
+    assert refused(world, STAGE + command) is None
+    done = world.bash(STAGE + command)
+    assert done.returncode == 0 and "pre-commit" in world.ran.read_text(), done.stderr
+
+
+PREFIXES = ["--no-verify"[:n] for n in range(3, 12)] + ["-n", "--verify"]
+WORK = {
+    "commit": "echo c >c && git add c && git commit -m x",
+    "merge": "git merge --no-edit side",
+    "pull": "git pull --no-rebase --no-edit . side",
+    "push": "git push o main",
+    "rebase": "git rebase side",
+    "am": "git am ../0001-s.patch",
+    "cherry-pick": "git cherry-pick side",
+    "revert": "git revert --no-edit HEAD",
+}
+
+
+@pytest.mark.parametrize("option", PREFIXES)
+@pytest.mark.parametrize("sub", WORK)
+def test_every_spelling_on_every_command_is_judged_as_git_does(world, sub, option):
+    command = f"{WORK[sub]} {option}"
+    if sub in ("cherry-pick", "revert"):  # run no hook of these; --no-verify is an error there
+        assert refused(world, command) is None
+        assert option in ("-n", "--verify") or world.bash(command).returncode
+        return
+    assert bool(refused(world, command)) == world.skipped(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "grep -n x a",
+        "git log -n 5",
+        "git log --oneline -n1 && git push o main",
+        "git push --dry-run o main",
+        "git config core.hooksPath",
+        "git config --get core.hooksPath",
+        "git config get core.hooksPath",
+        "git config --unset core.hooksPath",
+        "git config --file ../other core.hooksPath /dev/null",
+        "git config user.name x",
+        "git -c core.hooksPath=/dev/null status",
+        "HUSKY=0 git log",
+        "HUSKY=0 npm ci && git status",
+        "git clone -n o x",
+        "echo 'git commit --no-verify'",
+        "gh pr create --title x --body 'never use git commit --no-verify'",
+        "git merge -m --no-verify side",
+        "git rebase -x 'make -n' side",
+        "git push -o --no-verify o main",
+    ],
+)
+def test_an_ordinary_command_passes(world, command):
+    assert refused(world, command) is None
+
+
+def test_a_folder_that_is_not_there_yet_is_refused(world):
+    command = "git worktree add -q ../new && cd ../new && git -c core.hooksPath=../empty commit"
+    reason = refused(world, command)
+    assert reason and "is not an existing folder" in reason
+
+
+def test_a_folder_without_a_repository_has_no_hooks_to_skip(world, tmp_path):
+    command = "git -c core.hooksPath=/dev/null commit -m x"
+    assert run_hook(command, tmp_path / "empty", on=[SKIPPED]) is None
+
+
+def test_the_option_tables_name_every_option_with_a_value(world, monkeypatch):
+    """Each option `git CMD -h` shows with a separate value is in that command's table."""
+    monkeypatch.syspath_prepend(str(ROOT / "plugins/phylax/hooks"))
+    skips = _load("phylax_hook_skips", ROOT / "plugins/phylax/hooks/hook_skips.py")
+    for sub, opts in skips.NO_VERIFY.items():
+        if sub == "p4":
+            continue
+        shown = world.bash(f"git {sub} -h").stdout
+        for line in shown.splitlines():
+            m = re.match(r"^ +(?:-(\w), )?(?:--(?:\[no-\])?([\w-]+))? ?([<(\[=]\S*)", line)
+            m = m or re.match(r"^ +-(\w)() (<\S*)", line)
+            if not m or (m.group(3)[0] in "[=" and not m.group(3).startswith("[(")):
+                continue
+            short, long, _ = m.groups()
+            assert not short or short in opts.value, (sub, line)
+            assert not long or f"--{long}" in opts.long_value, (sub, line)
+
+
+def test_the_repo_switch_and_the_option_turn_it_off(world):
+    assert run_hook("git commit -nm x", world.repo, on=[]) is None
+    world.bash("git config phylax.blockSkippedHooks false")
+    assert refused(world, "git commit -nm x") is None
+
+
+def test_antigravity_gets_the_refusal_in_its_own_shape(world):
+    from test_git_guards import GUARDS, HOOK_PYTHON
+
+    call = {"toolCall": {"args": {"CommandLine": "git commit -nm x", "Cwd": str(world.repo)}}}
+    done = subprocess.run(
+        [HOOK_PYTHON, str(GUARDS)],
+        input=json.dumps(call),
+        capture_output=True,
+        text=True,
+        env={**os.environ, **hook_env([SKIPPED])},
+    )
+    assert json.loads(done.stdout)["decision"] == "deny"

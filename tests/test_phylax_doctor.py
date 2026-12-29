@@ -36,6 +36,8 @@ OPTIONS = (
     "warn_main_checkout_commit",
     "block_secrets",
     "block_long_bodies",
+    "block_skipped_hooks",
+    "block_piped_gate",
     "block_background_loops",
     "block_pkill_full",
     "require_subagent_model",
