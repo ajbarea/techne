@@ -42,8 +42,28 @@ _DATE = re.compile(
 )
 _NAME_PARTS = {  # words of a name that are written small
     *("al", "bin", "da", "das", "de", "del", "den", "der", "di", "do", "dos", "du", "el", "ibn"),
-    *("la", "le", "t", "ten", "ter", "van", "von", "y", "zu", "and", "of", "the", "und", "via"),
+    *(
+        "af",
+        "bint",
+        "dela",
+        "la",
+        "le",
+        "t",
+        "ten",
+        "ter",
+        "van",
+        "vom",
+        "von",
+        "y",
+        "zu",
+        "and",
+        "of",
+        "the",
+        "und",
+        "via",
+    ),
 }
+_AROUND = "\"'()[]<>,"  # what may stand around a word of a name
 _PRONOUNS = re.compile(r"\(\w+(?:/\w+)+\)")
 _TYPED = re.compile(r">+[^\s>]")  # a quote mark with no space after it
 _LINE_END = re.compile(r"\r\n|\r|\n")  # splitlines() also breaks at \x85, \u2028 and others
@@ -299,14 +319,17 @@ def _is_attribution(text: str) -> bool:
     who = words[at:-1]
     if not who or not _DATE.search(" ".join(words[1:at])):
         return False
-    return all(map(_in_a_name, who[1:] if "@" in who[-1] and len(who) == 2 else who))
+    name = who[0].strip(_AROUND).lower()
+    if len(who) == 2 and who[1].strip(_AROUND).lower().startswith(f"{name}@"):
+        return True  # ann <ann@example.com>
+    return all(map(_in_a_name, who))
 
 
 def _in_a_name(word: str) -> bool:
     if "@" in word or _PRONOUNS.fullmatch(word.rstrip(",")):
         return True
-    word = word.strip("\"'()[]<>,")
-    if word == "I" or word.endswith(("!", "?", ":", ";")):
+    word = word.strip(_AROUND)
+    if word == "I" or word.startswith(("I'", "I\u2019")) or word.endswith(("!", "?", ":", ";")):
         return False
     return not word.islower() or word in _NAME_PARTS
 
@@ -426,6 +449,12 @@ def _text_kind(part: dict, depth: int = 0) -> str:
     return next(filter(None, (_text_kind(p, depth + 1) for p in part.get("parts", []))), "")
 
 
+_SIGNATURES = {  # what a signed or encrypted mail carries beside its text
+    *("application/pgp-signature", "application/pgp-encrypted"),
+    *("application/pkcs7-signature", "application/x-pkcs7-signature"),
+}
+
+
 class _Body:
     """The texts of one mail, in order, and the size of each part that is left out."""
 
@@ -459,22 +488,27 @@ class _Body:
         """Whether this is a part that is neither shown nor listed as an attachment: a mail in
         the mail, a file without a name or without an id, or one nested too deep."""
         kind, body = part.get("mimeType", ""), part.get("body", {})
-        if depth > MAX_MIME_DEPTH or kind.startswith("message/"):
+        listed = part.get("filename") and body.get("attachmentId")
+        if depth > MAX_MIME_DEPTH or kind == "message/rfc822":
             return True
+        if kind.startswith("message/"):
+            return not listed
         if kind.startswith("text/"):
             return bool(part.get("filename") and not body.get("attachmentId")) or _is_file(part)
-        if kind.startswith("image/") or part.get("parts"):
+        if kind.startswith("image/") or kind in _SIGNATURES or part.get("parts"):
             return False
-        listed = part.get("filename") and body.get("attachmentId")
         return not listed and any(body.get(k) for k in ("size", "data", "attachmentId"))
 
-    def skip(self, part: dict, depth: int) -> None:
-        """Count what is unlisted in a form of the text that is not shown."""
-        if self.unlisted(part, depth):
+    def skip(self, part: dict, depth: int, form: bool = True) -> None:
+        """Count what is unlisted in a form of the text that is not shown. A text of another
+        type, such as an invitation, counts unless it is itself a form."""
+        kind = part.get("mimeType", "")
+        other = kind.startswith("text/") and kind not in ("text/plain", "text/html")
+        if self.unlisted(part, depth) or (other and not form and not part.get("filename")):
             self.leave(part)
-        else:
-            for p in part.get("parts", []):
-                self.skip(p, depth + 1)
+            return
+        for p in part.get("parts", []):
+            self.skip(p, depth + 1, kind == "multipart/alternative")
 
     def read(self, part: dict, depth: int = 0) -> list[tuple[str, str]]:
         """The type and text of each text in this part. A part Gmail lists as an attachment is
