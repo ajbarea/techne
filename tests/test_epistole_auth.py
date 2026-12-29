@@ -348,7 +348,7 @@ def test_main_status_exit_codes(tmp_path, monkeypatch, capsys):
     assert rc == 0
 
 
-# ---- fix round 1 ----
+# ---- interleaved logins, failed writes, relative paths ----
 
 
 def nested_login(tmp_path, monkeypatch, outer_email, inner_email, alias="rit", inner_alias=None):

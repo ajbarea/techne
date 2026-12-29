@@ -9,8 +9,8 @@ Docs for agents: <https://ajbarea.github.io/techne/llms.txt> lists every page wi
 | The user wants to | Plugin | Setup skill |
 | --- | --- | --- |
 | Audit a build, review CI or a change before merge, plan commits, catch up on GitHub threads, check docs against code, keep linked repos in step | `techne` | `/techne:setup` |
-| Build LaTeX, render markdown to PDF, make a talk deck or a Google Vids video, scaffold or review a paper | `graphe` | `/graphe:setup` |
-| Verify a bibliography against arXiv and Crossref | `dokimasia` | none (needs only uv) |
+| Build LaTeX, render markdown to PDF, make a talk deck or a Google Vids video, prepare for a meeting, scaffold or review a paper | `graphe` | `/graphe:setup` |
+| Verify a bibliography against arXiv, Crossref and OpenReview | `dokimasia` | none (needs only uv) |
 | Capture an idea and check it against prior work | `heuresis` | `/heuresis:setup` |
 | Search, read and draft Gmail across accounts, catch up on mail | `epistole` | `/epistole:setup` |
 | Check a Brightspace (D2L) course site for news and due work | `schole` | `/schole:setup` |
@@ -33,9 +33,9 @@ Then run the plugin's setup skill. Each setup guide is the plugin's `AGENTS.md`:
 ## Changing the repository
 
 ```bash
-make setup      # uv sync
-make validate   # lint, shellcheck, zizmor, plugin validate and test, tests, hooks on the oldest python3, strict docs build
-make lint       # ruff check, ruff format --check and ty over scripts/, plugins/ and tests/
+make setup      # uv sync --locked
+make validate   # lint, shellcheck, zizmor, actionlint, plugin validate and test, tests, hooks on the oldest python3, strict docs build
+make lint       # ruff check, ruff format --check and ty over scripts/, plugins/, tests/ and bench/
 make build      # strict Zensical build of the docs site
 ```
 

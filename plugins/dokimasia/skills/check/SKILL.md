@@ -1,6 +1,6 @@
 ---
 name: check
-description: Verify a LaTeX project's bibliography. Use when asked to verify a bibliography, check that references exist and match their source, check citations before submitting a paper, or when a reference list may contain fabricated or drifted entries, such as "check my citations" or "verify references.bib". Lints any .bib or hand-written thebibliography offline, resolves arXiv ids and DOIs against arXiv and Crossref, and checks that every cited key rendered in the built document. Not for formatting or styling a .bib, and it cannot tell whether a sentence describes its source correctly.
+description: Verify a LaTeX project's bibliography. Use when asked to verify a bibliography, check that references exist and match their source, check citations before submitting a paper, or when a reference list may contain fabricated or drifted entries, such as "check my citations" or "verify references.bib". Lints any .bib or hand-written thebibliography offline, resolves arXiv ids, DOIs and OpenReview submissions against arXiv, Crossref and OpenReview, and checks that every cited key rendered in the built document. Not for formatting or styling a .bib, and it cannot tell whether a sentence describes its source correctly.
 disable-model-invocation: false
 allowed-tools: Bash Glob Grep Read
 ---
@@ -18,18 +18,18 @@ Three passes over any LaTeX project's `.bib`, or over a reference list written b
 uv run --no-project --quiet python <skill-dir>/scripts/dokimasia.py [--root DIR] [--require-built] [--no-cache] {lint,verify,rendered} [DOC.tex ...]
 ```
 
-The script is one file with no dependencies and needs Python 3.11 or later. Invoke it through
+The script uses only the standard library and needs Python 3.11 or later. Invoke it through
 `uv run` rather than `python`, which is absent on a machine that ships only `python3`.
 If the shell says uv is not found, install it with `curl -LsSf https://astral.sh/uv/install.sh | sh` and open a new terminal.
 
 | Mode | Network | Checks |
 |---|---|---|
 | `lint` | no | Every entry has an identifier, identifiers are well formed, no duplicate keys, no dangling citation, no orphan entry, no citation of a key the reading log still stages as unread. For a hand-written list: no duplicate `\bibitem`, no citation without one, no item nothing cites. |
-| `verify` | yes | Resolves each `eprint` and `doi` and compares title, first-author surname and year with what the source returns. A hand-written entry is resolved through an arXiv id or DOI printed in it. |
+| `verify` | yes | Resolves each `eprint`, `doi`, and OpenReview-only entry (`openreview.net` URL or OpenReview venue without DOI/arXiv id) and compares title, first-author surname, year, and (for OpenReview) venue and `venueid` status (`accepted`, `pending`, `withdrawn`, `rejected`). A hand-written entry is resolved through an arXiv id or DOI printed in it. |
 | `rendered` | no | Every key a document cites is in its `.bbl`, or has a `\bibitem` in its hand-written list. With no arguments it checks every document under the root; with arguments, only those `.tex` files. |
 
 Run `lint` freely. Run `verify` on request or on a schedule, not on every push: it calls
-arXiv and Crossref and is slow on purpose (3 seconds between arXiv lookups).
+arXiv, Crossref and OpenReview and is slow on purpose (3 seconds between arXiv or OpenReview lookups).
 `verify` keeps a cache file in the project root. Pass `--no-cache` to check a project you
 must not change, such as a submission: the run then neither reads nor writes the cache.
 
@@ -48,17 +48,17 @@ Findings print on stderr and the summary on stdout, every summary and finding li
 | Outcome | Meaning | Action |
 |---|---|---|
 | verified | Resolved and matched. | None. |
-| drift | Resolved, and the title, first author or year differs from the source. | Check the source, then decide which side is wrong. |
+| drift | Resolved, and the title, first author, year, venue, or OpenReview status (`pending`, `withdrawn`, `rejected`, `anonymous`) differs from the source. | Check the source, then decide which side is wrong. A pending or anonymous OpenReview record never passes as accepted. |
 | unresolved | The entry has an identifier and the lookup did not answer. The reason is printed (`HTTP 406`, `TimeoutError`, `unparseable response`, `no matching record`). | Rerun later. Say nothing about the entry. |
-| unverifiable | No `eprint` and no `doi` (for a hand-written entry, none printed), so there is nothing to resolve. Named every run. | Add an identifier, or accept that a human checks it. |
+| unverifiable | No `eprint`, no `doi` and no OpenReview forum id or record found by title, so there is nothing to resolve. A hand-written entry is resolved only by a printed arXiv id or DOI; an OpenReview link in it is not followed. Named every run. | Add an identifier, or accept that a human checks it. |
 | uncompared | A hand-written entry whose identifier resolved but which does not quote its title, so nothing printed can be matched to the record. Named every run; counted only where hand-written entries exist. | Check it by hand against the record. |
 | exempt | Listed in the config with a reason. The reason is printed. | None. |
 
 A failed lookup is never cached and never a finding. A throttled host (406, 429, 503) is
 waited out: a lookup waits for `Retry-After` (else 5, 20 and 60 seconds) and retries up to three
-times. A 403 is never retried, and the host is not asked again for 24 hours (the line reads
+times. A 403 (including an OpenReview challenge) is never retried, and the host is not asked again for 24 hours (the line reads
 `not checked: <host> refused until ...`). Requests to one host are spaced across processes (arXiv 3 seconds,
-Crossref 1 second, or 0.34 with a mailto), so two runs at once do not add up.
+OpenReview 3 seconds, Crossref 1 second, or 0.34 with a mailto), so two runs at once do not add up.
 
 ## Hand-written reference lists
 
@@ -161,13 +161,13 @@ requests only, never to the User-Agent, and never stored. The pacing code is `_s
 
 ## Without Claude
 
-It is one standard-library file. From any checkout of techne:
+It uses only the standard library; `verify` also needs `_shared/polite_http.py`. From any checkout of techne:
 
 ```
 python3 plugins/dokimasia/skills/check/scripts/dokimasia.py lint
 ```
 
-Or fetch just that file and run it where the project is. Add `lint` and `rendered
+Or fetch just that file (for `verify`, `polite_http.py` beside it too) and run it where the project is. Add `lint` and `rendered
 --require-built` to CI, and `verify` to a weekly schedule.
 
 ## Not this skill

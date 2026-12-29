@@ -275,3 +275,38 @@ def test_an_explicit_file_is_taken_as_given(lx, tmp_path):
     tex = tmp_path / "anything.tex"
     tex.write_text("\\section{no documentclass here}\n")
     assert lx.find_main_tex(tex) == tex
+
+
+def test_main_runs_the_cohesion_and_lessons_gates(lx, tmp_path, monkeypatch, capsys):
+    """The gates are wired into the build, not only callable: a stubbed build of a list-shaped
+    section beside a VENUE.md decision with no lesson prints both and exits 2."""
+    tex = tmp_path / "main.tex"
+    tex.write_text(
+        "\\documentclass{article}\n\\begin{document}\n\\section{Checks}\n"
+        + "".join(f"\\paragraph{{Check {i}}} It runs.\n\n" for i in range(3))
+        + "\\end{document}\n"
+    )
+    (tmp_path / "VENUE.md").write_text("## Decision\n\nRejected.\n")
+
+    def fake_build(tex_path, _engine):
+        tex_path.with_suffix(".pdf").write_bytes(b"%PDF")
+        return 0
+
+    monkeypatch.setattr(lx, "require_tools", lambda: None)
+    monkeypatch.setattr(lx, "build", fake_build)
+    monkeypatch.setattr(lx, "pdf_text", lambda _pdf: "Checks It runs.")
+    monkeypatch.setattr(lx, "parse_log", lambda *_: [])
+    monkeypatch.setattr(lx, "pdf_checks", lambda *_: [])
+    monkeypatch.setattr(lx, "prose_findings", lambda *_: [])
+    monkeypatch.setattr(lx, "budget_findings", lambda *_: [])
+    monkeypatch.setattr(lx.prose_check, "reading_text", lambda _pdf: "")
+    monkeypatch.setattr("sys.argv", ["latex.py", str(tex), "--no-prompt"])
+    code = lx.main()
+    out = capsys.readouterr().out
+    assert code == 2, out
+    assert "REVIEW cohesion" in out and "bare-run: [Checks]" in out
+    assert "BLOCK  lessons" in out
+    monkeypatch.setattr("sys.argv", ["latex.py", str(tex), "--no-prompt", "--no-prose"])
+    lx.main()
+    out = capsys.readouterr().out
+    assert "REVIEW cohesion" not in out and "BLOCK  lessons" in out

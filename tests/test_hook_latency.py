@@ -162,7 +162,7 @@ CASES = [
         "phylax",
         "UserPromptSubmit",
         None,
-        "stale_restart.py",
+        "restart_hook.py",
         {"hook_event_name": "UserPromptSubmit", "prompt": "hello"},
         {"restart_on_update": "true"},
     ),
@@ -178,6 +178,21 @@ CASES = [
         },
         {"email_greeting": "true"},
         '"permissionDecision": "deny"',
+    ),
+    # The end of every turn: most final messages hold no mail word, and must cost no more than
+    # reading the input.
+    Case(
+        "sent_drafts-no-mail",
+        "phylax",
+        "Stop",
+        None,
+        "sent_drafts.py",
+        {
+            "hook_event_name": "Stop",
+            "stop_hook_active": False,
+            "last_assistant_message": "All tests pass and the branch is pushed. " * 50,
+        },
+        {"check_sent_drafts": "true"},
     ),
     Case(
         "board_add-bash",
@@ -355,6 +370,7 @@ def _record(case_id: str, ratio: float) -> None:
     BASELINE.write_text(json.dumps(data, indent=2) + "\n")
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.id)
 def test_hook_stays_within_its_latency_budget(case, sandbox, request):
     home, repo = sandbox

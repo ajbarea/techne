@@ -18,6 +18,20 @@ eye misses:
 - social tags written twice (a template and the social plugin both emitting them)
 - inline code in a table split inside a token, at any width
 - a table that scrolls sideways at 1920 or 1280 wide (at phone width that is expected)
+- Mermaid source a reader sees before the diagram: the page is loaded once more with
+  Zensical's script blocked, which is what the first paint shows, and any `pre.mermaid`
+  whose text is visible fails (docs_hooks/mermaid_svg.py draws diagrams at build time),
+  as does a diagram shipped as the browser fallback (`pre.mermaid-pending`)
+- layout shift: cumulative layout shift (PerformanceObserver, layout-shift entries without
+  recent input) from load until the page settles, over 0.1 fails (web.dev's "good" bound),
+  in both schemes at every width; the summary lists it for each page with a diagram
+- a figure (figure.mermaid-svg) that scrolls sideways, or whose smallest label renders
+  under 12 px, at any width
+- a figure's pulse (figures.css): with reduced motion every pulse path must be undrawn and
+  every node shown (the finished figure); otherwise the pulse must start once the figure is
+  in view, and its frames are timed at 1920 wide and at phone width with the CPU slowed 4x
+  (a mid-range phone, as Lighthouse's mobile run does): a 95th-percentile frame over 20 ms
+  (under 50 fps against a 60 fps target) fails
 
 Uses Playwright's Chromium (`playwright install chromium`, the browser the setup doctor checks)
 and the axe-core that axe-playwright-python bundles, so a run needs no network.
@@ -39,6 +53,81 @@ from playwright.sync_api import Page, sync_playwright  # ty: ignore[import-not-f
 VIEWPORTS = {"wide": (1920, 1080), "desktop": (1280, 800), "phone": (390, 844)}
 SCHEMES = {"light": "default", "dark": "slate"}
 SHEET_HEIGHT = 3200
+CLS_LIMIT = 0.1
+# Layout shifts from navigation on, before any input; read once the page has settled.
+CLS_OBSERVER = """
+window.__cls = 0;
+try {
+  new PerformanceObserver((list) => {
+    for (const e of list.getEntries()) if (!e.hadRecentInput) window.__cls += e.value;
+  }).observe({ type: "layout-shift", buffered: true });
+} catch (e) { window.__cls = null; }
+"""
+# Mermaid source left for the browser to draw, visible before Zensical's script runs.
+MERMAID_SOURCE = r"""
+() => [...document.querySelectorAll("pre.mermaid")].filter((pre) => {
+  const code = pre.querySelector("code") || pre;
+  const cs = getComputedStyle(code);
+  const box = code.getBoundingClientRect();
+  return cs.visibility !== "hidden" && cs.display !== "none" && +cs.opacity > 0 &&
+    box.width * box.height > 0 && code.textContent.trim().length > 0;
+}).map((pre) => pre.textContent.trim().split("\n")[0].slice(0, 60))
+"""
+# Each figure: sideways overflow, and its smallest label in screen pixels (the drawn label
+# size times the shrink of whichever drawing shows).
+FIGURES = r"""
+() => [...document.querySelectorAll(".md-typeset figure.mermaid-svg")].map((f) => {
+  const svg = [...f.children].find((c) => c.tagName === "svg" && c.getClientRects().length);
+  let label = null;
+  if (svg && svg.viewBox.baseVal && svg.viewBox.baseVal.width) {
+    const scale = svg.getBoundingClientRect().width / svg.viewBox.baseVal.width;
+    for (const el of svg.querySelectorAll(".nodeLabel, .edgeLabel p, .cluster-label span, text")) {
+      if (!el.textContent.trim() || !el.getClientRects().length) continue;
+      const px = parseFloat(getComputedStyle(el).fontSize) * scale;
+      if (label === null || px < label) label = px;
+    }
+  }
+  return { overflow: f.scrollWidth - f.clientWidth, label: label && +label.toFixed(1),
+           motion: f.hasAttribute("data-motion") };
+})
+"""
+LABEL_MIN = 11.9
+# The finished figure under reduced motion: no pulse drawn or running, every node shown.
+STILL = r"""
+() => [...document.querySelectorAll(".md-typeset figure.mermaid-svg")].map((f) => ({
+  pulses: [...f.querySelectorAll(".fig-pulse")].filter((p) => p.getClientRects().length).length,
+  running: f.getAnimations({ subtree: true }).filter((a) => a.playState === "running").length,
+  hidden: [...f.querySelectorAll(":scope > svg .node")]
+    .filter((n) => n.closest("svg").getClientRects().length && +getComputedStyle(n).opacity < 1)
+    .length,
+}))
+"""
+# rAF intervals over ms milliseconds: 95th percentile and worst, in ms.
+FRAMES = r"""
+async (ms) => {
+  const t = []; let last = performance.now();
+  await new Promise((done) => {
+    const end = last + ms;
+    const tick = (now) => {
+      t.push(now - last); last = now;
+      if (now < end) requestAnimationFrame(tick); else done();
+    };
+    requestAnimationFrame(tick);
+  });
+  t.sort((a, b) => a - b);
+  return { frames: t.length, p95: +t[Math.floor(0.95 * (t.length - 1))].toFixed(1),
+           worst: +t[t.length - 1].toFixed(1) };
+}
+"""
+FRAME_LIMIT = 20.0
+CENTRE = "(f) => f.scrollIntoView({ block: 'center', behavior: 'instant' })"
+# Whether a figure's pulse has started; null for a figure not on show (a closed details, a
+# hidden tab), which cannot be judged.
+JUDGE = (
+    "(f) => f.getClientRects().length ? f.getAnimations({ subtree: true })"
+    ".some((a) => a.animationName === 'fig-pulse' && "
+    "['running', 'finished'].includes(a.playState)) : null"
+)
 # A full-page capture of a very long page at 1920 wide passes Pillow's decompression-bomb
 # limit; the sheet uses only the top of each capture, and the checks read the DOM.
 MAX_CAPTURE_HEIGHT = 16384
@@ -154,6 +243,8 @@ def axe_source() -> str:
 
 def capture(page: Page, url: str, scheme: str, errors: list[str]) -> dict:
     page.goto(url, wait_until="networkidle", timeout=45000)
+    page.wait_for_timeout(500)
+    cls = page.evaluate("window.__cls")
     page.evaluate(
         "(s) => { document.body.setAttribute('data-md-color-scheme', s); }", SCHEMES[scheme]
     )
@@ -166,6 +257,11 @@ def capture(page: Page, url: str, scheme: str, errors: list[str]) -> dict:
         }"""
     )
     found = page.evaluate(MEASURE)
+    found["cls"] = round(cls, 4) if isinstance(cls, (int, float)) else None
+    found["diagrams"] = page.evaluate(
+        "document.querySelectorAll('.mermaid-svg, .mermaid, pre.mermaid').length"
+    )
+    found["figures"] = page.evaluate(FIGURES)
     try:
         page.add_script_tag(content=axe_source())
         axe = page.evaluate(
@@ -179,6 +275,74 @@ def capture(page: Page, url: str, scheme: str, errors: list[str]) -> dict:
     found["contrastCount"] = len(axe)
     found["errors"] = sorted(set(errors))[:6]
     return found
+
+
+def first_paint_source(browser, url: str) -> tuple[list[str], int]:
+    """Mermaid source visible at first paint (the page with Zensical's bundle blocked), and
+    how many diagrams shipped as the browser fallback rather than drawn at build time."""
+    ctx = browser.new_context(viewport={"width": 1920, "height": 1080})
+    page = ctx.new_page()
+    page.route(re.compile(r".*/assets/javascripts/bundle\.[^/]*\.js(\?.*)?$"), lambda r: r.abort())
+    try:
+        page.goto(url, wait_until="load", timeout=45000)
+        return page.evaluate(MERMAID_SOURCE), page.evaluate(
+            "document.querySelectorAll('pre.mermaid-pending').length"
+        )
+    finally:
+        ctx.close()
+
+
+def motion(browser, url: str) -> dict:
+    """The pulse: the finished figure under reduced motion, then that every figure's pulse
+    starts in view, and how the first one's frames time at 1920 and at a CPU-slowed phone."""
+    out: dict = {}
+    ctx = browser.new_context(viewport={"width": 1920, "height": 1080}, reduced_motion="reduce")
+    page = ctx.new_page()
+    try:
+        page.goto(url, wait_until="networkidle", timeout=45000)
+        if not page.locator("figure.mermaid-svg[data-motion]").count():
+            return {}
+        page.wait_for_timeout(300)
+        out["still"] = page.evaluate(STILL)
+    finally:
+        ctx.close()
+    for device, (w, h), cpu in (("wide", (1920, 1080), 1), ("phone", (390, 844), 4)):
+        ctx = browser.new_context(viewport={"width": w, "height": h}, is_mobile=device == "phone")
+        page = ctx.new_page()
+        try:
+            page.goto(url, wait_until="networkidle", timeout=45000)
+            ctx.new_cdp_session(page).send("Emulation.setCPUThrottlingRate", {"rate": cpu})
+            figure = page.locator("figure.mermaid-svg[data-motion]").first
+            page.evaluate(
+                "window.scrollTo({top: document.documentElement.scrollHeight, behavior: 'instant'})"
+            )
+            page.wait_for_timeout(300)
+            figure.evaluate(CENTRE)
+            page.wait_for_timeout(600)
+            figures = page.locator("figure.mermaid-svg[data-motion]")
+            started = [figures.nth(0).evaluate(JUDGE)]
+            seconds = figure.evaluate(
+                "(f) => parseFloat(getComputedStyle(f).getPropertyValue('--fig-step')) * "
+                "(1 + Math.max(0, ...[...f.querySelectorAll('.fig-pulse')].map("
+                "(p) => +getComputedStyle(p).getPropertyValue('--fig-i') || 0)))"
+            )
+            # Run it again from the start, so the frames timed are frames of the pulse even
+            # on a page too short for the figure ever to leave view and reset.
+            figure.evaluate(
+                "(f) => f.getAnimations({ subtree: true }).forEach((a) => "
+                "{ a.currentTime = 0; a.play(); })"
+            )
+            frames = page.evaluate(FRAMES, int(max(1.0, seconds) * 1000) + 300)
+            for n in range(1, figures.count()):
+                one = figures.nth(n)
+                one.evaluate(CENTRE)
+                page.wait_for_timeout(1200)
+                started.append(one.evaluate(JUDGE))
+            frames["started"] = started
+            out[device] = frames
+        finally:
+            ctx.close()
+    return out
 
 
 def sheet(shots: list[Path], out: Path) -> None:
@@ -226,6 +390,12 @@ def main() -> int:
             probe.goto(base + path, wait_until="domcontentloaded")
             offered = schemes_offered(probe)
             probe.close()
+            flash, pending = first_paint_source(browser, base + path)
+            if flash or pending:
+                report[f"{path or '/'} first paint"] = {
+                    "mermaidSource": flash,
+                    "mermaidPending": pending,
+                }
             for scheme in offered:
                 for device, (w, h) in VIEWPORTS.items():
                     ctx = browser.new_context(
@@ -235,6 +405,7 @@ def main() -> int:
                         has_touch=device == "phone",
                     )
                     page = ctx.new_page()
+                    page.add_init_script(CLS_OBSERVER)
                     errors: list[str] = []
                     page.on("pageerror", lambda e, errs=errors: errs.append(str(e)[:120]))
                     page.on(
@@ -266,6 +437,18 @@ def main() -> int:
                         found = {"errors": [f"capture failed: {exc.__class__.__name__}"]}
                     report[f"{path or '/'} {scheme} {device}"] = found
                     ctx.close()
+            moves = any(
+                fig.get("motion")
+                for key, found in report.items()
+                if key.startswith(f"{path or '/'} ")
+                for fig in found.get("figures") or []
+            )
+            if moves:
+                try:
+                    moving = {"motion": motion(browser, base + path)}
+                except Exception as exc:  # one bad page must not end the run
+                    moving = {"errors": [f"motion check failed: {exc.__class__.__name__}"]}
+                report[f"{path or '/'} motion"] = moving
             if shots:
                 sheet(shots, args.out / f"{slug}-sheet.png")
         browser.close()
@@ -291,9 +474,48 @@ def main() -> int:
                 issues.append(f"{name} {f[name]}")
         if f.get("hiddenSections"):
             issues.append(f"{f['hiddenSections']} sections left hidden")
+        if f.get("mermaidSource"):
+            issues.append(f"Mermaid source visible before the diagram {f['mermaidSource'][:3]}")
+        if f.get("mermaidPending"):
+            issues.append(
+                f"{f['mermaidPending']} diagram(s) left to the browser: build with Node and "
+                "Chrome (MERMAID_SVG_REQUIRED=1) so they are drawn at build time"
+            )
+        for n, fig in enumerate(f.get("figures") or [], 1):
+            if fig["overflow"] > 1:
+                issues.append(f"figure {n} scrolls sideways by {fig['overflow']}px")
+            if fig["label"] is not None and fig["label"] < LABEL_MIN:
+                issues.append(f"figure {n} labels render at {fig['label']}px (under 12)")
+        moving = f.get("motion") or {}
+        for n, still in enumerate(moving.get("still", []), 1):
+            if still["pulses"] or still["running"] or still["hidden"]:
+                issues.append(f"figure {n} is not its finished self under reduced motion {still}")
+        for device in ("wide", "phone"):
+            run = moving.get(device)
+            for n, ok in enumerate(run["started"] if run else [], 1):
+                if ok is False:
+                    issues.append(f"figure {n}'s pulse never started in view at {device} width")
+            if run and run["p95"] > FRAME_LIMIT:
+                issues.append(f"pulse frames at {device} width: p95 {run['p95']} ms (over 20)")
+        if (f.get("cls") or 0) > CLS_LIMIT:
+            issues.append(f"layout shift {f['cls']} (over {CLS_LIMIT})")
         if issues:
             problems += 1
             print(f"{key}: " + "; ".join(issues))
+    shifts = [
+        f"{key} CLS {f['cls']}" for key, f in report.items() if f.get("diagrams") and "cls" in f
+    ]
+    if shifts:
+        print("Pages with diagrams: " + "; ".join(shifts))
+    timed = [
+        f"{key.removesuffix(' motion')} p95 {f['motion'][d]['p95']} ms at {d}"
+        for key, f in report.items()
+        if f.get("motion")
+        for d in ("wide", "phone")
+        if d in f["motion"]
+    ]
+    if timed:
+        print("Pulse frames: " + "; ".join(timed))
     print(f"{len(report)} captures, {problems} with findings; sheets in {args.out}/")
     return 1 if problems else 0
 

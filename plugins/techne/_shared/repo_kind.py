@@ -7,9 +7,10 @@ of work). Other signals can only make it team, and are checked first:
 1. the line `- owner: team` under `## repo` in the repo's `.claude/skill-context.md`, in the
    working tree, the current commit or the default branch (any other line that looks like an
    attempt at it reads as team too, and the reason names it);
-2. its `[[sisters]]` entry in ~/.claude/techne.toml with `kind = "team"`, matched by path
-   (`workspace_root/<name>`), for another clone by `<github_user>/<name>` as the origin, or,
-   when no team entry matched those ways, by a team entry whose checkout has the same origin.
+2. its `[[sisters]]` entry in ~/.claude/techne.toml with `kind = "team"`, matched by its
+   checkout (the entry's `path`, else `workspace_root/<name>`), for another clone by its slug
+   (the entry's `repo`, else `<github_user>/<name>`) as the origin, or, when no team entry
+   matched those ways, by a team entry whose checkout has the same origin.
 Anything unsettled (no repo, no GitHub origin, gh failing, techne.toml present but unreadable or
 with a malformed roster) reads as team, so a skill asks rather than acts on someone else's repo.
 An `owner: solo` line is only true for its author, so it is not trusted on its own.
@@ -118,7 +119,7 @@ def marked_team_in_repo(where: str, top: Path) -> str | None:
 
 
 def same_remote(cfg: dict, sister: dict, slug: tuple[str, str] | None) -> bool:
-    """Whether the roster checkout workspace_root/<name> has this origin, so another clone of a
+    """Whether the sister's roster checkout (tc.checkout) has this origin, so another clone of a
     team sister whose folder and GitHub names differ still matches it. Run for team entries only,
     since only a team match changes the answer."""
     checkout = tc.checkout(cfg, sister)
@@ -129,9 +130,9 @@ def same_remote(cfg: dict, sister: dict, slug: tuple[str, str] | None) -> bool:
 
 
 def sister_entry(checkouts: set[Path], slug: tuple[str, str] | None, path: Path) -> dict | None:
-    """The [[sisters]] table for this repo, or None: matched by workspace_root/<name> against
-    the checkout paths, or by name when the origin is <github_user>/<name> (another clone), or by
-    a team entry whose checkout has the same origin. Raises tc.ConfigError when techne.toml is
+    """The [[sisters]] table for this repo, or None: matched by the sister's checkout against
+    the checkout paths, or by the sister's slug against the origin (another clone), or by a team
+    entry whose checkout has the same origin. Raises tc.ConfigError when techne.toml is
     there but unusable, roster included."""
     cfg = tc.load(path)
     if cfg is None:

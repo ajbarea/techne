@@ -330,3 +330,22 @@ def test_sweep_needs_login_says_when_the_site_last_accepted_the_session(home, mo
     assert cli.main(["sweep"]) == 3
     err = capsys.readouterr().err
     assert "needs login" in err and "the site last accepted the session" in err
+
+
+def test_a_closed_login_window_ends_the_sign_in_check_at_once():
+    from schole import cli
+
+    class Closed(Exception):
+        __module__ = "playwright._impl._errors"
+
+    calls = []
+
+    class Request:
+        def get(self, url, **kw):
+            calls.append(url)
+            raise Closed("Target page, context or browser has been closed")
+
+    ctx = type("Ctx", (), {"request": Request()})()
+    with pytest.raises(Closed):
+        cli.signed_in(ctx, "https://courses.example.test")
+    assert len(calls) == 1

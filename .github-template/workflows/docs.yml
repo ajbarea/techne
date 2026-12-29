@@ -10,6 +10,7 @@ on:
     paths:
       - "docs/**"
       - "zensical.toml"
+      - "docs_hooks/**"
       - "pyproject.toml"
       - "uv.lock"
       - ".github/workflows/docs.yml"
@@ -32,8 +33,9 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.14.0"
           enable-cache: true
 
       - name: Set up Python
@@ -42,17 +44,55 @@ jobs:
           python-version-file: "pyproject.toml"
 
       - name: Install Dependencies
-        run: uv sync --group dev --frozen
+        run: uv sync --group dev --locked
 
+      # For a site with Mermaid diagrams (docs_hooks/ from the docs-site sync):
+      # docs_hooks/mermaid_svg.py draws each one to inline SVG with the Mermaid CLI (Node
+      # 22.13+, the runner's Chrome). Drawings are cached by content, so an unchanged diagram
+      # skips Node and Chrome, and unused drawings are pruned before the cache saves. A site
+      # with no diagrams (no docs_hooks/) skips these steps.
+      - name: Set up Node
+        if: hashFiles('docs_hooks/package-lock.json') != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Cache Mermaid drawings
+        if: hashFiles('docs_hooks/package-lock.json') != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/mermaid-svg
+          key: mermaid-svg-${{ hashFiles('docs/**/*.md', 'docs_hooks/*.py', 'docs_hooks/*.mjs', 'docs_hooks/*.css', 'docs_hooks/package-lock.json') }}
+          restore-keys: mermaid-svg-
+      # Keyed on the lockfile alone, with no restore-keys: a docs edit never saves
+      # another copy of node_modules, and a lockfile bump installs fresh.
+      - name: Cache the Mermaid CLI
+        if: hashFiles('docs_hooks/package-lock.json') != ''
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: docs_hooks/node_modules
+          key: mermaid-cli-${{ runner.os }}-${{ hashFiles('docs_hooks/package-lock.json') }}
+
+      # --strict treats Zensical warnings as errors. MERMAID_SVG_REQUIRED makes a diagram
+      # that cannot be drawn at build time one too. python -m puts the repo root on the
+      # import path, for docs_hooks.
       - name: Build Documentation
-        # --strict treats Zensical warnings as errors. Remove if you want lenient builds.
-        run: uv run zensical build --clean --strict
+        env:
+          MERMAID_SVG_REQUIRED: "1"
+        run: uv run python -m zensical build --clean --strict
+
+      # Drop drawings this build did not use before actions/cache saves .cache/mermaid-svg
+      # at the end of the job. Without a manifest (an older renderer), prune_cache.py leaves
+      # the cache untouched.
+      - name: Prune Mermaid cache
+        if: hashFiles('docs_hooks/prune_cache.py') != ''
+        run: python3 docs_hooks/prune_cache.py
 
       - name: Configure Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
       - name: Upload Artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site
 

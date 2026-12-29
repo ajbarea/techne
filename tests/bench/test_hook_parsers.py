@@ -36,6 +36,7 @@ import git_checks  # noqa: E402  # ty: ignore[import-not-found]
 import git_guards  # noqa: E402  # ty: ignore[import-not-found]
 import git_options  # noqa: E402  # ty: ignore[import-not-found]
 import project_board  # noqa: E402  # ty: ignore[import-not-found]
+import sent_drafts  # noqa: E402  # ty: ignore[import-not-found]
 
 FIXTURES = ROOT / "tests" / "fixtures" / "body_gate"
 TRAILER = "Co-Authored-By: Claude <noreply@anthropic.com>"
@@ -224,3 +225,9 @@ def test_shape_triage_with_the_options_on(benchmark, guards_on, monkeypatch):
         assert git_guards.main() == 0
     assert calls == ["may_hold_shape"]
     assert benchmark(git_guards.main) == 0
+
+
+def test_sent_drafts_long_message(benchmark):
+    line = "- The reply to Ivo is done, and the draft of section 2 reads well.\n"
+    text = line * 300 + "Send Nadia the reply waiting in your Gmail drafts."
+    assert benchmark(sent_drafts.asks, text) == [text.splitlines()[-1]]

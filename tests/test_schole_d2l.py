@@ -1,8 +1,10 @@
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from conftest import ROOT
 from schole import d2l
 
 NY = ZoneInfo("America/New_York")
@@ -37,9 +39,9 @@ class Site:
 
 def course_pages(ou, news=(), modules=(), folders=(), listing=None):
     pages = {
-        f"/d2l/api/le/1.30/{ou}/news/": json.dumps(list(news)),
-        f"/d2l/api/le/1.30/{ou}/content/toc": json.dumps({"Modules": list(modules)}),
-        f"/d2l/api/le/1.30/{ou}/dropbox/folders/": json.dumps(list(folders)),
+        f"{d2l.LE}/{ou}/news/": json.dumps(list(news)),
+        f"{d2l.LE}/{ou}/content/toc": json.dumps({"Modules": list(modules)}),
+        f"{d2l.LE}/{ou}/dropbox/folders/": json.dumps(list(folders)),
     }
     if listing is not None:
         pages[f"/d2l/lms/dropbox/user/folders_list.d2l?ou={ou}"] = listing
@@ -51,9 +53,10 @@ def course_pages(ou, news=(), modules=(), folders=(), listing=None):
     [
         d2l.ENROLLMENTS,
         d2l.ENROLLMENTS + "&bookmark=abc_12",
-        "/d2l/api/le/1.30/123/news/",
-        "/d2l/api/le/1.30/123/content/toc",
-        "/d2l/api/le/1.30/123/dropbox/folders/",
+        d2l.ENROLLMENTS + "&bookmark=a~b%2F",
+        f"{d2l.LE}/123/news/",
+        f"{d2l.LE}/123/content/toc",
+        f"{d2l.LE}/123/dropbox/folders/",
         "/d2l/lms/dropbox/user/folders_list.d2l?ou=123",
     ],
 )
@@ -66,10 +69,11 @@ def test_allowlist_admits_the_sweep_paths(path):
     [
         "/d2l/le/lessons/123/topics/456",
         "/d2l/le/content/123/viewContent/456/View",
-        "/d2l/api/le/1.30/123/content/topics/456/file",
-        "/d2l/api/le/1.30/123/dropbox/folders/9/submissions/",
-        "/d2l/api/le/1.30/123/news/../content/toc",
-        "https://evil.example/d2l/api/le/1.30/123/news/",
+        f"{d2l.LE}/123/content/topics/456/file",
+        f"{d2l.LE}/123/dropbox/folders/9/submissions/",
+        f"{d2l.LE}/123/news/../content/toc",
+        f"https://evil.example{d2l.LE}/123/news/",
+        "/d2l/api/le/1.30/123/news/",
         "/d2l/lms/dropbox/user/folders_list.d2l?ou=123&x=1",
     ],
 )
@@ -181,20 +185,39 @@ def test_sweep_reports_what_changed_and_what_is_due():
 def test_sweep_marks_a_dead_endpoint_and_unreadable_listing():
     ou = 8
     pages = course_pages(ou, folders=[{"Name": "Lab", "DueDate": iso(NOW - timedelta(hours=1))}])
-    del pages[f"/d2l/api/le/1.30/{ou}/news/"]
+    del pages[f"{d2l.LE}/{ou}/news/"]
     site = Site({d2l.ENROLLMENTS: enrollments((ou, "X.2261", "Lab course")), **pages})
     lines = d2l.sweep(site, "2261", SINCE, NOW, NY)
     assert lines[0] == "APIFAIL Lab course :: news:404"
     assert lines[1].endswith(":: LISTFAIL 404")
 
 
+def untitled(*texts):
+    return [d2l.Row(None, t) for t in texts]
+
+
 def test_submission_state_cases():
-    rows = ["HW 1Due on Oct 1 Not Submitted", "HW 10Due on Oct 9 2 Submissions, 2 Files"]
+    rows = untitled("HW 1Due on Oct 1 Not Submitted", "HW 10Due on Oct 9 2 Submissions, 2 Files")
     assert d2l.submission_state(rows, "HW 1", 200) == "NOT SUBMITTED"
     assert d2l.submission_state(rows, "HW 10", 200) == "2 submitted"
     assert d2l.submission_state(rows, "HW 2", 200) == "NOROW"
     assert d2l.submission_state(rows, "", 200) == "NOROW"
     assert d2l.submission_state(None, "HW 1", 500) == "LISTFAIL 500"
+    unread = d2l.rows("<table><tr><td><a>HW 3</a></td><td>In review</td></tr></table>")
+    assert d2l.submission_state(unread, "HW 3", 200) == "state unknown"
+
+
+@pytest.mark.parametrize("kind", ["DUE", "PASTDUE"])
+@pytest.mark.parametrize(
+    "doc", ["plugins/schole/skills/courses/SKILL.md", "docs/plugins/schole.md"]
+)
+def test_every_state_a_due_line_can_end_in_is_documented(kind, doc):
+    text = (ROOT / doc).read_text(encoding="utf-8")
+    entry = re.search(rf"`{kind} <course>.*?(?=\n- |\n\|)", text, re.S)
+    assert entry, f"{doc} does not describe {kind}"
+    said = " ".join(entry[0].split())
+    states = ["NOT SUBMITTED", "<n> submitted", "NOROW", "LISTFAIL <status>", "state unknown"]
+    assert [s for s in states if s not in said] == []
 
 
 def test_clean_strips_controls_and_caps():
@@ -259,7 +282,65 @@ def test_due_boundaries_and_naive_times():
 
 
 def test_submission_state_prefers_the_exact_name():
-    rows = ["Lab 1 RedoDue on Oct 2 Not Submitted", "Lab 1Due on Oct 1 1 Submission, 1 File"]
+    rows = untitled(
+        "Lab 1 RedoDue on Oct 2 Not Submitted", "Lab 1Due on Oct 1 1 Submission, 1 File"
+    )
     assert d2l.submission_state(rows, "Lab 1", 200) == "1 submitted"
-    assert d2l.submission_state(["Lab  2Due on Oct 3 1 Submission"], "Lab  2", 200) == "NOROW"
-    assert d2l.submission_state(["Lab 2 Due on Oct 3 1 Submission"], "Lab  2", 200) == "1 submitted"
+    assert (
+        d2l.submission_state(untitled("Lab  2Due on Oct 3 1 Submission"), "Lab  2", 200) == "NOROW"
+    )
+    assert (
+        d2l.submission_state(untitled("Lab 2 Due on Oct 3 1 Submission"), "Lab  2", 200)
+        == "1 submitted"
+    )
+
+
+def test_a_group_folder_matches_its_prefixed_title():
+    rows = [
+        d2l.Row(
+            "Group 2: Project Presentation",
+            "Group 2: Project PresentationDue on Dec 7 Not Submitted",
+        ),
+        d2l.Row("Project", "ProjectDue on Dec 9 1 Submission, 1 File"),
+    ]
+    assert d2l.submission_state(rows, "Project Presentation", 200, group=True) == "NOT SUBMITTED"
+    assert d2l.submission_state(rows, "Project Presentation", 200) == "NOROW"
+    assert d2l.submission_state(rows, "Project", 200, group=True) == "1 submitted"
+
+
+@pytest.mark.parametrize(
+    ("kind", "due", "when"),
+    [
+        ("DUE", NOW + timedelta(days=3), "Mon Oct 19 08:00 EDT"),
+        ("PASTDUE", NOW - timedelta(hours=5), "Fri Oct 16 03:00 EDT"),
+    ],
+)
+def test_sweep_states_a_submitted_an_unsubmitted_and_a_group_folder(kind, due, when):
+    ou = 11
+    folders = [
+        {"Name": "Essay", "DueDate": iso(due)},
+        {"Name": "Quiz Notes", "DueDate": iso(due)},
+        {"Name": "Project Presentation", "DueDate": iso(due), "GroupTypeId": 4},
+    ]
+    listing = (
+        "<table><tr><td><a>Essay</a>Due on Oct 19</td><td><a>1 Submission, 1 File</a></td></tr>"
+        "<tr><td><a>Quiz Notes</a>Due on Oct 19</td><td>Not Submitted</td></tr>"
+        "<tr><td><a>Group 2: Project Presentation</a>Due on Oct 19</td>"
+        "<td><a>2 Submissions, 2 Files</a></td></tr></table>"
+    )
+    site = Site(
+        {
+            d2l.ENROLLMENTS: enrollments((ou, "ISTE.782.01.2261", "Viz")),
+            **course_pages(ou, folders=folders, listing=listing),
+        }
+    )
+    assert d2l.sweep(site, "2261", SINCE, NOW, NY)[1:] == [
+        f"{kind} Viz :: Essay :: {when} :: 1 submitted",
+        f"{kind} Viz :: Quiz Notes :: {when} :: NOT SUBMITTED",
+        f"{kind} Viz :: Project Presentation :: {when} :: 2 submitted",
+    ]
+
+
+def test_no_answer_on_enrollments_is_named():
+    with pytest.raises(d2l.SiteError, match="no answer"):
+        d2l.courses(Site({d2l.ENROLLMENTS: (0, "")}), "")

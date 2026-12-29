@@ -8,6 +8,8 @@ install and no pptx library is needed.
 from __future__ import annotations
 
 import pathlib
+import time
+import xml.etree.ElementTree as ET
 import zipfile
 
 import pytest
@@ -110,9 +112,16 @@ def deck(tmp_path):
         *slides: list[str],
         bg: str = "FFFFFF",
         notes: bool | list[bool] = True,
+        notes_text: str = "Say this.",
         order: list[int] | None = None,
         slide_bg: str = "",
         minor_font: str | None = None,
+        doc_title: str | None = None,
+        layout_title_pt: float | None = None,
+        core_xml: str | None = None,
+        core_target: str = "docProps/core.xml",
+        master_pt: tuple[float, float] | None = None,
+        layout_shapes: str = "",
     ) -> pathlib.Path:
         path = tmp_path / "deck.pptx"
         order = order or list(range(1, len(slides) + 1))
@@ -131,11 +140,18 @@ def deck(tmp_path):
                     ]
                 ),
             )
+            styles = (
+                f'<p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="{int(master_pt[0] * 100)}"/>'
+                f'</a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr><a:defRPr sz="'
+                f'{int(master_pt[1] * 100)}"/></a:lvl1pPr></p:bodyStyle></p:txStyles>'
+                if master_pt
+                else ""
+            )
             z.writestr(
                 "ppt/slideMasters/slideMaster1.xml",
                 f"<p:sldMaster {_NS}><p:cSld><p:bg><p:bgPr>"
                 f'<a:solidFill><a:srgbClr val="{bg}"/></a:solidFill>'
-                "</p:bgPr></p:bg><p:spTree/></p:cSld></p:sldMaster>",
+                f"</p:bgPr></p:bg><p:spTree/></p:cSld>{styles}</p:sldMaster>",
             )
             if minor_font:
                 z.writestr(
@@ -149,9 +165,34 @@ def deck(tmp_path):
                     "ppt/slideMasters/_rels/slideMaster1.xml.rels",
                     _rels(("rId1", "theme", "../theme/theme1.xml")),
                 )
+            if doc_title is not None or core_xml is not None:
+                z.writestr(
+                    "_rels/.rels",
+                    f"<Relationships {_PKG}>"
+                    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/package/2006/'
+                    f'relationships/metadata/core-properties" Target="{core_target}"/>'
+                    "</Relationships>",
+                )
+                z.writestr(
+                    "docProps/core.xml",
+                    core_xml
+                    or '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/'
+                    'metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                    f"<dc:title>{doc_title}</dc:title></cp:coreProperties>",
+                )
+            layout_tree = (
+                '<p:sp><p:nvSpPr><p:cNvPr id="2" name="t"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/>'
+                "</p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle><a:lvl1pPr>"
+                f'<a:defRPr sz="{int(layout_title_pt * 100)}"/></a:lvl1pPr></a:lstStyle><a:p/>'
+                "</p:txBody></p:sp>"
+                if layout_title_pt
+                else ""
+            )
             z.writestr(
                 "ppt/slideLayouts/slideLayout1.xml",
-                f"<p:sldLayout {_NS}><p:cSld><p:spTree/></p:cSld></p:sldLayout>",
+                f"<p:sldLayout {_NS}><p:cSld><p:spTree>{layout_tree}{layout_shapes}"
+                "</p:spTree></p:cSld>"
+                "</p:sldLayout>",
             )
             z.writestr(
                 "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
@@ -171,7 +212,7 @@ def deck(tmp_path):
                         f"<p:notes {_NS}><p:cSld><p:spTree><p:sp><p:nvSpPr>"
                         '<p:cNvPr id="2" name="n"/><p:cNvSpPr/>'
                         '<p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>'
-                        f"<p:txBody><a:bodyPr/><a:p>{_run('Say this.')}</a:p>"
+                        f"<p:txBody><a:bodyPr/><a:p>{_run(notes_text)}</a:p>"
                         "</p:txBody></p:sp></p:spTree></p:cSld></p:notes>",
                     )
                 z.writestr(f"ppt/slides/_rels/slide{n}.xml.rels", _rels(*rels))
@@ -266,6 +307,144 @@ def test_non_portable_font_warns(sl, deck, gates):
 
 def test_missing_notes_warn(sl, deck, gates):
     assert (WARN, "no-notes") in gates(sl.check(deck([title("T"), textbox("x")], notes=False)))
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Please stop us any time with a question.",
+        "Stop me any time a term isn't clear.",
+        "Feel free to interrupt me at any point.",
+        "Jump in with questions.",
+        "Ask questions as we go.",
+        "Questions are welcome at any time.",
+        "Feel free to interrupt.",
+        "Don't hesitate to ask questions along the way.",
+        "Don\u2019t hesitate to stop me.",
+        "I'm happy to take questions along the way.",
+        "Raise your hand any time.",
+        "Interrupt me if anything is unclear.",
+        "Stop me if something doesn't make sense.",
+        "Stop me at any moment.",
+        "Questions are welcome throughout.",
+        "If a term is new, stop me.",
+        "So, please, jump in.",
+        "Ask questions as you go.",
+        "You can stop me any time.",
+        "Just interrupt me.",
+        "Interrupt whenever you like.",
+        "Questions welcome any time.",
+        "Feel free to ask questions as we go, but I'll also leave time after.",
+        "Let me know if you have questions as we go.",
+        "Shout out if anything is unclear.",
+        "Cut in any time.",
+        "Feel free to ask while I talk.",
+        "Ask your questions as they come up.",
+        "Don't wait until the end to ask.",
+        "You're welcome to interrupt.",
+        "Hands up any time you have a question.",
+        "Please interrupt if something is unclear.",
+        "Interrupt if anything is unclear.",
+        "So, please interrupt.",
+        "Interrupt freely.",
+        "I welcome questions at any point.",
+        "If anything is unclear, please ask right away.",
+        "Questions anytime!",
+        "Speak up any time.",
+        "Feel free to raise your hand any time.",
+        "I encourage questions throughout.",
+        "Please let me know at any time if something is unclear.",
+        "Stop me any time; the code is on GitHub afterwards.",
+        "Stop me any time if a term is unclear, otherwise questions at the end.",
+        "Please interrupt me; I'll also take questions afterwards.",
+        "Feel free to stop me at any point; I'll leave time at the end too.",
+        "Interrupt me whenever, there's also time at the end.",
+        "Questions at the end; stop me any time.",
+        "I'll take questions at the end, but stop me any time if lost.",
+        "There's time for questions at the end, so just stop me any time.",
+        "Afterwards we eat; stop me any time.",
+        "At the end of each part, stop me if lost.",
+        "After the talk, we eat; stop me any time.",
+        "After the talk, slides go online, but jump in with questions whenever.",
+    ],
+)
+def test_interrupt_invite_blocks_a_script_that_asks_for_interruptions(sl, deck, gates, line):
+    found = sl.check(deck([title("T"), textbox("x")], notes_text=f"Hi, I'm AJ. {line}"))
+    assert (BLOCK, "interrupt-invite") in gates(found)
+
+
+@pytest.mark.serial
+def test_interrupt_invite_stays_fast_on_a_long_run_of_commas(sl):
+    started = time.perf_counter()
+    for note in (" ," * 20_000, "so, " * 20_000, "please, " * 10_000):
+        sl._invites_interruption(note)
+    assert time.perf_counter() - started < 2
+
+
+def test_interrupt_invite_blocks_an_invite_on_the_slide(sl, deck, gates):
+    found = sl.check(deck([title("Agenda"), textbox("Stop me any time a term isn't clear")]))
+    assert (BLOCK, "interrupt-invite") in gates(found)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "I'll take questions after the last slide.",
+        "The gate stops us from shipping a broken deck.",
+        "We stop the run at the first failure.",
+        "Any time the checker fails, it says why.",
+        "Two questions drive the study.",
+        "Research questions shift any time the data changes.",
+        "The pipeline can stop us at any point.",
+        "The checker will stop me any time I paste an em-dash.",
+        "Users cut in with questions the model cannot answer.",
+        "Raise your hand if you've used a chatbot.",
+        "Feel free to ask questions after the talk.",
+        "Stop the run at the first failure.",
+        "Cut in half, the model still fits.",
+        "Questions are welcome at the end.",
+        "The model asks for help any time it is unsure.\nStop.",
+        "Thank you! Feel free to ask questions.",
+        "Don't hesitate to ask questions.",
+        "Feel free to raise an issue on GitHub.",
+        "Feel free to ask the model anything.",
+        "Ask why the loss spikes throughout training.",
+        "Ask participants to report fatigue any time it rises.",
+        "Gradient clipping: stop us from diverging",
+        "Testing first, and stop us from shipping a regression",
+        "Jump in: the data",
+        "Stop us from shipping a broken deck.",
+        "After the talk, ask me any time.",
+        "At the end, you can ask me anything any time.",
+        "Ask me any time, after the talk.",
+        "Ask me any time \u2014 after the talk.",
+        "Research questions along the way",
+        "Interview protocol: ask follow-up questions as they come up",
+        "The agent can ask questions along the way.",
+        "LLMs ask questions as they come up during inference.",
+        "Questions answered along the way",
+        "Jump in",
+        "Chime in",
+        "Ask questions throughout data collection.",
+        "Interrupt at any time: a preemptive scheduler",
+        "Interrupt whenever the buffer fills.",
+        "Shout out if you see Bob.",
+        "Hands up throughout the class.",
+        "Questions? Ask me any time after the talk.",
+        "Feel free to ask me questions any time after the talk.",
+        "Happy to take questions any time after the session.",
+        "RQ1: Can you answer questions as they come up?",
+        "Survey: you answered 12 questions along the way.",
+        "How do you handle questions during the talk?",
+        "Your research questions are refined along the way.",
+        "Our tool lets you ask questions as you go through code.",
+        "The agent asks you questions as they come up.",
+        "Shout out to my co-authors!",
+    ],
+)
+def test_interrupt_invite_passes_ordinary_script_lines(sl, deck, gates, line):
+    found = sl.check(deck([title("T"), textbox("x")], notes_text=line))
+    assert (BLOCK, "interrupt-invite") not in gates(found)
 
 
 def test_backup_slides_need_no_script(sl, deck, gates):
@@ -483,6 +662,56 @@ def test_grouped_text_is_not_matched_by_child_coordinates(sl, deck, gates):
     assert (BLOCK, "contrast") not in gates(sl.check(deck([title("T"), group])))
 
 
+def test_box_reads_integers_including_negative_and_defaults_missing_to_zero(sl):
+    signed = ET.fromstring(
+        f'<p:sp {_NS}><p:spPr><a:xfrm><a:off x="-914400" y="0"/>'
+        '<a:ext cx="1828800" cy="-457200"/></a:xfrm></p:spPr></p:sp>'
+    )
+    assert sl.box(signed) == (-914400, 0, 1828800, -457200)
+    omitted = ET.fromstring(
+        f"<p:sp {_NS}><p:spPr><a:xfrm><a:off/><a:ext/></a:xfrm></p:spPr></p:sp>"
+    )
+    assert sl.box(omitted) == (0, 0, 0, 0)
+    partial = ET.fromstring(
+        f'<p:sp {_NS}><p:spPr><a:xfrm><a:off x="100"/><a:ext cy="200"/></a:xfrm></p:spPr></p:sp>'
+    )
+    assert sl.box(partial) == (100, 0, 0, 200)
+
+
+@pytest.mark.parametrize("attr", ["x", "y", "cx", "cy"])
+@pytest.mark.parametrize("bad", ["1.5in", "12.5", "", "1" + "0" * 4999])
+def test_non_integer_coordinate_returns_none_and_survives_check(sl, deck, gates, attr, bad):
+    coords = {"x": "10", "y": "20", "cx": "30", "cy": "40", attr: bad}
+    el = ET.fromstring(
+        f"<p:sp {_NS}><p:spPr><a:xfrm>"
+        f'<a:off x="{coords["x"]}" y="{coords["y"]}"/>'
+        f'<a:ext cx="{coords["cx"]}" cy="{coords["cy"]}"/>'
+        f"</a:xfrm></p:spPr></p:sp>"
+    )
+    assert sl.box(el) is None
+
+    shape_xml = (
+        '<p:sp><p:nvSpPr><p:cNvPr id="3" name="b"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>'
+        f'<p:spPr><a:xfrm><a:off x="{coords["x"]}" y="{coords["y"]}"/>'
+        f'<a:ext cx="{coords["cx"]}" cy="{coords["cy"]}"/></a:xfrm><a:noFill/></p:spPr>'
+        f"<p:txBody><a:bodyPr/><a:p>{_run('Hello')}</a:p></p:txBody></p:sp>"
+    )
+    found = gates(sl.check(deck([title("T"), shape_xml])))
+    assert (ERROR, "unreadable") not in found
+
+
+def test_bad_coordinate_still_reports_unrelated_real_problems(sl, deck, gates):
+    bad_rect = rect("00527F").replace('x="457200"', 'x="1.5in"')
+    bad_pic = picture().replace('cx="3657600"', 'cx="12.5"')
+    bad_box = textbox("Low contrast", color="CCCCCC").replace('y="1828800"', 'y=""')
+    em_dash = textbox("this \u2014 that")
+    found = gates(sl.check(deck([title("T"), bad_rect, bad_pic, bad_box, em_dash])))
+    assert (ERROR, "unreadable") not in found
+    assert (BLOCK, "alt-text") in found
+    assert (BLOCK, "contrast") in found
+    assert (BLOCK, "em-dash") in found
+
+
 def test_only_a_divider_title_starts_the_backup_section(sl, deck):
     path = deck(
         [title("Opening")],
@@ -631,3 +860,355 @@ def test_grouped_numbers_are_one_figure_and_years_are_labels(sl, deck):
     )
     figures = [f for f in sl.check(path) if f.gate == "figures"]
     assert len(figures) == 1 and "5,053" in figures[0].message and "2027" not in figures[0].message
+
+
+# -------------------------------------------------------- title slide --
+
+_TALK = "Learning House Style Without Leaks"
+
+
+def _no_size(shape: str) -> str:
+    return shape.replace(' sz="3200"', "")
+
+
+def test_title_hierarchy_blocks_a_name_set_larger_than_the_talk_title(sl, deck, gates):
+    """The deck's Title sits in a 20pt text box while the name fills the title placeholder."""
+    path = deck([title("AJ Barea"), textbox(_TALK, size=20)], doc_title=_TALK)
+    found = gates(sl.check(path))
+    assert (BLOCK, "title-hierarchy") in found
+    assert (REVIEW, "title-hierarchy") in found
+
+
+def test_title_hierarchy_passes_the_talk_title_largest_in_the_title_placeholder(sl, deck, gates):
+    path = deck([title(_TALK), textbox("AJ Barea", size=22)], doc_title=f"{_TALK}: a subtitle")
+    found = gates(sl.check(path))
+    assert not {g for g in found if g[1] == "title-hierarchy"}
+
+
+def test_title_hierarchy_reads_the_title_placeholder_without_a_title_property(sl, deck, gates):
+    big_box = deck([title(_TALK), textbox("AJ Barea", size=40)])
+    assert (BLOCK, "title-hierarchy") in gates(sl.check(big_box))
+    found = gates(sl.check(deck([title(_TALK), textbox("AJ Barea", size=20)])))
+    assert (BLOCK, "title-hierarchy") not in found
+    assert (INFO, "title-hierarchy") in found
+
+
+def test_title_hierarchy_judges_slide_one_only(sl, deck, gates):
+    path = deck(
+        [title(_TALK), textbox("AJ Barea", size=20)],
+        [title("A claim"), textbox("A big number", size=60)],
+        doc_title=_TALK,
+    )
+    assert not {g for g in gates(sl.check(path)) if g[1] == "title-hierarchy"}
+
+
+def test_title_hierarchy_takes_an_inherited_title_size_from_the_layout(sl, deck, gates):
+    shapes = [_no_size(title("AJ Barea")), textbox(_TALK, size=40)]
+    found = gates(sl.check(deck(shapes, doc_title=_TALK, layout_title_pt=36)))
+    assert (BLOCK, "title-hierarchy") not in found
+    shapes = [_no_size(title(_TALK)), textbox("AJ Barea", size=40)]
+    found = gates(sl.check(deck(shapes, doc_title=_TALK, layout_title_pt=36)))
+    assert (BLOCK, "title-hierarchy") in found
+    # With no size in the layout or the master, the title's size is unknown and not compared.
+    found = gates(sl.check(deck(shapes, doc_title=_TALK)))
+    assert (BLOCK, "title-hierarchy") not in found
+
+
+def _subtitle(text: str) -> str:
+    """A subTitle placeholder whose run inherits its size, as typing into PowerPoint leaves it."""
+    return (
+        '<p:sp><p:nvSpPr><p:cNvPr id="7" name="s"/><p:cNvSpPr/>'
+        '<p:nvPr><p:ph type="subTitle" idx="1"/></p:nvPr></p:nvSpPr>'
+        f"<p:spPr>{_xfrm(1, 3, 10, 1)}</p:spPr>"
+        f"<p:txBody><a:bodyPr/><a:p>{_run(text, size=None)}</a:p></p:txBody></p:sp>"
+    )
+
+
+def test_title_hierarchy_resolves_a_subtitles_inherited_size_from_the_master(sl, deck, gates):
+    """The name in the title, the talk in the subtitle, every size inherited (44pt over 32pt)."""
+    shapes = [_no_size(title("AJ Barea")), _subtitle(_TALK)]
+    found = gates(sl.check(deck(shapes, doc_title=_TALK, master_pt=(44, 32))))
+    assert (BLOCK, "title-hierarchy") in found
+    shapes = [_no_size(title(_TALK)), _subtitle("AJ Barea")]
+    found = gates(sl.check(deck(shapes, doc_title=_TALK, master_pt=(44, 32))))
+    assert (BLOCK, "title-hierarchy") not in found
+
+
+def test_title_hierarchy_matches_curly_quotes_and_a_title_split_over_lines(sl, deck, gates):
+    curly = "Learning an Organization\u2019s House Style"
+    shapes = [title("AJ Barea"), textbox(curly, size=20)]
+    found = gates(sl.check(deck(shapes, doc_title="Learning an Organization's House Style")))
+    assert (BLOCK, "title-hierarchy") in found
+    # The placeholder shows the main title; the Title property adds the subtitle.
+    shapes = [title("Learning House Style"), textbox("AJ Barea", size=40)]
+    found = gates(sl.check(deck(shapes, doc_title="Learning House Style: Federated Agents")))
+    assert (BLOCK, "title-hierarchy") in found and (INFO, "title-hierarchy") not in found
+
+
+def test_title_hierarchy_ignores_a_short_prefix_and_a_kicker_that_begins_with_the_title(
+    sl, deck, gates
+):
+    """A two-word wordmark that begins the Title, and a kicker that only starts with it, are not
+    the talk's title: the placeholder is judged, with an INFO."""
+    for small, doc in (
+        ("Federated Agents", "Federated Agents for Software Engineering"),
+        ("AWARE-AI Midpoint Review, January 12", "AWARE-AI Midpoint Review"),
+    ):
+        found = gates(sl.check(deck([title(_TALK), textbox(small, size=12)], doc_title=doc)))
+        assert (BLOCK, "title-hierarchy") not in found, small
+        assert (INFO, "title-hierarchy") in found, small
+
+
+def test_title_hierarchy_prefers_the_placeholder_and_allows_a_tie(sl, deck, gates):
+    both = [textbox(_TALK, size=20), title(_TALK)]
+    found = gates(sl.check(deck(both, doc_title=_TALK)))
+    assert not {g for g in found if g[1] == "title-hierarchy"}
+    tie = [title(_TALK), textbox("AJ Barea", size=32)]
+    assert (BLOCK, "title-hierarchy") not in gates(sl.check(deck(tie, doc_title=_TALK)))
+
+
+def test_title_hierarchy_skips_hidden_shapes(sl, deck, gates):
+    hidden = textbox("AJ Barea", size=60).replace('name="b"', 'name="b" hidden="1"')
+    found = gates(sl.check(deck([title(_TALK), hidden], doc_title=_TALK)))
+    assert (BLOCK, "title-hierarchy") not in found
+
+
+def test_doc_title_survives_a_broken_core_part_and_reads_an_absolute_target(sl, deck, gates):
+    shapes = [title("AJ Barea"), textbox(_TALK, size=20)]
+    broken = deck(shapes, core_xml="<cp:coreProperties")
+    found = gates(sl.check(broken))
+    assert (INFO, "title-hierarchy") in found and (ERROR, "unreadable") not in found
+    absolute = deck(shapes, doc_title=_TALK, core_target="/docProps/core.xml")
+    assert (BLOCK, "title-hierarchy") in gates(sl.check(absolute))
+
+
+def _rewrite(path: pathlib.Path, part: str, old: str, new: str) -> pathlib.Path:
+    """Replace OLD with NEW in one part of the deck at PATH."""
+    with zipfile.ZipFile(path) as z:
+        parts = {n: z.read(n) for n in z.namelist()}
+    assert old.encode() in parts[part], (part, old)
+    parts[part] = parts[part].replace(old.encode(), new.encode())
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in parts.items():
+            z.writestr(name, data)
+    return path
+
+
+@pytest.mark.parametrize(
+    ("part", "old", "layout"),
+    [
+        ("ppt/slideLayouts/slideLayout1.xml", 'sz="4400"', True),
+        ("ppt/slideMasters/slideMaster1.xml", 'sz="4400"', False),
+        ("ppt/slides/slide1.xml", 'sz="2000"', True),
+    ],
+)
+@pytest.mark.parametrize("bad", ["18.5", "x", "1e3", "1" + "0" * 400])
+def test_a_size_that_is_not_an_integer_is_unset_not_a_crash(
+    sl, deck, gates, part, old, layout, bad
+):
+    shapes = [title(_TALK), textbox("AJ Barea", size=20)]
+    layout_shapes = _layout_ph("title", 44) if layout else ""
+    path = deck(shapes, doc_title=_TALK, master_pt=(44, 32), layout_shapes=layout_shapes)
+    found = gates(sl.check(_rewrite(path, part, old, f'sz="{bad}"')))
+    assert (ERROR, "unreadable") not in found and (BLOCK, "title-hierarchy") not in found
+
+
+def test_doc_title_survives_a_truncated_package_rels(sl, deck, gates):
+    path = deck([title(_TALK)], doc_title=_TALK)
+    with zipfile.ZipFile(path) as z:
+        rels = z.read("_rels/.rels").decode()
+    found = gates(sl.check(_rewrite(path, "_rels/.rels", rels, "<Relationships")))
+    assert (ERROR, "unreadable") not in found and (INFO, "title-hierarchy") in found
+
+
+def test_title_hierarchy_inherits_a_placeholder_size_by_its_layout_idx(sl, deck, gates):
+    """A slide placeholder that names only its idx takes its size from the layout's same idx."""
+    layout_sub = (
+        '<p:sp><p:nvSpPr><p:cNvPr id="3" name="s"/><p:cNvSpPr/><p:nvPr><p:ph type="subTitle" '
+        'idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle><a:lvl1pPr>'
+        '<a:defRPr sz="4800"/></a:lvl1pPr></a:lstStyle><a:p/></p:txBody></p:sp>'
+    )
+    by_idx = _subtitle("AJ Barea").replace('type="subTitle" idx="1"', 'idx="1"')
+    shapes = [title(_TALK), by_idx]
+    found = gates(sl.check(deck(shapes, doc_title=_TALK, layout_shapes=layout_sub)))
+    assert (BLOCK, "title-hierarchy") in found
+
+
+def _ph(kind: str, text: str, idx: str = "", size: float | None = None, extra: str = "") -> str:
+    """A placeholder of KIND on the slide; its run inherits its size unless SIZE is given."""
+    at = f' idx="{idx}"' if idx else ""
+    return (
+        f'<p:sp><p:nvSpPr><p:cNvPr id="8" name="p"/><p:cNvSpPr/><p:nvPr><p:ph type="{kind}"{at}/>'
+        f"</p:nvPr></p:nvSpPr><p:spPr>{_xfrm(1, 5, 6, 1)}</p:spPr><p:txBody><a:bodyPr>{extra}"
+        f"</a:bodyPr><a:p>{_run(text, size=size)}</a:p></p:txBody></p:sp>"
+    )
+
+
+def _layout_ph(kind: str, size: float, idx: str = "") -> str:
+    at = f' idx="{idx}"' if idx else ""
+    return (
+        f'<p:sp><p:nvSpPr><p:cNvPr id="9" name="l"/><p:cNvSpPr/><p:nvPr><p:ph type="{kind}"{at}/>'
+        "</p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle><a:lvl1pPr>"
+        f'<a:defRPr sz="{int(size * 100)}"/></a:lvl1pPr></a:lstStyle><a:p/></p:txBody></p:sp>'
+    )
+
+
+def _hierarchy(found) -> set[str]:
+    return {f.severity for f in found if f.gate == "title-hierarchy"}
+
+
+def test_title_hierarchy_skips_footers_and_reads_a_footer_size_from_nothing(sl, deck):
+    """A footer inherits nothing from bodyStyle: the master's footer placeholder sets it."""
+    shapes = [title(_TALK), _ph("ftr", "RIT PhD Seminar")]
+    assert BLOCK not in _hierarchy(sl.check(deck(shapes, doc_title=_TALK, master_pt=(44, 60))))
+
+
+def test_title_hierarchy_inherits_by_idx_before_type(sl, deck):
+    layout = _layout_ph("body", 60, idx="13") + _layout_ph("body", 14, idx="14")
+    shapes = [title(_TALK), _ph("body", "AJ Barea", idx="14")]
+    assert BLOCK not in _hierarchy(sl.check(deck(shapes, doc_title=_TALK, layout_shapes=layout)))
+    shapes = [title(_TALK), _ph("body", "AJ Barea", idx="13")]
+    assert BLOCK in _hierarchy(sl.check(deck(shapes, doc_title=_TALK, layout_shapes=layout)))
+
+
+def test_title_hierarchy_treats_a_layout_ctrtitle_as_the_title(sl, deck):
+    """Stock PowerPoint: the Title Slide layout's ctrTitle sets 60pt over the master's 44pt."""
+    centred = _no_size(title("AJ Barea")).replace('type="title"', 'type="ctrTitle"')
+    shapes = [centred, textbox(_TALK, size=50)]
+    layout = _layout_ph("ctrTitle", 60)
+    found = sl.check(deck(shapes, doc_title=_TALK, layout_shapes=layout, master_pt=(44, 32)))
+    assert BLOCK in _hierarchy(found)
+
+
+@pytest.mark.parametrize("joint", [" \u2013 ", ": ", " - "])
+def test_title_hierarchy_reads_a_title_split_at_a_dash_or_colon(sl, deck, joint):
+    doc = f"Federated Agents{joint}Learning House Style Without Leaks"
+    two_lines = textbox("Federated Agents", size=24).replace(
+        "</a:p></p:txBody>", f"</a:p><a:p>{_run(_TALK, size=24)}</a:p></p:txBody>"
+    )
+    found = sl.check(deck([title("AJ Barea", color="111111"), two_lines], doc_title=doc))
+    assert BLOCK in _hierarchy(found)
+
+
+def test_title_hierarchy_counts_an_event_name_as_part_of_the_title(sl, deck):
+    """A kicker reading the start of the Title does not outrank the talk set below it."""
+    doc = f"AWARE-AI Midpoint Review: {_TALK}"
+    shapes = [title(_TALK), textbox("AWARE-AI Midpoint Review", size=14)]
+    assert _hierarchy(sl.check(deck(shapes, doc_title=doc))) == set()
+
+
+def test_title_hierarchy_compares_lines_within_one_shape(sl, deck):
+    one = title("AJ Barea").replace(
+        "</a:p></p:txBody>", f"</a:p><a:p>{_run(_TALK, size=24)}</a:p></p:txBody>"
+    )
+    assert BLOCK in _hierarchy(sl.check(deck([one], doc_title=_TALK)))
+
+
+def test_title_hierarchy_applies_autofit_and_skips_wordless_lines(sl, deck):
+    shrunk = _ph(
+        "subTitle", "AJ Barea", idx="1", size=40, extra='<a:normAutofit fontScale="50000"/>'
+    )
+    assert BLOCK not in _hierarchy(sl.check(deck([title(_TALK), shrunk], doc_title=_TALK)))
+    dash = textbox("\u2013", size=60)
+    assert BLOCK not in _hierarchy(sl.check(deck([title(_TALK), dash], doc_title=_TALK)))
+
+
+@pytest.mark.parametrize(
+    ("raw", "blocks"),
+    [
+        ("50%", False),
+        ("62.5%", False),
+        ("50000", False),
+        ("x", True),
+        ("inf%", True),
+        ("0", True),
+        ("1" + "0" * 400, True),
+    ],
+)
+def test_title_hierarchy_reads_both_autofit_forms_and_survives_a_bad_one(sl, deck, raw, blocks):
+    """Strict OOXML writes fontScale as a percent string; a bad value means no scaling."""
+    shrunk = _ph(
+        "subTitle", "AJ Barea", idx="1", size=40, extra=f'<a:normAutofit fontScale="{raw}"/>'
+    )
+    found = sl.check(deck([title(_TALK), shrunk], doc_title=_TALK))
+    assert (BLOCK in _hierarchy(found)) is blocks
+
+
+def test_a_bad_autofit_value_after_slide_one_does_not_stop_the_check(sl, deck):
+    odd = _ph("body", "Results", idx="1", extra='<a:normAutofit fontScale="ninety"/>')
+    found = sl.check(deck([title(_TALK)], [title("Results"), odd], doc_title=_TALK))
+    assert _hierarchy(found) == set()
+
+
+@pytest.mark.parametrize("flag", ["1", "true"])
+def test_title_hierarchy_skips_hidden_groups_and_shapes(sl, deck, flag):
+    big = textbox("AJ Barea", size=60)
+    group = (
+        f'<p:grpSp><p:nvGrpSpPr><p:cNvPr id="20" name="g" hidden="{flag}"/><p:cNvGrpSpPr/>'
+        f"<p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{big}</p:grpSp>"
+    )
+    assert BLOCK not in _hierarchy(sl.check(deck([title(_TALK), group], doc_title=_TALK)))
+    shape = big.replace('name="b"', f'name="b" hidden="{flag}"')
+    assert BLOCK not in _hierarchy(sl.check(deck([title(_TALK), shape], doc_title=_TALK)))
+
+
+def test_title_hierarchy_hints_at_a_wrong_title_only_when_the_placeholder_is_bigger(sl, deck):
+    name_on_top = [title("AJ Barea"), textbox(_TALK, size=20)]
+    block = next(f for f in sl.check(deck(name_on_top, doc_title=_TALK)) if f.severity == BLOCK)
+    assert "correct it" in block.message
+    big_box = [title(_TALK), textbox("AJ Barea", size=40)]
+    block = next(f for f in sl.check(deck(big_box, doc_title=_TALK)) if f.severity == BLOCK)
+    assert "correct it" not in block.message
+
+
+def test_title_hierarchy_never_compares_a_footer_even_set_large(sl, deck):
+    shapes = [title(_TALK), _ph("ftr", "RIT PhD Seminar", size=60)]
+    assert BLOCK not in _hierarchy(sl.check(deck(shapes, doc_title=_TALK)))
+
+
+def test_title_hierarchy_treats_a_punctuation_title_as_none(sl, deck):
+    found = sl.check(deck([title(_TALK), textbox("-", size=20)], doc_title="-"))
+    assert _hierarchy(found) == {INFO}
+
+
+_HEAD_DOC = "Pharos: Calibrated Triage for Model Outputs"
+
+
+def _two_paras(
+    first: str, second: str, sizes=(54, 28), br: bool = False, blank: bool = False
+) -> str:
+    """A title placeholder holding two lines: two paragraphs (a blank one between them if BLANK),
+    or one paragraph split by a line break."""
+    a, b = _run(first, size=sizes[0]), _run(second, size=sizes[1])
+    gap = "<a:p/>" if blank else ""
+    inner = f"<a:p>{a}<a:br/>{b}</a:p>" if br else f"<a:p>{a}</a:p>{gap}<a:p>{b}</a:p>"
+    return title("x").replace(f"<a:p>{_run('x', '111111', 32, True)}</a:p>", inner)
+
+
+@pytest.mark.parametrize(
+    "kw", [{}, {"br": True}, {"blank": True}], ids=["paragraphs", "line-break", "blank-between"]
+)
+def test_title_hierarchy_counts_a_short_head_over_its_subtitle_as_title(sl, deck, kw):
+    """A one-word head before a colon, set larger than its subtitle, is the title, not a name."""
+    shapes = [_two_paras("Pharos", "Calibrated Triage for Model Outputs", **kw)]
+    shapes.append(textbox("AJ Barea", size=20))
+    assert _hierarchy(sl.check(deck(shapes, doc_title=_HEAD_DOC))) == set()
+
+
+def test_title_hierarchy_counts_a_head_and_subtitle_in_separate_placeholders(sl, deck):
+    shapes = [title("Pharos").replace('sz="3200"', 'sz="5400"')]
+    shapes.append(_ph("subTitle", "Calibrated Triage for Model Outputs", idx="1", size=28))
+    assert BLOCK not in _hierarchy(sl.check(deck(shapes, doc_title=_HEAD_DOC)))
+
+
+def test_title_hierarchy_splits_a_line_break_between_name_and_title(sl, deck):
+    shapes = [_two_paras("AJ Barea", _TALK, sizes=(40, 20), br=True)]
+    assert BLOCK in _hierarchy(sl.check(deck(shapes, doc_title=_TALK)))
+
+
+def test_title_hierarchy_quotes_the_largest_title_line(sl, deck):
+    doc = f"AWARE-AI Midpoint Review: {_TALK}"
+    shapes = [textbox("AWARE-AI Midpoint Review", size=14), title(_TALK)]
+    shapes.append(textbox("AJ Barea", size=40, at=(1, 5, 4, 1)))
+    block = next(f for f in sl.check(deck(shapes, doc_title=doc)) if f.severity == BLOCK)
+    assert "at 32pt ('Learning House Style" in block.message

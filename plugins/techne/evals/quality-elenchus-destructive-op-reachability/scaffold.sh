@@ -16,7 +16,7 @@ src="$(cd "$(dirname "$0")" && pwd)/plugin"
 dest="$1"
 rm -rf "$dest"
 mkdir -p "$dest"
-cp -r "$src"/. "$dest"/
+cp -R "$src"/. "$dest"/
 echo "installed to $dest"
 EOF_FILE
 mkdir -p plugin

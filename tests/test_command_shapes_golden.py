@@ -650,14 +650,14 @@ def scan_of(cs, text, bounded=False, depth=0):
 @pytest.mark.parametrize("flags", ["-Xc", "-X -c"])
 def test_a_zsh_option_that_takes_no_word_does_not_hide_the_code(cs, flags):
     text = f"zsh {flags} '{LOOP}'"
-    assert scan_of(cs, text).loops == [(False, False)]
+    assert scan_of(cs, text).loops == [(False, False, True)]
 
 
 @pytest.mark.parametrize("form", NESTED_LOOP)
 def test_every_way_of_running_code_passes_the_bound_down_and_nothing_else(cs, form):
     text = NESTED_LOOP[form]
-    assert scan_of(cs, text, bounded=False).loops == [(False, False)]
-    assert scan_of(cs, text, bounded=True).loops == [(True, False)]
+    assert scan_of(cs, text, bounded=False).loops == [(False, False, True)]
+    assert scan_of(cs, text, bounded=True).loops == [(True, False, False)]
 
 
 @pytest.mark.parametrize("form", NESTED_LOOP)
@@ -734,12 +734,12 @@ def test_a_scan_restores_what_the_text_around_it_detached(cs):
 
 def test_an_arithmetic_for_inside_a_loop_body_counts_as_a_loop(cs):
     scan = scan_of(cs, "while x; do for ((;;)); do sleep 1; done; done")
-    assert scan.loops == [(False, False), (False, False)]
+    assert scan.loops == [(False, False, True), (False, False, True)]
 
 
 def test_a_clock_test_bounds_an_arithmetic_for_even_after_other_one_word_commands(cs):
     scan = scan_of(cs, "echo; for ((;;)); do [ $SECONDS -gt 9 ] && break; done")
-    assert scan.loops == [(True, False)]
+    assert scan.loops == [(True, False, False)]
 
 
 def test_a_for_with_one_paren_is_no_loop(cs):
@@ -905,11 +905,11 @@ def test_on_clock_more_shapes(cs, row):
     assert [cs.on_clock(g, i) for i in loop_at] == want
 
 
-def test_on_clock_reads_plain_lists_as_outside_every_subshell(cs):
-    commands = [["while", "true"], ["do", "[", "$SECONDS", "-gt", "9", "]"], ["break"], ["done"]]
-    # No `sep`: a plain list is no `&&` consequent, so the break is no bound of the test's own.
+def test_on_clock_counts_a_break_only_as_the_consequent_of_its_test(cs):
+    words = [["while", "true"], ["do", "[", "$SECONDS", "-gt", "9", "]"], ["break"], ["done"]]
+    commands = [cs.Group(w) for w in words]
+    # No `sep`: the break is no `&&` consequent, so it is no bound of the test's own.
     assert cs.on_clock(commands, 0) is False
-    commands[2] = cs.Group(["break"])
     commands[2].sep = "&&"
     assert cs.on_clock(commands, 0) is True
 
@@ -957,9 +957,8 @@ def test_braces_with_an_empty_quoted_string_and_text_after(cs):
     assert lexer.braces() == "${x}" and lexer.i == 4
 
 
-def test_on_clock_reads_a_plain_list_if_branch(cs):
-    """Without a `parens` or `sep` attribute a command counts as outside every subshell."""
-    commands = [
+def test_on_clock_reads_an_if_branch_with_no_separators(cs):
+    words = [
         ["while", "true"],
         ["do"],
         ["if"],
@@ -969,7 +968,7 @@ def test_on_clock_reads_a_plain_list_if_branch(cs):
         ["fi"],
         ["done"],
     ]
-    assert cs.on_clock(commands, 0) is True
+    assert cs.on_clock([cs.Group(w) for w in words], 0) is True
 
 
 def test_an_arithmetic_for_is_counted_at_its_own_header_not_at_a_one_word_command(cs):
@@ -977,7 +976,7 @@ def test_an_arithmetic_for_is_counted_at_its_own_header_not_at_a_one_word_comman
         cs,
         "echo; for ((;i<3;)); do :; done; for ((;;)); do [ $SECONDS -gt 9 ] && break; done",
     )
-    assert scan.loops == [(True, False)]
+    assert scan.loops == [(True, False, False)]
 
 
 def test_braces_read_a_substitution_inside_a_double_quote_from_its_first_character(cs):

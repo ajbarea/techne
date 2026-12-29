@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import pathlib
 import posixpath
 import re
@@ -45,6 +46,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
+import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 from html.parser import HTMLParser
@@ -67,6 +70,7 @@ NS = {
     "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
     "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
     "pr": "http://schemas.openxmlformats.org/package/2006/relationships",
+    "dc": "http://purl.org/dc/elements/1.1/",
 }
 _R_ID = f"{{{NS['r']}}}id"
 
@@ -170,7 +174,13 @@ class Package:
             for rel in self.xml(rels_part).findall("pr:Relationship", NS):
                 if rel.get("TargetMode") == "External":
                     continue
-                absolute = posixpath.normpath(posixpath.join(folder, rel.get("Target", "")))
+                target = rel.get("Target", "")
+                # A target starting with "/" is from the package root (Open XML SDK style).
+                absolute = (
+                    posixpath.normpath(target.lstrip("/"))
+                    if target.startswith("/")
+                    else posixpath.normpath(posixpath.join(folder, target))
+                )
                 out[rel.get("Id", "")] = (rel.get("Type", "").rsplit("/", 1)[-1], absolute)
         self._rels[part] = out
         return out
@@ -186,6 +196,17 @@ class Package:
         rels = self.rels(pres)
         order = self.xml(pres).findall("p:sldIdLst/p:sldId", NS)
         return [rels[s.get(_R_ID, "")][1] for s in order if s.get(_R_ID, "") in rels]
+
+    def doc_title(self) -> str:
+        """The deck's Title property (File > Info), from the package's core properties."""
+        try:  # a property, never a reason the deck cannot be checked
+            core = self.related("", "core-properties")
+            if not core or core not in self.names:
+                return ""
+            el = self.xml(core).find("dc:title", NS)
+        except (ET.ParseError, KeyError):
+            return ""
+        return " ".join((el.text or "").split()) if el is not None else ""
 
     def theme_fonts(self, slide: str) -> dict[str, str]:
         """`+mj-lt` / `+mn-lt` references resolved through the slide's master theme."""
@@ -254,18 +275,64 @@ def background(pkg: Package, slide: str) -> str | None:
     return None
 
 
+_TITLE_TYPES = ("title", "ctrTitle")
+
+
+# Placeholders whose text is chrome, never the slide's message: dates, footers, headers, numbers.
+_CHROME_TYPES = ("dt", "ftr", "hdr", "sldNum")
+
+
+def _points(sz: str | None) -> float | None:
+    """A size attribute (hundredths of a point) in points; None when unset or not an integer."""
+    try:
+        return int(sz) / 100 if sz else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def inherited_size(
+    pkg: Package, slide: str, ph_type: str = "title", idx: str | None = None
+) -> float | None:
+    """The point size a placeholder's run with no size of its own shows: the layout's placeholder
+    with the same idx (else the same type), then the master's title or body style. None when
+    neither sets one."""
+    layout = pkg.related(slide, "slideLayout")
+    kind_of = ph_type
+    if layout and layout in pkg.names:
+        held = [
+            (ph, sp)
+            for sp in pkg.xml(layout).iter(f"{{{NS['p']}}}sp")
+            if (ph := sp.find("p:nvSpPr/p:nvPr/p:ph", NS)) is not None
+        ]
+        match = next((h for h in held if idx is not None and h[0].get("idx") == idx), None)
+        if match is None:
+            match = next((h for h in held if h[0].get("type", "body") == ph_type), None)
+        if match is not None:
+            kind_of = match[0].get("type", "body")
+            rpr = match[1].find("p:txBody/a:lstStyle/a:lvl1pPr/a:defRPr", NS)
+            if rpr is not None and (size := _points(rpr.get("sz"))) is not None:
+                return size
+    master = pkg.related(layout, "slideMaster") if layout else None
+    if master and master in pkg.names:
+        style = "titleStyle" if kind_of in _TITLE_TYPES else "bodyStyle"
+        rpr = pkg.xml(master).find(f"p:txStyles/p:{style}/a:lvl1pPr/a:defRPr", NS)
+        if rpr is not None:
+            return _points(rpr.get("sz"))
+    return None
+
+
+def inherited_title_size(pkg: Package, slide: str) -> float | None:
+    """The point size a title run with no size of its own shows."""
+    return inherited_size(pkg, slide)
+
+
 def title_size(pkg: Package, slide: str) -> float:
-    """Title point size from the master's title style; titles inherit it when unset.
+    """Title point size for the contrast threshold; titles inherit it when unset.
 
     Every stock title style is 32pt or larger, so without one a title is large text.
     """
-    layout = pkg.related(slide, "slideLayout")
-    master = pkg.related(layout, "slideMaster") if layout else None
-    if master:
-        rpr = pkg.xml(master).find("p:txStyles/p:titleStyle/a:lvl1pPr/a:defRPr", NS)
-        if rpr is not None and rpr.get("sz"):
-            return int(rpr.get("sz", "0")) / 100
-    return 18.0
+    size = inherited_title_size(pkg, slide)
+    return size if size is not None else 18.0
 
 
 class Run:
@@ -276,12 +343,16 @@ class Run:
         self.text = "".join(t.text or "" for t in el.findall("a:t", NS))
         self.field = field
         sz = rpr.get("sz") if rpr is not None else None
-        self.size = int(sz) / 100 if sz else None
+        self.size = _points(sz)
         self.effective = self.size  # size for the contrast threshold, after inheritance
         self.bold = rpr is not None and rpr.get("b") in ("1", "true")
         self.color = solid_fill(rpr)
         latin = rpr.find("a:latin", NS) if rpr is not None else None
         self.font = latin.get("typeface") if latin is not None else None
+
+
+def _hidden(pr: ET.Element | None) -> bool:
+    return pr is not None and pr.get("hidden") in ("1", "true")
 
 
 def _local(el: ET.Element) -> str:
@@ -300,17 +371,28 @@ def text_of(body: ET.Element | None, fields: bool = True) -> str:
     """Visible text, one line per paragraph, with line breaks as spaces."""
     if body is None:
         return ""
-    lines = []
-    for para in body.findall("a:p", NS):
-        bits = []
-        for child in para:
-            tag = _local(child)
-            if tag == "r" or (tag == "fld" and fields):
-                bits.append("".join(t.text or "" for t in child.findall("a:t", NS)))
-            elif tag == "br":
-                bits.append(" ")
-        lines.append("".join(bits))
-    return "\n".join(lines).strip()
+    return "\n".join(_para_text(p, fields) for p in body.findall("a:p", NS)).strip()
+
+
+def _para_text(para: ET.Element, fields: bool = True) -> str:
+    bits = []
+    for child in para:
+        tag = _local(child)
+        if tag == "r" or (tag == "fld" and fields):
+            bits.append("".join(t.text or "" for t in child.findall("a:t", NS)))
+        elif tag == "br":
+            bits.append(" ")
+    return "".join(bits)
+
+
+def _coord(raw: str | None) -> int | None:
+    """An OOXML coordinate attribute in EMUs (0 when omitted); None when not an integer."""
+    if raw is None:
+        return 0
+    try:
+        return int(raw)
+    except (ValueError, OverflowError):
+        return None
 
 
 def box(el: ET.Element) -> tuple[int, int, int, int] | None:
@@ -322,7 +404,11 @@ def box(el: ET.Element) -> tuple[int, int, int, int] | None:
     off, ext = xfrm.find("a:off", NS), xfrm.find("a:ext", NS)
     if off is None or ext is None:
         return None
-    return int(off.get("x", 0)), int(off.get("y", 0)), int(ext.get("cx", 0)), int(ext.get("cy", 0))
+    x, y = _coord(off.get("x")), _coord(off.get("y"))
+    cx, cy = _coord(ext.get("cx")), _coord(ext.get("cy"))
+    if x is None or y is None or cx is None or cy is None:
+        return None
+    return x, y, cx, cy
 
 
 def contains(outer: tuple[int, int, int, int], inner: tuple[int, int, int, int]) -> bool:
@@ -333,6 +419,16 @@ def contains(outer: tuple[int, int, int, int], inner: tuple[int, int, int, int])
 Surface = tuple[tuple[int, int, int, int], str]
 
 
+def _font_scale(raw: str | None) -> float:
+    """normAutofit's fontScale as a fraction: thousandths of a percent ("62500") or, in Strict
+    OOXML, a percent string ("62.5%"). A missing or out-of-range value reads as no scaling."""
+    try:
+        value = float(raw[:-1]) / 100 if raw and raw.endswith("%") else int(raw or 100000) / 1e5
+    except (ValueError, OverflowError):
+        return 1.0
+    return value if 0 < value <= 1 else 1.0
+
+
 class Slide:
     """Everything the gates read from one slide, in z-order."""
 
@@ -340,6 +436,10 @@ class Slide:
         self.number = number
         self.bg = background(pkg, part)
         self.title_pt = title_size(pkg, part)
+        self._pkg, self._part = pkg, part
+        # Per visible text shape, for the title slide: (is the title placeholder, its lines as
+        # (text, known point sizes as shown)).
+        self.blocks: list[tuple[bool, list[tuple[str, list[float]]]]] = []
         self.fonts = pkg.theme_fonts(part)
         self.title = ""
         self.has_title = False
@@ -352,11 +452,13 @@ class Slide:
         notes = pkg.related(part, "notesSlide")
         self.notes = _notes_text(pkg, notes) if notes else ""
 
-    def _walk(self, container: ET.Element, filled: list[Surface], in_group: bool) -> None:
+    def _walk(
+        self, container: ET.Element, filled: list[Surface], in_group: bool, hidden: bool = False
+    ) -> None:
         for el in container:
             tag = _local(el)
             if tag == "sp":
-                self._shape(el, filled, in_group)
+                self._shape(el, filled, in_group, hidden)
             elif tag == "pic":
                 pr = el.find("p:nvPicPr/p:cNvPr", NS)
                 descr = (pr.get("descr") or "").strip() if pr is not None else ""
@@ -369,9 +471,9 @@ class Slide:
                 self._table(el, filled, in_group)
             elif tag == "grpSp":
                 # Child offsets are in the group's own coordinate space.
-                self._walk(el, filled, in_group=True)
+                self._walk(el, filled, True, hidden or _hidden(el.find("p:nvGrpSpPr/p:cNvPr", NS)))
             elif tag == "AlternateContent" and len(el):
-                self._walk(el[0], filled, in_group)
+                self._walk(el[0], filled, in_group, hidden)
 
     def _behind(self, el: ET.Element, filled: list[Surface], in_group: bool) -> str | None:
         if in_group:
@@ -383,9 +485,12 @@ class Slide:
                     return fill
         return self.bg
 
-    def _shape(self, el: ET.Element, filled: list[Surface], in_group: bool) -> None:
+    def _shape(
+        self, el: ET.Element, filled: list[Surface], in_group: bool, hidden: bool = False
+    ) -> None:
         ph = el.find("p:nvSpPr/p:nvPr/p:ph", NS)
         ph_type = ph.get("type", "body") if ph is not None else None
+        hidden = hidden or _hidden(el.find("p:nvSpPr/p:cNvPr", NS))
         body = el.find("p:txBody", NS)
         found = runs(body)
         own = fill_of(el.find("p:spPr", NS), el.find("p:style", NS))
@@ -396,14 +501,61 @@ class Slide:
             self.title = self.title or " ".join(text.split())
             for r in found:
                 r.effective = r.size if r.size is not None else self.title_pt
+            if not hidden:
+                self._block(True, body, ph, ph_type, found)
         elif ph_type != "sldNum":
             text = text_of(body, fields=False)
             if text:
                 self.body_text.append(text)
+                if not hidden and ph_type not in _CHROME_TYPES:
+                    self._block(False, body, ph, ph_type, found)
         self.text_runs += [(r, behind) for r in found if r.text.strip()]
         rect = box(el)
         if own is not None and rect is not None and not in_group:
             filled.append((rect, own))
+
+    def _block(
+        self,
+        is_title: bool,
+        body: ET.Element | None,
+        ph: ET.Element | None,
+        ph_type: str | None,
+        found: list[Run],
+    ) -> None:
+        """Record a text shape's lines with the sizes they show: inherited sizes resolved, and
+        PowerPoint's shrink-on-overflow scale applied."""
+        if body is None or self.number != 1:
+            return
+        inherit = (
+            inherited_size(self._pkg, self._part, ph_type, ph.get("idx"))
+            if ph is not None and ph_type and any(r.size is None for r in found)
+            else None
+        )
+        fit = body.find("a:bodyPr/a:normAutofit", NS)
+        scale = _font_scale(fit.get("fontScale")) if fit is not None else 1.0
+        lines = []
+        for para in body.findall("a:p", NS):
+            # A line break (Shift+Enter) starts a new line inside the paragraph.
+            line: list[ET.Element] = []
+            for child in [*para, None]:
+                if child is not None and _local(child) != "br":
+                    line.append(child)
+                    continue
+                text = "".join(
+                    "".join(t.text or "" for t in c.findall("a:t", NS))
+                    for c in line
+                    if _local(c) in ("r", "fld")
+                )
+                shown = [
+                    r.size if r.size is not None else inherit
+                    for c in line
+                    if _local(c) == "r"
+                    for r in [Run(c, False)]
+                    if r.text.strip()
+                ]
+                lines.append((text, [z * scale for z in shown if z is not None]))
+                line = []
+        self.blocks.append((is_title, lines))
 
     def _table(self, el: ET.Element, filled: list[Surface], in_group: bool) -> None:
         frame_bg = self._behind(el, filled, in_group)
@@ -463,8 +615,10 @@ def check(
     titles: dict[str, list[int]] = {}
     fonts: dict[str, set[int]] = {}
     no_notes: list[int] = []
+    said: list[tuple[int, str]] = []
     unchecked = 0
     in_backup = False
+    doc_title = pkg.doc_title()
 
     for number, part in enumerate(parts, 1):
         try:
@@ -533,9 +687,13 @@ def check(
                 )
             )
 
+        if number == 1:
+            found += title_hierarchy(s.blocks, doc_title)
+
         visible = " ".join([s.title, *s.body_text])
         if not s.notes and not in_backup:
             no_notes.append(number)
+        said.append((number, "\n".join([s.notes or "", s.title, *s.body_text])))
         found += text_gates(
             number,
             s.title,
@@ -550,6 +708,7 @@ def check(
         )
 
     found += duplicate_titles(titles)
+    found += interrupt_invites(said)
     odd = {f: sorted(n) for f, n in fonts.items() if f.casefold() not in PORTABLE_FONTS}
     for font, numbers in odd.items():
         found.append(
@@ -581,6 +740,119 @@ def check(
         )
     )
     return sorted(found, key=lambda f: (RANK[f.severity], f.slide or 0))
+
+
+# 2026-12, on a talk deck that passed every gate and two reviews with the presenter's name in the
+# title placeholder and the talk's title set smaller beneath it.
+_QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'"})
+
+
+def _words(text: str) -> list[str]:
+    """Casefolded words; dashes, colons and other punctuation between them are not words."""
+    found = _WORD.findall(text.translate(_QUOTES))
+    return [w.casefold() for w in found if re.search(r"\w", w)]
+
+
+def _piece(got: list[str], want: list[str]) -> bool:
+    """True when GOT is a run of WANT's words in order."""
+    n = len(got)
+    return any(want[k : k + n] == got for k in range(len(want) - n + 1))
+
+
+def _title_lines(words: list[list[str]], want: list[str]) -> set[int]:
+    """The lines that read the deck's Title: each run of consecutive lines (blank lines skipped)
+    whose words together are the whole Title, or a run of three or more of its words in order.
+    So a short head over its subtitle ("Pharos" / "Calibrated triage for model outputs") counts
+    whole, and so does an event name before the talk's; a two-word wordmark alone does not."""
+    found: set[int] = set()
+    for i in range(len(words)):
+        run: list[str] = []
+        held: list[int] = []
+        for j in range(i, len(words)):
+            if not words[j]:
+                continue
+            if not _piece(run + words[j], want):
+                break
+            run += words[j]
+            held.append(j)
+            if run == want or len(run) >= 3:
+                found.update(held)
+    return found
+
+
+def title_hierarchy(
+    blocks: list[tuple[bool, list[tuple[str, list[float]]]]], doc_title: str
+) -> list[Finding]:
+    """Slide 1 sets the talk's title larger than any other text on it.
+
+    Judged line by line (paragraphs and line breaks). The title's lines are the runs of consecutive
+    lines that read the deck's Title property, whole or three or more of its words in order; when
+    the deck has no Title, or no line reads it, the title placeholder's lines. Any other line set
+    larger than the largest title line blocks. Sizes are as shown (inherited from the layout or
+    master, autofit applied); a size nothing sets, hidden shapes, dates, footers, slide numbers
+    and lines with no words are not compared.
+    """
+    want = _words(doc_title)
+    lines = [(ph, text, sizes) for ph, block in blocks for text, sizes in block]
+    title = sorted(_title_lines([_words(t) for _, t, _ in lines], want)) if want else []
+    named = bool(title)
+    if not named:
+        title = [i for i, (ph, text, _) in enumerate(lines) if ph and text.strip()]
+    found: list[Finding] = []
+    if not named:
+        why = (
+            "the deck has no Title property (File > Info)"
+            if not want
+            else f"no text on slide 1 reads the deck's Title ({doc_title[:40]!r})"
+        )
+        found.append(
+            Finding(
+                INFO,
+                "title-hierarchy",
+                f"{why}, so slide 1 was judged by its title placeholder; set the Title to the "
+                "talk's title so its name and title can be told apart",
+                1,
+            )
+        )
+    elif not any(lines[i][0] for i in title):
+        found.append(
+            Finding(
+                REVIEW,
+                "title-hierarchy",
+                "the talk's title sits outside the title placeholder, which the outline, screen "
+                "readers and a PDF export read as the slide's heading",
+                1,
+            )
+        )
+    sized = [max(lines[i][2]) for i in title if lines[i][2]]
+    if not sized:
+        return found
+    top = max(sized)
+    head = " ".join(
+        lines[next(i for i in title if lines[i][2] and max(lines[i][2]) == top)][1].split()
+    )
+    bigger = [
+        (max(z), " ".join(t.split()), ph)
+        for i, (ph, t, z) in enumerate(lines)
+        if i not in title and z and max(z) > top and _words(t)
+    ]
+    if bigger:
+        size, other, in_placeholder = max(bigger)
+        hint = (
+            "; or, if the deck's Title names something else (an event, a series), correct it"
+            if in_placeholder
+            else ""
+        )
+        found.append(
+            Finding(
+                BLOCK,
+                "title-hierarchy",
+                f"{other[:40]!r} at {size:g}pt is larger than the talk's title at {top:g}pt "
+                f"({head[:40]!r}); set the title largest{hint}",
+                1,
+            )
+        )
+    return found
 
 
 def text_gates(
@@ -841,11 +1113,231 @@ def footnote_findings(with_footnote: list[int], talk_slides: int) -> list[Findin
     ]
 
 
+# Vertical balance, as shares of the band between the title block and the foot. Calibrated
+# 2026-12 on the talks decks against the owner's eye: slides read top-heavy at whole-body gaps of
+# 0.47 to 0.60, or 0.28 beside a column ending at 0.53, and balanced at 0.37 (column 0.40) and
+# below. The body is cut into BALANCE_STRIPS columns of its own width, so a short column beside a
+# tall one counts.
+BALANCE_STRIPS = 4
+# The whole body ends this far above the foot: an empty band across the slide.
+TOP_HEAVY_BAND = 0.40
+# Or the shortest column ends this far above it while the whole body leaves more than
+# TOP_HEAVY_CORNER: an empty corner under a short column.
+TOP_HEAVY_COLUMN = 0.45
+TOP_HEAVY_CORNER = 0.25
+# The gap below must also be this many times the gap above, or the body is centred, not high.
+TOP_HEAVY_OVER_TOP = 2
+# A body filling less than this share of the band, centred, could grow.
+SPARSE_FILL = 0.5
+
+
+def balance_gaps(m: dict) -> dict[str, float] | None:
+    """Shares of the band: above the body, below it, below its shortest column, and filled.
+
+    The fill is read against the band plus `lift`, the margin reveal.js's center option left
+    above the section and so below it too: a centred body fills only part of the whole slide.
+    """
+    band = m["foot"] - m["title"]
+    boxes = m["boxes"]
+    if band <= 0 or not boxes:
+        return None
+    top = min(b[1] for b in boxes)
+    bottom = max(b[3] for b in boxes)
+    left = min(b[0] for b in boxes)
+    width = (max(b[2] for b in boxes) - left) / BALANCE_STRIPS
+    ends = []
+    for k in range(BALANCE_STRIPS):
+        a, z = left + k * width, left + (k + 1) * width
+        # A box counts in a strip it covers a quarter of, so a border grazing it does not.
+        ys = [b[3] for b in boxes if min(b[2], z) - max(b[0], a) > width / 4]
+        if ys:
+            ends.append(max(ys))
+    return {
+        "above": (top - m["title"]) / band,
+        "below": (m["foot"] - bottom) / band,
+        "column": (m["foot"] - min(ends, default=bottom)) / band,
+        "fill": (bottom - top) / (band + m.get("lift", 0)),
+    }
+
+
+def balance_findings(
+    measured: list[tuple[int, dict | None, bool]], last_main: int
+) -> list[Finding]:
+    """Top-heavy and sparse slides, from (slide number, _BALANCE reading, in backup) per slide.
+
+    The title slide and the closing slide (`last_main`) are laid out on their own terms and a
+    slide marked data-balance="top" sits high on purpose; none is judged. Backup slides, mostly
+    reference tables, are reviewed together in one line, not blocked. A deck whose every read
+    slide has an empty band (the foot at or above the title) is blocked, since the gate then
+    judged nothing it should have.
+    """
+    found: list[Finding] = []
+    backup: list[str] = []
+    candidates = 0
+    judged = 0
+    for number, m, in_backup in measured:
+        # No reading (None) means no visible title or nothing under it, as on a divider: there
+        # is nothing to judge, so only a slide that was read counts toward the guard below.
+        if m is None or number in (1, last_main) or m.get("balance") == "top":
+            continue
+        candidates += 1
+        gaps = balance_gaps(m)
+        if gaps is None:
+            continue
+        judged += 1
+        above, below, column = gaps["above"], gaps["below"], gaps["column"]
+        band = below > TOP_HEAVY_BAND
+        corner = column > TOP_HEAVY_COLUMN and below > TOP_HEAVY_CORNER
+        if (band or corner) and below > TOP_HEAVY_OVER_TOP * above:
+            if in_backup:
+                backup.append(f"{number} ({max(below, column):.0%})")
+                continue
+            where = (
+                f"empty band below the content = {below:.0%} of the space under the title"
+                if band
+                else f"empty band below the shortest column = {column:.0%} of the space under "
+                f"the title (below all content: {below:.0%})"
+            )
+            found.append(
+                Finding(
+                    BLOCK,
+                    "top-heavy",
+                    f"{where}, {above:.0%} above it; grow the figure or text, or centre the body "
+                    'between the title and the foot; data-balance="top" on the <section> if it '
+                    "sits high on purpose",
+                    number,
+                )
+            )
+        elif gaps["fill"] < SPARSE_FILL and not in_backup:
+            found.append(
+                Finding(
+                    REVIEW,
+                    "sparse",
+                    f"the content fills {gaps['fill']:.0%} of the space under the title; "
+                    "the figure or text could grow",
+                    number,
+                )
+            )
+    if candidates and not judged:
+        found.append(
+            Finding(
+                BLOCK,
+                "top-heavy",
+                "no slide could be measured for balance (its foot sits at or above its title)",
+            )
+        )
+    if backup:
+        found.append(
+            Finding(
+                REVIEW,
+                "top-heavy",
+                f"backup slides whose content ends high (largest empty band under the title): "
+                f"{', '.join(backup)}; fill or centre the ones you will show",
+            )
+        )
+    return found
+
+
 def duplicate_titles(titles: dict[str, list[int]]) -> list[Finding]:
     return [
         Finding(WARN, "duplicate-title", f"slides {numbers} share the title {title!r}")
         for title, numbers in titles.items()
         if len(numbers) > 1
+    ]
+
+
+# An invitation to interrupt, in the script or on a slide: an imperative at the start of a
+# sentence or after a comma ("Stop me any time", "If it's unclear, interrupt me", "You can
+# stop me"), a welcoming phrase ("feel free to interrupt"), or questions asked for mid-talk
+# ("questions are welcome throughout"). Narration ("the pipeline can stop us at any point"),
+# polls ("raise your hand if you've used it") and questions at the end ("Feel free to ask
+# questions.") pass.
+_WHEN = (
+    r"(?:any\s*time|at any (?:point|moment|time)|whenever|as (?:we|you) go|along the way"
+    r"|throughout(?:\s+the\s+talk)?(?!\s*\w)|during the talk|mid-?talk"
+    r"|while I (?:talk|speak|present)|as they come up|right away)"
+)
+# Every quantifier in the lead-in is bounded, so a long run of commas cannot backtrack.
+_LEAD = (
+    r"(?:^|[,;])[^\w,;]{0,3}(?:(?:so|also|now|okay|ok|but|just)\b[,\s]{0,3}){0,3}"
+    r"(?:(?:and\s+)?please\b[,\s]{0,3})?(?:do\s+|just\s+|you\s+(?:can|may)\s+(?:always\s+)?)?"
+)
+_ASK = r"ask(?:\s+(?:me|us|your|any|questions?|anything|away)){0,3}\s+"
+_HESITATE = r"(?:feel free|(?:don['\u2019]t|do not) hesitate|you(?:['\u2019]re| are) welcome)"
+_INTERRUPT_INVITE = re.compile(
+    rf"{_LEAD}(?:"
+    r"(?:stop|interrupt)\s+(?:me|us)\b(?!\s+from\b)"
+    rf"|interrupt\b(?=\s*(?:[.!]|if\b|freely\b|{_WHEN}\s*(?:[.!]|$|you\b)))"
+    rf"|(?:jump|chime)\s+in\b(?=\s*(?:[.!]|with\b|if\b|{_WHEN}))"
+    rf"|(?:cut\s+in|hands?\s+up|speak\s+up|questions?)\s+{_WHEN}"
+    rf"|let\s+me\s+know\s+{_WHEN}"
+    rf"|(?:{_ASK}|raise\s+your\s+hands?\s+){_WHEN}"
+    r"|shout\s+(?:out\s+)?(?:if\s+(?:anything|something)|whenever|any\s*time)\b"
+    r")"
+    r"|\b(?:don['\u2019]t|do not)\s+wait\s+(?:until|till|for)\s+the\s+end\b"
+    rf"|\b{_HESITATE}\s+to\s+(?:interrupt|stop\s+(?:me|us)|jump\s+in|chime\s+in|cut\s+in)\b"
+    rf"|\b{_HESITATE}\s+to\s+(?:{_ASK}|raise\s+your\s+hands?\s+|speak\s+up\s+){_WHEN}"
+    rf"|\b(?:happy|glad)\s+to\s+(?:take|answer|field)\s+questions\b[^,;]{{0,20}}?\b{_WHEN}"
+    rf"|\b(?:questions?\s+(?:are\s+|is\s+)?(?:welcome|encouraged)|(?:welcome|encourage)\s+(?:your\s+)?questions)"
+    rf"\b[^,;]{{0,20}}?\b{_WHEN}"
+    rf"|\b(?:let\s+me\s+know|if\s+you\s+have|bring|send\s+me)\b[^.;]{{0,30}}?\bquestions?\b"
+    rf"[^.;]{{0,30}}?\b{_WHEN}",
+    re.IGNORECASE,
+)
+_SENTENCE_END = re.compile(r"(?<=[.?!])\s+|\n+")
+
+
+# A sentence that sends questions to the end is not an invitation to interrupt.
+_AT_THE_END = re.compile(
+    r"\b(?:after(?:wards?)?\s+(?:the|this|my)\s+(?:talk|session|presentation|slides?)"
+    r"|at the end|afterwards?)\b",
+    re.IGNORECASE,
+)
+
+
+_CLAUSE_END = re.compile(r"[,;:\u2013\u2014]|\s-\s")
+# "After the talk, ask me any time": the whole sentence is about the end.
+_OPENS_WITH_END = re.compile(rf"\W{{0,3}}(?:{_AT_THE_END.pattern})\s*,", re.IGNORECASE)
+_PUNCT = re.compile(r"[\s,;:\u2013\u2014-]{0,4}")
+
+
+def _sends_to_end(part: str, at: int) -> bool:
+    """Whether the end is named right after `at` (past punctuation) or in the rest of its clause."""
+    skip = _PUNCT.match(part, at)
+    if _AT_THE_END.match(part, skip.end() if skip else at):
+        return True
+    stop = _CLAUSE_END.search(part, at)
+    return bool(_AT_THE_END.search(part, at, stop.start() if stop else len(part)))
+
+
+def _invites_interruption(text: str) -> bool:
+    """An invitation counts unless the sentence opens with the end ("After the talk, ask me
+    any time") or the invitation goes on to name it ("Ask me any time, after the talk")."""
+    for part in (p.strip() for p in _SENTENCE_END.split(text)):
+        # An opening "After the talk," covers the clause right after it, not later ones.
+        covered = 0
+        if opener := _OPENS_WITH_END.match(part):
+            stop = _CLAUSE_END.search(part, opener.end())
+            covered = stop.start() if stop else len(part)
+        for match in _INTERRUPT_INVITE.finditer(part):
+            if match.start() >= covered and not _sends_to_end(part, match.end()):
+                return True
+    return False
+
+
+def interrupt_invites(notes: list[tuple[int, str]]) -> list[Finding]:
+    """A script line or slide inviting the room to interrupt; questions come after the end."""
+    hits = [number for number, text in notes if _invites_interruption(text or "")]
+    if not hits:
+        return []
+    return [
+        Finding(
+            BLOCK,
+            "interrupt-invite",
+            f"slides {hits} invite interruptions in the script or on the slide "
+            '("stop me any time"); '
+            "cut the line: questions come after the closing slide",
+        )
     ]
 
 
@@ -1018,7 +1510,7 @@ ART_MIN_SHARE = 0.25
 # The starter's placeholder colours, read from the starter so a change there moves this check.
 STARTER_CSS = pathlib.Path(__file__).resolve().parent.parent / "templates" / "web" / "deck.css"
 LOOK_TOKENS = ("--paper", "--ink", "--ours", "--risk", "--fix", "--neutral")
-# talks#92's setting: room light added at 30% of projector white.
+# Room light added at 30% of projector white (references/look.md).
 ROOM_LIGHT = 0.3
 VISIONS = (None, "protanomaly", "deuteranomaly", "tritanomaly")
 # WCAG 2.2 SC 1.4.11: a mark needs 3:1 against what is next to it, through a fill or an outline.
@@ -1141,13 +1633,36 @@ _SCROLL_TO = """(i) => {
   (s.closest('.scroll-page') || s).scrollIntoView({block: 'start', behavior: 'instant'});
 }"""
 
-# Show slide i with every fragment, then read it. The frame is the slide canvas
-# (config size times scale), not the section, whose box follows its content in a stock
-# deck. A spill is an element drawn past the frame, clipped or not; only content inside a
-# container that scrolls sideways is exempt, and those containers are counted as pans.
+# The slide canvas on screen (config size times scale), not the section, whose box follows its
+# content in a stock deck; and screen-reader-only text: the element or an ancestor is a box of 1px
+# or less that hides or clips what it holds. A clip on a full-size box is a shape, not hiding.
+_FRAME = """const slideFrame = (s) => {
+  const config = Reveal.getConfig(), scale = Reveal.getScale();
+  const w = config.width * scale, h = config.height * scale;
+  if (Reveal.isScrollView()) {
+    const page = (s.closest('.scroll-page-content') || s).getBoundingClientRect();
+    return {left: page.left + (page.width - w) / 2, top: page.top + (page.height - h) / 2, w, h};
+  }
+  const slides = document.querySelector('.reveal .slides').getBoundingClientRect();
+  return {left: slides.left, top: slides.top, w, h};
+};
+const srOnly = (el, s) => {
+  for (let a = el; a && a !== s; a = a.parentElement) {
+    const st = getComputedStyle(a), r = a.getBoundingClientRect();
+    const clips = st.overflow !== 'visible' || (st.clip && st.clip !== 'auto')
+      || st.clipPath !== 'none';
+    if (r.width <= 1 && r.height <= 1 && clips) return true;
+  }
+  return false;
+};"""
+
+# Show slide i with every fragment, then read it. A spill is an element drawn past the frame,
+# clipped or not; only content inside a container that scrolls sideways is exempt, and those
+# containers are counted as pans.
 _READ_SLIDE = (
     "(i) => { "
     + _NOTE_TEXT
+    + _FRAME
     + """
   const s = __deckSlides()[i];
   const at = Reveal.getIndices(s);
@@ -1157,35 +1672,14 @@ _READ_SLIDE = (
   for (const f of s.querySelectorAll('.fragment')) f.classList.add('visible');
   const inNotes = (el) => el.closest('aside.notes');
   const heading = [...s.querySelectorAll('h1, h2, h3')].find((h) => !inNotes(h));
-  const config = Reveal.getConfig(), scale = Reveal.getScale();
-  const w = config.width * scale, h = config.height * scale;
-  let left, top;
-  if (Reveal.isScrollView()) {
-    const page = (s.closest('.scroll-page-content') || s).getBoundingClientRect();
-    left = page.left + (page.width - w) / 2;
-    top = page.top + (page.height - h) / 2;
-  } else {
-    const slides = document.querySelector('.reveal .slides').getBoundingClientRect();
-    left = slides.left;
-    top = slides.top;
-  }
+  const {left, top, w, h} = slideFrame(s);
   const pans = (el) => {
     for (let a = el.parentElement; a && a !== s; a = a.parentElement) {
       if (['auto', 'scroll'].includes(getComputedStyle(a).overflowX)) return true;
     }
     return false;
   };
-  // Screen-reader-only text: the element or an ancestor is a box of 1px or less that hides
-  // or clips what it holds. A clip on a full-size box is a shape, and its spill still counts.
-  const hidden = (el) => {
-    for (let a = el; a && a !== s; a = a.parentElement) {
-      const st = getComputedStyle(a), r = a.getBoundingClientRect();
-      const clips = st.overflow !== 'visible' || (st.clip && st.clip !== 'auto')
-        || st.clipPath !== 'none';
-      if (r.width <= 1 && r.height <= 1 && clips) return true;
-    }
-    return false;
-  };
+  const hidden = (el) => srOnly(el, s);
   const out = [];
   for (const el of s.querySelectorAll('*')) {
     if (inNotes(el) || pans(el) || hidden(el)) continue;
@@ -1214,11 +1708,87 @@ _READ_SLIDE = (
 }"""
 )
 
+# Where slide i's content sits between its title and its foot, read after _READ_SLIDE showed it
+# with every fragment, in canvas pixels. The title block is the first visible heading and what
+# precedes it at its level (a kicker). The foot is the top of a .footnote or .back link that is
+# pinned or laid out at the bottom, else the canvas bottom less the section's bottom padding and
+# any margin reveal.js's center option put above the section. The body is what paints below the
+# title: text, a picture, an SVG or canvas, a box with a fill, border or shadow; a wrapper that
+# only lays out paints nothing, so it cannot stretch the body. Null when the slide has no visible
+# title or nothing below it.
+_BALANCE = (
+    "(i) => { "
+    + _FRAME
+    + """
+  const s = __deckSlides()[i];
+  const inNotes = (el) => el.closest('aside.notes');
+  const shows = (el) => el.checkVisibility({opacityProperty: true, visibilityProperty: true});
+  const heading = [...s.querySelectorAll('h1, h2, h3')].find((h) => !inNotes(h) && shows(h));
+  if (!heading) return null;
+  const frame = slideFrame(s), scale = Reveal.getScale();
+  const titleBlock = [heading];
+  for (let e = heading.previousElementSibling; e; e = e.previousElementSibling) titleBlock.push(e);
+  const T = Math.max(...titleBlock.filter(shows).map((el) => el.getBoundingClientRect().bottom));
+  const pad = parseFloat(getComputedStyle(s).paddingBottom) || 0;
+  // reveal.js's center option moves the section down; the same margin is left below it.
+  const lift = Math.max(0, s.getBoundingClientRect().top - frame.top);
+  const bottom = frame.top + frame.h - pad * scale - lift;
+  // A footnote or back link, pinned or laid out in the flow at the bottom, is never body content;
+  // it is the foot only when body content sits above it (one pinned near the title is not).
+  const feet = [...s.querySelectorAll('.footnote, .back')].filter((el) => !inNotes(el)
+    && shows(el) && (['absolute', 'fixed'].includes(getComputedStyle(el).position)
+      || el.getBoundingClientRect().bottom >= bottom - 2));
+  const skip = (el) => inNotes(el) || titleBlock.some((t) => t.contains(el))
+    || feet.some((p) => p.contains(el)) || srOnly(el, s);
+  const clear = (c) => !c || c === 'transparent' || /rgba\\(.*,\\s*0\\)$/.test(c);
+  const media = ['IMG', 'SVG', 'CANVAS', 'VIDEO', 'IFRAME', 'OBJECT', 'EMBED', 'PICTURE'];
+  const paints = (el, st) => media.includes(el.tagName.toUpperCase())
+    || !clear(st.backgroundColor) || st.backgroundImage !== 'none' || st.boxShadow !== 'none'
+    || ['Top', 'Right', 'Bottom', 'Left'].some((side) =>
+      parseFloat(st[`border${side}Width`]) > 0 && st[`border${side}Style`] !== 'none'
+      && !clear(st[`border${side}Color`]));
+  const rects = [];
+  const range = document.createRange();
+  for (const el of s.querySelectorAll('*')) {
+    // An SVG is one picture; its parts are inside its own box.
+    if (el.parentElement && el.parentElement.closest('svg')) continue;
+    if (skip(el) || !shows(el)) continue;
+    const st = getComputedStyle(el);
+    const r = el.getBoundingClientRect();
+    // A box behind the whole slide is a ground, not content.
+    if (r.width >= frame.w * 0.9 && r.height >= frame.h * 0.9) continue;
+    if (paints(el, st)) rects.push(r);
+    else {
+      for (const n of el.childNodes) {
+        if (n.nodeType !== 3 || !n.textContent.trim()) continue;
+        range.selectNodeContents(n);
+        rects.push(range.getBoundingClientRect());
+      }
+    }
+  }
+  const inBand = rects.filter((r) => r.width > 1 && r.height > 1 && r.bottom > T + 1
+    && r.top < bottom - 1 && r.right > frame.left && r.left < frame.left + frame.w);
+  const pinned = feet.filter((el) => {
+    const top = el.getBoundingClientRect().top;
+    return inBand.some((r) => r.top < top - 1);
+  });
+  const tops = pinned.map((el) => el.getBoundingClientRect().top);
+  const F = tops.length ? Math.min(...tops) : bottom;
+  const below = inBand.filter((r) => r.top < F - 1);
+  if (!below.length) return null;
+  const y = (v) => (Math.min(F, Math.max(T, v)) - frame.top) / scale;
+  const x = (v) => (Math.min(frame.left + frame.w, Math.max(frame.left, v)) - frame.left) / scale;
+  return {title: (T - frame.top) / scale, foot: (F - frame.top) / scale,
+          lift: tops.length ? 0 : lift / scale, balance: s.getAttribute('data-balance'),
+          boxes: below.map((r) => [x(r.left), y(r.top), x(r.right), y(r.bottom)])};
+}"""
+)
+
 # reveal.js paints slide backgrounds on a layer beside the slides, which axe reads as an
 # element overlapping the text and gives up on. For the run the layer is hidden and its
-# colour is painted on .slides, under the section. Over an image, a
-# gradient or a video (on the layer or the section) the contrast rules are skipped and the
-# slide's text is counted as unchecked.
+# colour is painted on .slides, under the section. Over an image, a gradient or a video (on
+# the layer or the section) the contrast rules are skipped and the slide's text is counted as
+# unchecked.
 # reveal.js puts an image or gradient on a child of the background element, and a video or
 # iframe inside it, so the whole subtree is searched.
 _SLIDE_PICTURE = """const pictureBehind = (s, painted) => {
@@ -1378,6 +1948,11 @@ _SMALLEST_TEXT = """([i, per]) => {
 
 # What the reader sees is the visual viewport: innerWidth grows to the content width on a
 # phone, and a page with no viewport tag is zoomed out to fit, so neither scrolls sideways.
+# A deck that wraps each slide's body in .slide-body may resize it after its fonts load, then
+# marks the page html[data-layout="fit"]; geometry is read after that mark, or after FIT_WAIT_MS.
+_FITS_LATER = "!!document.querySelector('.slide-body')"
+_FITTED = "document.documentElement.dataset.layout === 'fit'"
+FIT_WAIT_MS = 5000
 _SIDEWAYS = "document.documentElement.scrollWidth > visualViewport.width + 1"
 _VIEWPORT_META = "!!document.querySelector('meta[name=viewport]')"
 # Chromium logs this for every failed load, which the asset gate already reports by URL.
@@ -1427,6 +2002,7 @@ class _Watch:
         self.errors: list[str] = []
         self.missing: list[str] = []
         self.hosts: set[str] = set()
+        self.local: set[str] = set()
         page.on("console", self._console)
         page.on("pageerror", lambda e: self.errors.append(str(e)))
         page.on("requestfailed", self._failed)
@@ -1445,6 +2021,38 @@ class _Watch:
     def _request(self, request) -> None:
         if request.url.startswith(("http:", "https:")):
             self.hosts.add(request.url.split("/")[2])
+        elif request.url.startswith("file:"):
+            self.local.add(request.url)
+
+
+def _untracked(deck: pathlib.Path, urls: set[str]) -> list[str]:
+    """Files the deck loaded from inside its git work tree that git does not track, as paths
+    relative to the deck. One git call; a deck outside a work tree has nothing to report."""
+    root = subprocess.run(
+        ["git", "-C", str(deck.resolve().parent), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+    )
+    if root.returncode != 0:
+        return []
+    top = pathlib.Path(root.stdout.strip()).resolve()
+    files = set()
+    for url in urls:
+        local = pathlib.Path(urllib.request.url2pathname(urllib.parse.urlsplit(url).path)).resolve()
+        if local.is_file() and local.is_relative_to(top):
+            files.add(local.relative_to(top).as_posix())
+    if not files:
+        return []
+    tracked = subprocess.run(
+        ["git", "-C", str(top), "ls-files", "-z", "--", *sorted(files)],
+        capture_output=True,
+        text=True,
+    )
+    if tracked.returncode != 0:
+        return []
+    known = set(filter(None, tracked.stdout.split("\0")))
+    base = deck.resolve().parent
+    return [os.path.relpath(top / f, base) for f in sorted(files - known)]
 
 
 def _open(
@@ -1485,6 +2093,12 @@ def _open(
             f"{_first_line(exc)})"
         ) from exc
     page.evaluate(_SLIDES)
+    if page.evaluate(_FITS_LATER):
+        try:
+            page.wait_for_function(_FITTED, timeout=FIT_WAIT_MS)
+        except Exception as exc:  # a deck that never marks its fit is read as it stands
+            if type(exc).__name__ != "TimeoutError":
+                raise
     return page, watch
 
 
@@ -1615,6 +2229,7 @@ def _check_in(
     min_px = min_pt * 96 / 72 * wide / CANVAS["width"]
     titles: dict[str, list[int]] = {}
     no_notes: list[int] = []
+    said: list[tuple[int, str]] = []
     contribution: list[tuple[int, bool]] = []
     conclusion: list[tuple[int, str]] = []
     footnoted: list[int] = []
@@ -1622,6 +2237,7 @@ def _check_in(
     look: dict = {}
     last_main = 0
     unchecked = 0
+    balance: list[tuple[int, dict | None, bool]] = []
     in_backup = False
     for i in range(count):
         number = i + 1
@@ -1649,6 +2265,7 @@ def _check_in(
         visible = " ".join(lines)
         if not slide["notes"] and not in_backup:
             no_notes.append(number)
+        said.append((number, f"{slide['notes'] or ''}\n{slide['text']}"))
         if not in_backup:
             last_main = number
             if slide["footnote"] and number > 1:
@@ -1657,6 +2274,7 @@ def _check_in(
                 grounds.append((number, page.evaluate(_SLIDE_GROUND, i)))
         if number == 1:
             look = page.evaluate(_OWN_LOOK, [starter_tokens(), ART_MIN_SHARE])
+        balance.append((number, page.evaluate(_BALANCE, i), in_backup))
         found += text_gates(
             number,
             title,
@@ -1722,6 +2340,7 @@ def _check_in(
                 )
             )
     found += duplicate_titles(titles)
+    found += interrupt_invites(said)
     if no_notes:
         found.append(
             Finding(WARN, "no-notes", f"no script in the speaker notes on slides {no_notes}")
@@ -1729,6 +2348,7 @@ def _check_in(
     found += contribution_findings(contribution)
     found += conclusion_findings(conclusion, last_main, in_backup or backup_from is not None)
     found += footnote_findings(footnoted, last_main - 1)
+    found += balance_findings(balance, last_main)
     found += dark_findings(grounds, last_main, allow_dark)
     found += own_look_findings(look)
     if unchecked:
@@ -1754,6 +2374,19 @@ def _check_in(
     hosts = {h for w in watches for h in w.hosts}
     for url in sorted(missing):
         found.append(Finding(BLOCK, "asset", f"failed to load: {url}"))
+    local = {u for w in watches for u in w.local} - missing
+    untracked = _untracked(path, local)
+    if untracked:
+        more = f" and {len(untracked) - 5} more" if len(untracked) > 5 else ""
+        shown = ", ".join(untracked[:5]) + more
+        found.append(
+            Finding(
+                WARN,
+                "untracked",
+                f"loads files git does not track, so a fresh clone opens without them: {shown}; "
+                "commit them, or check a .gitignore rule that catches them",
+            )
+        )
     for message in dict.fromkeys(errors):
         found.append(Finding(BLOCK, "script", f"console error: {message[:160]}"))
     if hosts:
@@ -1958,7 +2591,21 @@ def _open_export(browser, deck: pathlib.Path, viewport: dict, **kw):
 # - the file is what goes to a reader or a submission, so the speaker notes stay out of it, even
 #   in a deck that sets reveal.js's `showNotes` (a box over each slide, or a page after it):
 #   the deck starts with it off, and any notes page left is removed.
-_PDF_START = _start_with({"showNotes": False, "pdfSeparateFragments": False})
+# reveal.js's own navigation: PowerPoint has its own, so the pictures and the PDF leave it out;
+# the PDF hides it before reveal.js paginates, so a hidden note cannot add a page.
+# `.web-only` marks text that only makes sense in a browser (a "hover for a summary" note);
+# the export hides it, so the picture and the alt text both leave it out.
+_NO_NAVIGATION = (
+    ".reveal .controls, .reveal .progress, .reveal .slide-number, .web-only"
+    " { display: none !important; }"
+)
+_PDF_START = (
+    _start_with({"showNotes": False, "pdfSeparateFragments": False})
+    + ";document.addEventListener('DOMContentLoaded', () => { "
+    "const s = document.createElement('style'); "
+    f"s.textContent = {json.dumps(_NO_NAVIGATION)}; "
+    "document.head.appendChild(s); });"
+)
 # `#/id` is reveal.js's link to a slide by id; on paper the browser needs plain `#id` to make
 # a link of it.
 _PDF_FIT = """() => {
@@ -1967,12 +2614,16 @@ _PDF_FIT = """() => {
     const id = decodeURIComponent(a.getAttribute('href').slice(2));
     if (id && document.getElementById(id)) a.setAttribute('href', `#${id}`);
   }
+  const slideH = Reveal.getConfig().height;
   for (const page of document.querySelectorAll('.pdf-page')) {
     const slide = page.querySelector(':scope > section');
     if (!slide) continue;
-    const over = slide.getBoundingClientRect().bottom - page.getBoundingClientRect().bottom;
-    const height = slide.getBoundingClientRect().height;
-    if (over > 0.5) slide.style.height = `${Math.max(0, height - over)}px`;
+    const pageRect = page.getBoundingClientRect();
+    const slideRect = slide.getBoundingClientRect();
+    const over = slideRect.bottom - pageRect.bottom;
+    let fit = slideRect.height - (over > 0.5 ? over : 0);
+    if (slideH && pageRect.height < slideH * 1.5 && fit > slideH + 0.5) fit = slideH;
+    if (fit < slideRect.height - 0.5) slide.style.height = `${Math.max(0, fit)}px`;
   }
 }"""
 _PDF_OPTIONS = {"print_background": True, "prefer_css_page_size": True}
@@ -2108,13 +2759,6 @@ def _render_in(browser, deck: pathlib.Path, out: pathlib.Path):
 SLIDE_EMU = (12192000, 6858000)
 # The "Title Only" layout of python-pptx's default template.
 _TITLE_ONLY = 5
-# reveal.js's own navigation: PowerPoint has its own, so the pictures leave it out.
-# `.web-only` marks text that only makes sense in a browser (a "hover for a summary" note);
-# the export hides it, so it is neither in the picture nor in the alt text.
-_NO_NAVIGATION = (
-    ".reveal .controls, .reveal .progress, .reveal .slide-number, .web-only"
-    " { display: none !important; }"
-)
 # The picture is the slide's text, so its alt text carries that text; past this many
 # characters it is cut at a word, as screen readers and PowerPoint's alt pane cope badly
 # with more.

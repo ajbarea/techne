@@ -37,7 +37,7 @@ def test_skill_dispatches_every_agent_and_uses_the_plugin_venv():
 
 
 def test_every_agent_says_its_folders_are_absolute_paths():
-    # A relative --ideas once wrote scout records into the plugin cache.
+    # A relative --ideas would write scout records into the plugin cache.
     for path in PLUGIN.glob("agents/*.md"):
         _, text = front(path)
         assert "`IDEAS` is an absolute path" in text or "`IDEAS` and `REPOS` are absolute" in text

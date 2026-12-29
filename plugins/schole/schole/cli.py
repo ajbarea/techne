@@ -1,20 +1,22 @@
-"""schole-login and schole-sweep: sign in once in a real browser, then read the site headless."""
+"""The schole commands (login, sweep, fetch, ledger, remind): sign in once in a real browser,
+then read the site headless."""
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import json
 import os
 import sys
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from schole import config, d2l, fetch
+from schole import config, d2l, fetch, ledger, remind, skiplist, state, sync
 
 LOGIN_WAIT = 600  # seconds the login window waits for the user to finish signing in
 POLL = 3
@@ -27,8 +29,10 @@ EXIT_CODES = """exit codes:
   1    a missing or bad setting (schole.toml, --site, --timezone, --classes, a bad state file),
        a state file that could not be saved, or sign-in not finished
   2    an unknown option, a --since that is not a number, or schole-fetch without --list
+       or --download
   3    needs login: run !schole-login
   4    the site or the browser failed; the line names the fix
+  5    schole-remind found no course for the term
   127  uv is not on PATH"""
 LOGIN_EPILOG = f"""examples:
   schole-login --site https://mycourses.example.edu --term 2261 --timezone America/New_York
@@ -40,15 +44,52 @@ SWEEP_EPILOG = f"""examples:
   schole-sweep                              the last 24 hours
   schole-sweep --since "$(date -d '7 days ago' +%s)"   (macOS: date -v-7d +%s)
 
-output lines: OK, APIFAIL, ANNOUNCE, CONTENT, DUE, PASTDUE (see /schole:courses)
+output lines: OK, APIFAIL, ANNOUNCE, CONTENT, DUE, PASTDUE, SKIP (see /schole:courses).
+SKIP is an assignment on schole.toml's skip list, or one whose title is tagged optional
+("Bonus: reading", "Lab 6 (optional)"): it is not due work.
 
 {EXIT_CODES}"""
 FETCH_EPILOG = f"""examples:
   schole-fetch --list --classes ~/classes           what is new, and what repos hold
   schole-fetch --list --classes ~/classes --record  the same, then mark it seen
+  schole-fetch --download --classes ~/classes       new files and announcements into each repo
 
-output lines: COURSE, MODULE, APIFAIL. Reads each course's content tree only: nothing is
-opened or downloaded, so nothing is marked read.
+--list output lines: COURSE, MODULE, APIFAIL. It reads each course's content tree only:
+nothing is opened or downloaded, so nothing is marked read.
+
+--download writes new and updated content files and full announcements under each class repo's
+mycourses/ folder, uncommitted. A file whose bytes the repo already holds is not written; one
+schole wrote and you changed is never written over (the update lands beside it, dated).
+The first run records the files already on the site as delivered and downloads only the
+announcements; --all downloads those files too (try it with --dry-run first).
+Downloading a file may count as viewing it on the site. Output lines: COURSE, FILE (NEW,
+UPDATED, BESIDE, PRESENT, SAME, WOULD WRITE), BASELINE, APIFAIL, SKIP, REFUSED.
+
+{EXIT_CODES}"""
+LEDGER_EPILOG = f"""examples:
+  schole-ledger                 every item in every current course, soonest first
+  schole-ledger --open          only items not known to be done
+  schole-ledger --record        the same, then save it as seen, so NEW marks start over
+
+output lines: OK, APIFAIL, ITEM, SKIP (see /schole:courses). NEW marks an item that is new or
+changed since the last --record; the first recorded run marks nothing. SKIP is an item on
+schole.toml's skip list, or one whose title is tagged optional. Reads lists
+only: nothing is opened, so nothing is marked read.
+
+{EXIT_CODES}"""
+REMIND_EPILOG = f"""examples:
+  schole-remind --dry-run                      what it would write, writing nothing
+  schole-remind --needs-you ~/briefing/needs-you.md --alerts ~/.local/state/fleet/alerts.jsonl
+
+Reads the ledger and records it, then keeps one line per open item under the file's
+"Needs you" heading: new items, then 7, 2, 1 and 0 days before they are due, and once if they
+came due unsubmitted. Done and skipped items (schole.toml's skip list, or a title tagged
+optional) lose their line. On an item's due day it appends one wake line to --alerts. A sign-in
+or site failure, or a schole.toml that does not load, gets its own line until a run reads
+again. Without --needs-you it only prints. SCHOLE_NEEDS_YOU and SCHOLE_ALERTS set the defaults.
+It never submits anything.
+
+output lines: LINE, DROP, PUSH, APIFAIL, then what was written
 
 {EXIT_CODES}"""
 CHROMIUM = "uv run --no-project --with playwright==1.63.0 playwright install chromium"
@@ -138,39 +179,64 @@ def keep_session(ctx: Any, path: Path, site: str) -> None:
         print(f"schole: could not save the sign-in to {path}: {exc}", file=sys.stderr)
 
 
-def getter(ctx: Any, site: str) -> d2l.Get:
+def answered(path: str, call: Callable[[], tuple[int, Any]], empty: Any) -> tuple[int, Any]:
+    """One GET; a browser error (a timeout, a reset, a closed browser) is status 0, said on
+    stderr, so it fails that one list or file the way an HTTP error does, not the whole run."""
+    try:
+        return call()
+    except Exception as exc:
+        if not is_browser_error(exc):
+            raise
+        print(f"schole: {path}: {browser_failure(exc)}", file=sys.stderr)
+        return 0, empty
+
+
+def getter(ctx: Any, site: str, soft: bool = True) -> d2l.Get:
+    """GETs on the allowlist. `soft=False` lets a browser error raise: a sign-in check must
+    see a closed window at once, not poll it as a site that does not answer."""
+
     def get(path: str) -> tuple[int, str]:
-        r = ctx.request.get(site + path, max_redirects=0, timeout=30_000)
-        return r.status, r.text()
+        def call() -> tuple[int, str]:
+            r = ctx.request.get(site + path, max_redirects=0, timeout=30_000)
+            return r.status, r.text()
+
+        return answered(path, call, "") if soft else call()
 
     return d2l.guarded(get)
 
 
 def signed_in(ctx: Any, site: str) -> bool:
     try:
-        d2l.courses(getter(ctx, site), "")
+        d2l.courses(getter(ctx, site, soft=False), "")
     except d2l.NoSession:
         return False
     return True
 
 
 def update_config(base: Path, args: argparse.Namespace) -> None:
-    """Save any of --site, --term and --timezone, keeping the saved values for the rest."""
+    """Save any of --site, --term and --timezone, keeping the saved values for the rest. The
+    saved values come from the file as written, so a bad entry elsewhere in it (a malformed
+    skip entry) cannot make them look unset; a file that is not TOML stops here unchanged."""
     if not (args.site or args.term is not None or args.timezone):
         return
-    old = None
-    with contextlib.suppress(config.ConfigError):
-        old = config.load(base)
+    old = config.raw(base) or {}
+
+    def kept(key: str) -> str | None:
+        value = old.get(key)
+        if value is not None and not isinstance(value, str):
+            raise config.ConfigError(f"{key} in schole.toml must be a string; fix it by hand.")
+        return value
+
     if args.site:
         site = config.check_site(args.site)
-    elif old is not None:
-        site = old.site
+    elif kept("site"):
+        site = config.check_site(kept("site") or "")
     else:
         raise config.ConfigError("give --site the first time, with --term.")
     cfg = config.Config(
         site,
-        args.term if args.term is not None else (old.term if old else ""),
-        config.check_zone(args.timezone) if args.timezone else (old.timezone if old else None),
+        args.term if args.term is not None else (kept("term") or ""),
+        config.check_zone(args.timezone) if args.timezone else kept("timezone"),
     )
     config.save(base, cfg)
 
@@ -178,7 +244,7 @@ def update_config(base: Path, args: argparse.Namespace) -> None:
 def login(args: argparse.Namespace) -> int:
     base = config.home()
     update_config(base, args)
-    cfg = config.load(base)
+    cfg = config.load(base, lists=False)
     if args.status:
         with browser(base, cfg.site, headless=True) as ctx:
             ok = signed_in(ctx, cfg.site)
@@ -224,7 +290,8 @@ def sweep(args: argparse.Namespace) -> int:
     since = datetime.fromtimestamp(args.since, tz) if args.since else now - timedelta(days=1)
     with browser(base, cfg.site, headless=True) as ctx:
         try:
-            lines = d2l.sweep(getter(ctx, cfg.site), cfg.term, since, now, tz)
+            skipped = functools.partial(skiplist.reason, cfg.skip)
+            lines = d2l.sweep(getter(ctx, cfg.site), cfg.term, since, now, tz, skipped)
         except d2l.NoSession:
             print(NEEDS_LOGIN + last_confirmed(base, cfg), file=sys.stderr)
             return 3
@@ -232,7 +299,11 @@ def sweep(args: argparse.Namespace) -> int:
             print(f"schole: the course site failed ({exc}); try again later.", file=sys.stderr)
             return 4
     courses = sum(1 for line in lines if line.startswith(("OK ", "APIFAIL ")))
-    print(f"{cfg.site} since {since.strftime('%a %b %d %Y %H:%M %Z')}: {courses} courses")
+    skips = sum(1 for line in lines if line.startswith("SKIP "))
+    print(
+        f"{cfg.site} since {since.strftime('%a %b %d %Y %H:%M %Z')}: {courses} courses"
+        + (f", {skips} skipped" if skips else "")
+    )
     print("\n".join(lines))
     return 0
 
@@ -249,9 +320,55 @@ def user_path(text: str) -> Path:
     return path if path.is_absolute() else Path(os.environ.get("SCHOLE_CWD") or ".") / path
 
 
+def bytes_getter(ctx: Any, site: str) -> sync.GetBytes:
+    def get(path: str) -> tuple[int, bytes]:
+        def call() -> tuple[int, bytes]:
+            r = ctx.request.get(site + path, max_redirects=0, timeout=120_000)
+            return r.status, r.body()
+
+        return answered(path, call, b"")
+
+    return sync.guarded_bytes(get)
+
+
+def fetch_download(args: argparse.Namespace) -> int:
+    base = config.home()
+    cfg = config.load(base, lists=False)
+    tz = config.zone(cfg)
+    if args.classes is None:
+        raise config.ConfigError("--download needs --classes, the folder of class repos.")
+    classes = user_path(args.classes)
+    if not classes.is_dir():
+        raise config.ConfigError(f"--classes {args.classes!r} is not a folder.")
+    path = sync.state_path() if args.state is None else user_path(args.state)
+    sent = sync.load_state(path)
+    lines: list[str] = []
+    state = {k: dict(v) for k, v in sent.items()}
+    code, saved = 0, True
+    try:
+        with browser(base, cfg.site, headless=True) as ctx:
+            sync.run(
+                getter(ctx, cfg.site), bytes_getter(ctx, cfg.site), cfg.term, classes, sent,
+                datetime.now(tz), tz, args.dry_run, args.all, lines, state,
+            )  # fmt: skip
+    except d2l.NoSession:
+        print(NEEDS_LOGIN + last_confirmed(base, cfg), file=sys.stderr)
+        code = 3
+    finally:  # whatever stopped the run, record what landed first, then say it
+        if not args.dry_run and state != sent:
+            try:
+                sync.save_state(path, state)
+            except OSError as exc:
+                print(f"schole: could not save {path}: {exc}", file=sys.stderr)
+                saved = False
+        print(f"{cfg.site}: {sum(1 for x in lines if x.startswith('COURSE '))} courses")
+        print("\n".join(lines))
+    return code if saved else 1
+
+
 def fetch_list(args: argparse.Namespace) -> int:
     base = config.home()
-    cfg = config.load(base)
+    cfg = config.load(base, lists=False)
     path = fetch.state_path() if args.state is None else user_path(args.state)
     seen = fetch.load_state(path)
     classes = None if args.classes is None else user_path(args.classes)
@@ -272,6 +389,176 @@ def fetch_list(args: argparse.Namespace) -> int:
             print(f"schole: could not save {path}: {exc}", file=sys.stderr)
             return 1
         print(f"recorded {path}")
+    return 0
+
+
+def ledger_cmd(args: argparse.Namespace) -> int:
+    base = config.home()
+    cfg = config.load(base)
+    tz = config.zone(cfg)
+    now = datetime.now(tz)
+    path = ledger.state_path() if args.state is None else user_path(args.state)
+    seen = ledger.load_state(path)
+    with browser(base, cfg.site, headless=True) as ctx:
+        try:
+            lines, state, ledgers = ledger.run_lines(
+                getter(ctx, cfg.site), cfg.term, now, tz, seen, args.open, cfg.skip
+            )
+        except d2l.NoSession:
+            print(NEEDS_LOGIN + last_confirmed(base, cfg), file=sys.stderr)
+            return 3
+    items = sum(len(x.items) for x in ledgers)
+    new = sum(1 for line in lines if line.startswith("ITEM ") and ":: NEW" in line)
+    first = " (first recorded run: nothing is marked NEW)" if seen is None else ""
+    print(f"{cfg.site}: {len(ledgers)} courses, {items} items, {new} NEW{first}")
+    print("\n".join(lines))
+    if args.record:
+        try:
+            ledger.save_state(path, state)
+        except OSError as exc:
+            print(f"schole: could not save {path}: {exc}", file=sys.stderr)
+            return 1
+        print(f"recorded {path}")
+    return 0
+
+
+def push(alerts: Path, site: str, item: Any, line: str, why: str = "needs login") -> bool:
+    """Append one wake line; False, said on stderr, when the alerts file cannot be written."""
+    try:
+        remind.alert(alerts, site, item, line, why)
+    except OSError as exc:
+        print(f"schole: could not write {alerts}: {exc}", file=sys.stderr)
+        return False
+    return True
+
+
+def _saved_site(base: Path) -> str:
+    """The site schole.toml names, for a push link when the file does not load as settings."""
+    try:
+        site = (config.raw(base) or {}).get("site")
+        return config.check_site(site) if isinstance(site, str) else ""
+    except config.ConfigError:
+        return ""
+
+
+def remind_cmd(args: argparse.Namespace) -> int:
+    base = config.home()
+    todo_path = args.needs_you or os.environ.get("SCHOLE_NEEDS_YOU") or None
+    alerts_path = args.alerts or os.environ.get("SCHOLE_ALERTS") or None
+    todo = user_path(todo_path) if todo_path else None
+    alerts = user_path(alerts_path) if alerts_path else None
+    sent_path = remind.state_path()
+    sent, seen = remind.load_state(sent_path)
+    if todo is None and not args.dry_run:
+        print("schole: no --needs-you (or SCHOLE_NEEDS_YOU): printing only, nothing recorded.")
+        args.dry_run = True
+    failure, code, fix = None, 0, "run `schole-remind` by hand to see why"
+    ledgers: list[ledger.CourseLedger] = []
+    led_state: dict[str, str] = {}
+    try:  # a schole.toml that does not load (a malformed skip entry) is a failed read too
+        cfg: config.Config | None = config.load(base)
+    except config.ConfigError as exc:
+        cfg = None
+        failure, code = f"has a bad setting ({d2l.clean(exc, 300)})", 1
+        fix = "fix it, then run `schole-remind --dry-run` to check"
+        print(f"schole: {exc}", file=sys.stderr)
+    tz = config.zone(cfg)
+    now = datetime.now(tz)
+    today = now.date()
+    try:
+        if cfg is not None:
+            with browser(base, cfg.site, headless=True) as ctx:
+                _, led_state, ledgers = ledger.run_lines(
+                    getter(ctx, cfg.site), cfg.term, now, tz, seen, skip=cfg.skip
+                )
+    except d2l.NoSession:
+        failure, code, fix = "needs login", 3, "run `!schole-login`"
+        print(NEEDS_LOGIN + last_confirmed(base, cfg), file=sys.stderr)
+    except d2l.SiteError as exc:
+        failure, code = f"could not be read ({d2l.clean(exc, 120)})", 4
+        print(f"schole: the course site failed ({exc}).", file=sys.stderr)
+    except Exception as exc:  # the browser, the network or the allowlist: still a missed read
+        if not (is_browser_error(exc) or isinstance(exc, PermissionError)):
+            raise
+        why = browser_failure(exc) if is_browser_error(exc) else str(exc)
+        failure, code = f"could not be read ({d2l.clean(why, 120)})", 4
+        print(f"schole: {why}", file=sys.stderr)
+    if failure is None and ledgers and all(len(x.failed) == len(ledger.KINDS) for x in ledgers):
+        failure, code = "could not be read (every list failed)", 4  # a closed browser, say
+    if failure is None and not ledgers:
+        failure, code = "found no course for the term", 5
+        term = cfg.term if cfg else ""
+        fix = f"check the term code ({term!r}) with `!schole-login --term <code>`"
+    if failure is not None:
+        line = remind.login_line(failure, fix)
+        print(f"LINE {line}")
+        first = sent.get(remind.LOGIN_KEY, {}).get("pushed") != today.isoformat()
+        if alerts is not None and first:
+            print(f"PUSH {line}")
+        if args.dry_run:
+            return code
+        done = "no to-do file"
+        if todo is not None:
+            done = remind.rewrite(todo, lambda t: remind.set_line(t, remind.LOGIN_KEY, line))
+            if done not in ("written", "unchanged"):
+                print(f"schole: the to-do file was not changed: {done}", file=sys.stderr)
+                return code  # nothing recorded, so the next run writes and pushes again
+        sent[remind.LOGIN_KEY] = {**sent.get(remind.LOGIN_KEY, {}), "stage": "failing"}
+        site = cfg.site if cfg else _saved_site(base)
+        if alerts is not None and first and push(alerts, site, None, line, failure):
+            sent[remind.LOGIN_KEY]["pushed"] = today.isoformat()
+        try:  # recorded before anything more is printed: a closed pipe cannot undo it
+            remind.save_state(sent_path, sent, seen)
+        except OSError as exc:
+            print(f"schole: could not save the state: {exc}", file=sys.stderr)
+        print(f"{todo}: {done}")
+        return code
+    assert cfg is not None  # a settings failure returned above
+    p = remind.plan(ledgers, seen, sent, now, tz)
+    # A good read drops the login line whether or not the state remembers writing it: the file
+    # is what the user reads, and the two drift (a reset state, a write that failed).
+    try:
+        text = todo.read_text(encoding="utf-8") if todo is not None else ""
+        shown = remind.MARK.format(remind.LOGIN_KEY) in text
+    except (OSError, UnicodeError):
+        shown = False
+    if remind.LOGIN_KEY in p.state or shown:
+        p.lines[remind.LOGIN_KEY] = None
+        p.state.pop(remind.LOGIN_KEY, None)
+    for key, line in p.lines.items():
+        print(f"LINE {line}" if line is not None else f"DROP {key}")
+    for _, line in p.pushes:
+        print(f"PUSH {line}")
+    fails = [x for x in ledgers if x.failed]
+    for x in fails:
+        print(f"APIFAIL {d2l.clean(x.course.name)} :: " + " ".join(x.failed.values()))
+    if args.dry_run:
+        return 0
+    if todo is not None:
+
+        def change(text: str) -> str | None:
+            for key, line in p.lines.items():
+                new = remind.set_line(text, key, line)
+                if new is None:
+                    return None
+                text = new
+            return text
+
+        done = remind.rewrite(todo, change)
+        if done not in ("written", "unchanged"):
+            print(f"schole: nothing recorded, so the next run tries again: {done}", file=sys.stderr)
+            return 1
+    if alerts is not None:
+        for item, line in p.pushes:
+            if push(alerts, cfg.site, item, line):
+                p.pushed(item.key, today.isoformat())
+    try:  # recorded before anything more is printed: a closed pipe cannot undo it
+        remind.save_state(sent_path, p.state, led_state)
+    except OSError as exc:
+        print(f"schole: could not save the state: {exc}", file=sys.stderr)
+        return 1
+    if todo is not None:
+        print(f"{todo}: {done}")
     return 0
 
 
@@ -307,16 +594,55 @@ def main(argv: list[str] | None = None) -> int:
         epilog=FETCH_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    ft.add_argument("--list", action="store_true", required=True, help="list; downloads nothing")
-    ft.add_argument("--classes", help="folder of class repos to compare file titles against")
+    mode = ft.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--list", action="store_true", help="list; downloads nothing")
+    mode.add_argument(
+        "--download",
+        action="store_true",
+        help="download new and updated files and announcements into each class repo's mycourses/",
+    )
+    ft.add_argument("--classes", help="folder of class repos (required with --download)")
     ft.add_argument("--state", help="state file; default under ~/.local/state/schole")
     ft.add_argument("--record", action="store_true", help="save what the list showed as seen")
+    ft.add_argument("--dry-run", action="store_true", help="with --download: write nothing")
+    ft.add_argument(
+        "--all",
+        action="store_true",
+        help="with --download: on the first run, download the files already on the site too",
+    )
+    ld = sub.add_parser(
+        "ledger",
+        prog="schole-ledger",
+        help="every assignment, quiz, discussion and event with its due date and state",
+        description="Every dropbox, quiz, discussion topic and calendar event in every current "
+        "course, with its due date (or 'due date missing') and your own state.",
+        epilog=LEDGER_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ld.add_argument("--open", action="store_true", help="only items not known to be done")
+    ld.add_argument("--record", action="store_true", help="save what was listed as seen")
+    ld.add_argument("--state", help="state file; default under ~/.local/state/schole")
+    rm = sub.add_parser(
+        "remind",
+        prog="schole-remind",
+        help="the daily reminder run: due-soon lines in a to-do file and a due-day push",
+        description="Keep one line per open course item in a to-do file as it nears its due date.",
+        epilog=REMIND_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    rm.add_argument("--needs-you", help="the to-do file with a 'Needs you' heading")
+    rm.add_argument("--alerts", help="JSON-lines file to append a wake line to on a due day")
+    rm.add_argument("--dry-run", action="store_true", help="print only; write and record nothing")
     args = parser.parse_args(argv)
     try:
+        if args.cmd == "remind":
+            return remind_cmd(args)
+        if args.cmd == "ledger":
+            return ledger_cmd(args)
         if args.cmd == "fetch":
-            return fetch_list(args)
+            return fetch_download(args) if args.download else fetch_list(args)
         return login(args) if args.cmd == "login" else sweep(args)
-    except fetch.StateError as exc:
+    except state.StateError as exc:
         print(f"schole: {exc}", file=sys.stderr)
         return 1
     except config.ConfigError as exc:

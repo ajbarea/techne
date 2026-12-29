@@ -114,8 +114,10 @@ jobs:
   full:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    # At 16 shards the slowest took 42 min on 2026-11-04, and 10 of 16 ran past 60 on 2026-11-18.
-    timeout-minutes: 60
+    # At 16 shards all 16 ran past 60 min (71.4-125.0 min) and 2 of 16 hit the 120-min limit on
+    # 2026-12-23 (run 51362052625). 32 shards halves each shard's mutant work (~45-65 min);
+    # the extra 16 startups add ~66 runner-min (~1,710 vs 1,644 runner-min).
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       # 16 at a time leaves room under the account's 40 concurrent jobs (Pro) for other repos' CI.
@@ -131,11 +133,12 @@ jobs:
 
       # A step limit under the job's: a long shard stops here, its own step named, and the steps
       # after it keep their time.
-      - name: Mutate shard ${{ matrix.shard }} of 32
-        timeout-minutes: 55
+      - name: Mutate shard ${{ matrix.shard }} of ${{ strategy.job-total }}
+        timeout-minutes: 115
         env:
           SHARD: ${{ matrix.shard }}
-        run: uv run --no-sync python scripts/mutation.py --shard "$SHARD/32" --no-confirm --out "mutation-$SHARD.json" --report-only
+          TOTAL: ${{ strategy.job-total }}
+        run: uv run --no-sync python scripts/mutation.py --shard "$SHARD/$TOTAL" --no-confirm --out "mutation-$SHARD.json" --report-only
 
       # Also when the shard failed or was stopped: the results file holds every finished mutant.
       - if: always()

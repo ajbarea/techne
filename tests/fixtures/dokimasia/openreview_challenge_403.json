@@ -1,0 +1,9 @@
+{
+  "name": "ChallengeRequiredError",
+  "message": "Challenge verification required (2026-12-11-1681859)",
+  "status": 403,
+  "details": {
+    "challengeUrl": "https://openreview.net/challenge?redirect=https%3A%2F%2Fapi2.openreview.net%2Fnotes%3Fid%3D0xAz4cvIiY",
+    "reqId": "2026-12-11-1681859"
+  }
+}

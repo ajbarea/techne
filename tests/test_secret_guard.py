@@ -17,7 +17,7 @@ import string
 import subprocess
 
 import pytest
-from conftest import HOOK_PYTHON, hook_env
+from conftest import HOOK_PYTHON, assert_log_line, hook_env
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 GUARDS = ROOT / "plugins" / "phylax" / "hooks" / "git_guards.py"
@@ -114,8 +114,19 @@ def test_add_then_commit_in_one_command_is_refused_and_the_index_is_untouched(re
     assert why and "cfg.py:1" in why and "github-pat" in why and value not in why
     assert _git(repo, "status", "--porcelain") == "?? cfg.py\n"
     [event] = catches(state)
-    assert event["outcome"] == "blocked" and event["kind"] == "commit"
-    assert event["agent"] == "Explore" and event["findings"][0]["file"] == "cfg.py"
+    assert event["findings"][0]["file"] == "cfg.py"
+    assert_log_line(
+        event,
+        level="WARN",
+        target="phylax.secret_gate",
+        event="secret_gate.blocked",
+        message="block_secrets refused a commit: a secret was found",
+        kind="commit",
+        repo=str(repo),
+        agent="Explore",
+        engine="gitleaks",
+        findings=event["findings"],
+    )
     assert value not in (state / "phylax" / "secret-gate.jsonl").read_text()
 
 
@@ -228,7 +239,19 @@ def test_no_scanner_installed_refuses_and_logs_it(repo, state, tmp_path):
     _git(repo, "add", "a.txt")
     why = run_guard("git commit -m x", repo, state, extra_env={"PATH": only(empty)})
     assert why and "no verdict" in why and "install gitleaks" in why
-    assert catches(state)[0]["outcome"] == "no_verdict"
+    [event] = catches(state)
+    assert "install gitleaks" in event["reason"]
+    assert_log_line(
+        event,
+        level="ERROR",
+        target="phylax.secret_gate",
+        event="secret_gate.no_verdict",
+        message="block_secrets refused a commit: the scan gave no verdict",
+        kind="commit",
+        repo=str(repo),
+        agent="Explore",
+        reason=event["reason"],
+    )
     assert denial_guards(state) == [SECRETS]
 
 

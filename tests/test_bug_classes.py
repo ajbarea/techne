@@ -23,16 +23,24 @@ FIELD_RE = re.compile(r"^- \*\*(\w+):\*\* (\S.*)$")
 FIELDS = ("Symptom", "Question", "Guard", "Incidents")
 # A class whose guard became a mechanical check also says which check, last.
 RETIRED = "Retired"
+# The last prune pass that kept the class (techne cleanup check, `rules` part).
+REVIEWED = "Reviewed"
 DATE_RE = re.compile(r"\b20\d\d-\d\d(?:-\d\d)?\b")
 # Incidents are `where (YYYY-MM[-DD]): what happened`, joined by "; ".
 INCIDENT_RE = re.compile(r"^(?P<where>[^;():]+?) \((?P<date>20\d\d-\d\d(?:-\d\d)?)\): \S")
 NONE_RECORDED = "none recorded."
 MAX_INCIDENTS = 3
 # The catalog ships in a public repo: an incident names one of these public repos, or
-# describes a private one ("a private rm-approval hook") without naming it.
-PUBLIC_REPOS = {"techne", "pharos", "sphragis", "klepsydra", "kourai"}
+# describes a private one ("a private rm-approval hook") without naming it. foldback.sh gives the
+# same list to the session that writes incidents, and stops when a repo on it is not public.
+PUBLIC_LIST = SKILL_DIR / "scripts" / "public-repos.txt"
+PUBLIC_REPOS = {
+    line
+    for line in PUBLIC_LIST.read_text(encoding="utf-8").splitlines()
+    if line[:1] not in ("#", "")
+}
 # Where an incident happened: a public repo with an optional PR, round and short label
-# ("techne#189 r1 to r18", "kourai a2a-sdk 1.0"), "a private ..." or a listed host.
+# ("techne#189 r1 to r18", "pharos a2a-sdk 1.0"), "a private ..." or a listed host.
 PUBLIC_WHERE_RE = re.compile(r"^(?P<repo>[a-z0-9-]+)(?:#\d+)?(?: r\d+(?: to r\d+)?)?(?: [\w.-]+)*$")
 HOSTS = {"a WSL workstation"}
 # A `name#N` reference anywhere in a class must name a public repo.
@@ -86,8 +94,12 @@ def problems(entry: dict) -> list[str]:
     """What is wrong with one parsed class; empty when it is well formed."""
     found = []
     names = tuple(name for name, _ in entry["fields"])
-    if names not in (FIELDS, (*FIELDS, RETIRED)):
-        found.append(f"fields {names} are not {FIELDS}, optionally then {RETIRED}")
+    allowed = (FIELDS, (*FIELDS, REVIEWED), (*FIELDS, RETIRED), (*FIELDS, REVIEWED, RETIRED))
+    if names not in allowed:
+        found.append(f"fields {names} are not {FIELDS}, optionally then {REVIEWED}, then {RETIRED}")
+    reviewed = dict(entry["fields"]).get(REVIEWED)
+    if reviewed is not None and not re.fullmatch(r"20\d\d-\d\d-\d\d", reviewed):
+        found.append(f"Reviewed {reviewed!r} is not a YYYY-MM-DD date")
     incidents = dict(entry["fields"]).get("Incidents", "")
     if incidents == NONE_RECORDED:
         if entry["number"] is None:
@@ -126,8 +138,16 @@ def test_catalog_has_classes(classes):
 
 
 def test_every_class_is_well_formed(classes):
-    for entry in classes:
-        assert problems(entry) == [], entry["slug"]
+    # Every problem at once: the fold-back's repair session gets this output, and one try.
+    found = [f"{entry['slug']}: {problem}" for entry in classes for problem in problems(entry)]
+    if found:
+        pytest.fail("\n".join(found), pytrace=False)
+
+
+def test_the_list_of_public_repos_holds_names_an_incident_can_carry():
+    assert PUBLIC_REPOS
+    for repo in PUBLIC_REPOS:
+        assert problems(_entry(**{**GOOD, "Incidents": f"{repo}#1 (2026-10): y."})) == [], repo
 
 
 def test_slugs_are_unique(classes):
@@ -196,7 +216,7 @@ def test_a_malformed_or_unpublishable_incident_is_a_problem(incidents):
     [
         "a private rm-approval hook r1 (2026-10-21): x",
         "pharos (2026-08): x; techne#189 r2 (2026-10-21): y",
-        "techne#189 r1 to r18 (2026-10-21): x; kourai a2a-sdk 1.0 (2026-04-29): y",
+        "techne#189 r1 to r18 (2026-10-21): x; pharos a2a-sdk 1.0 (2026-04-29): y",
         "a WSL workstation (2026-10-21): x; a private MCP server's CI (2026-07-04): y",
     ],
 )
@@ -228,7 +248,8 @@ def test_catalog_stays_within_its_declared_budget():
     text = CATALOG.read_text(encoding="utf-8")
     budget = BUDGET_RE.search(text)
     assert budget, "the catalog declares no word budget"
-    assert len(text.split()) <= int(budget.group(1))
+    words, most = len(text.split()), int(budget.group(1))
+    assert words <= most, f"the catalog has {words} words, {words - most} over its budget of {most}"
 
 
 @pytest.mark.parametrize("doc", [SKILL, DOCS_PAGE, CATALOG], ids=lambda p: p.name)
@@ -237,3 +258,45 @@ def test_every_class_named_in_prose_exists(classes, doc):
     named = set(CLASS_REF_RE.findall(doc.read_text(encoding="utf-8")))
     assert named, f"{doc.name} names no class"
     assert named <= slugs, sorted(named - slugs)
+
+
+def _section(text: str, heading: str) -> str:
+    level = len(heading) - len(heading.lstrip("#"))
+    pattern = rf"^{re.escape(heading)}\n(.*?)(?=^#{{1,{level}}} |\Z)"
+    match = re.search(pattern, text, re.S | re.M)
+    assert match, f"missing section: {heading}"
+    return match.group(1)
+
+
+def test_skill_defines_author_once_and_uses_strict_engine_signals():
+    skill = SKILL.read_text(encoding="utf-8")
+    phase5 = _section(skill, "### Phase 5 — Post the distilled summary")
+    loop = _section(skill, "## When the review loop ends")
+    stop_line = next(ln for ln in loop.splitlines() if ln.startswith("- **Write the stop down.**"))
+    auth = _section(skill, "### Only on someone else's PR")
+
+    # Phase 5 and Write the stop down defer to Author rather than who opened the PR.
+    assert "opened" not in phase5
+    assert "opened" not in stop_line
+    assert "Author" in phase5 and "Only on someone else's PR" in phase5
+    assert "Author" in stop_line and "Only on someone else's PR" in stop_line
+
+    # Engine-author detection uses only the invoker or fixed markers, never bare mentions,
+    # and is scoped to solo repos with Copilot CLI narrowed from cloud agent.
+    assert "names such an engine" not in auth
+    assert "`agy/`" in auth
+    assert "`Engine:" in auth
+    assert "invoker" in auth
+    assert "mention" in auth and "not** count" in auth
+    assert "repo_kind.py" in auth and "solo" in auth
+    assert "Copilot CLI" in auth and "copilot-swe-agent" in auth
+
+
+def test_docs_page_what_it_posts_covers_engine_author():
+    docs = DOCS_PAGE.read_text(encoding="utf-8")
+    posts = _section(docs, "## What it posts")
+    assert "someone else opened the PR" not in posts
+    assert "`agy`" in posts and "Copilot CLI" in posts
+    assert "`agy/`" in posts and "`Engine:" in posts
+    assert "mention does not count" in posts
+    assert "solo repo" in posts and "team repo" in posts

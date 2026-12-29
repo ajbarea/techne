@@ -5,16 +5,22 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 
 import pytest
 from conftest import (
     DOCTOR_LIB,
     EMAIL,
+    HOOK_PYTHON,
     MACHINE_PATH,
     ROOT,
+    SESSION_FILE,
     _load,
+    claude_session,
+    claude_stub,
     doctor_lines,
+    followed_session,
     run_doctor,
     stub_dir,
 )
@@ -33,12 +39,15 @@ OPTIONS = (
     "block_pkill_full",
     "require_subagent_model",
     "email_greeting",
+    "check_sent_drafts",
     "restart_on_update",
     "budget_mode",
 )
+INSTALLED = [{"id": "phylax@techne", "enabled": True, "installPath": str(PLUGIN)}]
+CLAUDE = claude_stub(INSTALLED)
 STUBS = {
-    "python3": "echo 3.9.6",
-    "claude": "echo '2.1.296 (Claude Code)'",
+    "python3": f'exec {shlex.quote(HOOK_PYTHON)} "$@"',  # the hooks run on it
+    "claude": CLAUDE,
     "tmux": "echo 'tmux 3.4'",
     "gitleaks": "echo 8.30.1",
 }
@@ -56,20 +65,25 @@ def args(**on):
 
 @pytest.fixture
 def env(tmp_path):
-    proc = tmp_path / "proc"
-    proc.mkdir()
-    runtime = tmp_path / "run"
+    runtime, system = tmp_path / "run", tmp_path / "system"
     runtime.mkdir()
-    return {"PHYLAX_RESTART_PROC": str(proc), "XDG_RUNTIME_DIR": str(runtime)}
+    return {
+        "PHYLAX_RESTART_PROC": str(system),  # as doctor() makes it
+        "PHYLAX_RESTART_SESSIONS": str(system / "sessions"),
+        "XDG_RUNTIME_DIR": str(runtime),
+    }
 
 
 def doctor(tmp_path, argv, env, stubs=STUBS, links=("git",), extra=None):
+    system = tmp_path / "system"
     proc = run_doctor(
         DOCTOR,
         *argv,
-        path=stub_dir(tmp_path, stubs, links),
+        f"project={tmp_path}",
+        path=stub_dir(tmp_path, stubs, (*links, "cat", "grep")),  # what the hooks' shell runs
         home=tmp_path,
-        env={**env, **(extra or {})},
+        env={**env, **claude_session(system, CLAUDE), **(extra or {})},
+        proc=system,
     )
     return proc, doctor_lines(proc)
 
@@ -83,6 +97,10 @@ def test_all_off_is_ready_and_checks_nothing_else(tmp_path, env):
     assert proc.returncode == 0
     assert all(found[k][0] == "n/a" for k in OPTIONS)
     for name in (
+        "hooks-file",
+        "hooks-on",
+        "installed",
+        "ggshield",
         "mod",
         "fail-closed",
         "python3",
@@ -90,6 +108,7 @@ def test_all_off_is_ready_and_checks_nothing_else(tmp_path, env):
         "proc",
         "launcher",
         "claude",
+        "session-file",
         "state-dir",
         "budget",
         "denied-calls",
@@ -119,6 +138,10 @@ def test_a_value_the_hooks_do_not_read_as_true_is_named_and_off(tmp_path, env, o
     assert status == "n/a" and detail.startswith(f"set to {value!r}") and "so off" in detail
     # Nothing the option needs is checked, since it is off.
     for name in (
+        "hooks-file",
+        "hooks-on",
+        "installed",
+        "ggshield",
         "mod",
         "fail-closed",
         "python3",
@@ -126,6 +149,7 @@ def test_a_value_the_hooks_do_not_read_as_true_is_named_and_off(tmp_path, env, o
         "proc",
         "launcher",
         "claude",
+        "session-file",
         "state-dir",
         "budget",
         "denied-calls",
@@ -153,7 +177,7 @@ def test_guards_on_needs_python3_and_git(tmp_path, env):
 def test_a_shape_guard_needs_python3_only(tmp_path, env, option):
     proc, found = doctor(tmp_path, args(**{option: True}), env, links=())
     assert proc.returncode == 0
-    assert found[option] == ("ok", "on")
+    assert found[option][0] == "ok" and found[option][1].startswith("on and working: ")
     assert found["python3"][0] == "ok"
     assert found["git"][0] == "n/a" and found["mod"][0] == "n/a"
 
@@ -161,7 +185,7 @@ def test_a_shape_guard_needs_python3_only(tmp_path, env, option):
 def test_subagent_model_needs_python3_only(tmp_path, env):
     proc, found = doctor(tmp_path, args(require_subagent_model=True), env, links=())
     assert proc.returncode == 0
-    assert found["require_subagent_model"] == ("ok", "on")
+    assert found["require_subagent_model"][0] == "ok"
     assert found["python3"][0] == "ok"
     assert found["git"][0] == "n/a" and found["mod"][0] == "n/a"
     old = {**STUBS, "python3": "echo 3.8.10"}
@@ -170,13 +194,15 @@ def test_subagent_model_needs_python3_only(tmp_path, env):
 
 
 def test_old_claude_code_falls_back_to_the_command_hook(tmp_path, env):
-    old = {**STUBS, "claude": "echo '2.1.200 (Claude Code)'"}
+    old = {**STUBS, "claude": claude_stub(INSTALLED, "2.1.200")}
     proc, found = doctor(tmp_path, args(block_attribution_trailers=True), env, stubs=old)
     assert proc.returncode == 0 and found["mod"][0] == "optional"
     assert "  fix: claude update" in proc.stdout.splitlines()
     no_claude = {k: v for k, v in STUBS.items() if k != "claude"}
     proc, found = doctor(tmp_path, args(block_attribution_trailers=True), env, stubs=no_claude)
-    assert proc.returncode == 0 and found["mod"][0] == "optional"
+    assert found["mod"][0] == "optional"
+    # The program this session runs says which copy of phylax it has, so PATH does not matter.
+    assert proc.returncode == 0 and found["installed"][0] == "ok"
 
 
 @pytest.mark.parametrize(
@@ -184,7 +210,7 @@ def test_old_claude_code_falls_back_to_the_command_hook(tmp_path, env):
     [
         ("2.1.286", "optional", "predates mods"),
         ("2.1.287", "optional", "worktree subagents"),
-        ("2.1.288", "ok", "loads the guard mod"),
+        ("2.1.288", "ok", "can load the guard mod"),
     ],
 )
 def test_mod_line_names_what_each_version_does(tmp_path, env, version, state, says):
@@ -223,12 +249,14 @@ WT = {"WSL_DISTRO_NAME": "Ubuntu", "WT_SESSION": "abc", "TECHNE_DOCTOR_WSL": "1"
 
 
 def test_launcher_ok_inside_tmux(tmp_path, env):
+    followed_session(tmp_path / "run")
     proc, found = doctor(tmp_path, args(restart_on_update=True), env, extra={"TMUX_PANE": "%3"})
     assert found["launcher"][0] == "ok" and "tmux" in found["launcher"][1]
     assert proc.returncode == 0
 
 
 def test_launcher_ok_inside_windows_terminal_under_wsl(tmp_path, env):
+    followed_session(tmp_path / "run")
     stubs = {**NO_TMUX, "wt.exe": "exit 0"}
     proc, found = doctor(tmp_path, args(restart_on_update=True), env, stubs=stubs, extra=WT)
     assert found["launcher"][0] == "ok" and "Windows Terminal" in found["launcher"][1]
@@ -309,6 +337,78 @@ def test_state_dir_is_read_only_and_judged_by_state_ok(tmp_path, env):
     assert f"  fix: rm {path}" in proc.stdout.splitlines()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write anywhere")
+@pytest.mark.parametrize("runtime", ["gone", "locked", "rel", "a file"])
+def test_a_state_dir_that_cannot_be_made_is_missing(tmp_path, env, runtime):
+    """The hook would do nothing, and say nothing."""
+    (tmp_path / "locked").mkdir(mode=0o500)
+    # The hook starts in whatever folder the session is in, so one it made here is no use there.
+    (tmp_path / "rel" / os.path.basename(state_dir(env))).mkdir(parents=True, mode=0o700)
+    (tmp_path / "a file").write_text("")
+    where = runtime if runtime == "rel" else str(tmp_path / runtime)
+    proc, found = doctor(
+        tmp_path, args(restart_on_update=True), env, extra={"XDG_RUNTIME_DIR": where}
+    )
+    assert proc.returncode == 1 and found["state-dir"][0] == "missing"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may write anywhere")
+def test_a_state_dir_the_hook_cannot_write_is_missing(tmp_path, env):
+    os.mkdir(state_dir(env), 0o500)
+    proc, found = doctor(tmp_path, args(restart_on_update=True), env)
+    assert found["state-dir"][0] == "missing"
+    assert f"  fix: chmod 700 {state_dir(env)}" in proc.stdout.splitlines()
+
+
+def test_the_session_file_is_looked_for_where_the_hook_looks(tmp_path, env):
+    """In the config folder of the session, and only when it is about this session."""
+    del env["PHYLAX_RESTART_SESSIONS"]
+    config = {"CLAUDE_CONFIG_DIR": str(tmp_path / "work")}
+    followed_session(tmp_path / "run")
+
+    def line(folder, extra, **over):
+        path = tmp_path / folder / "sessions" / "42.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({**SESSION_FILE, **over}))
+        _, found = doctor(tmp_path, args(restart_on_update=True), env, extra=extra)
+        path.unlink()
+        return found["session-file"]
+
+    assert line("work", config) == ("ok", str(tmp_path / "work" / "sessions" / "42.json"))
+    assert line(".claude", {})[0] == "ok"
+    assert line(".claude", config)[0] == line("work", {})[0] == "missing"
+    assert line(".claude", {}, sessionId="another")[0] == "missing"
+    assert line(".claude", {}, procStart="8")[0] == "missing"
+
+
+def test_a_relative_config_folder_is_missing(tmp_path, env):
+    """The hook finds nothing there once the session stands in another folder."""
+    del env["PHYLAX_RESTART_SESSIONS"]
+    path = tmp_path / "work" / "sessions" / "42.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(SESSION_FILE))
+    extra = {"CLAUDE_CONFIG_DIR": os.path.relpath(tmp_path / "work")}
+    proc, found = doctor(tmp_path, args(restart_on_update=True), env, extra=extra)
+    assert proc.returncode == 1 and found["session-file"][0] == "missing"
+    assert "CLAUDE_CONFIG_DIR is a relative path" in found["session-file"][1]
+
+
+@pytest.mark.parametrize(
+    ("lost", "status", "says"),
+    [
+        (None, "ok", "42.json"),
+        ("a turn never reached transcript 'x'", "missing", "restarts this session: a turn never"),
+        ("no record", "missing", "phylax has no full record"),
+    ],
+)
+def test_a_session_the_hook_never_restarts_is_missing(tmp_path, env, lost, status, says):
+    """`ready` would promise a restart that never comes."""
+    if lost != "no record":
+        followed_session(tmp_path / "run", lost)
+    _, found = doctor(tmp_path, args(restart_on_update=True), env)
+    assert found["session-file"][0] == status and says in found["session-file"][1]
+
+
 def test_running_the_doctor_leaves_no_bytecode(tmp_path, env):
     plugin = tmp_path / "plugin" / "phylax"
     shutil.copytree(
@@ -326,7 +426,7 @@ def test_running_the_doctor_leaves_no_bytecode(tmp_path, env):
     proc = run_doctor(
         script,
         *argv,
-        path=stub_dir(tmp_path, STUBS, ("git",)),
+        path=stub_dir(tmp_path, STUBS, ("git", "cat", "grep")),
         home=tmp_path,
         env={**env, "PYTHONDONTWRITEBYTECODE": ""},
     )
@@ -529,7 +629,8 @@ def test_email_timezone_check(name, status):
     assert status == "ok" or any("email_timezone" in f for f in check.fixes)
 
 
-def test_email_timezone_is_na_while_the_greeting_is_off():
+def test_email_timezone_is_na_while_the_greeting_is_off(monkeypatch):
+    monkeypatch.delenv("CLAUDE_PID", raising=False)  # the session these tests may run in
     m = _doctor_module()
     platform = m.d.Platform("other", False)
     found = {c.name: c for c in m.checks(platform, m.parse_options([]), m.parse_values([]))}
@@ -548,6 +649,12 @@ def test_email_timezone_is_na_while_the_greeting_is_off():
 def test_fail_closed_line_skips_the_warning_guard_that_never_refuses(tmp_path, env):
     _, found = doctor(tmp_path, args(warn_main_checkout_commit=True), env)
     assert found["fail-closed"][0] == "n/a"
+
+
+def test_the_drafts_check_needs_python_and_logs_but_cannot_fail_closed(tmp_path, env):
+    _, found = doctor(tmp_path, args(check_sent_drafts=True), env)
+    assert found["fail-closed"][0] == "n/a"
+    assert found["python3"][0] == found["denied-calls"][0] == "ok"
 
 
 def test_denied_calls_counts_this_weeks_denials_and_next_calls(tmp_path, monkeypatch):

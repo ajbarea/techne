@@ -45,23 +45,26 @@ Skills ship as plugins: `techne` for work in a code repo, `graphe` for documents
 
 | Skill | Purpose |
 |---|---|
+| [`techne:periegesis`](periegesis.md) | Walks the user through a live app in a shared browser to find UX friction, records a friction log apart from machine checks, and files ranked issues. |
 | [`techne:theoros`](theoros.md) | Starts an observed live dev session: Claude drives the REPL in a named tmux session; you spectate read-only via `tmux attach -r`. |
 
 ## Documents (graphe)
 
 | Skill | Purpose |
 |---|---|
+| [`graphe:mentor`](mentor.md) | Prepares one checked local page before a meeting or talk: questions to ask, an opening to say aloud, likely questions with answers, each person's news, and open topics carried over from last time. |
 | [`graphe:paper`](paper.md) | Scaffolds a new paper dir (LaTeX + results-harvest + shared bib + portfolio row) in a papers-style monorepo so it builds on day one. |
 | [`graphe:paper-review`](paper-review.md) | Pre-submission novelty + reviewer pass: grounds every novelty/claim verdict in retrieved prior work, flags related-work gaps, and surfaces lab-overlap for disclosure. |
 | [`graphe:latex`](latex.md) | Builds a LaTeX document and gates it on its log, its PDF, and the assignment it answers; a clean `latexmk` exit is not the signal. |
 | [`graphe:pdf`](pdf.md) | Renders markdown to print-quality PDFs through a Typst template, then verifies fonts and content against the source. |
 | [`graphe:slides`](slides.md) | Builds and gates a talk deck: an animated web deck on GitHub Pages from a starter, checked for titles, contrast, alt text, missing files and phone fit, then rendered and published. |
+| [`graphe:vids`](vids.md) | Makes a short video in Google Vids with your AI avatar: script and lint, one checked take per clip, animated overlays and word captions, a song, and a final mix gated on its transcript. |
 
 ## Bibliographies (dokimasia)
 
 | Skill | Purpose |
 |---|---|
-| [`dokimasia:check`](check.md) | Lints any `.bib` or hand-written `thebibliography` offline, verifies it against arXiv and Crossref telling a failed lookup from a wrong entry, and checks every cited key rendered. |
+| [`dokimasia:check`](check.md) | Lints any `.bib` or hand-written `thebibliography` offline, verifies it against arXiv, Crossref and OpenReview telling a failed lookup from a wrong entry, and checks every cited key rendered. |
 
 ## Ideas (heuresis)
 
@@ -83,6 +86,12 @@ Skills ship as plugins: `techne` for work in a code repo, `graphe` for documents
 | [`schole:courses`](courses.md) | New announcements and content, what is due, and what came due unsubmitted on a Brightspace (D2L) course site. Read-only. |
 | [`schole:setup`](schole-setup.md) | Installs the browser and signs you in to the course site once. |
 
+## Usage budget (phylax)
+
+| Skill | Purpose |
+|---|---|
+| [`phylax:budget`](phylax-budget.md) | Pauses or resumes budget mode for interactive sessions, or shows where it stands. |
+
 ## Setup
 
 | Skill | Purpose |
@@ -90,6 +99,6 @@ Skills ship as plugins: `techne` for work in a code repo, `graphe` for documents
 | [`techne:setup`](techne-setup.md) | Checks what the techne skills need on this machine and prints each fix. |
 | [`graphe:setup`](graphe-setup.md) | Checks TeX Live, poppler, Chromium and the other document tools. |
 | [`heuresis:setup`](heuresis-setup.md) | Checks uv, git and the optional `gh`, creates the ideas repository, and lists the search keys that are set. |
-| [`phylax:setup`](phylax-setup.md) | Shows which phylax options are on and checks what they need. |
+| [`phylax:setup`](phylax-setup.md) | Proves that each phylax option that is on works, and checks what it needs. |
 | [`epistole:setup`](epistole-setup.md) | Creates the Google OAuth client and signs each Gmail account in. |
 | [`schole:setup`](schole-setup.md) | Installs the browser and signs you in to the course site once. |

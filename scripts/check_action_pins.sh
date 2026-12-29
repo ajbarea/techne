@@ -1,13 +1,11 @@
 #!/bin/bash
 # Guard: every remote GitHub Actions `uses:` ref in .github/workflows/ and in the
-# .github-template/ starter workflows must be pinned to a full 40-char commit SHA. Mutable tags let anyone with write access
-# repoint a tag at a malicious commit (tj-actions/changed-files, 2025-03, ~23k
-# repos). The trailing `# vX.Y.Z` comment is kept for readability and bumped by
-# Dependabot. Local (`./…`) and `docker://…` refs are exempt. Dependabot never
-# reads .github-template/, so each starter must also match the live workflow of
-# the same name exactly, or its pins would rot unseen. A workflow a skill ships under
-# plugins/*/skills/*/templates/ is checked the same way, action by action: each pin must
-# equal the one a live workflow uses for that action.
+# .github-template/ starter workflows must be pinned to a full 40-char commit SHA, since anyone
+# with write access can repoint a mutable tag at a malicious commit. The trailing `# vX.Y.Z`
+# comment is bumped by Dependabot. Local (`./…`) and `docker://…` refs are exempt. Dependabot
+# never reads .github-template/, so each starter must match the live workflow of the same name
+# exactly. A workflow a skill ships under plugins/*/skills/*/templates/ must use, action by
+# action, the pin a live workflow uses.
 # See docs/conventions.md "Pinning GitHub Actions to commit SHAs".
 
 set -euo pipefail
@@ -24,7 +22,10 @@ TEMPLATES="$ROOT/.github-template/workflows"
 SKILL_TEMPLATES=()
 if [[ -d "$ROOT/plugins" ]]; then
     while IFS= read -r -d '' f; do SKILL_TEMPLATES+=("$f"); done < <(
-        find "$ROOT/plugins" -path '*/skills/*/templates/*' \( -name '*.yml' -o -name '*.yaml' \) -print0
+        # node_modules/ is a local, gitignored install (docs_hooks' Mermaid CLI) whose
+        # packages carry their own workflows; it never ships.
+        find "$ROOT/plugins" -name node_modules -prune -o \
+            -path '*/skills/*/templates/*' \( -name '*.yml' -o -name '*.yaml' \) -print0
     )
 fi
 
@@ -79,6 +80,10 @@ for t in "${template_files[@]}"; do
     if ! drift="$(diff <(uses_refs "$live") <(uses_refs "$t"))"; then
         printf 'FAIL: %s pins differ from %s (< live, > template):\n%s\n' \
             "${t#"$ROOT"/}" "${live#"$ROOT"/}" "$drift" >&2
+        # On GitHub Actions, also annotate the starter file so the failure shows on it.
+        [[ -z "${GITHUB_ACTIONS:-}" ]] ||
+            printf '::error file=%s::pins differ from %s; copy the live pins into it\n' \
+                "${t#"$ROOT"/}" "${live#"$ROOT"/}" >&2
         violations=$((violations + 1))
     fi
 done

@@ -170,11 +170,31 @@ def _json_arg(text: str) -> Any:
 
 
 def _merge_coverage(old: Coverage, new: Coverage) -> Coverage:
+    """One coverage line for two runs of a source, read the way run_queries reads one run."""
     statuses = {old.status, new.status}
-    status = next((s for s in ("ok", "failed") if s in statuses), new.status)
-    notes = [n for n in (old.note, new.note) if n]
+    # A run that searched outranks one that was skipped and searched nothing.
+    searched = ("ok", "relaxed", "failed", "empty", "refused")
+    status = next((s for s in searched if s in statuses), new.status)
+    notes = []
+    for c in (old, new):
+        if c.status == "skipped" and status != "skipped":
+            # Why it was skipped no longer describes a source that has been searched, and
+            # dropping it here keeps it out of every later merge, whatever the order of runs.
+            continue
+        if c.status in ("failed", "refused") and status not in ("failed", "refused"):
+            # Some queries failed and others were answered: run_queries calls that partial.
+            notes.append(f"partial: {c.note}" if c.note else "partial")
+        elif c.note:
+            notes.append(c.note)
     note = "; ".join(dict.fromkeys(notes))
-    return Coverage(old.source, status, old.queries + new.queries, old.hits + new.hits, note)
+    return Coverage(
+        old.source,
+        status,
+        old.queries + new.queries,
+        old.hits + new.hits,
+        note,
+        old.relaxed + new.relaxed,
+    )
 
 
 def _search(args) -> int:
@@ -194,7 +214,7 @@ def _search(args) -> int:
         "coverage": [c.to_dict() for c in merged.values()],
     }
     out.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
-    for c in merged.values():
+    for c in pool.mark_suspect(list(merged.values())):
         print(c.line())
     return 0
 

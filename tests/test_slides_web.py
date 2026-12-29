@@ -122,8 +122,12 @@ def _check(sl, path, **kw):
 
 @needs_browser
 def test_the_starter_passes_with_only_its_own_look_to_review(sl, web):
+    # Its placeholder text is short, so the centred bodies are reviewed as sparse until real
+    # content replaces them; none sits high under its title.
     found = _check(sl, web.index)
-    assert [f.gate for f in found if f.severity != "INFO"] == ["own-look", "own-look"]
+    reviewed = [f.gate for f in found if f.severity != "INFO"]
+    assert reviewed[:2] == ["own-look", "own-look"]
+    assert set(reviewed[2:]) == {"sparse"}
     assert sl.verdict(found)[0] == 0
 
 
@@ -150,6 +154,33 @@ def test_an_image_without_alt_text_blocks(sl, web, gates):
 def test_a_missing_file_blocks(sl, web, gates):
     found = _check(sl, web(CLAIM, CLAIM + '<img src="figs/gone.png" alt="gone">'))
     assert ("BLOCK", "asset") in gates(found)
+
+
+def _git(deck: pathlib.Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(deck), *args], check=True, capture_output=True)
+
+
+@needs_browser
+def test_a_file_git_does_not_track_warns_with_its_path(sl, web, gates):
+    deck = web.index.parent
+    _git(deck, "init", "-q")
+    (deck / ".gitignore").write_text("data/\n")
+    _git(deck, "add", "-A")
+    _git(deck, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "deck")
+    found = _check(sl, web.index)
+    untracked = [f for f in found if f.gate == "untracked"]
+    assert [(f.severity, f.gate) for f in untracked] == [("WARN", "untracked")]
+    assert "data/deck-data.js" in untracked[0].message
+
+
+@needs_browser
+def test_a_deck_outside_git_or_fully_tracked_has_no_untracked_warning(sl, web):
+    assert "untracked" not in {f.gate for f in _check(sl, web.index)}
+    deck = web.index.parent
+    _git(deck, "init", "-q")
+    _git(deck, "add", "-A")
+    _git(deck, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "deck")
+    assert "untracked" not in {f.gate for f in _check(sl, web.index)}
 
 
 @needs_browser
@@ -263,6 +294,15 @@ def test_motion_that_ignores_reduced_motion_warns(sl, web, gates):
     web(reduced, spin, "deck.css")
     found = _check(sl, web.index)
     assert ("WARN", "motion") in gates(found)
+
+
+@needs_browser
+def test_interrupt_invite_blocks_a_web_deck_script(sl, web, gates):
+    path = web(
+        "One sentence on why this matters to the people in this room.]",
+        "One sentence on why this matters. Please stop me any time with a question.]",
+    )
+    assert ("BLOCK", "interrupt-invite") in gates(_check(sl, path))
 
 
 @needs_browser
@@ -464,7 +504,7 @@ def test_a_conclusion_titled_conclusion_warns(sl, web):
 @needs_browser
 def test_a_conclusion_slide_in_the_backup_blocks(sl, web):
     path = web(CONCLUSION, "<section>")
-    path = web('<section class="discussion">', '<section data-conclusion class="discussion">')
+    path = web('<section class="discussion"', '<section data-conclusion class="discussion"')
     found = _conclusion(_check(sl, path))
     assert len(found) == 1 and found[0].severity == "BLOCK" and found[0].slide == 14
 
@@ -576,7 +616,7 @@ def test_pptx_images_refuse_a_folder_render_did_not_make(sl, web, tmp_path):
     assert not (tmp_path / "deck.pptx").exists()
 
 
-# ------------------------------------------------- cases the first review found --
+# ------------------------------------ images, contrast levels, notes, overflow --
 
 PIXEL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=="
 
@@ -734,17 +774,17 @@ OPENING = '<section><h2>Opening</h2><aside class="notes">Hi.</aside></section>'
 def test_a_section_with_its_own_background_is_measured_against_it(sl, web, gates):
     # The starter's ink passes on its own ground; on a section painted near-black it must fail,
     # which it can only do if the section's own background is what it is measured against.
-    plain = '<section class="discussion">'
-    white = '<section class="discussion" style="background:#ffffff">'
+    plain = '<section class="discussion"'
+    white = '<section class="discussion" style="background:#ffffff"'
     assert ("BLOCK", "contrast") not in gates(_check(sl, web(plain, white)))
-    black = web(white, '<section class="discussion" style="background:#14181f">')
+    black = web(white, '<section class="discussion" style="background:#14181f"')
     assert ("BLOCK", "contrast") in gates(_check(sl, black))
 
 
 @needs_browser
 def test_a_gradient_on_the_section_itself_is_unchecked(sl, web, gates):
-    plain = '<section class="discussion">'
-    painted = '<section class="discussion" style="background:linear-gradient(#000,#14181f)">'
+    plain = '<section class="discussion"'
+    painted = '<section class="discussion" style="background:linear-gradient(#000,#14181f)"'
     assert ("BLOCK", "contrast") not in gates(_check(sl, web(plain, painted)))
 
 
@@ -862,7 +902,7 @@ def test_render_refuses_a_folder_it_did_not_make(sl, web, tmp_path):
     assert (out / "keep.png").exists()
 
 
-# ------------------------------------------------ cases the third review found --
+# ----------------------------- see-through sections, clipped text, phone start --
 
 
 @needs_browser
@@ -901,7 +941,7 @@ def test_a_deck_that_starts_only_on_wide_screens_names_the_phone(sl, tmp_path):
     assert phone and "started on the desktop but not on a phone" in phone[0].message
 
 
-# ------------------------------------------------ cases the fourth review found --
+# ---------------------------------- script reading, spills, alt text, PDF notes --
 
 
 @needs_browser
@@ -1462,5 +1502,697 @@ def test_own_look_counts_a_background_illustration(sl, web, kind):
 def test_own_look_copes_with_a_percent_slide_height(sl, web):
     _title_art(web)
     _recolour(web)
-    web("height: phone ? 860 : 720,", 'height: "100%",', "deck.js")
+    web("height: phone ? 860 : 720 }", 'height: "100%" }', "deck.js")
     assert _own_look(_check(sl, web.index)) == []
+
+
+# ------------------------------------------------------------------------- balance --
+
+NOTE = '<aside class="notes">n</aside>'
+HIGH = '<p style="margin-top:0">One short line.</p>'
+# Slides 4 to 11 of the starter, inserted before its first chapter slide; one more after the
+# backup divider.
+PROBE = '<section class="probe">'
+PROBES = {
+    # None of these is content: a ground behind the whole slide, a tall wrapper painted only
+    # with a transparent border, and screen-reader text clipped to 1px low on the slide.
+    4: f"{PROBE}<h2>Probe: high</h2>"
+    '<div style="position:absolute;inset:0;z-index:-1;background:#f4f4f4"></div>'
+    f'<div style="height:470px;border:2px solid transparent">{HIGH}</div>'
+    '<span style="position:absolute;top:560px;width:1px;height:1px;overflow:hidden;'
+    'clip:rect(0 0 0 0)">screen reader text that wraps one word to a line</span>'
+    f"{NOTE}</section>",
+    5: f'{PROBE}<h2>Probe: full</h2><div class="card" style="height:470px"><b>Full</b></div>'
+    f"{NOTE}</section>",
+    6: '<section class="probe" data-balance="top">'
+    f"<h2>Probe: high on purpose</h2>{HIGH}{NOTE}</section>",
+    7: f"{PROBE}<h2>Probe: foot</h2>{HIGH}"
+    f'<p class="footnote" style="position:absolute;bottom:500px">Source.</p>{NOTE}</section>',
+    8: f'{PROBE}<h2>Probe: small</h2><p style="margin-top:220px">One short line.</p>'
+    f"{NOTE}</section>",
+    # A footnote in the flow is content, not the foot.
+    9: f"{PROBE}<h2>Probe: footnote in flow</h2>{HIGH}"
+    f'<p class="footnote" style="position:static;margin:0">Source.</p>{NOTE}</section>',
+    # A title no one can see gives no band to measure.
+    10: f'{PROBE}<h2 style="visibility:hidden">Probe: hidden title</h2>{HIGH}{NOTE}</section>',
+    # A footnote laid out in the flow at the bottom is the foot, as a pinned one is.
+    11: f"{PROBE}<h2>Probe: footnote at the foot</h2>{HIGH}"
+    f'<p class="footnote" style="position:static;margin:auto 0 0">Source.</p>{NOTE}</section>',
+}
+BACKUP_PROBE = f"{PROBE}<h2>Probe: backup high</h2>{HIGH}</section>"
+
+
+@pytest.fixture(scope="module")
+def balanced(sl, tmp_path_factory):
+    """The starter with the probe slides added, checked once: findings by slide number."""
+    if not HAVE_BROWSER:
+        pytest.skip("no Chromium (declared by TECHNE_NO_BROWSER)")
+    deck = tmp_path_factory.mktemp("balance") / "deck"
+    shutil.copytree(STARTER, deck)
+    index = deck / "index.html"
+    # The probes measure the checker, so the starter's centring is turned off on them.
+    css = deck / "deck.css"
+    css.write_text(css.read_text() + "\n.probe > .slide-body { margin-block: 0 !important; }\n")
+    text = index.read_text()
+    first = '<section data-chapter="1 · The problem">'
+    text = text.replace(first, "\n".join(PROBES.values()) + "\n" + first, 1)
+    discussion = '<section class="discussion"'
+    assert discussion in text
+    text = text.replace(discussion, BACKUP_PROBE + "\n" + discussion, 1)
+    index.write_text(text)
+    found = _check(sl, index)
+    by_slide: dict[int | None, set[tuple[str, str]]] = {}
+    for f in found:
+        by_slide.setdefault(f.slide, set()).add((f.severity, f.gate))
+    return found, by_slide
+
+
+def _balance_gates(by_slide, number):
+    return {g for g in by_slide.get(number, set()) if g[1] in ("top-heavy", "sparse")}
+
+
+@needs_browser
+def test_a_top_heavy_slide_blocks_with_its_numbers(balanced):
+    found, by_slide = balanced
+    assert _balance_gates(by_slide, 4) == {("BLOCK", "top-heavy")}
+    message = next(f.message for f in found if f.gate == "top-heavy" and f.slide == 4)
+    assert re.search(r"empty band below the content = \d+% of the space under the title", message)
+
+
+@needs_browser
+def test_a_slide_filled_to_its_foot_passes_balance(balanced):
+    assert _balance_gates(balanced[1], 5) == set()
+
+
+@needs_browser
+def test_data_balance_top_silences_top_heavy(balanced):
+    assert _balance_gates(balanced[1], 6) == set()
+
+
+@needs_browser
+def test_a_pinned_footnote_ends_the_band_for_top_heavy(balanced):
+    # The same short body blocks on slide 4; a footnote pinned just under it closes the band.
+    assert not {g for g in _balance_gates(balanced[1], 7) if g[1] == "top-heavy"}
+
+
+@needs_browser
+def test_a_footnote_in_the_flow_is_body_not_the_foot_for_top_heavy(balanced):
+    assert _balance_gates(balanced[1], 9) == {("BLOCK", "top-heavy")}
+
+
+@needs_browser
+def test_a_footnote_in_the_flow_at_the_foot_ends_the_band_for_top_heavy(balanced):
+    assert _balance_gates(balanced[1], 11) == {("BLOCK", "top-heavy")}
+
+
+@needs_browser
+def test_a_slide_with_no_visible_title_is_not_judged_for_balance(balanced):
+    assert _balance_gates(balanced[1], 10) == set()
+
+
+@needs_browser
+def test_small_centred_content_is_reviewed_as_sparse(balanced):
+    assert _balance_gates(balanced[1], 8) == {("REVIEW", "sparse")}
+
+
+@needs_browser
+def test_top_heavy_backup_slides_are_reviewed_in_one_line(sl, balanced):
+    found, _ = balanced
+    backups = [f for f in found if f.gate == "top-heavy" and f.slide is None]
+    assert [f.severity for f in backups] == ["REVIEW"]
+    assert re.search(r"backup slides whose content ends high .*: \d+ \(\d+%\)", backups[0].message)
+    assert sl.verdict(backups)[0] == 0
+
+
+@needs_browser
+def test_a_pinned_footnote_above_the_title_still_judges_balance(sl, web):
+    # A footnote pinned above the title leaves no band to that footnote, so the slide is still
+    # measured against the slide's bottom rather than skipped silently.
+    css = web.index.parent / "deck.css"
+    css.write_text(css.read_text() + "\n.probe > .slide-body { margin-block: 0 !important; }\n")
+    first = '<section data-chapter="1 · The problem">'
+    slide = (
+        f"{PROBE}<h2>Probe: high footnote</h2>{HIGH}"
+        f'<p class="footnote" style="position:absolute;bottom:650px">Source.</p>{NOTE}'
+        "</section>\n"
+    )
+    found = _check(sl, web(first, slide + first))
+    assert any(f.gate == "top-heavy" and f.severity == "BLOCK" and f.slide == 4 for f in found), (
+        found
+    )
+
+
+@needs_browser
+def test_a_footnote_pinned_just_under_the_title_still_judges_balance(sl, web):
+    # A footnote pinned below the title yet above the body leaves no body box above it, so the
+    # slide is still measured against its bottom instead of returning null from _BALANCE.
+    css = web.index.parent / "deck.css"
+    css.write_text(css.read_text() + "\n.probe > .slide-body { margin-block: 0 !important; }\n")
+    first = '<section data-chapter="1 · The problem">'
+    slide = (
+        f"{PROBE}<h2>Probe: footnote under title</h2>{HIGH}"
+        f'<p class="footnote" style="position:absolute;top:115px;bottom:auto">Source.</p>{NOTE}'
+        "</section>\n"
+    )
+    found = _check(sl, web(first, slide + first))
+    assert any(f.gate == "top-heavy" and f.severity == "BLOCK" and f.slide == 4 for f in found), (
+        found
+    )
+
+
+@needs_browser
+def test_the_starter_slides_around_the_probes_are_not_top_heavy(balanced):
+    found, _ = balanced
+    high = sorted(f.slide for f in found if f.gate == "top-heavy" and f.slide)
+    assert high == [4, 9, 11], high
+
+
+SHAPES = (
+    "<section><section><h2>Stack top</h2><p>One line.</p>{n}</section>"
+    "<section><h2>Stack below</h2><p>One line.</p>{n}</section></section>"
+    '<section><h2>Picture</h2><img alt="a box" width="300" height="150" src="{pixel}">{n}</section>'
+    "<section><h2>Notes first</h2>{n}<p>One line.</p></section>"
+    "<section><h3>A small title</h3><p>One line.</p>{n}</section>"
+    '<section><h2>Short</h2><p>One line.</p><p class="footnote">Source.</p>{n}</section>'
+    '<section><h2>Tall</h2><div class="card tall" style="box-sizing:border-box;height:540px">'
+    "<b>Tall</b></div>"
+    '<p class="footnote">Source.</p>{n}</section>'
+    '<section><h2>Stretch</h2><p>One line.</p><img class="r-stretch" alt="stretched" src="{pixel}">'
+    "{n}</section>"
+    '<section><h2>Helpers</h2><div class="r-stack"><p class="s1">A</p><p class="s2">B</p></div>'
+    '<div class="r-hstack"><p class="hs1">C</p><p class="hs2">D</p></div>{n}</section>'
+)
+
+
+@needs_browser
+def test_the_starter_centres_every_slide_shape_under_its_title(sl, web):
+    # Slides 4 to 10 sit centred: two in a vertical stack, a bare image, notes before the body, an
+    # h3 title, a short body over a footnote, and a body tall enough to overlap a footnote pinned
+    # over it; reveal.js's layout helpers keep working.
+    pixel = (
+        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='150'%3E"
+        "%3Crect width='300' height='150' fill='%23999'/%3E%3C/svg%3E"
+    )
+    first = '<section data-chapter="1 · The problem">'
+    path = web(first, SHAPES.format(n=NOTE, pixel=pixel) + first)
+    box = (
+        "(q) => { const r = document.querySelector(q).getBoundingClientRect();"
+        " const k = Reveal.getScale();"
+        " const f = document.querySelector('.reveal .slides').getBoundingClientRect();"
+        " return [(r.left - f.left) / k, (r.top - f.top) / k, (r.right - f.left) / k,"
+        " (r.bottom - f.top) / k]; }"
+    )
+    with sl._playwright()() as pw:
+        browser = sl._launch(pw)
+        try:
+            page, _ = sl._open(browser, path, sl.CANVAS)
+            page.add_style_tag(content=sl._STILL)
+            for i in range(3, 10):
+                page.evaluate(sl._READ_SLIDE, i)
+                m = page.evaluate(sl._BALANCE, i)
+                assert m is not None and m["title"] < 200, (i + 1, m)
+                gaps = sl.balance_gaps(m)
+                assert gaps is not None and abs(gaps["above"] - gaps["below"]) < 0.05, (i + 1, gaps)
+            page.evaluate(sl._READ_SLIDE, 5)
+            left, _, right, _ = page.evaluate(box, 'img[alt="a box"]')
+            assert round(right - left) == 300
+            page.evaluate(sl._READ_SLIDE, 9)
+            tall = page.evaluate(box, ".card.tall")
+            note = page.evaluate(box, "section.present .footnote")
+            assert note[1] >= tall[3] and note[3] <= 721, (tall, note)
+            assert abs(page.evaluate(sl._BALANCE, 9)["foot"] - note[1]) < 1
+            page.evaluate(sl._READ_SLIDE, 10)
+            _, top, _, bottom = page.evaluate(box, 'img[alt="stretched"]')
+            assert bottom - top > 400
+            page.evaluate(sl._READ_SLIDE, 11)
+            s1, s2 = page.evaluate(box, ".s1"), page.evaluate(box, ".s2")
+            c, d = page.evaluate(box, ".hs1"), page.evaluate(box, ".hs2")
+            # r-stack lays its children over one another; r-hstack puts them side by side.
+            mid = lambda r: ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)  # noqa: E731
+            assert all(abs(a - b) < 1 for a, b in zip(mid(s1), mid(s2), strict=True))
+            assert d[0] >= c[2] and abs(c[1] - d[1]) < 1
+        finally:
+            browser.close()
+
+
+# Each pinned footnote's bottom less its slide's bottom, on screen and in the print layout.
+_FOOT_GAPS = """(print) => [...document.querySelectorAll('.reveal .slides section')]
+  .filter((s) => s.querySelector(':scope > .footnote')
+    && (print || s.classList.contains('present')))
+  .map((s) => s.querySelector(':scope > .footnote').getBoundingClientRect().bottom
+    - (print ? s.getBoundingClientRect().bottom
+       : document.querySelector('.reveal .slides').getBoundingClientRect().top
+         + Reveal.getConfig().height * Reveal.getScale()))"""
+
+
+@needs_browser
+def test_the_starter_keeps_its_footnotes_at_the_bottom_on_screen_and_in_print(sl, web):
+    with sl._playwright()() as pw:
+        browser = sl._launch(pw)
+        try:
+            page, _ = sl._open(browser, web.index, sl.CANVAS)
+            count = page.evaluate(sl._COUNT)
+            noted = 0
+            for i in range(count):
+                page.evaluate(sl._READ_SLIDE, i)
+                gaps = page.evaluate(_FOOT_GAPS, False)
+                assert all(abs(g) < 1 for g in gaps), (i + 1, gaps)
+                noted += len(gaps)
+            assert noted >= 4
+            printed = sl._open_print(browser, web.index, count).evaluate(_FOOT_GAPS, True)
+            assert len(printed) == noted and all(abs(g) < 1 for g in printed), printed
+        finally:
+            browser.close()
+
+
+# Shapes the balance layer leaves unwrapped or high, and a tall body over a pinned back link.
+MORE_SHAPES = (
+    '<section><img alt="untitled" width="400" height="200" src="{pixel}">{n}</section>'
+    "<section><header><h2>Header title</h2></header><p>One line.</p>{n}</section>"
+    '<section><h2>Stretch pair</h2><img alt="beside" width="200" height="100" src="{pixel}">'
+    '<img class="r-stretch" alt="big" src="{pixel}">{n}</section>'
+    '<section><h2>Back</h2><div class="card back-body" style="box-sizing:border-box;'
+    'height:540px"><b>Tall</b></div><p class="back"><a href="#/">Back</a></p>{n}</section>'
+    # A tall body over a footnote on a stacked slide far from the opening one.
+    "<section><section><h2>Far stack</h2><p>One line.</p>{n}</section>"
+    '<section><h2>Far stack foot</h2><div class="card stack-body" style="box-sizing:border-box;'
+    'height:540px"><b>Tall</b></div><p class="footnote">Source.</p>{n}</section></section>'
+    # Kept high: its margins must collapse as they do on a plain slide.
+    '<section data-balance="top"><h2>Kept high</h2><p style="margin-top:30px">One line.</p>'
+    "{n}</section>"
+    # Kept high with a footnote: the footnote still stays pinned at the bottom.
+    '<section data-balance="top"><h2>High foot</h2><p>One line.</p>'
+    '<p class="footnote">Source.</p>{n}</section>'
+)
+PIXEL_SVG = (
+    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='150'%3E"
+    "%3Crect width='300' height='150' fill='%23999'/%3E%3C/svg%3E"
+)
+# Whether a slide keeps its body high (data-balance="top"), and every element in it, in document
+# order, as [x, y, w, h] from the slide's top left with whether it sits in the slide's .slide-body;
+# the wrapper itself is left out.
+_GEOMETRY = """(s) => { const o = s.getBoundingClientRect();
+  const k = Reveal.isPrintView() ? 1 : Reveal.getScale();
+  return [s.getAttribute('data-balance') === 'top',
+    [...s.querySelectorAll('*')].filter((e) => !e.matches('.slide-body'))
+      .map((e) => { const r = e.getBoundingClientRect();
+        return [[(r.left - o.left) / k, (r.top - o.top) / k, r.width / k, r.height / k],
+                !!e.closest('.slide-body')]; })]; }"""
+
+
+# Shapes that resolve against the slide itself: the wrapper changes them (traps.md), so they are
+# held only on the phone, which is never wrapped.
+PARENT_SHAPES = (
+    '<section><h2>Percent</h2><div style="height:50%;background:#eeeeee">Half</div>{n}</section>'
+    '<section><h2>Oversized</h2><img alt="huge" width="1800" height="1200" src="{pixel}">'
+    "{n}</section>"
+    '<section><h2>Child rule</h2><ul class="kid"><li>One</li></ul>{n}</section>'
+)
+SHAPES_CSS = (
+    "\n.reveal .slides > section > .back { position: absolute; bottom: 0; left: 8px; margin: 0; }"
+    "\n.reveal .slides section > ul.kid { margin-left: 77px; }\n"
+)
+
+
+def _shapes_deck(root: pathlib.Path, balanced: bool, parent: bool = False) -> pathlib.Path:
+    deck = root / ("on" if balanced else "off")
+    shutil.copytree(STARTER, deck)
+    first = '<section data-chapter="1 · The problem">'
+    index = deck / "index.html"
+    shapes = (SHAPES + MORE_SHAPES + (PARENT_SHAPES if parent else "")).format(
+        n=NOTE, pixel=PIXEL_SVG
+    )
+    index.write_text(index.read_text().replace(first, shapes + first, 1))
+    css = deck / "deck.css"
+    css.write_text(css.read_text() + SHAPES_CSS)
+    if not balanced:
+        js = deck / "deck.js"
+        text = js.read_text()
+        for old, new in (
+            ("  if (!phone) wrapBodies();\n", ""),
+            (
+                "  document.fonts.ready.then(reserveFootnotes);",
+                '  document.documentElement.dataset.layout = "fit";',
+            ),
+        ):
+            assert old in text
+            text = text.replace(old, new, 1)
+        js.write_text(text)
+    return index
+
+
+_WRAPPED = "document.querySelectorAll('.slide-body').length"
+
+
+def _geometry(sl, browser, index: pathlib.Path, view: str) -> tuple[list, int, list[float]]:
+    """_GEOMETRY of every slide, read on the desktop, on a phone, or in the print layout, how many
+    .slide-body wrappers the page holds, and (in print) each footnote's gap to its page bottom."""
+    if view == "print":
+        count = sl._open(browser, index, sl.CANVAS)[0].evaluate(sl._COUNT)
+        page = sl._open_print(browser, index, count)
+        return (
+            page.evaluate(f"() => __deckSlides().map({_GEOMETRY})"),
+            page.evaluate(_WRAPPED),
+            page.evaluate(_FOOT_GAPS, True),
+        )
+    phone = view == "phone"
+    extra = {"is_mobile": True, "has_touch": True} if phone else {}
+    page, _ = sl._open(browser, index, sl.PHONE if phone else sl.CANVAS, **extra)
+    page.add_style_tag(content=sl._ALL_FRAGMENTS if phone else sl._STILL)
+    out = []
+    for i in range(page.evaluate(sl._COUNT)):
+        page.evaluate(sl._SCROLL_TO if phone else sl._READ_SLIDE, i)
+        out.append(page.evaluate(f"(i) => ({_GEOMETRY})(__deckSlides()[i])", i))
+    return out, page.evaluate(_WRAPPED), []
+
+
+@needs_browser
+def test_print_keeps_one_page_per_slide_with_shapes_sized_against_the_slide(sl, tmp_path):
+    # Wrapped in print, a percent height or an oversized image resolves against the body; the
+    # PDF must still give each slide one page (pdf_html raises on a page count that differs).
+    deck = _shapes_deck(tmp_path, True, parent=True)
+    index = deck if deck.suffix == ".html" else deck / "index.html"
+    assert sl.pdf_html(index, tmp_path / "shapes.pdf") == 0
+
+
+def _body_shifts(on: list, off: list, active: bool) -> tuple[list[float | None], int]:
+    """Compare balanced (`on`) vs unbalanced (`off`) geometry per slide; return per-slide shifts."""
+    assert len(on) == len(off)
+    per_slide: list[float | None] = []
+    moved = 0
+    for number, ((high, a), (_, b)) in enumerate(zip(on, off, strict=True), 1):
+        assert len(a) == len(b), number
+        shifts: list[float] = []
+        for (ra, in_body), (rb, _) in zip(a, b, strict=True):
+            d = [x - y for x, y in zip(ra, rb, strict=True)]
+            if in_body and active and not high:
+                assert abs(d[0]) < 0.6 and abs(d[2]) < 0.6 and abs(d[3]) < 0.6, (number, d)
+                if rb[2] or rb[3]:  # an SVG <defs> part has no box to move
+                    shifts.append(d[1])
+            else:
+                assert all(abs(v) < 0.6 for v in d), (number, ra, rb)
+        assert not shifts or max(shifts) - min(shifts) < 1, (number, min(shifts), max(shifts))
+        did_move = bool(shifts) and abs(shifts[0]) >= 1
+        moved += did_move
+        per_slide.append(shifts[0] if shifts else None)
+    return per_slide, moved
+
+
+@needs_browser
+@pytest.mark.parametrize("view", ["desktop", "phone", "print"])
+def test_the_balance_layout_moves_only_the_slide_body(sl, tmp_path, view):
+    # The starter with every slide shape, with and without the balance layer: nothing moves but
+    # the body of a wrapped slide on desktop and in print, and that body moves as one block. The
+    # phone view also holds shapes that resolve against the slide itself. In print, each body's
+    # offset matches the screen's and every footnote sits at its slide's bottom.
+    parent = view == "phone"
+    on_deck = _shapes_deck(tmp_path, True, parent)
+    off_deck = _shapes_deck(tmp_path, False, parent)
+    with sl._playwright()() as pw:
+        browser = sl._launch(pw)
+        try:
+            on, wrapped, on_feet = _geometry(sl, browser, on_deck, view)
+            off, _, off_feet = _geometry(sl, browser, off_deck, view)
+            if view == "print":
+                scr_on, _, _ = _geometry(sl, browser, on_deck, "desktop")
+                scr_off, _, _ = _geometry(sl, browser, off_deck, "desktop")
+        finally:
+            browser.close()
+    # Only the phone view is never wrapped.
+    assert wrapped > 0 if view != "phone" else wrapped == 0
+    if view == "print":
+        for label, gaps in (("on", on_feet), ("off", off_feet)):
+            assert len(gaps) >= 7 and all(abs(g) < 1 for g in gaps), (label, gaps)
+    shifts, moved = _body_shifts(on, off, active=view != "phone")
+    if view == "print":
+        scr_shifts, _ = _body_shifts(scr_on, scr_off, active=True)
+        for number, (p_shift, s_shift) in enumerate(zip(shifts, scr_shifts, strict=True), 1):
+            assert (p_shift is None) == (s_shift is None), (number, p_shift, s_shift)
+            if p_shift is not None and s_shift is not None:
+                assert abs(p_shift - s_shift) < 0.6, (number, p_shift, s_shift)
+    assert moved >= (5 if view != "phone" else 0)
+
+
+@needs_browser
+def test_print_slide_height_follows_a_changed_canvas(sl, web):
+    # deck.css reads the printed slide's height from deck.js's canvas (--slide-h), so a deck
+    # 800px tall prints 800px slides with the footnote at the bottom, not a copied 720.
+    index = web("height: phone ? 860 : 720 }", "height: phone ? 860 : 800 }", "deck.js")
+    count = len(sl.html_slides(index))
+    measure = """(s) => {
+      const sr = s.getBoundingClientRect();
+      const fr = s.querySelector(':scope > .footnote').getBoundingClientRect();
+      return {secH: sr.height, footGap: sr.bottom - fr.bottom};
+    }"""
+    with sl._playwright()() as pw:
+        browser = sl._launch(pw)
+        try:
+            prt = sl._open_print(browser, index, count)
+            slides = prt.evaluate(
+                "() => __deckSlides().map((s, i) => s.querySelector(':scope > .footnote') ? i : -1)"
+                ".filter((i) => i >= 0)"
+            )
+            boxes = [prt.evaluate(f"(i) => ({measure})(__deckSlides()[i])", i) for i in slides]
+        finally:
+            browser.close()
+    assert boxes
+    for box in boxes:
+        assert abs(box["secH"] - 800) < 0.6, boxes
+        assert box["footGap"] < 1, boxes
+
+
+@needs_browser
+@needs_poppler
+def test_print_a_wrapping_title_with_a_tall_figure_stays_one_page_and_matches_screen(
+    sl, web, tmp_path
+):
+    first = '<section data-chapter="1 · The problem">'
+    wrapping = (
+        "<section>"
+        "<h2>This is a long wrapping three line title that pushes the heading height up across "
+        "three full lines before a tall figure and a footnote</h2>"
+        '<div class="figure"><div style="width:100%;height:430px;background:#e8ebef">Fig'
+        "</div></div>"
+        '<p class="footnote">First line of footnote.<br>Second line of footnote.</p>'
+        f"{NOTE}</section>\n"
+    )
+    index = web(first, wrapping + first)
+    out = tmp_path / "wrapping.pdf"
+    assert sl.pdf_html(index, out) == 0
+    count = len(sl.html_slides(index))
+    info = subprocess.run(["pdfinfo", str(out)], capture_output=True, text=True).stdout
+    assert re.search(rf"Pages:\s+{count}\b", info), info
+
+    measure = """(s) => {
+      const k = Reveal.isPrintView() ? 1 : Reveal.getScale();
+      const sr = s.getBoundingClientRect();
+      const br = s.querySelector(':scope > .slide-body').getBoundingClientRect();
+      const fr = s.querySelector(':scope > .footnote').getBoundingClientRect();
+      return {
+        secH: sr.height / k,
+        bodyCenter: ((br.top + br.bottom) / 2 - sr.top) / k,
+        footGap: (sr.bottom - fr.bottom) / k,
+      };
+    }"""
+    with sl._playwright()() as pw:
+        browser = sl._launch(pw)
+        try:
+            scr, _ = sl._open(browser, index, sl.CANVAS)
+            scr.add_style_tag(content=sl._STILL)
+            scr.evaluate(sl._READ_SLIDE, 3)
+            s_box = scr.evaluate(f"() => ({measure})(__deckSlides()[3])")
+            prt = sl._open_print(browser, index, count)
+            p_box = prt.evaluate(f"() => ({measure})(__deckSlides()[3])")
+        finally:
+            browser.close()
+    assert abs(p_box["secH"] - s_box["secH"]) < 0.6, (p_box, s_box)
+    assert abs(p_box["bodyCenter"] - s_box["bodyCenter"]) < 0.6, (p_box, s_box)
+    assert abs(p_box["footGap"]) < 1, p_box
+
+
+@needs_browser
+def test_a_tall_body_clears_its_pinned_foot(sl, tmp_path):
+    with sl._playwright()() as pw:
+        browser = sl._launch(pw)
+        try:
+            page, _ = sl._open(browser, _shapes_deck(tmp_path, True), sl.CANVAS)
+            page.add_style_tag(content=sl._STILL)
+            # reveal.js still hides a slide far from the one shown, wrapped or not.
+            assert page.evaluate("getComputedStyle(__deckSlides().at(-1)).display") == "none"
+            number = page.evaluate(
+                "__deckSlides().findIndex((s) => s.querySelector(':scope > .back'))"
+            )
+            page.evaluate(sl._READ_SLIDE, number)
+            body = page.evaluate("document.querySelector('.back-body').getBoundingClientRect()")
+            back = page.evaluate(
+                "document.querySelector('.present > .back').getBoundingClientRect()"
+            )
+            assert back["top"] >= body["bottom"], (body, back)
+            # A stacked slide, measured while reveal.js still hid its stack.
+            number = page.evaluate(
+                "__deckSlides().findIndex((s) => s.querySelector('.stack-body'))"
+            )
+            page.evaluate(sl._READ_SLIDE, number)
+            body = page.evaluate("document.querySelector('.stack-body').getBoundingClientRect()")
+            note = page.evaluate(
+                "document.querySelector('section.present > .footnote').getBoundingClientRect()"
+            )
+            assert note["top"] >= body["bottom"], (body, note)
+            room = page.evaluate(
+                "getComputedStyle(document.querySelector('.stack-body').closest('section'))"
+                ".getPropertyValue('--foot-room')"
+            )
+            assert room.strip().endswith("px") and float(room.strip()[:-2]) > 16, room
+        finally:
+            browser.close()
+
+
+@needs_browser
+def test_a_centred_stock_deck_is_sparse_not_top_heavy(sl, tmp_path):
+    # reveal.js's center option leaves the same margin above the title and below the line.
+    deck = _stock(
+        tmp_path,
+        OPENING + f"<section><h2>Centred</h2>{HIGH}{NOTE}</section>"
+        f"<section><h2>Thanks</h2>{NOTE}</section>",
+    )
+    found = _check(sl, deck)
+    assert {(f.severity, f.gate, f.slide) for f in found if f.gate in ("top-heavy", "sparse")} == {
+        ("REVIEW", "sparse", 2)
+    }
+
+
+@needs_browser
+def test_balance_waits_for_a_deck_that_fits_its_slides_late(sl, tmp_path):
+    # The body grows to fill the slide 3s after load, then the page marks its layout final.
+    grow = (
+        "<script>setTimeout(() => { const b = document.querySelector('.slide-body');"
+        " b.style.height = '560px'; b.style.background = '#eeeeee';"
+        " document.documentElement.dataset.layout = 'fit'; }, 3000);</script>"
+    )
+    deck = _stock(
+        tmp_path,
+        OPENING + f'<section><h2>Late</h2><div class="slide-body">{HIGH}</div>{NOTE}</section>'
+        f"<section><h2>Thanks</h2>{NOTE}</section>{grow}",
+        config="transition: 'none', center: false",
+    )
+    assert not [f for f in _check(sl, deck) if f.gate == "top-heavy"]
+
+
+def _measured(boxes, title=100, foot=700, balance=None, lift=0):
+    return {
+        "title": title,
+        "foot": foot,
+        "lift": lift,
+        "balance": balance,
+        "boxes": boxes,
+    }
+
+
+def _balance(sl, boxes, number=3, in_backup=False, **kw):
+    found = sl.balance_findings([(number, _measured(boxes, **kw), in_backup)], last_main=9)
+    return [(f.severity, f.gate) for f in found]
+
+
+def test_balance_blocks_an_empty_band_across_the_slide(sl):
+    # Below = 370/600: the whole body ends high.
+    assert _balance(sl, [[0, 120, 1000, 330]]) == [("BLOCK", "top-heavy")]
+
+
+def test_balance_at_the_band_threshold_passes(sl):
+    # Below = 240/600 = 0.40 exactly, and every column ends at the same line.
+    assert _balance(sl, [[0, 120, 1000, 460]]) == []
+
+
+def test_balance_blocks_a_short_column_beside_a_tall_one(sl):
+    # Whole body: 180/600 = 0.30 below; the right column leaves 400/600.
+    found = sl.balance_findings(
+        [(3, _measured([[0, 120, 500, 520], [500, 120, 1000, 300]]), False)], last_main=9
+    )
+    assert [(f.severity, f.gate) for f in found] == [("BLOCK", "top-heavy")]
+    assert "shortest column = 67%" in found[0].message
+    assert "below all content: 30%" in found[0].message
+
+
+def test_balance_passes_a_short_column_when_the_body_reaches_the_foot(sl):
+    # The right column leaves 400/600, but the whole body leaves only 150/600 = 0.25.
+    assert _balance(sl, [[0, 120, 500, 550], [500, 120, 1000, 300]]) == []
+
+
+def test_balance_ignores_a_box_that_only_grazes_a_column(sl):
+    # The tall box reaches 10px into the last strip (250 wide); the short box owns it.
+    assert _balance(sl, [[0, 120, 760, 540], [760, 120, 1000, 300]]) == [("BLOCK", "top-heavy")]
+
+
+def test_balance_passes_centred_content_and_reviews_it_as_sparse(sl):
+    # 200 above, 300 below: below is not twice above; the body fills 100/600.
+    assert _balance(sl, [[0, 300, 1000, 400]]) == [("REVIEW", "sparse")]
+
+
+def test_balance_at_twice_the_gap_above_passes_top_heavy(sl):
+    # 150 above, 300 below: exactly twice; fill 150/600 = 0.25, so sparse.
+    assert _balance(sl, [[0, 250, 1000, 400]]) == [("REVIEW", "sparse")]
+
+
+def test_balance_at_the_sparse_threshold_passes(sl):
+    # 0 above, 300 below at 0.5 is top-heavy, so centre it: 150 above and below, fill 0.5.
+    assert _balance(sl, [[0, 250, 1000, 550]]) == []
+
+
+def test_balance_skips_the_title_the_closing_slide_and_an_opt_out(sl):
+    high = [[0, 120, 1000, 330]]
+    assert _balance(sl, high, number=1) == []
+    assert _balance(sl, high, number=9) == []
+    assert _balance(sl, high, balance="top") == []
+    assert _balance(sl, high, balance="centre") == [("BLOCK", "top-heavy")]
+
+
+def test_balance_fails_when_no_judgeable_slide_was_measured(sl):
+    # A slide with nothing under a title (a divider) has no reading and is not a miss.
+    assert sl.balance_findings([(1, None, False), (2, None, False), (3, None, False)], 3) == []
+    empty_band = sl.balance_findings(
+        [(1, None, False), (2, _measured([]), False), (3, None, False)], last_main=3
+    )
+    assert [(f.severity, f.gate) for f in empty_band] == [("BLOCK", "top-heavy")]
+    assert sl.balance_findings([(1, None, False), (2, None, False)], last_main=2) == []
+    opted_out = _measured([[0, 120, 1000, 330]], balance="top")
+    assert sl.balance_findings([(1, None, False), (2, opted_out, False), (3, None, False)], 3) == []
+
+
+def test_balance_reviews_a_backup_slide_and_skips_its_sparse(sl):
+    assert _balance(sl, [[0, 120, 1000, 330]], in_backup=True) == [("REVIEW", "top-heavy")]
+    found = sl.balance_findings(
+        [(3, _measured([[0, 120, 1000, 330]]), True), (4, _measured([[0, 120, 1000, 460]]), True)],
+        last_main=2,
+    )
+    assert [(f.severity, f.slide) for f in found] == [("REVIEW", None)]
+    assert "3 (62%)" in found[0].message and "4 (" not in found[0].message
+    assert _balance(sl, [[0, 300, 1000, 400]], in_backup=True) == []
+
+
+@needs_browser
+def test_a_deck_of_title_divider_and_closing_is_not_top_heavy(sl, web):
+    # A divider has no body under its title, so _BALANCE reads nothing; that is not a miss.
+    divider = (
+        '<section class="divider"><h2>Part one</h2>'
+        '<aside class="notes">Part one.</aside></section>\n'
+    )
+    html = web.index.read_text()
+    first = html.index("<section")
+    nxt = html.index("<section", html.index("</section>", first))
+    closing = html.index('<section class="closing">')
+    web.index.write_text(html[:nxt] + divider + html[closing:])
+    found = _check(sl, web.index)
+    assert not [f for f in found if f.gate == "top-heavy"], found
+
+
+def test_balance_reads_nothing_from_an_empty_band(sl):
+    assert sl.balance_gaps(_measured([[0, 120, 1000, 330]], title=700, foot=700)) is None
+    assert sl.balance_gaps(_measured([])) is None
+
+
+def test_balance_reads_fill_against_the_lifted_slide(sl):
+    # A 300px body in a 600px band fills half; with 100px lifted above and below, 300/700.
+    assert sl.balance_gaps(_measured([[0, 250, 1000, 550]]))["fill"] == 0.5
+    lifted = sl.balance_gaps(_measured([[0, 250, 1000, 550]], lift=100))
+    assert lifted["fill"] == 300 / 700
+    assert lifted["below"] == 150 / 600

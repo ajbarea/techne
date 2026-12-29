@@ -258,7 +258,7 @@ def test_tool_statuses(dl, deb, tmp_path, monkeypatch):
     assert dl.tool("shim", platform=deb, fix=fix, version_argv=v).status == dl.MISSING
 
 
-# Review Focus 2: on WSL, Windows' PATH is appended; a Linux tool found only there is absent.
+# On WSL, Windows' PATH is appended; a Linux tool found only there is absent.
 def test_wsl_windows_side_binary_counts_as_absent(dl, monkeypatch):
     wsl = dl.Platform(dl.DEBIAN, True)
     monkeypatch.setattr(dl, "which", lambda *_a, **_k: "/mnt/c/Program Files/nodejs/npm")
@@ -339,7 +339,7 @@ ODD = {
 }
 
 
-# Review Focus 1: odd --version output never tracebacks and never hangs the doctor.
+# Odd --version output never tracebacks and never hangs the doctor.
 def test_odd_version_output_never_tracebacks_and_never_hangs(tmp_path):
     path = stub_dir(tmp_path, ODD)
     driver = tmp_path / "drive.py"
@@ -476,6 +476,7 @@ def test_a_version_in_the_output_of_a_failed_run_is_not_a_version(dl, deb, tmp_p
     assert got.status == dl.MISSING and "ok" not in got.detail.split()[:1]
 
 
+@pytest.mark.serial
 def test_run_kills_the_grandchild_it_leaves_behind(dl, tmp_path):
     pidfile = tmp_path / "pid"
     stub = stub_dir(tmp_path, {"t": f'/bin/sleep 30 &\necho $! > "{pidfile}"\nexit 0'})

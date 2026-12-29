@@ -17,6 +17,7 @@ FILES = [
     GRAPHE / "common.md",
     GRAPHE / "slides.md",
     GRAPHE / "paper.md",
+    GRAPHE / "vids.md",
     TECHNE / "common.md",
     TECHNE / "docs-site.md",
     TECHNE / "project.md",
@@ -28,6 +29,7 @@ LOADERS = {
     "plugins/graphe/skills/paper/SKILL.md": ["common.md", "paper.md"],
     "plugins/graphe/skills/latex/SKILL.md": ["common.md", "paper.md"],
     "plugins/graphe/skills/paper-review/SKILL.md": ["common.md", "paper.md"],
+    "plugins/graphe/skills/vids/SKILL.md": ["common.md", "vids.md"],
     "plugins/techne/skills/docs-site/SKILL.md": ["common.md", "docs-site.md"],
     "plugins/techne/skills/lessons/SKILL.md": ["common.md", "project.md"],
 }
@@ -81,9 +83,12 @@ def test_each_file_parses_and_stays_in_budget(path):
 
 @pytest.mark.parametrize("lesson", ALL, ids=ids)
 def test_each_lesson_has_its_fields_in_order(lesson):
-    assert tuple(lesson["fields"]) == FIELDS
+    assert tuple(lesson["fields"]) in (FIELDS, (*FIELDS, "Reviewed"))
     since = datetime.date.fromisoformat(lesson["fields"]["Since"])
     assert since <= datetime.date.today(), f"{lesson['slug']}: a date in the future"
+    if "Reviewed" in lesson["fields"]:
+        reviewed = datetime.date.fromisoformat(lesson["fields"]["Reviewed"])
+        assert since <= reviewed <= datetime.date.today(), f"{lesson['slug']}: bad Reviewed"
 
 
 @pytest.mark.parametrize("lesson", ALL, ids=ids)
@@ -114,7 +119,7 @@ def test_a_gate_exists_and_a_test_names_it(lesson):
 
 
 def test_slugs_are_unique_within_a_plugin():
-    for files in (FILES[:3], FILES[3:]):
+    for files in (FILES[:4], FILES[4:]):
         slugs = [lesson["slug"] for f in files for lesson in parse(f)[0]]
         assert len(slugs) == len(set(slugs)), sorted(s for s in slugs if slugs.count(s) > 1)
 

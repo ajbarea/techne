@@ -427,6 +427,17 @@ def test_fallback_checks_every_call_the_mod_did_not(repo, fields):
     )
 
 
+@pytest.mark.parametrize("name", ["settings.json", "settings.local.json"])
+def test_fallback_judges_a_command_naming_a_settings_file(repo, name):
+    # Claude Code lets no mod hand such a command to a process, so register.ts leaves it here.
+    (handler,) = _handlers()
+    on = [ATTRIBUTION]
+    read = f"grep -rn WORD ~/.claude/{name}; git status"
+    assert run_handler(handler, read, repo, on=on, tool_use_id="toolu_1") is None
+    commit = f"cat .claude/{name} && git commit -m x -m '{TRAILER}'"
+    assert denied(run_handler(handler, commit, repo, on=on, tool_use_id="toolu_1"))
+
+
 def run_raw(command: str, cwd: pathlib.Path, *, on, path_prefix: pathlib.Path | None = None):
     env = hook_env(on, drop=("PHYLAX_",))
     if path_prefix:
@@ -493,13 +504,14 @@ def test_manifest_options_match_the_guard_and_default_off():
     # restart_on_update belongs to stale_restart.py, tested in test_stale_restart.py;
     # require_subagent_model to model_guard.py, tested in test_model_guard.py; email_* to
     # email_greeting.py, tested in test_email_greeting.py; budget_* to budget.py, tested in
-    # test_budget.py.
+    # test_budget.py; check_sent_drafts to sent_drafts.py, tested in test_sent_drafts.py.
     # block_background_loops and block_pkill_full to command_shapes.py, tested in
     # test_command_shapes.py.
     others = {
         "restart_on_update",
         "require_subagent_model",
         "email_greeting",
+        "check_sent_drafts",
         "block_background_loops",
         "block_pkill_full",
     }
@@ -661,7 +673,7 @@ def test_crash_in_one_check_keeps_earlier_denies(repo, monkeypatch, capsys):
     assert denied(json.loads(out.out)) and "boom" in out.err
 
 
-# --- round-two edges -----------------------------------------------------------
+# --- edges: variables, message files, pathspecs -------------------------------
 
 
 def test_cd_and_dash_c_targets_expand_variables(scratch, tmp_path, monkeypatch):
@@ -845,7 +857,7 @@ def test_input_that_is_not_json_fails_closed_only_when_it_could_name_git(payload
     assert proc.returncode == code, proc.stderr
 
 
-# --- round-three edges ---------------------------------------------------------
+# --- edges: heredoc delimiters, aliases, wrappers, subshells -------------------
 
 
 def test_backslash_quoted_heredoc_delimiter(repo):
@@ -909,7 +921,7 @@ def test_optional_value_short_flags_are_not_split(scratch):
     assert run_hook("git commit -SF00 -m x", scratch, on=[ATTRIBUTION, COMMITS_MD]) is None
 
 
-# --- round-four edges ----------------------------------------------------------
+# --- edges: shell keywords, wrapper and cd flags -------------------------------
 
 
 @pytest.mark.parametrize(
@@ -995,7 +1007,7 @@ def test_staged_rename_into_commits_md(scratch):
     assert denied(run_hook("git commit -m x", scratch, on=[COMMITS_MD]))
 
 
-# --- round-five edges ----------------------------------------------------------
+# --- edges: heredocs, message variables, COMMITS.md ----------------------------
 
 
 def test_heredoc_on_a_continued_line(repo):
@@ -1555,7 +1567,7 @@ def test_a_shape_check_that_crashes_names_the_error_and_the_shape_options(monkey
     _options_off(monkeypatch, options)
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_BLOCK_PKILL_FULL", "true")
 
-    def broken(*args):
+    def broken(*args, **kwargs):
         raise ValueError("boom")
 
     monkeypatch.setattr(shapes, "check", broken)

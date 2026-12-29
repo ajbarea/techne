@@ -96,12 +96,14 @@ pass is reported on its own, beside the desktop findings.
 | BLOCK | `contrast` | Text below 7:1 (4.5:1 for large text). `--level AA` drops to 4.5:1 / 3:1. Web decks are measured by axe-core against each slide's own background colour; text inside an SVG figure, or on a slide whose background is an image or gradient, is counted as unchecked. |
 | BLOCK | `alt-text` | An image, or an SVG with `role="img"`, with no text alternative. |
 | BLOCK | `em-dash` | An em-dash in slide text. |
+| BLOCK | `interrupt-invite` | A script line or slide text that invites the room to interrupt (an agenda bullet such as "Stop me any time a term isn't clear" counts): an imperative such as "stop me any time" or "jump in with questions", a welcoming phrase such as "feel free to interrupt", or questions asked for mid-talk ("questions are welcome throughout", "ask as we go"). Narration ("the pipeline can stop us at any point"), audience polls ("raise your hand if") and questions sent to the end pass, whether the end opens the sentence ("After the talk, ...") or follows the invitation ("Feel free to ask questions.", "After the talk, ask me any time.", "Ask me any time, after the talk."); a separate clause naming the end ("Stop me any time; questions at the end too", "Questions at the end; stop me any time") does not clear an invitation. Read from web and .pptx decks; not checked on a PDF, Typst or Beamer deck. |
 | BLOCK | `asset` | A file the deck asks for and cannot load: a renamed figure, a missing script. |
 | BLOCK | `script` | A console error, including a `data-value` with no data behind it. |
 | WARN | `dark-slides` | A web deck whose talk slides are mostly dark, naming them (title, closing and backup slides do not count; a slide over a picture counts as a talk slide but never as dark). It warns rather than blocks because a child or a picture can change what the room sees. `--allow-dark` is for a deck the presenter asked to be dark. Not checked on a .pptx or PDF. |
 | WARN | `small-text` | Text under `--min-pt` (14pt: 19px on a 1280-wide canvas, scaled to the deck's own width). |
 | WARN | `overflow` | Something drawn past the edge of the slide canvas, clipped or not. Content inside a container that scrolls sideways is exempt. |
 | BLOCK | `phone-clip` | Content drawn past the slide's edge on a 390px or 360px-wide phone. A phone cannot pan to it: reflow the figure or draw a tall version for the phone. |
+| BLOCK | `top-heavy` | A web talk slide whose content ends high: the empty band between its lowest content and the foot (a `.footnote` or `.back` link pinned or laid out at the bottom, else the slide's bottom) is over 40% of the space under the title, or under its shortest quarter-width column over 45% while the whole body leaves over 25%; in both, the band below all content is over twice the gap above it. The message gives both shares. Centre the body or grow it; `data-balance="top"` on the `<section>` waives a slide meant to sit high. The title and closing slides are not judged, and backup slides are reviewed in one line, not blocked. Not checked on a .pptx or PDF. |
 | BLOCK | `contribution` | A web deck with no slide marked `data-contribution`, more than one, the marked slide after slide 5 (title, agenda, then the first content slides), or no script on it. It checks where the slide is, never what it says; see [What we did and why you should care](#what-we-did-and-why-you-should-care). Not checked on a .pptx or PDF. |
 | BLOCK | `conclusion` | A web deck with no slide marked `data-conclusion`, more than one, or the marked slide anywhere but right before the closing slide (the last slide before the backup divider). It checks where the slide is, never what it says; see [The conclusion](#the-conclusion). Not checked on a .pptx or PDF. |
 | WARN | `conclusion` | The conclusion slide titled with a topic word, such as `Conclusion`, `Summary` or `Takeaways`, instead of the main point. |
@@ -110,12 +112,15 @@ pass is reported on its own, beside the desktop findings.
 | WARN | `motion` | Animation on a slide still running a quarter second after it opens, with reduced motion requested. |
 | WARN | `unbound-data` | A path in `window.DECK_DATA` that no `data-*` attribute binds, in the page as built or in its source; a binding in the speaker notes counts, one on a `data-visibility="hidden"` slide does not, and reveal.js's own attributes never do. The data file is published with the deck, so a figure no slide shows (a withheld reading, a cut slide's numbers) still ships: cut it from the file, or generate only the paths `index.html` binds. |
 | WARN | `offline` | The deck fetches from the network, so it fails on a projector laptop with no Wi-Fi. |
+| WARN | `untracked` | A file the deck loads from inside its git work tree that git does not track (often a broad `.gitignore` rule such as `data/`), so the deck checks clean here and opens without it on a fresh clone or in CI. |
 | WARN | `no-notes` / `duplicate-title` | A talk slide with no script, in `<aside class="notes">` or `data-notes` (backup slides are exempt), or two slides a screen reader cannot tell apart. |
 | REVIEW | `own-look` | A web deck that kept the starter's colours, whose title slide still shows the placeholder illustration, or whose title slide has no picture at a quarter of the slide's height or more. It sees only those three things; whether the look suits the talk is yours to judge. See [The look](#the-look). |
 | REVIEW | `figures` / `dense` | Percentages, ratios, decimals, `x of y` and long numbers (years and digits inside identifiers are labels), or more than 60 words, on talk slides. Slide 1 is exempt, and so is everything after a divider titled exactly `Backup`, `Backup slides` or `Appendix`, or from `--backup-from`. Words inside figures count: a `dense` on a figure-heavy slide is not a reason to cut the figure. |
 | REVIEW | `jargon` | A `--jargon` term on a talk slide. Use the plain word on the slide; the term goes in a muted footnote only when the room will meet it again (in Q&A, or in the paper they will read). |
 | REVIEW | `footnotes` | An element with `class="footnote"` on more than half the slides after the title and up to the closing slide. Each footnote must pass the test in [Writing it for the room](#writing-it-for-the-room); a footnote on most slides is usually padding. |
 | REVIEW | `long-title` | Titles over 14 words, on every slide. |
+| BLOCK | `title-hierarchy` | On a .pptx, a line on slide 1 set larger than the talk's title. Lines are paragraphs and line breaks. The title's lines are runs of consecutive lines that read the deck's Title property (File > Info), whole or three or more of its words in order, so a short head over its subtitle counts; when the deck has no Title, or no line reads it (an INFO says so), the title placeholder's lines. Sizes are as shown: inherited from the layout or master, autofit applied. Hidden shapes, dates, footers, slide numbers, wordless lines and sizes nothing sets are not compared. A REVIEW when the title sits outside the title placeholder, which the outline, screen readers and a PDF export read as the slide's heading. Not yet checked on a web deck or PDF. |
+| REVIEW | `sparse` | A web talk slide whose content sits balanced but fills under half the space under the title: the figure or text could grow. `data-balance="top"` waives it too. |
 
 What `check` cannot see: a diagram that reads wrong, a label on the wrong
 mark, a build order that gives away the punchline. That is what `render` is
@@ -126,7 +131,7 @@ change.
 
 `# research(2026-11)`
 
-The starter is a working skeleton, not a look: it passes the gates and is meant to be replaced. `check` raises an `own-look` review until a deck has its own colours and a real title illustration.
+The starter is a working skeleton, not a look: it passes the gates and is meant to be replaced. `check` raises an `own-look` review until a deck has its own colours and a real title illustration, and a `sparse` review on each slide whose placeholder content is still too small for its space. On the desktop and in the print PDF, `deck.js` wraps everything under a slide's title in a `.slide-body`, which `deck.css` centres between the title and the footnote, keeping the pinned footnote's height free below it; only the phone view keeps reveal.js's own layout, unwrapped (see `references/traps.md` for what the wrapper changes). `data-balance="top"` keeps one high, and a slide with a direct `.r-stretch` is left unwrapped.
 
 - **Give each talk its own identity.** No shared theme across talks: each talk gets its own ground, type, colour and title illustration, taken from its subject. Styling from a culture or a cast (Greek type, a mascot, a character's colours) belongs only on a talk about it.
 - **Light on the slides the room reads.** Dark slides wash out when the lights stay on, so talk slides sit on a light ground; a dark title or closing slide can be part of a talk's identity. `check` warns on a deck whose talk slides are mostly dark, and `--allow-dark` is for a deck the presenter asked to be dark.
@@ -178,11 +183,12 @@ guidance below is what a deck adds to it. To check a script, run
 - **A footnote only when the room would miss it.** Footnotes are optional, and
   no slide needs one. Keep a footnote only if the audience would miss it: the
   source and date behind a number someone may question, a term they need, a
-  caveat that changes how to read the figure ("Illustrative example", "Bars are
-  not to scale"). Cut a footnote that restates the slide, explains a legend
-  that is already obvious, or carries process detail (commit hashes, tool
-  versions, how the figure was built); that goes in the script or on a backup
-  slide. `check` raises a `footnotes` review when most talk slides carry one.
+  caveat that changes how to read the figure ("Bars are not to scale"). An
+  invented example that plainly is one (a code snippet, a made-up review
+  comment) needs no "Illustrative example" line. Cut a footnote that restates
+  the slide, explains a legend that is already obvious, or carries process
+  detail (commit hashes, tool versions, how the figure was built); that goes in
+  the script or on a backup slide. `check` raises a `footnotes` review when most talk slides carry one.
 - **Define a term on the slide where it first appears**, in one muted line
   ("Air-gapped: cut off from the internet."). A vocabulary slide early in the
   talk collects the few terms that keep coming back, one everyday sentence
@@ -206,9 +212,9 @@ guidance below is what a deck adds to it. To check a script, run
   or three small labelled panels. When a talk runs long, cut words from the
   script and footnotes, never a diagram that carries a slide.
 - **Self-explaining figures.** Labels sit inside the figure ("average", "one
-  split"), the caption says what each mark means ("filled: found"), and an
-  invented example or a bar with no data behind its height says so
-  ("Illustrative example", "Bars are not to scale").
+  split"), the caption says what each mark means ("filled: found"), and a
+  figure the room could take for real data says what it is not ("Bars are not
+  to scale", "Invented counts").
 - **One idea per slide, and little text.** The 7x7 rule is the right instinct:
   a slide holds phrases, and the explanation goes in the figure or the script.
   When a `dense` review fires on prose, cut and move the words rather than
@@ -218,13 +224,13 @@ guidance below is what a deck adds to it. To check a script, run
   none did") and put the figures on backup slides; for a technical one, the
   figure may be the claim. A count drawn as marks (nineteen of twenty dots
   filled) is a figure too: it traces to the same source a typed number would.
-- **Questions at the end, never a stop mid-talk.** Invite interruptions on
-  the title slide ("Please stop me any time"), then take questions after the
-  closing slide. Put no questions-only or discussion slide inside the talk:
+- **Questions at the end, never a stop mid-talk.** Take questions after the
+  closing slide. The script never invites interruptions ("stop me any time",
+  "ask as we go"), and neither does a slide; the gate blocks such a line in web and .pptx decks. Put no questions-only or
+  discussion slide inside the talk:
   a stop just before the part the room will ask about earns only "I'm about
   to get to that". Holding questions for the end suits a talk that builds
-  its case part by part ([Throughline](https://www.throughlinegroup.com/2013/10/03/five-times-to-take-questions-from-your-audience/)),
-  and the title slide's invitation still lets anyone interrupt.
+  its case part by part ([Throughline](https://www.throughlinegroup.com/2013/10/03/five-times-to-take-questions-from-your-audience/)).
   An optional discussion prompt lives behind the backup divider, for a quiet
   Q&A: a plain slide with one short personal question anyone can answer
   without the paper ("What's one thing you would never let an AI do for
@@ -365,9 +371,9 @@ cp -r <skill-dir>/templates/web <talk-dir>
 | File | Holds |
 |---|---|
 | `index.html` | One `<section>` per slide: title with a placeholder illustration, agenda, what we did and why you should care (`data-contribution`), claim with a figure that builds, concrete case, quick bet, method steps, related-work map, timeline, limits, conclusion (`data-conclusion`), Thank you, backup divider, backup discussion prompt, backup table. Drop the layouts the talk does not need; copy one to add a slide. |
-| `deck.css` | A plain placeholder look, every slide light. The first block is the talk's tokens (ground, ink, four colour roles, faces) to replace. Then layouts, the chapter rail (working parts to keep, styling to replace), the phone layout, and the reduced-motion rule. |
+| `deck.css` | A plain placeholder look, every slide light. The first block is the talk's tokens (ground, ink, four colour roles, faces) to replace. Then the centred slide body, layouts, the chapter rail (working parts to keep, styling to replace), the phone layout, and the reduced-motion rule. |
 | `fonts/` | Atkinson Hyperlegible Next and Mono (SIL Open Font License), served with the deck so it looks the same offline; a talk adds or swaps its own faces. |
-| `deck.js` | Builds what comes from data, then starts reveal.js. |
+| `deck.js` | Builds what comes from data, wraps each slide's body in `.slide-body`, then starts reveal.js. |
 | `data/deck-data.js` | Every figure and every related-work entry the deck shows. |
 | `vendor/reveal/` | reveal.js 6.0.2 (MIT), so the deck opens with no network. |
 
@@ -482,7 +488,9 @@ Before debugging a deck that loads wrong, draws wrong or checks wrong, read [ref
 2. The deck was compared with the reference in `lessons/slides.md`, naming one way it is
    better and one way it is worse.
 3. `render` ran, and every slide was looked at at 1920 wide and on the phone,
-   including the ones you did not change. A change of look was shown before it shipped.
+   including the ones you did not change: content fills the space under its title
+   instead of stopping high with an empty band above the footnote. A change of look
+   was shown before it shipped.
 4. Every content slide passes the text-alone and figure-alone reading, and has a
    figure. The script is handed over with the deck; its length is near the
    slot, and the slides stand without it.

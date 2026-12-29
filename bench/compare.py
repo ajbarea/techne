@@ -3,13 +3,15 @@
 Usage: uv run python bench/compare.py BASELINE NEW [--threshold X] [--wall-threshold X]
 
 Each case is judged by its ratio to the python3 floor, so a slower or faster machine moves both
-sides alike. A case fails when its wall-clock ratio grew past WALL_THRESHOLD, or, when both
-summaries carry retired-instruction counts, when its instruction ratio grew past the tighter
-THRESHOLD: instructions hardly move from run to run, but they do not count time spent waiting
-(a sleep, a lock, a network call), so wall time is always checked too. Both summaries must come
-from the same python3 minor version: a faster-starting python3 has a lower floor, so its ratios
-run higher. Exit 0 when no case regressed, 1 when one did or the new
-summary lacks a baseline case, 2 when the two cannot be compared.
+sides alike. When both summaries carry retired-instruction counts (two runs on one machine that
+counts them), a case fails when its instruction ratio grew past THRESHOLD; wall time is shown but
+does not fail, since it jitters more between interleaved local runs than the gate's limit. A hook
+that now waits (a sleep, a lock, the network) retires no more instructions; the per-PR latency
+budgets and the weekly CI run, which counts no instructions and so gates on wall time, catch it.
+When either summary lacks the counts, a case fails when its wall-clock ratio grew past
+WALL_THRESHOLD. Both summaries must come from the same python3 minor version: a faster-starting
+python3 has a lower floor, so its ratios run higher. Exit 0 when no case regressed, 1 when one did
+or the new summary lacks a baseline case, 2 when the two cannot be compared.
 """
 
 from __future__ import annotations
@@ -28,21 +30,36 @@ def minor(version: str) -> str:
     return ".".join(version.split(".")[:2])
 
 
+def counted(summary_case: dict) -> bool:
+    """Whether a case carries a usable retired-instruction ratio (a null or 0 is none)."""
+    value = summary_case.get("instructions_ratio")
+    return isinstance(value, int | float) and not isinstance(value, bool) and value > 0
+
+
 def judge(
-    base: dict, row: dict, threshold: float, wall_threshold: float
+    base: dict,
+    row: dict,
+    threshold: float,
+    wall_threshold: float,
 ) -> list[tuple[str, float, bool]]:
     """Per metric checked: its name, the growth of its ratio, and whether that is past its limit.
-    Wall time always; instructions too when both sides counted them."""
-    growth = row["ratio"] / base["ratio"]
-    checked = [("wall", growth, growth > wall_threshold)]
-    if "instructions_ratio" in base and "instructions_ratio" in row:
-        growth = row["instructions_ratio"] / base["instructions_ratio"]
-        checked.append(("instructions", growth, growth > threshold))
-    return checked
+    Instructions decide when both sides counted them, with wall time shown beside them;
+    otherwise wall time decides."""
+    wall_growth = row["ratio"] / base["ratio"]
+    if counted(base) and counted(row):
+        instr_growth = row["instructions_ratio"] / base["instructions_ratio"]
+        return [
+            ("wall", wall_growth, False),
+            ("instructions", instr_growth, instr_growth > threshold),
+        ]
+    return [("wall", wall_growth, wall_growth > wall_threshold)]
 
 
 def compare(
-    baseline: dict, new: dict, threshold: float = THRESHOLD, wall_threshold: float = WALL_THRESHOLD
+    baseline: dict,
+    new: dict,
+    threshold: float = THRESHOLD,
+    wall_threshold: float = WALL_THRESHOLD,
 ) -> tuple[int, list[str]]:
     """The exit code and the report lines for NEW against BASELINE."""
     if minor(baseline["python"]) != minor(new["python"]):
@@ -79,8 +96,8 @@ def compare(
         lines.append(f"{case_id:30} {'-':>9} {new['cases'][case_id]['ratio']:6.2f}x no baseline")
     if code:
         lines.append(
-            f"FAIL: a case grew past {wall_threshold:g}x its baseline wall-clock ratio or "
-            f"{threshold:g}x its instruction ratio, or was not measured"
+            "FAIL: a case was not measured, or grew past its limit (instructions "
+            f"{threshold:g}x when both summaries count them, else wall {wall_threshold:g}x)"
         )
     return code, lines
 
@@ -92,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--threshold", type=float, default=THRESHOLD)
     ap.add_argument("--wall-threshold", type=float, default=WALL_THRESHOLD)
     args = ap.parse_args(argv)
-    if min(args.threshold, args.wall_threshold) < 1:
+    if not all(x >= 1 for x in (args.threshold, args.wall_threshold)):  # NaN too
         ap.error("a threshold is a growth factor, 1 or more")
     code, lines = compare(
         json.loads(args.baseline.read_text()),

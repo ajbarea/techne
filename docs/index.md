@@ -44,12 +44,12 @@ hide:
       </div>
       <div class="skill-card">
         <div class="skill-name"><a href="plugins/graphe/">graphe</a></div>
-        <p>Documents: build and check LaTeX papers, render markdown to PDF, make talk decks, scaffold a paper, review it before submission.</p>
+        <p>Documents: build and check LaTeX papers, render markdown to PDF, make talk decks and Google Vids videos, prepare for a meeting, scaffold a paper, review it before submission.</p>
         <code class="plugin-install">/plugin install graphe@techne</code>
       </div>
       <div class="skill-card">
         <div class="skill-name"><a href="plugins/dokimasia/">dokimasia</a></div>
-        <p>Check a bibliography: lint a <code>.bib</code>, verify entries against arXiv and Crossref, confirm every cited key rendered.</p>
+        <p>Check a bibliography: lint a <code>.bib</code>, verify entries against arXiv, Crossref and OpenReview, confirm every cited key rendered.</p>
         <code class="plugin-install">/plugin install dokimasia@techne</code>
       </div>
       <div class="skill-card">
@@ -64,12 +64,12 @@ hide:
       </div>
       <div class="skill-card">
         <div class="skill-name"><a href="plugins/schole/">schole</a></div>
-        <p>Brightspace (D2L) course sites, read-only: new announcements and content, what is due, what came due unsubmitted.</p>
+        <p>Brightspace (D2L) course sites: every assignment with its due date and your state, due-soon reminders, new announcements and content, course files filed into class repos.</p>
         <code class="plugin-install">/plugin install schole@techne</code>
       </div>
       <div class="skill-card">
         <div class="skill-name"><a href="plugins/phylax/">phylax</a></div>
-        <p>Opt-in git guards (no attribution lines, no staged <code>COMMITS.md</code>, main-checkout warning), a model on every subagent call, restart onto an updated Claude Code, and budget mode.</p>
+        <p>Opt-in git guards (no attribution lines, no staged <code>COMMITS.md</code>, no secrets in commits or pushes, short issue and PR bodies, main-checkout warning), a model on every subagent call, restart onto an updated Claude Code, and budget mode.</p>
         <code class="plugin-install">/plugin install phylax@techne</code>
       </div>
       <div class="skill-card">

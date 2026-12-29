@@ -38,7 +38,7 @@ for manifest in plugins/*/hooks/hooks.json; do
 	types="$plugin/.claude-plugin/types"
 	rm -rf "$types"
 	mkdir -p "$types"
-	cp -r scripts/mod-types/claude-code scripts/mod-types/claude-code-tools "$types/"
+	cp -R scripts/mod-types/claude-code scripts/mod-types/claude-code-tools "$types/"
 	printf '*\n' >"$types/.gitignore"
 	cat >"$types/tsconfig.json" <<'JSON'
 {

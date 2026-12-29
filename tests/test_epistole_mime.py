@@ -115,7 +115,7 @@ def test_safe_filename(name, expected):
     assert mime.safe_filename(name) == expected
 
 
-# --- fix round 1 -----------------------------------------------------------------------
+# --- untrusted wrapping, safe filenames, allowlist -----------------------------------------
 
 
 def _part(mime_type, text, charset=None, filename=None, raw=None):
@@ -386,7 +386,7 @@ def test_trim_quoted_keeps_prose_and_requires_quote_marker():
     assert mime.trim_quoted(no_quote) == no_quote
 
 
-# --- fix round 2 -----------------------------------------------------------------------
+# --- charsets, unclosed tags, quoted replies -----------------------------------------------
 
 
 @pytest.mark.parametrize(

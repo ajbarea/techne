@@ -266,6 +266,7 @@ def test_a_body_file_written_in_the_same_command_is_read_from_its_heredoc(repo):
     assert "own call" in (refused(run_guard(unknown, repo)) or "")
 
 
+@pytest.mark.serial
 def test_a_body_github_would_refuse_is_refused_without_a_slow_scan():
     import time
 
@@ -312,6 +313,7 @@ def test_the_linear_scanners_match_the_regexes_they_replace():
             )
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize("unit", ["<!--", "```a\n", "`", "<details", "<b", "]("])
 def test_a_body_at_githubs_cap_is_checked_quickly(unit):
     import time
@@ -433,6 +435,7 @@ def test_a_quoted_heredoc_folder_is_its_text_to_every_guard(repo):
     assert (proc.returncode, proc.stdout.strip()) == (0, ""), proc.stderr
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize("unit", ["\n", " \n", "\n \n"])
 def test_a_body_of_blank_lines_is_checked_quickly(unit):
     import time

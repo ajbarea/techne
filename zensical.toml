@@ -12,8 +12,9 @@ extra_css = [
   "stylesheets/base.css",
   "stylesheets/components/hero.css",
   "stylesheets/components/landing.css",
+  "stylesheets/figures.css",
 ]
-extra_javascript = ["javascripts/reveal.js"]
+extra_javascript = ["javascripts/reveal.js", "javascripts/figures.js"]
 
 nav = [
   { "Home" = "index.md" },
@@ -42,6 +43,7 @@ nav = [
         { "techne:elenchus" = "skills/elenchus.md" },
         { "techne:lessons" = "skills/lessons.md" },
         { "techne:logging" = "skills/logging.md" },
+        { "techne:periegesis" = "skills/periegesis.md" },
         { "techne:research-grounded" = "skills/research-grounded.md" },
         { "techne:reslop" = "skills/reslop.md" },
         { "techne:seele" = "skills/seele.md" },
@@ -51,6 +53,7 @@ nav = [
       ]},
       { "graphe" = [
         { "graphe:latex" = "skills/latex.md" },
+        { "graphe:mentor" = "skills/mentor.md" },
         { "graphe:paper" = "skills/paper.md" },
         { "graphe:paper-review" = "skills/paper-review.md" },
         { "graphe:pdf" = "skills/pdf.md" },
@@ -91,6 +94,7 @@ nav = [
   ]},
   { "Explanation" = [
       { "Architecture" = "architecture.md" },
+      { "The Forge" = "forge.md" },
   ]},
 ]
 
@@ -150,7 +154,7 @@ social = {}
 # repeats the page's `description:` front matter; tests/test_docs_coverage.py keeps the two equal.
 [project.plugins.llmstxt]
 full_output = "llms-full.txt"
-markdown_description = """techne is a Claude Code plugin marketplace (ajbarea/techne). Plugins: techne (code-repo skills: build audits, CI review, pre-merge review, commit plans, GitHub catch-up, a cross-repo project board, cross-repo drift), graphe (documents: LaTeX, markdown to PDF, talk decks, papers), dokimasia (bibliography verification), heuresis (idea triage against prior work), phylax (opt-in git guards and session restart), epistole (Gmail across accounts), schole (Brightspace course sites, read-only), keryx (spoken replies on WSL2). Install: /plugin marketplace add ajbarea/techne, then /plugin install <plugin>@techne, then run its setup step: /<plugin>:setup for most plugins, nothing for dokimasia (it needs only uv), and keryx status for keryx. Each plugin page lists its skills, commands, setup and troubleshooting. Per-plugin setup runbooks for agents are the AGENTS.md files under plugins/ in the repository."""
+markdown_description = """techne is a Claude Code plugin marketplace (ajbarea/techne). Plugins: techne (code-repo skills: build audits, CI review, pre-merge review, commit plans, GitHub catch-up, a cross-repo project board, cross-repo drift), graphe (documents: LaTeX, markdown to PDF, talk decks, meeting prep, papers), dokimasia (bibliography verification), heuresis (idea triage against prior work), phylax (opt-in git guards and session restart), epistole (Gmail across accounts), schole (Brightspace course sites, read-only), keryx (spoken replies on WSL2). Install: /plugin marketplace add ajbarea/techne, then /plugin install <plugin>@techne, then run its setup step: /<plugin>:setup for most plugins, nothing for dokimasia (it needs only uv), and keryx status for keryx. Each plugin page lists its skills, commands, setup and troubleshooting. Per-plugin setup runbooks for agents are the AGENTS.md files under plugins/ in the repository."""
 
 [project.plugins.llmstxt.sections]
 "Start" = [
@@ -159,12 +163,12 @@ markdown_description = """techne is a Claude Code plugin marketplace (ajbarea/te
 ]
 "Plugins" = [
   { "plugins/techne.md" = "techne plugin, the code-repo skills for Claude Code. Install it, run /techne:setup, then audit builds, review CI and changes, plan commits, catch up on GitHub and check docs against code." },
-  { "plugins/graphe.md" = "graphe plugin, the document skills for Claude Code. Build and gate LaTeX papers, render markdown to PDF, make talk decks, scaffold a paper and review it before submission." },
-  { "plugins/dokimasia.md" = "dokimasia plugin, bibliography verification for LaTeX projects. Lint a .bib offline, verify entries against arXiv and Crossref, and check every cited key rendered." },
+  { "plugins/graphe.md" = "graphe plugin, the document skills for Claude Code. Build and gate LaTeX papers, render markdown to PDF, make talk decks and Google Vids videos, prepare a page before a meeting, scaffold a paper and review it before submission." },
+  { "plugins/dokimasia.md" = "dokimasia plugin, bibliography verification for LaTeX projects. Lint a .bib offline, verify entries against arXiv, Crossref and OpenReview, and check every cited key rendered." },
   { "plugins/heuresis.md" = "heuresis plugin, idea triage. Capture an idea, search papers, patents, products and your own work, name the closest existing work, and file the idea as trash, later, do or merged." },
-  { "plugins/phylax.md" = "phylax plugin, opt-in Claude Code hooks. Block attribution lines in commits and PRs, block staging COMMITS.md, warn on main-checkout commits, refuse subagent calls that would silently inherit the session's model, restart an idle session onto an updated Claude Code, and route work to cheaper models while usage burns too fast." },
+  { "plugins/phylax.md" = "phylax plugin, opt-in Claude Code hooks. Block attribution lines in commits and PRs, block staging COMMITS.md, refuse commits and pushes that carry a secret, refuse issue and PR bodies past their length budget, warn on main-checkout commits, refuse subagent calls that would silently inherit the session's model, check the drafts before a message calls an email unsent, restart an idle session onto an updated Claude Code, and route work to cheaper models while usage burns too fast." },
   { "plugins/epistole.md" = "epistole plugin, Gmail across accounts for Claude Code. Search, read and draft mail in every configured account, and send a draft only after you approve it. Local MCP server with your own Google OAuth client." },
-  { "plugins/schole.md" = "schole plugin, a read-only Brightspace (D2L) course-site reader for Claude Code. Reports new announcements and content, what is due, and what came due unsubmitted after one browser sign-in." },
+  { "plugins/schole.md" = "schole plugin, a Brightspace (D2L) course-site reader for Claude Code. Lists every assignment with its due date and your state, writes due-soon reminders, reports new announcements and content, and files course files into class repos, after one browser sign-in." },
   { "plugins/keryx.md" = "keryx plugin, a spoken gist of each Claude Code reply in a local voice. Runs on WSL2 under Windows and lives in its own repository." },
 ]
 "Skills" = [
@@ -180,6 +184,7 @@ markdown_description = """techne is a Claude Code plugin marketplace (ajbarea/te
   { "skills/elenchus.md" = "Review a change adversarially before merge: reproduce the load-bearing claim, trace every consumer, and walk a bug-class rubric." },
   { "skills/lessons.md" = "Keep a decided quality lesson so the next deck, paper, docs site or app starts ahead: read it, add it at the moment of a correction, retire it when a later decision replaces it." },
   { "skills/logging.md" = "Check a repo's logging against techne's standard and fix what falls short, so a bug can be found from the logs alone." },
+  { "skills/periegesis.md" = "Walk the user through a live app feature by feature in a shared browser to find human UX friction, run a cognitive walkthrough, log reactions apart from machine checks, and file ranked issues." },
   { "skills/research-grounded.md" = "Find decisions in IMPL.md, ROADMAP.md and decision records that lack research provenance, then search the web to ground them." },
   { "skills/reslop.md" = "Rewrite docstrings and comments from the implementation, call sites and tests instead of deleting them." },
   { "skills/seele.md" = "Put a decision to SEELE, a blind panel of models: each seat answers alone, the pooled answers are ranked blind, a chair rules, and the report shows the vote and every dissent." },
@@ -187,20 +192,21 @@ markdown_description = """techne is a Claude Code plugin marketplace (ajbarea/te
   { "skills/sisters.md" = "Audit the linked repos listed in ~/.claude/techne.toml for drift in CI pins, settings, branches and conventions." },
   { "skills/theoros.md" = "Drive an interactive REPL in a named tmux session while you watch read-only with tmux attach -r." },
   { "skills/latex.md" = "Build a LaTeX document and gate the result on its log, its PDF and the assignment it answers." },
+  { "skills/mentor.md" = "Prepare for a meeting or talk with one checked local page: questions to ask, what to say first, likely questions, each person's news, and every number traced to its source." },
   { "skills/paper.md" = "Scaffold a research paper directory in a papers-style monorepo so it compiles on day one." },
   { "skills/paper-review.md" = "Run a pre-submission novelty and reviewer pass on a draft, with every verdict grounded in prior work retrieved this run." },
   { "skills/pdf.md" = "Render markdown to print-quality PDFs with a Typst template and verify the output against the source." },
   { "skills/graphe-setup.md" = "graphe:setup checks what the graphe document skills need on this machine (uv, TeX Live, poppler, strings, Chromium, pptx tools) and prints the install command for each gap." },
   { "skills/slides.md" = "Build a talk deck and gate it before it is presented: titles, contrast, alt text, missing files and phone fit." },
-  { "skills/vids.md" = "Make a Google Vids video with your digital-twin avatar: script, two takes per clip, checks without playback, song, mix and export." },
-  { "skills/check.md" = "Verify a LaTeX project's bibliography: lint offline, verify against arXiv and Crossref, and check every cited key rendered." },
+  { "skills/vids.md" = "Make a Google Vids video with your digital-twin avatar: script, one checked take per clip, animated overlays and word captions, a song, a measured mix and a transcript gate on the final cut." },
+  { "skills/check.md" = "Verify a LaTeX project's bibliography: lint offline, verify against arXiv, Crossref and OpenReview, and check every cited key rendered." },
   { "skills/idea.md" = "Capture an idea and triage it against papers, patents, products and your own work, then file it as trash, later, do or merged." },
   { "skills/heuresis-setup.md" = "heuresis:setup checks uv, git and gh, the ideas repository and repos folder, and which search API keys are set, and creates the private ideas repository when it does not exist." },
-  { "skills/phylax-setup.md" = "phylax:setup shows which phylax options are on and checks what each needs: the Claude Code version for the guard mod, python3, git, and for the restart, tmux or Windows Terminal and its state folder." },
+  { "skills/phylax-setup.md" = "phylax:setup proves that each phylax option that is on works, by sending its hook one bad and one good call, and checks what the options need: the Claude Code version for the guard mod, python3, git, gitleaks, and for the restart, tmux or Windows Terminal and its state folder." },
   { "skills/phylax-budget.md" = "phylax:budget pauses budget mode for opted-in interactive sessions (off, for 4 hours by default), ends the pause (on), or shows any pause and whether this session is routed by budget mode (status)." },
   { "skills/catch-me-up.md" = "epistole:catch-me-up sweeps every Gmail account for mail since the last sweep, plus the course site when schole is installed, and reports what needs a reply or a decision. Read-only." },
   { "skills/epistole-setup.md" = "epistole:setup guides creating the Google OAuth client and signing each Gmail account in, and fixes an epistole server that did not start or an account that needs login." },
-  { "skills/courses.md" = "schole:courses reports a Brightspace (D2L) course site's new announcements and content, what is due in the next two weeks, and what came due without a submission. Read-only, never marks anything read." },
+  { "skills/courses.md" = "schole:courses reports a Brightspace (D2L) course site's new announcements and content, everything still to do in every course with its due date or \"due date missing\", and what came due without a submission. Read-only, never marks anything read." },
   { "skills/schole-setup.md" = "schole:setup installs the browser for schole and signs you in to your Brightspace (D2L) course site once, in a real browser window." },
 ]
 "How-to" = [
@@ -213,6 +219,7 @@ markdown_description = """techne is a Claude Code plugin marketplace (ajbarea/te
 ]
 "Explanation" = [
   { "architecture.md" = "How the techne skills fit together: categories, typical workflows, design philosophy, how skills are tested and how the repo stays current." },
+  { "forge.md" = "How techne, klepsydra and a private settings repo work together as one agent workflow, from an idea to a merged change, and which tool acts at each step." },
 ]
 "Privacy" = [
   { "epistole.md" = "epistole, the Google OAuth app the epistole Claude Code plugin signs in with: what it does, and its privacy policy (what it reads, what stays on your computer, the two Gmail scopes it requests, and how to revoke access)." },
@@ -253,7 +260,7 @@ pygments_lang_class = true
 [project.markdown_extensions.pymdownx.smartsymbols]
 [project.markdown_extensions.pymdownx.superfences]
 custom_fences = [
-  { name = "mermaid", class = "mermaid", format = "pymdownx.superfences.fence_code_format" },
+  { name = "mermaid", class = "mermaid", format = "docs_hooks.mermaid_svg.fence" },
 ]
 [project.markdown_extensions.pymdownx.tabbed]
 alternate_style = true

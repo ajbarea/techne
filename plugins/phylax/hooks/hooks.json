@@ -1,12 +1,12 @@
 {
-  "description": "Opt-in guards on git commit, git add, git push and gh pr, opt-in refusals of an untimed background wait loop and of pkill -f or pgrep -f, an opt-in refusal of a subagent call that would silently inherit the session's model, an opt-in check that an email draft opens with the greeting for the time of day, an opt-in restart of idle sessions onto an updated Claude Code, and an opt-in budget mode that routes work to cheaper models while the usage allowance burns too fast. The hooks module checks the main thread's git commands; the Bash PreToolUse hook checks subagents' and every call when the module did not load. Each is off until switched on in /config; a hook whose options are all off does not start python3.",
+  "description": "Opt-in guards on git commit, git add, git push and gh pr, opt-in refusals of an untimed wait loop and of pkill -f or pgrep -f, an opt-in refusal of a subagent call that would silently inherit the session's model, an opt-in check that an email draft opens with the greeting for the time of day, an opt-in Stop check that a message calling an email unsent followed a look at the drafts, an opt-in restart of idle sessions onto an updated Claude Code, and an opt-in budget mode that routes work to cheaper models while the usage allowance burns too fast. The hooks module checks the main thread's git commands; the Bash PreToolUse hook checks subagents' commands, commands that name a Claude Code settings file, and every call when the module did not load. Each is off until switched on in /config; a hook whose options are all off does not start python3.",
   "modules": [
     "./register.ts"
   ],
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash",
+        "matcher": "Bash|Monitor",
         "hooks": [
           {
             "type": "command",
@@ -61,7 +61,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$CLAUDE_PLUGIN_OPTION_RESTART_ON_UPDATE\" in true) exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/stale_restart.py\" ;; esac",
+            "command": "case \"$CLAUDE_PLUGIN_OPTION_RESTART_ON_UPDATE\" in true) exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/restart_hook.py\" ;; esac",
             "timeout": 30
           }
         ]
@@ -72,7 +72,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$CLAUDE_PLUGIN_OPTION_RESTART_ON_UPDATE\" in true) exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/stale_restart.py\" ;; esac",
+            "command": "case \"$CLAUDE_PLUGIN_OPTION_RESTART_ON_UPDATE\" in true) exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/restart_hook.py\" ;; esac",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "case \"$CLAUDE_PLUGIN_OPTION_CHECK_SENT_DRAFTS\" in true) exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/sent_drafts.py\" ;; esac",
             "timeout": 10
           }
         ]
@@ -83,7 +88,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$CLAUDE_PLUGIN_OPTION_RESTART_ON_UPDATE\" in true) exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/stale_restart.py\" ;; esac",
+            "command": "case \"$CLAUDE_PLUGIN_OPTION_RESTART_ON_UPDATE\" in true) exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/restart_hook.py\" ;; esac",
             "timeout": 10
           },
           {
@@ -99,7 +104,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "case \"$CLAUDE_PLUGIN_OPTION_RESTART_ON_UPDATE\" in true) exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/stale_restart.py\" ;; esac",
+            "command": "case \"$CLAUDE_PLUGIN_OPTION_RESTART_ON_UPDATE\" in true) exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/restart_hook.py\" ;; esac",
             "timeout": 10
           }
         ]
@@ -108,6 +113,11 @@
     "SessionStart": [
       {
         "hooks": [
+          {
+            "type": "command",
+            "command": "case \"$CLAUDE_PLUGIN_OPTION_RESTART_ON_UPDATE\" in true) exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/restart_hook.py\" ;; esac",
+            "timeout": 10
+          },
           {
             "type": "command",
             "command": "case \"$CLAUDE_PLUGIN_OPTION_BUDGET_MODE\" in true) exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/budget.py\" session ;; esac",

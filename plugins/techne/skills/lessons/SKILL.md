@@ -1,13 +1,13 @@
 ---
 name: lessons
-description: Read, add or retire a decided quality lesson so a correction carries forward to the next deck, paper, docs site or app. Use before building or restyling a web app or a project's user-facing surface, when the owner corrects how something looks or reads ("from now on", "that was wrong", "make sure we remember this"), or when asked which lessons apply. Slides, papers and docs sites load their own lessons at the start of the work; this is the way in for an app's UI and the way to record a new lesson.
+description: Read, add or retire a decided quality lesson so a correction carries forward to the next deck, paper, video, docs site or app. Use before building or restyling a web app or a project's user-facing surface, when the owner corrects how something looks or reads ("from now on", "that was wrong", "make sure we remember this"), or when asked which lessons apply. Slides, papers, docs sites and videos load their own lessons at the start of the work; this is the way in for an app's UI and the way to record a new lesson.
 ---
 
 # Lessons
 
 `<plugin-root>` is the plugin's root directory, two levels above the directory holding this SKILL.md.
 
-A lesson is a decision that made the work better, kept so the next piece starts ahead. Lessons live in `_shared/lessons/`, one file per surface, and each skill loads only its own: `common.md` for all, then `slides.md` or `paper.md` (graphe), `docs-site.md` or `project.md` (techne).
+A lesson is a decision that made the work better, kept so the next piece starts ahead. Lessons live in `_shared/lessons/`, one file per surface, and each skill loads only its own: `common.md` for all, then `slides.md`, `paper.md` or `vids.md` (graphe), `docs-site.md` or `project.md` (techne).
 
 ## Read them
 
@@ -41,11 +41,17 @@ Do this at the moment of the correction, in the same turn, instead of writing a 
    - **Check:** gate: <path>#<identifier>, test: test_name or guidance: <why it cannot be computed>.
    ```
 
+   A review pass later adds `- **Reviewed:** YYYY-MM-DD` as a fifth field (see [Review the set](#review-the-set)).
+
 3. Prefer a gate. If the rule can be computed, add it to the relevant checker with a test, and name both in **Check**. `tests/test_lessons.py` fails a gate whose named test never mentions it.
 4. The file is public. State the general rule: no teammates' names, private incidents, course details or unpublished results. A fact only one repo cares about goes in that repo's `.claude/skill-context.md`.
 5. Raise the file's `budget` line only if the words are needed, or merge entries. In the clone, run `make test-unit` before opening the pull request.
 
 The installed copy updates on the next plugin update.
+
+## Review the set
+
+Lessons are pruned as well as added. The cleanup check (`_shared/cleanup.py`, `rules` part, sisters check 19) flags a lesson whose newest **Since** or **Reviewed** date is over 90 days old. For each one: if a gate now enforces it, or the code makes it obvious, retire it (below); if it still catches mistakes, add `- **Reviewed:** YYYY-MM-DD` as its last field. A rule set that only grows trains the next agent to skim it.
 
 ## Retire one
 

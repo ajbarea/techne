@@ -295,7 +295,7 @@ def test_main_prints_one_line_and_exits_zero(rk, origin, capsys, monkeypatch, no
     )
 
 
-# ----------------------------------------------------- round-2 regressions --
+# --- old python, symlinks, git env, owner-line forms --
 
 
 def test_python_without_tomllib_reads_an_existing_toml_as_team(
@@ -386,7 +386,7 @@ def test_the_script_runs_on_the_oldest_python(tmp_path):
     assert done.stdout.startswith("team: "), done.stdout
 
 
-# ----------------------------------------------------- round-4 regressions --
+# --- bare-repo worktrees, roster case, invitations --
 
 
 def worktree_of_bare(tmp_path: Path, bare: Path, wt: Path) -> Path:
@@ -428,7 +428,7 @@ def test_unlistable_invitations_are_team(rk, origin, no_toml, gh):
     assert rk.classify(str(origin), no_toml)[0] == "team"
 
 
-# ----------------------------------------------------- round-5 regressions --
+# --- non-UTF-8 config, other hosts, shipped git env --
 
 
 def test_a_non_utf8_toml_reads_as_team(rk, origin, tmp_path, gh):
@@ -482,7 +482,7 @@ def test_running_the_script_writes_no_bytecode_into_the_plugin(tmp_path):
     assert not (shared / "__pycache__").exists()
 
 
-# ----------------------------------------------------- round-6 regressions --
+# --- owner-line forms, default branch, other clones --
 
 
 @pytest.mark.parametrize(
@@ -532,7 +532,7 @@ def test_a_sole_pusher_who_is_not_the_owner_is_team(rk, origin, no_toml, gh):
     assert rk.classify(str(origin), no_toml)[0] == "team"
 
 
-# ----------------------------------------------------- round-7 regressions --
+# --- owner-line markup, UTF-16, roster precedence --
 
 
 @pytest.mark.parametrize(
@@ -568,7 +568,7 @@ def test_a_team_roster_entry_wins_over_another_match(rk, origin, tmp_path, gh):
     assert rk.classify(str(origin), toml)[0] == "team"
 
 
-# ----------------------------------------------------- round-8 regressions --
+# --- stray markup, committed UTF-16 owner line --
 
 
 @pytest.mark.parametrize(
@@ -604,7 +604,7 @@ def test_a_utf16_owner_line_committed_but_not_in_the_working_copy_counts(rk, ori
     assert rk.classify(str(origin), no_toml)[0] == "team"
 
 
-# ----------------------------------------------------- round-9 regressions --
+# --- owner-line wording, ssh aliases, unexpected errors --
 
 
 @pytest.mark.parametrize(
@@ -651,7 +651,7 @@ def test_an_ambiguous_owner_line_fails_toward_team(rk, origin, no_toml, gh):
     assert rk.classify(str(origin), no_toml)[0] == "team"
 
 
-# ---------------------------------------------------- round-10 regressions --
+# --- owner-line order, commented markers, hostile hosts --
 
 
 @pytest.mark.parametrize(
@@ -698,7 +698,7 @@ def test_a_remote_host_starting_with_a_dash_never_reaches_ssh(rk, repo, no_toml,
     assert gh.call_count(["ssh", gh.any()]) == 0
 
 
-# ---------------------------------------------------- round-11 regressions --
+# --- other clones, url ssh aliases, empty owner keys --
 
 
 def test_another_clone_of_a_team_sister_with_another_folder_name_is_team(rk, tmp_path, gh):

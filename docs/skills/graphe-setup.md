@@ -30,7 +30,7 @@ The skill runs a doctor script that only reads, then follows the [setup runbook]
 | `biber` | Optional. Documents that use biblatex. |
 | `pdftotext`, `pdfinfo`, `pdffonts`, `pdftoppm` | The `graphe:latex` gates and `graphe:slides`. One poppler install covers all four. |
 | `strings` | The `graphe:pdf` font report. |
-| `chromium` | `graphe:slides` web decks. Required, so a LaTeX-only user still sees `result: missing chromium`. |
+| `chromium` | `graphe:slides` web decks and the pictures `graphe:mentor` checks its pages by. Required, so a LaTeX-only user still sees `result: missing chromium`. |
 | `pptx-renderer`, `node`, `pptxgenjs` | Optional. Building and rendering a `.pptx` deck. |
 
 ## Output

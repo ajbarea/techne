@@ -1,0 +1,33 @@
+:root{color-scheme:light dark;--bg:light-dark(#fff,#111418);--ink:light-dark(#16191d,#e9ecef);--soft:light-dark(#f1f5f4,#1b2126);--line:light-dark(#d5dcda,#343c43);--acc:light-dark(#0b6b5d,#6fd6c3);--mut:light-dark(#525c63,#a9b3ba)}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:68px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.5 "Segoe UI",system-ui,sans-serif}
+nav{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;gap:2px;padding:6px max(16px,calc(50vw - 430px));background:var(--bg);border-bottom:1px solid var(--line)}
+nav a{flex:none;padding:8px 11px;border-radius:6px;text-decoration:none;font-weight:600;font-size:15px;color:var(--acc)}
+nav a:hover,nav a:focus-visible{background:var(--soft)}
+nav.many{flex-wrap:nowrap;overflow-x:auto}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+nav a:focus-visible{outline-offset:-2px}
+main{max-width:892px;margin:auto;padding:20px 16px 80px}
+main>p:first-child{margin:0 0 20px;padding:12px 16px;max-width:none;border-left:5px solid var(--acc);background:var(--soft);font-size:18px}
+h1{font-size:34px;line-height:1.1;margin:12px 0 8px;text-wrap:balance}
+h2{font-size:26px;line-height:1.2;margin:48px 0 10px;padding-top:16px;border-top:3px solid var(--acc)}
+h3{font-size:20px;margin:32px 0 8px}
+p,li,dd{max-width:74ch;overflow-wrap:anywhere}
+a{color:var(--acc)}
+li{margin:6px 0}
+.checked{color:var(--mut);font-size:15px}
+blockquote{margin:12px 0;padding:14px 22px;background:var(--soft);border-radius:8px;font-size:20px;line-height:1.5}
+pre{overflow-x:auto;padding:12px 16px;background:var(--soft)}
+dl{display:grid;grid-template-columns:minmax(0,15rem) minmax(0,1fr);margin:0}
+dt,dd{margin:0;padding:11px 0;border-top:1px solid var(--line)}
+dt{font-weight:600;padding-right:18px}
+table{border-collapse:collapse;width:100%;font-size:16px}
+th,td{text-align:left;vertical-align:top;padding:8px 14px 8px 0;border-bottom:1px solid var(--line)}
+th{color:var(--mut);font-size:14px}
+td{font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto;margin:12px 0}
+/* A bar that scrolls sideways fades at its right edge, so the hidden tabs show. */
+nav.many::after{content:"";position:sticky;right:-16px;flex:0 0 40px;margin-left:-40px;pointer-events:none;background:linear-gradient(90deg,transparent,var(--bg))}
+@media(max-width:640px){nav{flex-wrap:nowrap;overflow-x:auto}nav::after{content:"";position:sticky;right:-16px;flex:0 0 40px;margin-left:-40px;pointer-events:none;background:linear-gradient(90deg,transparent,var(--bg))}dl{display:block}dd{border:0;padding-top:0}blockquote{font-size:18px;padding:12px 14px}}
+@media print{nav{display:none}body{font-size:11pt}h2{break-after:avoid}tr,dt,li{break-inside:avoid}}

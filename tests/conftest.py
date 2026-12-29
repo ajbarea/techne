@@ -15,10 +15,12 @@ from rules and logging every call.
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import os
 import pathlib
+import pwd
 import re
 import shlex
 import shutil
@@ -27,7 +29,7 @@ import sys
 import time
 import tomllib
 import types
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 
 import pytest
 
@@ -40,10 +42,14 @@ SWEEP_SCRIPT = SKILLS / "catchup" / "scripts" / "sweep.py"
 SLIDES_SCRIPT = DOC_SKILLS / "slides" / "scripts" / "slides.py"
 HYGIENE_SCRIPT = SKILLS / "sisters" / "scripts" / "hygiene.py"
 AGENTS_MD_SCRIPT = SKILLS / "sisters" / "scripts" / "agents_md.py"
+CLEANUP_SCRIPT = ROOT / "plugins" / "techne" / "_shared" / "cleanup.py"
 LOGCHECK_SCRIPT = SKILLS / "logging" / "scripts" / "logcheck.py"
 REPO_META_SCRIPT = SKILLS / "docsync" / "scripts" / "repo_meta.py"
 BOARD_SCRIPT = SKILLS / "board" / "scripts" / "board.py"
 PROSE_SCRIPT = ROOT / "plugins" / "graphe" / "_shared" / "prose_check.py"
+COHESION_SCRIPT = ROOT / "plugins" / "graphe" / "_shared" / "cohesion_check.py"
+LESSON_LINK_SCRIPT = ROOT / "plugins" / "graphe" / "_shared" / "lesson_link.py"
+CALIBRATE_SCRIPT = ROOT / "plugins" / "graphe" / "_shared" / "cohesion_calibrate.py"
 DOKIMASIA_SCRIPT = ROOT / "plugins" / "dokimasia" / "skills" / "check" / "scripts" / "dokimasia.py"
 DOCTOR_LIB = ROOT / "plugins" / "techne" / "_shared" / "doctor_lib.py"
 SCHOLARLY_SCRIPT = ROOT / "plugins" / "techne" / "_shared" / "scholarly.py"
@@ -86,7 +92,12 @@ def hook_handlers(plugin: str, event: str, matcher: str | None = None) -> list[d
     """The handlers PLUGIN's hooks/hooks.json registers for EVENT, in groups matching MATCHER."""
     config = json.loads((ROOT / "plugins" / plugin / "hooks" / "hooks.json").read_text())
     groups = config["hooks"].get(event, [])
-    return [h for g in groups if matcher in (None, g.get("matcher")) for h in g["hooks"]]
+    return [
+        h
+        for g in groups
+        if matcher in (None, g.get("matcher"), *g.get("matcher", "").split("|"))
+        for h in g["hooks"]
+    ]
 
 
 def hook_shell(
@@ -113,6 +124,22 @@ def load_phylax_hooks(monkeypatch, *names: str) -> list[types.ModuleType]:
         monkeypatch.delitem(sys.modules, path.stem)
     monkeypatch.syspath_prepend(str(hooks))
     return [importlib.import_module(name) for name in names]
+
+
+def assert_log_line(row: dict, **own) -> None:
+    """ROW is the whole of one line a phylax hook logged: it passes the shared log schema, and
+    apart from what differs in each run it holds OWN and nothing else. A line above INFO says in
+    its message which guard it is about."""
+    import jsonschema
+
+    shared = ROOT / "plugins/techne/skills/logging/templates/shared"
+    schema = json.loads((shared / "log_schema.json").read_text())
+    jsonschema.Draft202012Validator(schema).validate(row)
+    assert list(row)[: len(schema["required"])] == schema["required"]
+    run = {"ts": row["ts"], "run_id": row["run_id"], "service": "phylax", "version": "checkout"}
+    assert row == {**run, **own}
+    if own["level"] != "INFO":
+        assert own.get("guard", "block_secrets") in row["message"]
 
 
 def run_hook_handler(
@@ -191,8 +218,12 @@ def run_doctor(
     home: pathlib.Path,
     cwd: pathlib.Path | None = None,
     env: Mapping[str, str] | None = None,
+    proc: pathlib.Path | None = None,
+    start: Mapping[str, str | None] | None = None,
 ) -> subprocess.CompletedProcess:
-    """Run a doctor the way the setup skill does: on the system python3, in a bare env."""
+    """Run a doctor the way the setup skill does: on the system python3, in a bare env. phylax's
+    looks for its session in PROC, a stand-in for /proc made by claude_session(). That session has
+    the same env, with START over it, where None takes a variable out."""
     base = {
         "PATH": path,
         "HOME": str(home),
@@ -201,14 +232,95 @@ def run_doctor(
         "TECHNE_DOCTOR_WSL": "0",
         "PLAYWRIGHT_BROWSERS_PATH": str(home / "ms-playwright"),
     }
+    argv = [str(script)]
+    env = {**base, **(env or {})}
+    if proc:
+        told = {k: v for k, v in env.items() if k not in IN_A_COMMAND} | dict(start or {})
+        words = [f"{name}={value}" for name, value in told.items() if value is not None]
+        write_words(proc / "42" / "environ", words)
+        folders = [str(script.parent), str(script.parents[3] / "_shared")]
+        # Whether later imports write caches is again up to the doctor.
+        code = (
+            f"import runpy, sys; sys.path[:0] = {folders}; sys.dont_write_bytecode = True;"
+            f" import installed, pathlib; installed.PROC = pathlib.Path({str(proc)!r});"
+            " sys.dont_write_bytecode = False; del sys.argv[0];"
+            " runpy.run_path(sys.argv[0], run_name='__main__')"
+        )
+        argv = ["-c", code, str(script)]
     return subprocess.run(
-        [HOOK_PYTHON, str(script), *args],
+        [HOOK_PYTHON, *argv, *args],
         cwd=cwd or home,
-        env={**base, **(env or {})},
+        env=env,
         capture_output=True,
         text=True,
         timeout=60,
     )
+
+
+# What a Bash command gets from Claude Code and the session's own process does not have.
+IN_A_COMMAND = (
+    *("CLAUDE_PID", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET"),
+    "CLAUDE_CODE_SESSION_ID",
+)
+# The file Claude Code keeps for that session, and its line in /proc.
+SESSION_FILE = {"pid": 42, "procStart": "7", "sessionId": "0b7c", "kind": "interactive"}
+STAT = f"42 (claude) S 1 {'0 ' * 17}7 0 0\n"
+
+
+def followed_session(runtime: pathlib.Path, lost: str | None = None) -> None:
+    """What the restart hook keeps in RUNTIME about that session's process, once it has followed it
+    from its start. LOST says why it will never restart it."""
+    folder = runtime / f"phylax-restart-{os.getuid()}"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (folder / "saved-42-7.json").write_text(json.dumps({"lost": lost}))
+
+
+def write_words(path: pathlib.Path, words: Iterable[str]) -> None:
+    path.write_bytes(b"".join(os.fsencode(word) + b"\0" for word in words))
+
+
+def claude_session(proc: pathlib.Path, stub: str, *flags: str, **env: str) -> Mapping[str, str]:
+    """What a Bash command gets from the Claude Code session it runs in. The session is described in
+    PROC as in Linux's /proc: it starts now, with FLAGS and ENV, and its program is STUB. Its
+    session file is in PROC too, which PHYLAX_RESTART_SESSIONS can name."""
+    program, folder = proc.with_name(f"{proc.name}-claude"), proc / "42"
+    shutil.rmtree(proc, ignore_errors=True)
+    for process in (folder, proc / "self"):
+        (process / "ns").mkdir(parents=True)
+        (process / "ns" / "mnt").symlink_to("mnt:[1]")
+        (process / "root").symlink_to("/")
+        (process / "limits").write_text("Max processes 100 100 processes\n")
+        (process / "status").write_text("Name:\tx\nUmask:\t0022\nUid:\t1\t1\t1\t1\n")
+    program.write_text(f"#!/bin/sh\n{stub}\n")
+    program.chmod(0o755)
+    write_words(folder / "cmdline", ["claude", *flags])
+    write_words(folder / "environ", [f"{k}={v}" for k, v in env.items()])
+    (folder / "exe").symlink_to(program)
+    (folder / "stat").write_text(STAT)
+    (proc / "sessions").mkdir()
+    (proc / "sessions" / "42.json").write_text(json.dumps(SESSION_FILE))
+    socket = proc / "42.sock"
+    socket.write_text("")
+    return {**env, **dict(zip(IN_A_COMMAND, ("42", "cli", str(socket), "0b7c"), strict=True))}
+
+
+def claude_stub(
+    plugins: list[dict] | None, version: str = "2.1.296", invalid: Iterable[str] = ()
+) -> str:
+    """A stand-in for the claude command, whose `plugin list --json` names PLUGINS and whose
+    `doctor` names the INVALID settings, or the bad file the setup doctor makes to try it."""
+    listed = shlex.quote(json.dumps(plugins))
+    head = "Claude Code doctor\n\nInvalid settings\n"
+    bad = shlex.quote(head + "".join(f"- {line}\n" for line in invalid) + "\nend")
+    own = shlex.quote(head + "- settings.json \u203a disableAllHooks: Expected boolean\n\nend")
+    return f"""case "$*" in
+*"plugin list --json") printf '%s\\n' {listed} ;;
+*doctor)
+  line= file=$CLAUDE_CONFIG_DIR/settings.json
+  [ ! -f "$file" ] || IFS= read -r line < "$file"
+  case $line in *'"a text"'*) printf '%s\\n' {own} ;; *) printf '%s\\n' {bad} ;; esac ;;
+*) echo "{version} (Claude Code)" ;;
+esac"""
 
 
 def doctor_lines(proc: subprocess.CompletedProcess) -> dict[str, tuple[str, str]]:
@@ -257,14 +369,17 @@ GIT_REPO_VARS = (
 
 
 @pytest.fixture(autouse=True, scope="session")
-def _no_inherited_git_repo():
-    """Unset the repo-locating git variables for the whole suite.
+def _no_inherited_env():
+    """Unset, for the whole suite, variables the launching shell exports that change what a
+    test sees.
 
-    From a worktree a hook exports them as absolute paths, so a test's `git init`
-    in tmp_path would act on the real repo instead.
+    - The repo-locating git variables: from a worktree a hook exports them as absolute paths,
+      so a test's `git init` in tmp_path would act on the real repo instead.
+    - TRACEPARENT: a launcher that exports one (the fleet does) adds trace_id and span_id to
+      every row phylax logs in-process, and exact-row tests then fail.
     """
     with pytest.MonkeyPatch.context() as mp:
-        for var in GIT_REPO_VARS:
+        for var in (*GIT_REPO_VARS, "TRACEPARENT"):
             mp.delenv(var, raising=False)
         yield
 
@@ -274,6 +389,38 @@ def _private_state_home(monkeypatch, tmp_path):
     """Every test, and every hook it runs (hook_env copies os.environ), writes state under
     tmp_path, never the user's ~/.local/state (phylax's denied-calls log, secret-gate log)."""
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
+
+
+REAL_HOME = pathlib.Path(pwd.getpwuid(os.getuid()).pw_dir)
+REAL_ROSTER = REAL_HOME / ".claude" / "techne.toml"  # what no test may ever clean
+
+# Programs kept in the home folder, under the setting each reads for its place, looked up once,
+# before the home is replaced: https://playwright.dev/docs/browsers#managing-browser-binaries and
+# https://rust-lang.github.io/rustup/environment-variables.html. Not CARGO_HOME, which can hold
+# credentials.toml; an offline build needs nothing from it.
+CACHES = REAL_HOME / ("Library/Caches" if sys.platform == "darwin" else ".cache")
+TOOLS = {
+    name: os.environ.get(name) or str(folder)
+    for name, folder in {
+        "PLAYWRIGHT_BROWSERS_PATH": CACHES / "ms-playwright",
+        "RUSTUP_HOME": REAL_HOME / ".rustup",
+    }.items()
+    if name in os.environ or folder.is_dir()
+}
+
+
+@pytest.fixture(autouse=True)
+def _empty_home(monkeypatch, tmp_path_factory):
+    """Every test, and every script it runs, has an empty home: no roster of repos, no login.
+    Only the programs in TOOLS are still found. It starts in an empty folder too: a git call that
+    loses its `-C PATH` would otherwise act on the checkout the suite runs in."""
+    start = tmp_path_factory.mktemp("cwd")
+    monkeypatch.chdir(start)
+    # git looks no higher, should pytest's temporary folder itself stand in a checkout
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(start.parent))
+    for name, folder in TOOLS.items():
+        monkeypatch.setenv(name, folder)
+    monkeypatch.setenv("HOME", str(tmp_path_factory.mktemp("empty-home")))
 
 
 def locked_versions(lock: pathlib.Path) -> dict[str, set[str]]:
@@ -350,9 +497,32 @@ def sl() -> types.ModuleType:
     return _load("techne_slides", SLIDES_SCRIPT)
 
 
+def load_hygiene(name: str) -> types.ModuleType:
+    """hygiene.py, which removes worktrees, without this machine's list of repos. A test that
+    reaches a removal by mistake, or because the guard it is about is broken, then finds none."""
+    module = _load(name, HYGIENE_SCRIPT)
+    vars(module)["TECHNE_TOML"] = pathlib.Path(os.devnull) / "techne.toml"  # never exists
+    for entry in ("run_auto", "apply", "remove_folder"):
+        vars(module)[entry] = never_on_the_real_roster(module, getattr(module, entry))
+    return module
+
+
+def never_on_the_real_roster(module: types.ModuleType, entry: types.FunctionType) -> Callable:
+    """ENTRY, a way to a removal, failing the test when it would act on this machine's repos. It
+    stands here, not in hygiene.py: a check inside the code under test breaks along with it."""
+
+    @functools.wraps(entry)
+    def checked(*args, **kwargs):
+        if os.path.realpath(module.TECHNE_TOML) == os.path.realpath(REAL_ROSTER):
+            pytest.fail(f"{entry.__name__} was called with this machine's own roster")
+        return entry(*args, **kwargs)
+
+    return checked
+
+
 @pytest.fixture(scope="session")
 def hy() -> types.ModuleType:
-    return _load("techne_hygiene", HYGIENE_SCRIPT)
+    return load_hygiene("techne_hygiene")
 
 
 @pytest.fixture(scope="session")
@@ -363,6 +533,21 @@ def am() -> types.ModuleType:
 @pytest.fixture(scope="session")
 def pc() -> types.ModuleType:
     return _load("techne_prose_check", PROSE_SCRIPT)
+
+
+@pytest.fixture(scope="session")
+def cc() -> types.ModuleType:
+    return _load("techne_cohesion_check", COHESION_SCRIPT)
+
+
+@pytest.fixture(scope="session")
+def ll() -> types.ModuleType:
+    return _load("techne_lesson_link", LESSON_LINK_SCRIPT)
+
+
+@pytest.fixture(scope="session")
+def cal() -> types.ModuleType:
+    return _load("techne_cohesion_calibrate", CALIBRATE_SCRIPT)
 
 
 @pytest.fixture(scope="session")
@@ -424,6 +609,7 @@ class GhStub:
             "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
             "HOME": str(self.home),
             "XDG_CACHE_HOME": str(tmp_path / "cache"),
+            "XDG_STATE_HOME": str(tmp_path / "state"),
             "LANG": "C.UTF-8",
             "PYTHONDONTWRITEBYTECODE": "1",
             "GH_STUB_LOG": str(self.log),
@@ -456,9 +642,9 @@ BOARD_OPTIONS = {"Idea": "o_idea", "Issue": "o_issue", "In PR": "o_pr", "Merged"
 
 
 def board_rules(options: Mapping[str, str] = BOARD_OPTIONS) -> list[dict]:
-    """gh answers for a board whose Status field holds OPTIONS: view, field-list, item-add
-    (item id PVTI_<n> from the URL's number), item-edit, and a membership query that finds
-    no item on the board."""
+    """gh answers for a board whose Status field holds OPTIONS: its IDs, field-list, item-add
+    (item id PVTI_<n> from the URL's number), the two mutations (node N_<n> becomes item
+    PVTI_<n>), and a membership query that finds no item on the board."""
     fields = {
         "fields": [
             {"id": "F_TITLE", "name": "Title", "type": "ProjectV2Field"},
@@ -471,10 +657,12 @@ def board_rules(options: Mapping[str, str] = BOARD_OPTIONS) -> list[dict]:
         ],
         "totalCount": 2,
     }
+    status = {k: v for k, v in fields["fields"][1].items() if k in ("id", "options")}
+    ids = {"data": {"repositoryOwner": {"projectV2": {"id": "PVT_7", "field": status}}}}
     rules: list[dict] = [
-        {"match": ["project", "view"], "stdout": json.dumps({"id": "PVT_7", "number": 7})},
+        {"match": ["api", "graphql", "owner=ajbarea"], "stdout": json.dumps(ids)},
         {"match": ["project", "field-list"], "stdout": json.dumps(fields)},
-        {"match": ["project", "item-edit"], "stdout": "{}"},
+        {"match": ["api", "graphql", "field=F_STATUS"], "stdout": '{"data": {}}'},
     ]
     for n in range(1, 10):
         rules.append(
@@ -483,9 +671,27 @@ def board_rules(options: Mapping[str, str] = BOARD_OPTIONS) -> list[dict]:
                 "stdout": json.dumps({"id": f"PVTI_{n}", "type": "Issue"}),
             }
         )
+        added = {"data": {"addProjectV2ItemById": {"item": {"id": f"PVTI_{n}"}}}}
+        rules.append(
+            {
+                "match": ["api", "graphql", "project=PVT_7", f"content=N_{n}"],
+                "stdout": json.dumps(added),
+            }
+        )
     absent = {"data": {"resource": {"projectItems": {"nodes": []}}}}
     rules.append({"match": ["api", "graphql"], "stdout": json.dumps(absent)})
     return rules
+
+
+def board_edits(stub: GhStub) -> list[tuple[str, str]]:
+    """(item id, option id) for each Status that was set, all on board PVT_7's Status field."""
+    out = []
+    for argv in stub.argvs():
+        values = dict(a.split("=", 1) for a in argv if "=" in a)
+        if "option" in values:
+            assert (values["project"], values["field"]) == ("PVT_7", "F_STATUS")
+            out.append((values["item"], values["option"]))
+    return out
 
 
 def proc_state(pid: int) -> str:

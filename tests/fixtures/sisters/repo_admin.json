@@ -1,0 +1,11 @@
+{
+  "default_branch": "main",
+  "allow_auto_merge": true,
+  "permissions": {
+    "admin": true,
+    "maintain": true,
+    "push": true,
+    "triage": true,
+    "pull": true
+  }
+}

@@ -116,16 +116,18 @@ The [template](https://github.com/ajbarea/techne/blob/main/plugins/techne/skills
 | `## slop_ground_truth` | `deslop`, `reslop`, `docsync` | `authoritative_sources`, `test_locations`: what a claim is checked against. |
 | `## scan_scope` | `deslop` | `skip` paths, `areas` (how a wide scan is split), `pattern_sources` (files that quote slop on purpose). |
 | `## docs_site` | `docs-site`, `sisters` | `config`, `workflow`, `css_files`, `js_files`, `build_command`, `site_url`, `action_pins`. |
-| `## theoros` | `theoros`, `elenchus` (its run command) | `repl_command`, `session_name`, optional `ops_command` for a log pane. |
+| `## theoros` | `theoros`, `elenchus` (its run command) | `repl_command`, `session_name`, optional `ops_command` for a log pane, optional `prerequisites` (`command` and `message` pairs checked before the session starts). |
 | `## paper` | `paper` | `author`, `affiliation`, `email`, `bib`, `portfolio`. |
 | `## paper-review` | `paper-review` | `lab_line`, `retrieval`, `mailto`, `report`. |
 | `## latex` | `latex` | `markers`, `overfull_pt`, `engine`. |
 | `## research_grounded` | `research-grounded` | `decision_docs`: files, directories or globs audited in addition to `IMPL.md` and `ROADMAP.md`. |
 | `## logging` | `logging`, `sisters` | `ignore` (rules this repo opts out of, each with its reason), `skip` (path prefixes the check leaves out). |
+| `## cleanup` | `sisters` (check 19), `_shared/cleanup.py` in CI | `roadmap_lines`, `impl_lines`, `agent_lines`, `agent_bytes`, `review_days`, `quarantine_days` (budgets), `transient` and `keep` (globs), `agent_file` (more instruction files, such as a memory index), `rules` (lesson and rule files reviewed every 90 days), `prune: off` (`prune: off (registered report)` also exempts a registered report's `ROADMAP.md` from the check). Every line in the section is a `- key: value` line (a note goes in an HTML comment), and a line anywhere else that names cleanup or sets prune is a config error, so a setting is read or refused, never dropped. See [working docs](#implmd-and-roadmapmd-working-docs). |
+| `## vids` | `vids` (graphe) | `youtube_channel_id`, `youtube_handle`, `google_account`: the channel `studio_upload.py` must find in the avatar menu before it uploads or comments. |
 | `## elenchus` | `elenchus` | `test_command`, `run_command`, `destructive_ops`, `load_bearing_surfaces`, `feature_works_means`; each is optional and sharpens one phase. |
 
 **Required for:** `techne:audit`, `techne:theoros`.
-**Recommended for:** `techne:sisters` (used for cross-repo skill-context parity checks), `techne:deslop`, `techne:reslop`, `techne:docsync`, `techne:docs-site`, `techne:ci-audit`, `graphe:paper` and `graphe:paper-review` (defaults work; the `## paper` and `## paper-review` blocks set author, bibliography and lab-overlap details), `graphe:latex` (defaults work with no config; the `## latex` block sets per-repo draft markers and thresholds), `techne:elenchus` (tier-0 works with no config; the `## elenchus` block sharpens each phase).
+**Recommended for:** `techne:sisters` (used for cross-repo skill-context parity checks), `techne:deslop`, `techne:reslop`, `techne:docsync`, `techne:docs-site`, `techne:ci-audit`, `graphe:paper` and `graphe:paper-review` (defaults work; the `## paper` and `## paper-review` blocks set author, bibliography and lab-overlap details), `graphe:latex` (defaults work with no config; the `## latex` block sets per-repo draft markers and thresholds), `techne:elenchus` (tier-0 works with no config; the `## elenchus` block sharpens each phase), `graphe:vids` (the `## vids` block names the YouTube channel its upload steps must find).
 
 ## `~/.claude/techne.toml` (user-level sister config)
 
@@ -135,16 +137,35 @@ The [template](https://github.com/ajbarea/techne/blob/main/plugins/techne/skills
 
 ## Solo and team repos
 
-`docsync` and `ci-audit` act on a solo repo and ask on a team repo. A solo repo is yours alone: nobody else can push to it or is invited to. People who send pull requests from their forks do not make it team, since their changes arrive through a PR you review. A fix the evidence settles is applied without a question there. A team repo has other people working in it, so the skill proposes and you choose. `_shared/repo_kind.py` decides, and only GitHub facts about you can make a repo solo: it is not in an organization, you administer it, nobody else can push, and it is not a fork of a live upstream unless its sister entry says `kind = "solo"`. Two signals can only make it team, and are checked first:
+`docsync` and `logging` act on a solo repo and ask on a team repo. `ci-audit` applies clear fixes on both. It asks before a fix that weakens a check, cannot be undone, costs money or reaches outside the repo, and on a team repo also when the fix is a choice between options. A solo repo is yours alone: nobody else can push to it or is invited to. People who send pull requests from their forks do not make it team, since their changes arrive through a PR you review. A fix the evidence settles is applied without a question there. A team repo has other people working in it, so there the skill asks first as described above. `_shared/repo_kind.py` decides, and only GitHub facts about you can make a repo solo: it is not in an organization, you administer it, nobody else can push, and it is not a fork of a live upstream unless its sister entry says `kind = "solo"`. Two signals can only make it team, and are checked first:
 
 1. the line `- owner: team` under the `## repo` heading of the repo's `.claude/skill-context.md`, written exactly that way, in the working copy, the current commit or the default branch on GitHub, so a committed line reaches every collaborator. Any other line that could be an attempt at it also reads as team: `owner`, `owners` or `ownership` and `team` or `teams` on one line in another form or place (`**Owner:** team`, a commented-out marker, a sentence of prose), or an `owner:` key with nothing after it. The reason names the line number: write it as `- owner: team` to mark the repo team, or reword it so it is not taken for the marker;
-2. `kind = "team"` (any case) on a `[[sisters]]` entry in `~/.claude/techne.toml` that matches the repo: by its path under `workspace_root`; for another clone, by an origin of `<github_user>/<name>`; or, when no team entry matched those ways, by a team entry whose checkout under `workspace_root` has the same origin (a clone whose folder and GitHub names differ).
+2. `kind = "team"` (any case) on a `[[sisters]]` entry in `~/.claude/techne.toml` that matches the repo: by its checkout (the entry's `path`, else its folder under `workspace_root`); for another clone, by an origin of the entry's `repo`, else `<github_user>/<name>`; or, when no team entry matched those ways, by a team entry whose checkout has the same origin (a clone whose folder and GitHub names differ).
 
-An `- owner: solo` line is not trusted on its own, since it is true only for its author. Anything unsettled, such as no GitHub origin, `gh` failing, a `techne.toml` that cannot be read or whose `[[sisters]]` list is malformed, or a `skill-context.md` that is not a regular file or is over 1 MiB, is treated as team, so a skill never edits someone else's repo without asking. To see the answer and the reason for any repo or file, run `python3 <plugin-root>/_shared/repo_kind.py <path>`, where `<plugin-root>` is the installed techne plugin (`~/.claude/plugins/cache/techne/techne/<version>/`) or `plugins/techne` in a techne checkout. A fork you work on as your own line, never sending its changes upstream, needs `kind = "solo"` on its sister entry to count as solo. `techne:sisters` reads the roster `kind` on its own, for conventions only a solo repo follows (the README masthead); acting without asking always goes through these facts.
+An `- owner: solo` line is not trusted on its own, since it is true only for its author. Anything unsettled, such as no GitHub origin, `gh` failing, a `techne.toml` that cannot be read or whose `[[sisters]]` list is malformed, or a `skill-context.md` that is not a regular file or is over 1 MiB, is treated as team, so a skill does not mistake someone else's repo for yours. To see the answer and the reason for any repo or file, run `python3 <plugin-root>/_shared/repo_kind.py <path>`, where `<plugin-root>` is the installed techne plugin (`~/.claude/plugins/cache/techne/techne/<version>/`) or `plugins/techne` in a techne checkout. A fork you work on as your own line, never sending its changes upstream, needs `kind = "solo"` on its sister entry to count as solo. `techne:sisters` reads the roster `kind` on its own, for conventions only a solo repo follows (the README masthead); acting without asking always goes through these facts.
 
 ## `IMPL.md` and `ROADMAP.md` (working docs)
 
-Both sit at the repo root and are committed. `ROADMAP.md` holds the long view and a dated log of what shipped. `IMPL.md` holds the work in flight: the current slice, what is done, what is next and how to verify it.
+Both sit at the repo root and are committed. `ROADMAP.md` holds the long view, forward only: milestones, the next-up order, design rules and the backlog. `IMPL.md` holds the work in flight: the current slice, what is done, what is next and how to verify it.
+
+Finished work is recorded once, in git and GitHub: merged PRs, closed issues, releases and `git log`. No file keeps a growing list of what shipped, so `ROADMAP.md` has no Completed, Shipped or Done section. When an item ships, delete its scope block. What it taught becomes a lesson (`/techne:lessons`), a design rule kept in `ROADMAP.md`, or an issue. A file that is meant to be temporary, such as a review draft, carries `owner` and `expires` (or `reviewed`) frontmatter, and is harvested into the repo that owns it and deleted when it expires. research(2026-11): changelogs are generated from history, not kept by hand ([Pollock](https://rufuspollock.com/2026-02-25-changelogs-lightweight-best-practice)); owner and review-date metadata with a threshold check ([HVE-core](https://microsoft.github.io/hve-core/docs/contributing/documentation-maintenance), [Mintlify](https://www.mintlify.com/library/how-to-keep-documentation-up-to-date-with-regular-reviews)).
+
+`_shared/cleanup.py check` enforces it: a done-log section in `ROADMAP.md`, a `ROADMAP.md` over 300 lines, an `IMPL.md` over 50, an agent instruction file over 200 lines or 25,000 bytes ([Claude Code memory docs](https://code.claude.com/docs/en/memory)), a transient file without an owner and a live date, a rule or lesson not reviewed in 90 days, or a retried or flaky-marked test without a live quarantine (fix it or delete it). A repo changes the budgets and names its transient files in the `## cleanup` section of `.claude/skill-context.md`. `techne:sisters` runs it as check 19, and its clean mode harvests and prunes a done-log. In a repo's own CI, run the cleanup action after a checkout, pinned to a techne commit; it runs the script from that same commit:
+
+```yaml
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@<commit sha> # vX
+        with:
+          persist-credentials: false
+      - uses: ajbarea/techne/.github/actions/cleanup@<commit sha> # vX
+```
+
+That gate checks only what no calendar date decides, so a pull request never turns red because a date passed. Expiry, review age and quarantine ends run weekly: a scheduled workflow runs the same action `with: dates: true`, and `techne:sisters` check 19 runs every part.
 
 On a branch, `IMPL.md` is that branch's resume state. A session that starts in the worktree after a restart, `/clear` or compaction should be able to pick up from `IMPL.md`, `git log` and the working tree alone, without the conversation or Claude's memory, which is one file per project shared by every worktree and kept on one machine. So:
 
@@ -155,7 +176,7 @@ On a branch, `IMPL.md` is that branch's resume state. A session that starts in t
 `IMPL.md` on the default branch describes the last slice merged. research(2026-10): Anthropic, "Effective harnesses for long-running agents" (a progress file and the git log are what a fresh context window resumes from).
 
 **Read by:** the techne plugin's `resume_brief` option, which adds this state as context at session start ([options](plugins/techne.md#options)).
-**Audited by:** `techne:sisters`, which marks a dirty, idle worktree whose `IMPL.md` is unchanged since its branch left the default branch as not resumable.
+**Audited by:** `techne:sisters`, which marks a dirty, idle worktree whose `IMPL.md` is unchanged since its branch left the default branch as not resumable, and checks both files' budgets and the done-log rule (check 19).
 
 ## `COMMITS.md` (local commit draft)
 
@@ -224,6 +245,25 @@ SHA-pinned workflow runs exactly the code you reviewed.
 
 **Enforced by:** `make guards` (techne dogfoods this in its own `validate.yml`).
 **Audited by:** `techne:sisters` (action-pin consistency across the fleet).
+
+## Citation metadata and Zenodo
+
+A repo that archives its releases on Zenodo describes itself in one `CITATION.cff` at its root. Zenodo reads it at each GitHub release, and GitHub turns it into the **Cite this repository** button. Keep no `.zenodo.json` beside it: Zenodo then ignores `CITATION.cff` entirely.
+
+| Field | Convention |
+|---|---|
+| `title` | `<name>: <one-line tagline>`, the name spelled as the README title spells it, the tagline in lowercase unless it opens on a proper noun, no closing period. A paper uploaded by hand keeps the paper's exact title. |
+| `authors` | `given-names` and `family-names` (Zenodo shows `Family, Given`), an `orcid` URL and an `affiliation`, spelled the same in every repo. |
+| `version` | `X.Y.Z`, in step with the release. Zenodo records the tag, `vX.Y.Z`. |
+| `keywords` | Lowercase, except acronyms (AI, LLM, LaTeX). |
+| `license` | An SPDX id, such as `MIT`. |
+| `doi` | The concept DOI, which resolves to the latest version, also listed under `identifiers`. Add it once the first release mints it. |
+| `repository-code`, `url` | The GitHub repo and the docs site. |
+| `abstract` | What the work does. Zenodo shows it as the description. |
+
+Zenodo reads only the title, version, license, type, abstract, authors and keywords from the file, and links each version to its GitHub tag itself. A related identifier it cannot read from the file, such as the DOI of a paper the code supports, goes in the record's edit form, which keeps the record's DOI. A paper uploaded by hand follows the same creator, keyword and license rules, with version `v1` and a related identifier to its code repository.
+
+**Audited by:** `techne:sisters` check 18, on every sister with Zenodo on. It also compares the live Zenodo record with the file. research(2026-11): Zenodo's [CITATION.cff](https://help.zenodo.org/docs/github/describe-software/citation-file/) and [.zenodo.json](https://help.zenodo.org/docs/github/describe-software/zenodo-json/) pages, the [CFF 1.2.0 schema guide](https://github.com/citation-file-format/citation-file-format/blob/1.2.0/schema-guide.md), and DataCite's [creator property](https://datacite-metadata-schema.readthedocs.io/en/4.5/properties/creator/).
 
 ## Adopting incrementally
 

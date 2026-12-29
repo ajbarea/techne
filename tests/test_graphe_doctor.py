@@ -146,7 +146,7 @@ def load_doctor(monkeypatch):
     return gd, sys.modules["doctor_lib"]
 
 
-# Review Focus 2, graphe's instance: a Windows LibreOffice on WSL's PATH renders nothing.
+# A Windows LibreOffice on WSL's PATH renders nothing.
 def test_windows_side_libreoffice_is_not_a_renderer(monkeypatch):
     gd, d = load_doctor(monkeypatch)
     windows = "/mnt/c/Program Files/LibreOffice/program/soffice"

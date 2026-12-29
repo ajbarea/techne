@@ -1,8 +1,9 @@
 """Advertised means enforced: each guard the docs' Guards table lists is probed through the real
 hooks.json handlers, as Claude Code runs them, and must refuse (or, for the one warning, warn).
 
-A new row in docs/configuration.md without a probe here fails, and so does a probe whose guard
-no longer fires, so the docs and the hooks cannot drift apart.
+The calls are the setup doctor's own (skills/setup/scripts/probes.py). An option without one
+fails, and so does one whose guard no longer fires, so the docs, the doctor and the hooks cannot
+drift apart.
 """
 
 from __future__ import annotations
@@ -11,25 +12,25 @@ import json
 import os
 import pathlib
 import re
-import secrets
+import shlex
 import shutil
-import string
 import subprocess
 
 import pytest
 from conftest import (
     HOOK_PYTHON,
     ROOT,
+    _load,
     hook_env,
-    hook_handlers,
     load_phylax_hooks,
     run_hook_handler,
+    stub_dir,
 )
 
 DOCS = ROOT / "docs" / "configuration.md"
-MANIFEST = ROOT / "plugins" / "phylax" / ".claude-plugin" / "plugin.json"
-HOOKS_JSON = ROOT / "plugins" / "phylax" / "hooks" / "hooks.json"
-TRAILER = "Co-Authored-By: Claude <noreply@anthropic.com>"
+PHYLAX = ROOT / "plugins" / "phylax"
+MANIFEST = PHYLAX / ".claude-plugin" / "plugin.json"
+SETUP = PHYLAX / "skills" / "setup" / "scripts" / "doctor.py"
 
 
 def table_options() -> list[str]:
@@ -39,145 +40,77 @@ def table_options() -> list[str]:
     return re.findall(r"^\| `([a-z_]+)` \|", section, re.MULTILINE)
 
 
-def _git(repo: pathlib.Path, *args: str) -> None:
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "t",
-        "GIT_AUTHOR_EMAIL": "t@t",
-        "GIT_COMMITTER_NAME": "t",
-        "GIT_COMMITTER_EMAIL": "t@t",
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_CONFIG_NOSYSTEM": "1",
-    }
-    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, env=env)
+def boolean_options() -> list[str]:
+    config = json.loads(MANIFEST.read_text())["userConfig"]
+    return [key for key, value in config.items() if value["type"] == "boolean"]
 
 
-def new_repo(tmp: pathlib.Path) -> pathlib.Path:
-    repo = tmp / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-q")
-    (repo / "a.txt").write_text("a\n")
-    _git(repo, "add", "a.txt")
-    _git(repo, "commit", "-qm", "init")
-    return repo
+@pytest.fixture
+def probes(monkeypatch, tmp_path):
+    """The setup doctor's calls, with the hooks' python3 being the one these tests are run for."""
+    path = stub_dir(tmp_path, {"python3": f'exec {shlex.quote(HOOK_PYTHON)} "$@"'})
+    monkeypatch.setenv("PATH", f"{path}{os.pathsep}{os.environ['PATH']}")
+    return _load("phylax_setup_doctor", SETUP).probes
 
 
-def bash(command: str, cwd: pathlib.Path, **tool_input) -> tuple[str, dict, pathlib.Path]:
-    return "Bash", {"command": command, **tool_input}, cwd
+def test_every_option_has_a_probe(probes):
+    """A new option fails here until the setup doctor can show that it works."""
+    listed = table_options()
+    assert listed, "the Guards table was not found"
+    # These two guard nothing, so each has a section of its own instead of a row.
+    sections = {"restart_on_update": "Restart on update", "budget_mode": "Budget mode"}
+    assert all(f"\n## {title}\n" in DOCS.read_text() for title in sections.values())
+    assert set(listed) == set(probes.PROBES) - set(sections)
+    assert list(probes.PROBES) == boolean_options()
 
 
-def probe_attribution(tmp):
-    return bash(f"git commit --allow-empty -m 'feat: x\n\n{TRAILER}'", new_repo(tmp))
-
-
-def probe_commits_md(tmp):
-    repo = new_repo(tmp)
-    (repo / "COMMITS.md").write_text("plan\n")
-    return bash("git add COMMITS.md", repo)
-
-
-def probe_main_checkout(tmp):
-    repo = new_repo(tmp)
-    _git(repo, "worktree", "add", "-q", str(tmp / "wt"))
-    return bash("git commit --allow-empty -m 'feat: x'", repo)
-
-
-def probe_long_bodies(tmp):
-    body = " ".join(["word"] * 400)
-    return bash(f"gh pr create --title t --body '{body}'", tmp)
-
-
-def probe_secrets(tmp):
-    repo = new_repo(tmp)
-    alphabet = string.ascii_letters + string.digits
-    value = "ghp_" + "".join(secrets.choice(alphabet) for _ in range(36))
-    (repo / "cfg.py").write_text(f'token = "{value}"\n')
-    return bash("git add cfg.py && git commit -m x", repo)
-
-
-def probe_background_loops(tmp):
-    return bash("until gh pr checks 3; do sleep 30; done", tmp, run_in_background=True)
-
-
-def probe_pkill_full(tmp):
-    return bash("pkill -f marker", tmp)
-
-
-def probe_subagent_model(tmp):
-    tool_input = {"prompt": "p", "description": "d", "subagent_type": "general-purpose"}
-    return "Agent", tool_input, tmp
-
-
-def probe_email_greeting(tmp):
-    tool_input = {"to": ["a@example.com"], "subject": "s", "body": "Hi Ben,\n\nText."}
-    return "mcp__plugin_epistole_epistole__create_draft", tool_input, tmp
-
-
-# Each guard: how to trip it, and what it must do.
-PROBES = {
-    "block_attribution_trailers": (probe_attribution, "deny"),
-    "block_commits_md": (probe_commits_md, "deny"),
-    "warn_main_checkout_commit": (probe_main_checkout, "warn"),
-    "block_long_bodies": (probe_long_bodies, "deny"),
-    "block_secrets": (probe_secrets, "deny"),
-    "block_background_loops": (probe_background_loops, "deny"),
-    "block_pkill_full": (probe_pkill_full, "deny"),
-    "require_subagent_model": (probe_subagent_model, "deny"),
-    "email_greeting": (probe_email_greeting, "deny"),
+# The hooks the doctor never runs. It compares them with the shipped ones, as all of hooks/.
+NOT_RUN = {
+    ("Notification", "idle_prompt"): "it would move a session",
+    ("PreToolUse", "run_command"): "it answers Antigravity, not Claude Code",
 }
 
 
-def handlers_for(tool: str) -> list[dict]:
-    """The PreToolUse handlers whose matcher Claude Code would match against TOOL."""
-    groups = json.loads(HOOKS_JSON.read_text())["hooks"]["PreToolUse"]
-    names = [g["matcher"] for g in groups if re.fullmatch(g["matcher"], tool)]
-    return [h for m in names for h in hook_handlers("phylax", "PreToolUse", m)]
+def test_every_hook_of_an_option_is_run_or_named_as_not_run(tmp_path, probes):
+    """A new event, matcher or field in hooks.json fails here until the doctor follows it."""
+    shipped = [
+        (event, group, hook, set(re.findall(r"PLUGIN_OPTION_([A-Z_]+)", hook["command"])))
+        for event, groups in probes.load_hooks(PHYLAX).items()
+        for group in groups
+        for hook in group["hooks"]
+    ]
+    unseen = set(NOT_RUN)
+    for option, probe in probes.PROBES.items():
+        folder = tmp_path / option
+        folder.mkdir()
+        cases = probe(folder, {})
+        mine = [(event, group) for event, group, _, names in shipped if option.upper() in names]
+        assert mine, option
+        for event, group in mine:
+            matcher = group.get("matcher")
+            sent = [c for c in cases if c.event == event and probes.matches(matcher, c.tool)]
+            assert bool(sent) != ((event, matcher) in NOT_RUN), (option, event, matcher)
+            unseen.discard((event, matcher))
+    assert not unseen, "NOT_RUN names a hook that hooks.json does not have"
+    for event, group, hook, names in shipped:
+        assert group.keys() <= probes.GROUP_FIELDS and hook.keys() <= probes.HOOK_FIELDS, event
+        assert {name.lower() for name in names} & set(probes.PROBES), hook
 
 
-def outcome(proc: subprocess.CompletedProcess) -> str | None:
-    if proc.returncode == 2:
-        return "deny"
-    assert proc.returncode == 0, proc.stderr
-    if not proc.stdout.strip():
-        return None
-    spec = json.loads(proc.stdout).get("hookSpecificOutput", {})
-    if spec.get("permissionDecision") == "deny":
-        return "deny"
-    return "warn" if spec.get("additionalContext") else None
+@pytest.mark.parametrize("option", boolean_options())
+def test_each_option_acts_on_the_bad_call_only_and_only_while_on(tmp_path, probes, option):
+    found = probes.run(PHYLAX, [option], {})[option]
+    assert found.works is True, found.detail
+    (tmp_path / "calls").mkdir()
+    hooks = probes.load_hooks(PHYLAX)
+    for n, case in enumerate(probes.PROBES[option](tmp_path / "calls", {})):
+        answer = probes.ask(case, "", {}, PHYLAX, hooks, tmp_path / f"off-{n}")
+        # With the option off nothing answers, and a turn's record stays as it was.
+        kind = probes.RECORD if case.recorded else probes.PASS
+        assert answer == probes.Answer(kind), (case.what, answer)
 
 
-def test_every_listed_guard_has_a_probe():
-    listed = table_options()
-    assert listed, "the Guards table was not found"
-    assert set(listed) == set(PROBES)
-
-
-def test_every_listed_guard_is_a_plugin_option():
-    options = json.loads(MANIFEST.read_text())["userConfig"]
-    assert all(options.get(o, {}).get("type") == "boolean" for o in table_options())
-
-
-@pytest.mark.parametrize("option", table_options())
-def test_each_listed_guard_fires_through_hooks_json(tmp_path, option):
-    probe, want = PROBES[option]
-    tool, tool_input, cwd = probe(tmp_path)
-    stdin = json.dumps({"tool_name": tool, "tool_input": tool_input, "cwd": str(cwd)})
-    env = hook_env(
-        [option],
-        drop=("CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_COORDINATOR", "PHYLAX_GUARD_CHECKED"),
-        HOME=str(tmp_path / "home"),
-        XDG_STATE_HOME=str(tmp_path / "state"),
-    )
-    handlers = handlers_for(tool)
-    assert handlers, tool
-    got = {outcome(run_hook_handler("phylax", h, stdin, env, cwd=tmp_path)) for h in handlers}
-    assert want in got, (option, got)
-    off = hook_env([], HOME=str(tmp_path / "home"), XDG_STATE_HOME=str(tmp_path / "state"))
-    got_off = {outcome(run_hook_handler("phylax", h, stdin, off, cwd=tmp_path)) for h in handlers}
-    assert got_off == {None}, (option, got_off)
-
-
-# --- fail closed (techne#378) ------------------------------------------------------------
+# --- fail closed --------------------------------------------------------------------------
 # Claude Code lets a tool call through when a PreToolUse command hook crashes, exits 1, cannot
 # start or times out, unless the hook sets onFailure "block" (v2.1.295+). A guard without it
 # stops nothing on its worst day.
@@ -210,7 +143,9 @@ def test_the_never_refuses_exceptions_are_real_hooks():
 
 def test_phylax_registers_the_refusing_pre_tool_use_hooks():
     matchers = {m for p, m, h in pre_tool_use_handlers() if p == "phylax" and can_refuse(h)}
-    assert {"Bash", "run_command", "Agent|Task"} <= matchers
+    # Claude Code gives a matcher without Monitor a Monitor command as a Bash call, which the
+    # loop guard could not tell from a foreground wait.
+    assert {"Bash|Monitor", "run_command", "Agent|Task"} <= matchers
     assert any("epistole" in m for m in matchers)
 
 
@@ -246,7 +181,7 @@ def test_every_blocking_hook_with_its_options_off_exits_0_without_output(tmp_pat
     """Fail closed must never refuse a user who switched the guard off."""
     env = hook_env()
     payloads = {
-        "Bash": {"command": "git commit -m x"},
+        "Bash|Monitor": {"command": "git commit -m x"},
         "run_command": {"CommandLine": "git commit -m x"},
         "Agent|Task": {"description": "d", "prompt": "p"},
     }
@@ -265,13 +200,13 @@ def test_every_blocking_hook_with_its_options_off_exits_0_without_output(tmp_pat
         assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", ""), matcher
 
 
-# --- a broken guard says how to switch it off (techne#378) ----------------------------------
+# --- a broken guard says how to switch it off ---------------------------------------------
 
 HOOKS = ROOT / "plugins" / "phylax" / "hooks"
 EMAIL_TOOL = "mcp__plugin_epistole_epistole__create_draft"
 # option that arms each refusing matcher, and a call it would check
 ARMED = {
-    "Bash": ("block_secrets", {"command": "git commit -m x"}),
+    "Bash|Monitor": ("block_secrets", {"command": "git commit -m x"}),
     "run_command": ("block_secrets", {"command": "git commit -m x"}),
     "Agent|Task": ("require_subagent_model", {"description": "d", "prompt": "p"}),
     EMAIL_TOOL: ("email_greeting", {"body": "x"}),
@@ -312,14 +247,14 @@ def test_a_missing_python3_refuses_a_checkable_call_and_names_the_way_out(tmp_pa
     assert refused.returncode == 2
     assert "python3 is not on PATH" in refused.stderr
     assert "/phylax:setup" in refused.stderr and "/config" in refused.stderr
-    if key not in ("Bash", "run_command"):
+    if key not in ("Bash|Monitor", "run_command"):
         assert option in refused.stderr  # the Bash guards share one text for several options
     # a guard that is off never reaches python3
     off = run_without_python(tmp_path, handler, stdin, [])
     assert (off.returncode, off.stdout, off.stderr) == (0, "", "")
 
 
-@pytest.mark.parametrize("key", ["Bash", "run_command"])
+@pytest.mark.parametrize("key", ["Bash|Monitor", "run_command"])
 def test_a_bash_call_with_no_git_text_skips_python_even_when_a_guard_is_on(tmp_path, key):
     (handler,) = [h for _, m, h in pre_tool_use_handlers() if m == key]
     stdin = json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls -la"}})
@@ -373,7 +308,9 @@ def test_an_unhandled_crash_in_a_guard_script_exits_2_with_the_way_out(tmp_path,
 
 
 BASH_HANDLERS = [
-    pytest.param(h, id=m) for _, m, h in pre_tool_use_handlers() if m in ("Bash", "run_command")
+    pytest.param(h, id=m)
+    for _, m, h in pre_tool_use_handlers()
+    if m in ("Bash|Monitor", "run_command")
 ]
 
 
@@ -530,7 +467,7 @@ def test_the_guard_s_own_exit_passes_through(tmp_path, key, handler, rc):
 
 @pytest.mark.parametrize(
     ("key", "handler"),
-    [p for p in refusing_phylax_handlers() if p.values[0] not in ("Bash", "run_command")],
+    [p for p in refusing_phylax_handlers() if p.values[0] not in ("Bash|Monitor", "run_command")],
 )
 def test_a_failing_python3_refuses_the_model_and_greeting_guards_with_the_way_out(
     tmp_path, key, handler

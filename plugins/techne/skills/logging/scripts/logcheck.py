@@ -11,14 +11,23 @@ vendored and build folders, and the line rules skip tests and fixtures.
 Rules:
     lint-python           ruff does not select the G and LOG families (closest ruff config per file)
     lint-rust             clippy's print_stdout, print_stderr and dbg_macro are not warn or deny
-    lint-js               no ESLint no-console or Biome noConsole rule is on
+    lint-js               no ESLint no-console or Biome noConsole rule is on (a file synced from
+                          techne, and a Node script that never logs to the console, are left out)
+    no-log-setup          an installed command that starts processes, uses the network or makes
+                          loggers sets up no logging, nor does a script that logs. A command or
+                          script that only prints its results is left out
     secret-in-log         a secret-looking name reaches a log or print call
     unbounded-log-file    a log file handler or appender has no size or file-count cap
     stderr-for-errors     an error message goes to stdout: shell text starting error: or the like,
                           or the echo, printf or print() right before a non-zero exit (in a
-                          workflow: not an annotation)
+                          workflow: not an annotation). Also after `exec >>log 2>&1`: a caller may
+                          capture stdout there, and `>&2` reaches the same log
     ci-logs-not-uploaded  a workflow job writes a log file and uploads no artifact on failure
     log-file-tracked      a .log file is committed
+    refusal-without-inputs  a refusal (refused, denied, blocked, rejected, mismatch...) is logged
+                          or printed with no value in it, or a logger reports it below warning
+    logger-copy-drift     a copy of techne's shared logger, its schema or its samples differs from
+                          the file beside this script, or has another name, which no sync finds
 
 A line holding `logcheck: ignore` or `logcheck: ignore[rule, ...]` suppresses findings on the
 call or command it is part of. The `## logging` section of .claude/skill-context.md takes
@@ -52,23 +61,31 @@ import tomllib
 
 sys.dont_write_bytecode = True  # the plugin cache stays as installed
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "_shared"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # for a caller that imports this file
+import sync_logger  # noqa: E402
 from git_env import without_repo_overrides  # noqa: E402  # ty: ignore[import-not-found]
+from synced_copy import names_techne  # noqa: E402  # ty: ignore[import-not-found]
 
 RULES = (
     "lint-python",
     "lint-rust",
     "lint-js",
+    "no-log-setup",
     "secret-in-log",
     "unbounded-log-file",
     "stderr-for-errors",
     "ci-logs-not-uploaded",
     "log-file-tracked",
+    "refusal-without-inputs",
+    "logger-copy-drift",
 )
 VENDORED = {
     "node_modules", "vendor", "third_party", "dist", "build", "site", "target", ".venv", "venv",
     "__pycache__", "coverage", ".next", ".nuxt", ".astro", ".output", "_build",
 }  # fmt: skip
 TEST_DIRS = {"tests", "test", "__tests__", "spec", "e2e", "fixtures", "fixture", "testdata"}
+# What a shell test file is still checked for.
+TEST_FILE_RULES = frozenset({"secret-in-log"})
 MAX_BYTES = 1_000_000
 
 # --- secret-looking names --------------------------------------------------------------------
@@ -143,12 +160,19 @@ def suppressed(lines: list[str], first: int, last: int, rule: str) -> bool:
 
 
 class Report:
-    def __init__(self, ignored: set[str]) -> None:
+    def __init__(self, ignored: set[str], only: frozenset[str] | None = None) -> None:
         self.ignored = ignored
+        self.only = only
         self.items: set[Finding] = set()
 
+    def limited_to(self, rules: frozenset[str]) -> Report:
+        """A view that keeps only RULES and adds to the same findings."""
+        view = Report(self.ignored, rules)
+        view.items = self.items
+        return view
+
     def add(self, path: str, line: int, rule: str, message: str) -> None:
-        if rule not in self.ignored:
+        if rule not in self.ignored and (self.only is None or rule in self.only):
             self.items.add(Finding(path, line, rule, message))
 
     def add_line(
@@ -238,8 +262,8 @@ def is_test(path: str) -> bool:
     return bool(
         TEST_DIRS & set(p.parts[:-1])
         or name == "conftest.py"
-        or (name.startswith("test_") and name.endswith(".py"))
-        or name.endswith(("_test.py", "_test.rs", "_test.go"))
+        or (name.startswith("test_") and name.endswith((".py", ".sh", ".bash")))
+        or name.endswith(("_test.py", "_test.rs", "_test.go", "_test.sh", ".bats"))
         or re.search(r"\.(test|spec)\.[cm]?[jt]sx?$", name)
     )
 
@@ -270,9 +294,11 @@ def read_path(full: Path) -> str | None:
 # --- lint-python -----------------------------------------------------------------------------
 
 
-def _table(data: object, key: str) -> dict:
-    value = data.get(key) if isinstance(data, dict) else None
-    return value if isinstance(value, dict) else {}
+def _table(data: object, *keys: str) -> dict:
+    """The table at keys, or an empty one when anything on the way is no table."""
+    for key in keys:
+        data = data.get(key) if isinstance(data, dict) else None
+    return data if isinstance(data, dict) else {}
 
 
 def _toml(path: Path) -> dict | None:
@@ -435,10 +461,38 @@ def is_js_source(path: str) -> bool:
     )
 
 
+# The header techne's shared docs-site sources carry, naming the canonical folder.
+SYNCED = re.compile(r"canonical copy is in techne[\s/*#]*\((plugins/[^\s)]+/)\)", re.I)
+
+
+def synced_copy(root: Path, path: str) -> bool:
+    """path is a copy synced from techne: its header names the canonical folder, and path is not
+    in it. techne lints the canonical file; an edit to the copy would be undone by the sync."""
+    m = SYNCED.search((read(root, path) or "")[:1000])
+    return bool(m) and not path.startswith(m.group(1))
+
+
+NODE_SCRIPT = re.compile(
+    r"\A#!.*\bnode\b|^[ \t]*(?:import|export)\b[^;\"']{0,2000}[\"']node:"
+    r"|^[^/\n]*\b(?:require|import)\s*\(\s*[\"']node:",
+    re.M,
+)
+# Any use of console but its error and warn: a call, a callback, an alias.
+CONSOLE_LOG = re.compile(r"\bconsole\b(?!\s*\??\.\s*(?:error|warn)\b)")
+
+
+def quiet_node_script(root: Path, path: str) -> bool:
+    """path runs in Node (a node: import or a shebang) and never logs to the console, so there
+    is no stray browser log for the rule to find: its output goes through process.stdout."""
+    text = read(root, path) or ""
+    return bool(NODE_SCRIPT.search(text)) and not CONSOLE_LOG.search(text)
+
+
 def check_lint_js(root: Path, files: list[str], report: Report) -> None:
     """Each package (a package.json folder) holding JS or TS source needs a no-console rule
     in its own folder or one above it. Source outside every package has no lint toolchain to
-    add the rule to, so it is left out."""
+    add the rule to, so it is left out, as is a file synced from techne and a Node script that
+    never logs to the console."""
     packages = {PurePosixPath(f).parent for f in files if PurePosixPath(f).name == "package.json"}
     on = set()
     for f in files:
@@ -454,6 +508,8 @@ def check_lint_js(root: Path, files: list[str], report: Report) -> None:
         dirs = [*PurePosixPath(f).parents]
         package = next((d for d in dirs if d in packages), None)
         if package is None or package in flagged or any(d in on for d in dirs):
+            continue
+        if synced_copy(root, f) or quiet_node_script(root, f):
             continue
         flagged.add(package)
         report.add(
@@ -648,6 +704,55 @@ def safe_value(code: str, eq: int) -> bool:
     return describes(last) or last in SAFE_CALLS
 
 
+# --- refusals --------------------------------------------------------------------------------
+
+# A message that says a guard or check refused. Hyphens bound the word, so non-blocking and
+# well-formed text stay out.
+REFUSAL = re.compile(
+    r"(?<![\w-])(?:refus(?:e|es|ed|ing|al)|reject(?:s|ed|ing)?|den(?:y|ies|ied)|blocked"
+    r"|forbidden|disallowed|not (?:allowed|permitted)|mismatch(?:ed|es)?"
+    r"|does(?: not|n't) match)(?![\w-])",
+    re.I,
+)
+# A refusal word that counts or labels (`%d blocked`, `{n} rejected`, `mismatch=3`), is
+# negated (`not blocked`), or describes an option in usage text (`-d  deny all`) reports none.
+COUNTED_BEFORE = re.compile(r"(?:\d|%[-+ #0]*\d*[di]|(?<!\})\}|\$\w+|\bnot|n't)\s*$", re.I)
+COUNTED_AFTER = re.compile(r"\s*(?:=|%[-+ #0]*\d*[di]\b|\d)")
+USAGE_LINE = re.compile(r"\s*-{1,2}\w[\w-]*\b")
+# A shell success line (`ok: ... a refusal is sent to you`) reports that the step passed.
+OK_LINE = re.compile(r"\s*(?:ok|done|success)\b\s*[:,-]", re.I)
+REFUSAL_BARE = (
+    "a refusal names no input → log the values it compared (both sides) and the test that "
+    "failed, as fields or in the message; a secret, or a digest or signature made from one, "
+    "is named, never shown"
+)
+
+
+def refusal_in(message: str) -> bool:
+    """MESSAGE reports a refusal: it holds a refusal word that is not a count, a label, a
+    negation or an option's usage text."""
+    if USAGE_LINE.match(message):
+        return False
+    return any(
+        not COUNTED_BEFORE.search(message[: m.start()])
+        and not COUNTED_AFTER.match(message[m.end() :])
+        for m in REFUSAL.finditer(message)
+    )
+
+
+REFUSAL_LEVEL = "a refusal is logged below warning → log it at warning, with its inputs"
+QUIET_LEVELS = {"trace", "debug", "info"}
+# What is left of a string literal once its contents are blanked: quotes, a raw prefix, the
+# commas and pluses that join literals.
+LITERAL_SYNTAX = re.compile(r"(?<!\w)r#*\"|\"#*|[\s,'`+]")
+
+
+def no_values_between(code: str, a: int, b: int) -> bool:
+    """code[a:b], with string contents already blanked, holds nothing but string literals:
+    no argument, field or template expression besides the message."""
+    return not LITERAL_SYNTAX.sub("", code[a:b])
+
+
 # --- Rust ------------------------------------------------------------------------------------
 
 RS_MACRO = re.compile(
@@ -691,9 +796,16 @@ def scan_rust(path: str, text: str, report: Report) -> None:
         end = pairs.get(open_at, len(code))
         inside = strings[bisect_right(starts, open_at) : bisect_left(starts, end)]
         raw = [text[a:b] for a, b in inside]
+        span = (index.of(m.start()), index.of(end))
         if secret_names(code, (open_at + 1, end), pairs, raw, RS_INLINE):
-            span = (index.of(m.start()), index.of(end))
             report.add_line(path, lines, span, "secret-in-log", SECRET_MSG)
+        message = "".join(raw)
+        if m.group(1) != "dbg" and refusal_in(message):
+            if "{" in message.replace("{{", "") or not no_values_between(code, open_at + 1, end):
+                if m.group(1) in QUIET_LEVELS:
+                    report.add_line(path, lines, span, "refusal-without-inputs", REFUSAL_LEVEL)
+            else:
+                report.add_line(path, lines, span, "refusal-without-inputs", REFUSAL_BARE)
     unbounded = (
         (r"\brolling\s*::\s*(daily|hourly|minutely|never)\s*\(", ROLLING_MSG),
         (r"\bRollingFileAppender\s*::\s*new\s*\(", ROLLING_MSG),
@@ -738,17 +850,25 @@ JS_CALL = re.compile(
 def scan_js(path: str, text: str, report: Report) -> None:
     lines = text.splitlines()
     index = LineIndex(text)
-    code, _ = mask(text, "js")
+    code, strings = mask(text, "js")
     pairs = bracket_pairs(code)
+    starts = [a for a, _ in strings]
     for m in JS_CALL.finditer(code):
         receiver = m.group(1)
         if receiver != "console" and not {"log", "logger"} & set(words(receiver)):
             continue
         open_at = m.end() - 1
         end = pairs.get(open_at, len(code))
+        span = (index.of(m.start()), index.of(end))
         if secret_names(code, (open_at + 1, end), pairs, [], RS_INLINE, "js"):
-            span = (index.of(m.start()), index.of(end))
             report.add_line(path, lines, span, "secret-in-log", SECRET_MSG)
+        inside = strings[bisect_right(starts, open_at) : bisect_left(starts, end)]
+        if refusal_in("".join(text[a:b] for a, b in inside)):
+            if not no_values_between(code, open_at + 1, end):
+                if m.group(2) in QUIET_LEVELS or m.group(2) == "log":
+                    report.add_line(path, lines, span, "refusal-without-inputs", REFUSAL_LEVEL)
+            else:
+                report.add_line(path, lines, span, "refusal-without-inputs", REFUSAL_BARE)
 
 
 # --- Python ----------------------------------------------------------------------------------
@@ -922,6 +1042,19 @@ def prints(stmt: ast.stmt) -> list[ast.Call] | None:
     return None
 
 
+def annotates(call: ast.Call) -> bool:
+    """print("::error ...") or its f-string (::warning and ::notice too): a GitHub workflow
+    command, which the runner turns into an annotation."""
+    first = call.args[0] if call.args else None
+    if isinstance(first, ast.JoinedStr) and first.values:
+        first = first.values[0]
+    return (
+        isinstance(first, ast.Constant)
+        and isinstance(first.value, str)
+        and bool(re.match(r"::(?:error|warning|notice)[ :]", first.value))
+    )
+
+
 def failure_prints(tree: ast.AST) -> list[tuple[int, int]]:
     """For each block that ends in a non-zero exit, the stdout prints in the run of print
     statements right before that exit: the failure's message. One span per block, so a
@@ -940,18 +1073,63 @@ def failure_prints(tree: ast.AST) -> list[tuple[int, int]]:
                 if calls is None:
                     break
                 run[:0] = calls
-            stdout = [c for c in run if not any(k.arg == "file" for k in c.keywords)]
+            stdout = [
+                c for c in run if not any(k.arg == "file" for k in c.keywords) and not annotates(c)
+            ]
             if stdout:
                 out.append((stdout[0].lineno, stdout[-1].end_lineno or stdout[-1].lineno))
     return out
 
 
-def scan_python(path: str, text: str, report: Report) -> None:
+# Keywords that shape output without carrying a value.
+LAYOUT_KEYWORDS = {"file", "end", "sep", "flush", "stacklevel", "stack_info", "err", "nl"}
+
+
+def py_refusal(call: ast.Call) -> str | None:
+    """REFUSAL_BARE or REFUSAL_LEVEL when a log or print call reports a refusal badly."""
+    func = call.func
+    method = func.attr if isinstance(func, ast.Attribute) else "print"
+    position = 1 if method == "log" and isinstance(func, ast.Attribute) else 0
+    if len(call.args) <= position:
+        return None
+    first = call.args[position]
+    if isinstance(first, ast.Constant) and isinstance(first.value, str):
+        literal, interpolated = first.value, False
+    elif isinstance(first, ast.JoinedStr):
+        literal = "".join(
+            str(v.value) if isinstance(v, ast.Constant) else "{}" for v in first.values
+        )
+        interpolated = any(isinstance(v, ast.FormattedValue) for v in first.values)
+    else:
+        return None  # a variable or a built message: its values cannot be judged
+    if not refusal_in(literal):
+        return None
+    carries = (
+        interpolated
+        or len(call.args) > position + 1
+        or method == "exception"
+        or any(k.arg not in LAYOUT_KEYWORDS for k in call.keywords)
+    )
+    if not carries:
+        return REFUSAL_BARE
+    return REFUSAL_LEVEL if method in QUIET_LEVELS else None
+
+
+@lru_cache(maxsize=8192)
+def parse_python(text: str) -> ast.Module | None:
+    """The file's syntax tree, or None for a file this Python cannot parse. One nested too deep
+    raises, and check() says it was not checked."""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            tree = ast.parse(text)
+            return ast.parse(text)
     except (SyntaxError, ValueError):
+        return None
+
+
+def scan_python(path: str, text: str, report: Report) -> None:
+    tree = parse_python(text)
+    if tree is None:
         return
     lines = text.splitlines()
     for span in failure_prints(tree):
@@ -968,6 +1146,9 @@ def scan_python(path: str, text: str, report: Report) -> None:
                     not safe_py_value(k.value) for k in named
                 ):
                     report.add_line(path, lines, span, "secret-in-log", SECRET_MSG)
+                refusal = py_refusal(node)
+                if refusal:
+                    report.add_line(path, lines, span, "refusal-without-inputs", refusal)
             kind = terminal(node.func)
             if kind in HANDLERS:
                 message = handler_message(
@@ -1006,6 +1187,216 @@ def scan_python(path: str, text: str, report: Report) -> None:
                         report.add_line(path, lines, span, "unbounded-log-file", message)
 
 
+# --- no-log-setup ----------------------------------------------------------------------------
+
+# Modules whose use can fail where no one is looking: other processes, the network, threads.
+WORK = {
+    "subprocess", "multiprocessing", "threading", "concurrent", "asyncio", "socket", "socketserver",
+    "ssl", "urllib", "http", "smtplib", "imaplib", "requests", "httpx", "aiohttp", "websockets",
+    "grpc", "uvicorn", "fastapi", "flask", "datasets", "huggingface_hub",
+}  # fmt: skip
+# Parts of those modules that only read or build text.
+HARMLESS = {"urllib.parse", "urllib.error", "http.HTTPStatus", "http.cookies"}
+CONFIGURES = {"basicConfig", "dictConfig", "fileConfig"}
+# The MCP SDK's servers call basicConfig in their constructor unless log_level is None: FastMCP in
+# mcp 1.x, MCPServer in 2.x. The separate fastmcp package sets up its own logger only.
+MCP_SERVERS = {"FastMCP", "MCPServer"}
+# Folders beside a package: what they set up is not the installed command's logging.
+SIDE_DIRS = {"scripts", "examples", "docs", "benchmarks", "bench", "eval", "tools"}
+
+
+@dataclass
+class PythonFile:
+    sets_up: bool  # it configures handlers for the program
+    logger: int  # the line of its first getLogger call, or 0
+    work: tuple[int, str] | None  # its first import of a WORK module
+    main: bool  # it runs as a program
+    imports: set[str]  # every part of the names it imports
+
+
+def _typing_only(tree: ast.Module) -> set[ast.AST]:
+    """The nodes under `if TYPE_CHECKING:`, which never run."""
+    return {
+        inner
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If) and terminal(node.test) == "TYPE_CHECKING"
+        for part in node.body
+        for inner in ast.walk(part)
+    }
+
+
+def python_file(path: str, text: str) -> PythonFile | None:
+    tree = parse_python(text)
+    if tree is None:
+        return None
+    loaded: list[tuple[int, str]] = []
+    servers, setters, structlogs = set(), set(CONFIGURES), {"structlog"}
+    shared, shared_setup = {"applog"}, set()  # the names the shared logger goes by here
+    calls: list[ast.Call] = []
+    loggers: list[int] = []
+    main, sets_up = path.rsplit("/", 1)[-1] == "__main__.py", False
+    unread = _typing_only(tree)
+    for node in ast.walk(tree):
+        if node in unread:
+            continue
+        if isinstance(node, ast.Import):
+            loaded += [(node.lineno, a.name) for a in node.names]
+            shared |= {
+                a.asname for a in node.names if a.asname and a.name.rsplit(".", 1)[-1] == "applog"
+            }
+            structlogs |= {a.asname for a in node.names if a.asname and a.name == "structlog"}
+            if any(a.name.startswith("mcp.server") for a in node.names):
+                servers |= MCP_SERVERS
+        elif isinstance(node, ast.ImportFrom):
+            module = "." * node.level + (node.module or "")
+            loaded += [(node.lineno, f"{module}.{a.name}") for a in node.names]
+            shared |= {a.asname or a.name for a in node.names if a.name == "applog"}
+            if module.rsplit(".", 1)[-1] == "applog":
+                shared_setup |= {a.asname or a.name for a in node.names if a.name == "setup"}
+            if module == "mcp.server" or module.startswith("mcp.server."):
+                servers |= {a.asname or a.name for a in node.names if a.name in MCP_SERVERS}
+                if any(a.name in {"fastmcp", "mcpserver"} for a in node.names):
+                    servers |= MCP_SERVERS
+            if module in {"logging", "logging.config"}:
+                setters |= {a.asname for a in node.names if a.asname and a.name in CONFIGURES}
+            if module == "structlog":
+                setters |= {a.asname or a.name for a in node.names if a.name == "configure"}
+            sets_up |= module == "loguru"  # it writes to stderr as soon as it is imported
+        elif isinstance(node, ast.Compare):
+            sides = [node.left, *node.comparators]
+            main |= any(isinstance(n, ast.Name) and n.id == "__name__" for n in sides) and any(
+                isinstance(n, ast.Constant) and n.value == "__main__" for n in sides
+            )
+        elif isinstance(node, ast.Call):
+            calls.append(node)
+    for call in calls:
+        name = terminal(call.func)
+        owner = terminal(call.func.value) if isinstance(call.func, ast.Attribute) else None
+        if name in {"getLogger", "get_logger"}:
+            loggers.append(call.lineno)
+        sets_up |= (
+            name in setters
+            or (
+                name == "addHandler" and bool(call.args) and terminal(call.args[0]) != "NullHandler"
+            )
+            or (owner in structlogs and name == "configure")
+            or (owner in shared and name == "setup")
+            or (owner is None and name in shared_setup)
+            or (
+                name in servers
+                and not any(
+                    k.arg == "log_level"
+                    and isinstance(k.value, ast.Constant)
+                    and k.value.value is None
+                    for k in call.keywords
+                )
+            )
+        )
+    work = sorted(
+        (line, name.split(".")[0])
+        for line, name in loaded
+        if name.split(".")[0] in WORK and ".".join(name.split(".")[:2]) not in HARMLESS
+    )
+    parts = {part for _, name in loaded for part in name.split(".") if part}
+    return PythonFile(sets_up, min(loggers, default=0), work[0] if work else None, main, parts)
+
+
+def commands_of(root: Path, pyproject: str) -> dict[str, str]:
+    """The commands pyproject installs, each with the top package of the function it calls."""
+    data = _toml(root / pyproject)
+    project = _table(data, "project")
+    found = {
+        **_table(project, "scripts"),
+        **_table(project, "gui-scripts"),
+        **_table(project, "entry-points", "console_scripts"),
+        **_table(data, "tool", "poetry", "scripts"),
+    }
+    return {k: re.split(r"[.:]", v)[0] for k, v in found.items() if isinstance(v, str) and v}
+
+
+def _reached(start: str, seen: dict[str, PythonFile]) -> set[str]:
+    """start and the repo's files its imports lead to, matched by module or package name."""
+    named: dict[str, list[str]] = {}
+    for f in seen:
+        path = PurePosixPath(f)
+        named.setdefault(path.parent.name if path.stem == "__init__" else path.stem, []).append(f)
+    found, todo = {start}, [start]
+    while todo:
+        for part in seen[todo.pop()].imports:
+            fresh = [f for f in named.get(part, ()) if f not in found]
+            found.update(fresh)
+            todo += fresh
+    return found
+
+
+def check_log_setup(root: Path, files: list[str], report: Report) -> None:
+    """One finding per pyproject whose installed commands need a log and set none up, and one
+    per script that logs and leads to no set-up. The shared logger's own file counts for
+    nothing: a copy nobody calls sets nothing up."""
+    seen: dict[str, PythonFile] = {}
+    for f in files:
+        if f.endswith(".py") and not is_test(f):
+            text = read(root, f) or ""
+            if PurePosixPath(f).name == "applog.py" and SYNCED.search(text[:1000]):
+                continue
+            try:
+                facts = python_file(f, text)
+            except (RecursionError, MemoryError):
+                continue  # the scan of this file says so
+            if facts:
+                seen[f] = facts
+    aside = {f for f in seen if SIDE_DIRS & set(PurePosixPath(f).parts[:-1])}
+    projects = [f for f in files if PurePosixPath(f).name == "pyproject.toml"]
+    homes = {PurePosixPath(p).parent for p in projects}
+    owned: set[str] = set()
+    for pyproject in projects:
+        commands = commands_of(root, pyproject)
+        packages = set(commands.values())
+        home = PurePosixPath(pyproject).parent
+        near = [
+            f
+            for f in seen
+            if f not in aside
+            and next(d for d in PurePosixPath(f).parents if d in homes | {PurePosixPath(".")})
+            == home
+        ]
+        mine = [
+            f
+            for f in near
+            if packages & {*PurePosixPath(f).relative_to(home).parts[:-1], PurePosixPath(f).stem}
+        ]
+        owned |= set(mine)
+        if not mine or any(seen[f].sets_up for f in near):
+            continue
+        logs = next((f for f in mine if seen[f].logger), None)
+        works = next(((f, seen[f].work) for f in mine if seen[f].work), None)
+        if logs:
+            why = f"{logs}:{seen[logs].logger} makes a logger, whose lines below WARNING go nowhere"
+        elif works and works[1]:
+            why = f"{works[0]}:{works[1][0]} imports {works[1][1]}, whose failures leave no record"
+        else:
+            continue  # it only prints its results
+        names = ", ".join(sorted(commands))
+        report.add(
+            pyproject,
+            1,
+            "no-log-setup",
+            f"command {names} sets up no logging ({why}) → set it up at the entry point, with "
+            "the shared applog.py or logging's own handlers",
+        )
+    for f, facts in seen.items():
+        if f in owned or not facts.main or not facts.logger:
+            continue
+        if not any(seen[near].sets_up for near in _reached(f, seen)):
+            report.add(
+                f,
+                facts.logger,
+                "no-log-setup",
+                "this program makes a logger and sets up no logging, so its lines below WARNING "
+                "go nowhere → set it up at the entry point",
+            )
+
+
 # --- shell and workflow run blocks -----------------------------------------------------------
 
 SH_OPERATORS = re.compile(r"\|\||&&|;|\||\$\(|\(|\)|`")
@@ -1016,9 +1407,34 @@ ERROR_START = re.compile(
 GROUP_TO_STDERR = re.compile(r"\}\s*(?:1?>&2|>\s*/dev/stderr)")
 EXIT_FAILING = re.compile(r"^\s*exit\s+[1-9]\d*\s*$")
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+# A redirection word (`1>&2`, `2>/dev/null`, `&>>log`), and an operator whose target is the
+# next word (`>> log`).
+SH_REDIRECT_WORD = re.compile(r"\d*(?:&>>?|>>?|<)&?[^\s'\"<>]*")
+SH_REDIRECT_OP = re.compile(r"\d*(?:&>>?|>>?|<)&?")
+
+
+def shell_message(rest: str) -> str:
+    """An echo's arguments without their trailing redirections: a stream number (`1>&2`) is
+    no count. Walks the words from the right, once, so any line is read in linear time."""
+    words = rest.split()
+    while words:
+        if SH_REDIRECT_WORD.fullmatch(words[-1]):
+            words.pop()
+        elif (
+            len(words) > 1
+            and SH_REDIRECT_OP.fullmatch(words[-2])
+            and not re.search(r"['\"]", words[-1])
+        ):
+            del words[-2:]
+        else:
+            break
+    return unquote(" ".join(words))
+
+
 TO_STDERR = re.compile(r"(?:^|\s)(?:1?>&2|>\s*/dev/stderr)")
 TO_FILE = re.compile(r"(?:^|[^&\d])>>?\s*(?!&)(?!/dev/std(?:out|err))\S")
 EXPANSION = re.compile(r"\$\{?(?!#)([A-Za-z_][A-Za-z0-9_]*)")
+SH_VALUE = re.compile(r"\$(?:[{(A-Za-z_0-9@*#?!$-])|`")
 GHA_SECRET = re.compile(r"\$\{\{\s*secrets\.")
 
 
@@ -1142,6 +1558,17 @@ def scan_shell_line(
         if names or (workflow and GHA_SECRET.search(rest)):
             report.add_line(path, lines, span, "secret-in-log", SECRET_MSG)
         text = unquote(rest.strip())
+        said = shell_message(rest)
+        # One word on stdout (`echo denied; return`) is a function's result, not a message.
+        returned = not to_stderr and not workflow and len(said.split()) == 1
+        if (
+            refusal_in(said)
+            and not OK_LINE.match(said)
+            and not returned
+            and not captured
+            and not SH_VALUE.search(outside_quotes(rest, True))
+        ):
+            report.add_line(path, lines, span, "refusal-without-inputs", REFUSAL_BARE)
         if text.startswith("::") or (to_stderr and not workflow):
             continue
         if ERROR_START.match(text) or before_exit:
@@ -1343,14 +1770,21 @@ def check(root: Path) -> list[Finding]:
     check_lint_python(root, files, report)
     check_lint_rust(root, files, report)
     check_lint_js(root, files, report)
+    check_log_setup(root, files, report)
     check_log_files(files, report)
+    check_logger_copies(root, files, report)
     for f in files:
         name = PurePosixPath(f).name
         if f.endswith(".log"):
             continue
         workflow = f.startswith(".github/workflows/") and f.endswith((".yml", ".yaml"))
+        target = report
         if is_test(f) and not workflow:
-            continue
+            # A shell test runs in CI with the job's real environment, so a secret it echoes
+            # is a real one; its wording (a case named "refused") is not a message.
+            if not f.endswith((".sh", ".bash")):
+                continue
+            target = report.limited_to(TEST_FILE_RULES)
         if not (workflow or f.endswith((".py", ".rs", ".sh", ".bash", *JS_EXT)) or "." not in name):
             continue
         text = read(root, f)
@@ -1358,16 +1792,16 @@ def check(root: Path) -> list[Finding]:
             continue
         try:
             if workflow:
-                scan_workflow(f, text, report)
+                scan_workflow(f, text, target)
             elif f.endswith(".py"):
-                scan_python(f, text, report)
+                scan_python(f, text, target)
             elif f.endswith(".rs"):
-                scan_rust(f, text, report)
+                scan_rust(f, text, target)
             elif is_js_source(f):
-                scan_js(f, text, report)
+                scan_js(f, text, target)
             elif is_shell(f, text):
-                scan_shell(f, text, report)
-        except (RecursionError, ValueError, IndexError) as e:
+                scan_shell(f, text, target)
+        except (RecursionError, MemoryError, ValueError, IndexError) as e:
             warn(f"{f}: not checked ({type(e).__name__}: {e})")
     return sorted(report.items)
 
@@ -1394,6 +1828,42 @@ def check_log_files(files: list[str], report: Report) -> None:
                 f', or, if they are kept as evidence, add "- skip: {where}/" under ## logging'
             )
         report.add(min(logs), 1, "log-file-tracked", message)
+
+
+def check_logger_copies(root: Path, files: list[str], report: Report) -> None:
+    """A file that only shares a copy's name is the repo's own, and a repo needs no copy."""
+    try:
+        found, renamed = sync_logger.copies(root)
+    except sync_logger.NoRepo as e:  # git's own error costs this rule, not the others
+        return warn(f"logger-copy-drift not checked: {e}")
+    for path in found:
+        f = path.relative_to(root).as_posix()
+        if f not in files or path.is_symlink() or not path.is_file():
+            continue
+        try:
+            ours = sync_logger.SHARED / path.name
+            differs = names_techne(path) and unix_lines(path) != unix_lines(ours)
+        except OSError as e:
+            warn(f"{f}: not checked ({e})")
+            continue
+        if differs:
+            report.add(
+                f, 1, "logger-copy-drift",
+                "this copy differs from techne's file → bring techne up to date, then run its "
+                "plugins/techne/skills/logging/scripts/sync_logger.py on this repo",
+            )  # fmt: skip
+    for f in renamed:
+        if f in files:
+            name = next(n for n in sync_logger.FILES if Path(n).suffix == Path(f).suffix.lower())
+            report.add(
+                f, 1, "logger-copy-drift",
+                f"a copy of techne's file under another name, which no sync finds → name it {name}",
+            )  # fmt: skip
+
+
+def unix_lines(path: Path) -> bytes:
+    """git may check a file out with CRLF; that is no change to it."""
+    return path.read_bytes().replace(b"\r\n", b"\n")
 
 
 def plural(n: int) -> str:

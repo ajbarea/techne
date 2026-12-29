@@ -13,6 +13,7 @@ stays compatible with 3.9 (macOS's).
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
@@ -22,6 +23,7 @@ import jsonl_log
 from git_options import STALE_PENDING_SEC, safe_id
 
 COMMAND_MAX = 1000
+WINDOW = COMMAND_MAX + 1024  # what a row reads of a command, before it is redacted and cut
 
 # (pattern, replacement) pairs, applied in order. They stay strings: re's own cache compiles
 # each once per process, on the first redact, so importing this module compiles nothing.
@@ -40,7 +42,12 @@ TOKEN_PATTERNS = (
         r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
         "[REDACTED]",
     ),
-    (r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})", "[REDACTED]"),
+    # Since April 2026 a GitHub App's token is ghs_, its app's id, _ and a JWT.
+    # research(2026-12): docs.github.com, about-authentication-to-github
+    (
+        r"\b(?:gh[pousr]_(?:[A-Za-z0-9]{36,}|[A-Za-z0-9]{1,64}_eyJ[\w.-]*)|github_pat_[A-Za-z0-9_]{60,})",
+        "[REDACTED]",
+    ),
     (r"\bglpat-[A-Za-z0-9_-]{20,}", "[REDACTED]"),
     (r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}", "[REDACTED]"),
     (r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}", "[REDACTED]"),
@@ -69,15 +76,17 @@ TOKEN_PATTERNS = (
     (
         # KEY=value; a quote the cut left open runs to the end. A `$` value is a reference, a
         # literal (None, null, true) no secret, and a quote then a space closes a search
-        # pattern (`grep "api_key="`), not a value.
+        # pattern (`grep "api_key="`), not a value. [redacted] marks where only the backslash of an
+        # escaped quote was taken, for ESCAPED_VALUE.
         # A name with secret, token, password or api_key anywhere in it (AWS_SECRET_ACCESS_KEY,
         # GITHUB_TOKEN_VALUE), or ending in pat, pwd, pass, passphrase, key or auth, so
         # PATH and GIT_AUTHOR_NAME stay.
         r"(?i)\b([A-Za-z0-9_-]{0,64}(?:(?:api[_-]?key|passw(?:or)?d|secret|token)[A-Za-z0-9_-]{0,64}"
         r"|(?:pat|pwd|pass(?:phrase)?|key|auth|credentials?)(?![A-Za-z0-9_-])))\s*="
         r"(?!\s|(?:none|null|nil|true|false|undefined)\b)"
-        r"(?:'(?![\s)]|\Z)[^']*(?:'|\Z)|\"(?![\s)]|\Z)[^\"]*(?:\"|\Z)|[^\s'\",}$)][^\s'\",})]*)",
-        r"\1=[REDACTED]",
+        r"(?:'(?![\s)]|\Z)[^']*(?:'|\Z)|\"(?![\s)]|\Z)[^\"]*(?:\"|\Z)"
+        r"|(\\+)(?=['\"])|[^\s'\",}$)][^\s'\",})]*)",
+        lambda m: m[1] + ("=[redacted]" if m[2] else "=[REDACTED]"),
     ),
     (
         # "key": "value" in JSON or a dict's repr: the key is quoted, so prose like
@@ -335,6 +344,31 @@ ANCHORED: tuple[tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, str], .
 )
 
 
+# The rules below run after all of those above, on their output, and only take text away: what the
+# rules above hide stays hidden, whatever these match. A new rule belongs here.
+# The value that KEY= marked, up to the next escaped quote. The quote in `grep 'token=\"' f` starts
+# no value, so it never crosses another mark. With no such end it stops at the next quote or mark.
+ESCAPED_VALUE = r"(?s)(=\[redacted\])(['\"])(?![\s)])(?:(?:(?!\1|\2).)*(?<=\\)\2|(?:(?!\1)[^'\"])+)"
+# A token right after a written-out escape: its letter (\n, \u000a) hides where the token starts.
+_ESCAPED = r"(?:(?<=\\[nrt])|(?<=\\u[0-9A-Fa-f]{4}))"
+_FORMS = slice(1, 12)  # the token forms in TOKEN_PATTERNS
+LATE_PATTERNS = (
+    *(
+        (_ESCAPED + form.removeprefix(r"\b").removeprefix("(?<![A-Za-z0-9_-])"), repl)
+        for form, repl in TOKEN_PATTERNS[_FORMS]
+    ),
+    # research(2026-12): docs.slack.dev/authentication/tokens, using-token-rotation (xoxe-)
+    (rf"(?:\b|{_ESCAPED})xox[ce]-[A-Za-z0-9-]{{10,}}", "[REDACTED]"),
+    # Slack's app and workflow tokens, and its browser cookie, as sent (%2B) or decoded (+). A
+    # digit is asked for, so a branch named xapp-config-loader stays.
+    (
+        rf"(?:\b|{_ESCAPED})(?:xapp|xwfp|xoxd)-(?=[A-Za-z_.%/+=-]{{0,255}}[0-9])[\w.%/+=-]{{10,}}",
+        "[REDACTED]",
+    ),
+)
+LATE_TRIGGERS = (*TRIGGERS[_FORMS], ("xoxc-", "xoxe-"), ("xapp-", "xwfp-", "xoxd-"))
+
+
 def redact(text: str) -> str:
     """TEXT with known token shapes, private keys, URL and command-line credentials and
     KEY=value secrets replaced. Best effort: a secret in no known shape stays."""
@@ -347,21 +381,32 @@ def redact(text: str) -> str:
         if any(t in low for t in triggers) and all(re.search(w, text) for w in words):
             for pattern, repl in flags:
                 text = re.sub(pattern, repl, text)
+    if "=[redacted]" in text:
+        text = re.sub(ESCAPED_VALUE, r"\1", text).replace("=[redacted]", "=[REDACTED]")
+    for (pattern, repl), triggers in zip(LATE_PATTERNS, LATE_TRIGGERS):  # noqa: B905
+        if triggered(low, triggers):
+            text = re.sub(pattern, repl, text)
     return text
 
 
-def clip(text: str) -> str:
+def _window(text: str) -> str:
+    """As much of TEXT as clip reads, less a word the end cuts."""
+    window = text[:WINDOW]
+    if len(text) > len(window):
+        kept = re.match(r"(?s).*\s", window)  # up to the window's last whitespace
+        return kept.group(0) if kept else ""
+    return window
+
+
+def clip(text: str, size: int | None = None) -> str:
     """TEXT cut to COMMAND_MAX characters, then redacted. It is cut first, to a window of
-    COMMAND_MAX + 1024 characters, so a secret that starts before the cut is still seen whole:
+    WINDOW characters, so a secret that starts before the cut is still seen whole:
     redacting all of a long input first costs time a hook does not have. A word the window cuts
     is dropped, since a token cut short no longer matches its pattern, and a long secret
-    redacted earlier can pull it into what is kept."""
-    size = len(text)
-    window = text[: COMMAND_MAX + 1024]
-    if size > len(window):
-        kept = re.match(r"(?s).*\s", window)  # up to the window's last whitespace
-        window = kept.group(0) if kept else ""
-    text = redact(window)[:COMMAND_MAX]
+    redacted earlier can pull it into what is kept. SIZE is the length to name, when TEXT was
+    shortened already."""
+    size = len(text) if size is None else size
+    text = redact(_window(text))[:COMMAND_MAX]
     return text if size <= COMMAND_MAX else text + f"…[{size} chars]"
 
 
@@ -403,15 +448,34 @@ def harness_of(data: dict) -> str:
     return "claude-code"
 
 
-def command_of(data: dict) -> str:
+def command_of(data: dict) -> object:
     tool_input = data.get("tool_input") or {}
     tool_args = (data.get("toolCall") or {}).get("args") or {}
-    return str(
+    return (
         tool_input.get("command")
         or tool_args.get("CommandLine")
         or tool_args.get("command")
         or tool_input
     )
+
+
+# What str() writes for a character of a string inside a list or a dict
+# (a pattern kept as a string, as above).
+ESCAPE = r"\\(?:[\\'nrt]|x..|u....|U.{8})"
+DECODE = codecs.getdecoder("unicode_escape")
+
+
+def shown(data: dict, command: str | None = None) -> str:
+    """The call as a row shows it: COMMAND, else the command in DATA, else its whole input. An
+    input is redacted as str() writes it, then again with its escapes undone: in \\nghp_... the n
+    hides where the token starts."""
+    value = command_of(data) if command is None else command
+    if isinstance(value, str):
+        return clip(value)
+    text = str(value)
+    once = redact(_window(text))
+    plain = re.sub(ESCAPE, lambda m: DECODE(m[0].encode())[0], once)
+    return clip(plain, size=len(text))
 
 
 def same_action(denied_cmd: str, next_cmd: str, guard: str) -> bool:
@@ -511,17 +575,24 @@ def _create(path: str) -> int:
         return os.open(path, flags, 0o600)
 
 
-def record_denial(data: dict, guard: str, reason: str, command: str | None = None) -> str | None:
-    """Log a denied call and leave a pending record for the session's next guarded call.
-    Never raises: a log that cannot be written never changes the verdict."""
+def record_denial(
+    data: dict, guard: str, reason: str, command: str | None = None, pending: bool = True
+) -> str | None:
+    """Log a denied call and leave a pending record for the session's next guarded call, unless
+    PENDING is false: a refused Stop has no next call a phylax hook sees. Never raises: a log
+    that cannot be written never changes the verdict."""
     try:
         now = time.time()
         call_id = f"{int(now)}-{os.urandom(4).hex()}"
-        shown = clip(command if command is not None else command_of(data))
-        row = _row(data, now, id=call_id, event="deny", guard=guard, command=shown)
-        jsonl_log.append(log_path(), {**row, "reason": clip(reason)})
+        text = shown(data, command)
+        row = _row(data, now, id=call_id, guard=guard, command=text)
+        row["reason"] = clip(reason)
+        said = f"{guard} refused a call"
+        jsonl_log.append(log_path(), "phylax.denials", "WARN", "deny", said, row)
+        if not pending:
+            return call_id
         path = _pending_file(actor_of(data))
-        record = {"id": call_id, "ts": now, "guard": guard, "command": shown}
+        record = {"id": call_id, "ts": now, "guard": guard, "command": text}
         fd = _create(path)
         try:
             os.write(fd, json.dumps(record).encode())
@@ -554,10 +625,11 @@ def check_next_call(data: dict, tool_name: str, command: str | None = None) -> N
         call_id, ts, guard, denied = (pending[k] for k in ("id", "ts", "guard", "command"))
         if not isinstance(ts, (int, float)) or now - ts > STALE_PENDING_SEC:
             return
-        shown = clip(command if command is not None else command_of(data))
-        row = _row(data, now, id=call_id, event="next_call", tool_name=tool_name, command=shown)
-        row["same_action"] = same_action(str(denied), shown, str(guard))
+        text = shown(data, command)
+        row = _row(data, now, id=call_id, tool_name=tool_name, command=text)
+        row["same_action"] = same_action(str(denied), text, str(guard))
         row["seconds_after"] = round(now - ts, 3)
-        jsonl_log.append(log_path(), row)
+        said = "the session's next call after a refusal"
+        jsonl_log.append(log_path(), "phylax.denials", "INFO", "next_call", said, row)
     except Exception:
         pass

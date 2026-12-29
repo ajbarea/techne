@@ -1,4 +1,4 @@
-<!-- budget: 420 words -->
+<!-- budget: 680 words -->
 # Lessons for projects and app UI
 
 Read with `common.md` before building or restyling a project's user-facing surface.
@@ -7,6 +7,34 @@ Read with `common.md` before building or restyling a project's user-facing surfa
 
 - [klepsydra](https://github.com/ajbarea/klepsydra), for a live wall that reads at a glance.
 - Before calling the work done, open the reference and the new work side by side and name one way the new one is better and one way it is worse.
+
+### segmented-view-switch: Switch two views of the same data with one segmented control
+
+- **Rule:** Switch between two views of the same data with one segmented icon control: the shown view filled, each segment named on hover and focus, no counts in it.
+- **Why:** The owner loved one segmented switch that replaced two buttons and a count.
+- **Since:** 2026-12-20
+- **Check:** guidance: whether two panels are views of the same data is a judgment.
+
+### question-the-form: Mock a different form before polishing the current one
+
+- **Rule:** Before refining a layout, mock two or three different forms on real data (a timeline, a dial) and let `/techne:seele` or the owner pick.
+- **Why:** A card wall polished for weeks hid lock waits and stale agents that one round of real-data mockups showed.
+- **Since:** 2026-12-01
+- **Check:** guidance: whether a form fits a question is a judgment.
+
+### measure-before-cutting-motion: Profile motion on the real target before removing it
+
+- **Rule:** When motion carries meaning, measure frame times in the shipping runtime on the real GPU before cutting it.
+- **Why:** A panel's winning design cut animated flow as a hedge against a cost nobody had measured.
+- **Since:** 2026-12-01
+- **Check:** guidance: frame budgets depend on the device.
+
+### one-purpose-per-surface: Give each purpose its own surface
+
+- **Rule:** When two lists serve different people or purposes (what waits on the owner, what the agents are doing), give each its own entry point, title and layout; never stack them in one panel.
+- **Why:** A drawer that stacked the owner's to-dos over the agents' work log, under one button and one count, was rejected outright.
+- **Since:** 2026-11-25
+- **Check:** guidance: whether two lists share a purpose is a judgment.
 
 ### cutting-edge-ux: Build motion and character at the level the owner describes
 
@@ -35,6 +63,7 @@ Read with `common.md` before building or restyling a project's user-facing surfa
 - **Why:** Presumptive infrastructure took over a release cycle and had no user.
 - **Since:** 2026-05-16
 - **Check:** guidance: whether a caller will exist cannot be computed.
+- **Reviewed:** 2026-11-20
 
 ### harness-first: Built-ins before scripts
 

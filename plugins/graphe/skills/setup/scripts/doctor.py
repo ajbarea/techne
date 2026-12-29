@@ -85,7 +85,9 @@ def checks(platform: d.Platform, environ: Mapping[str, str] | None = None) -> li
     found += [
         program("strings", "strings", why="graphe:pdf reads embedded font names with it"),
         d.guarded(
-            "chromium", True, lambda: d.chromium(required=True, why="graphe:slides web decks")
+            "chromium",
+            True,
+            lambda: d.chromium(required=True, why="graphe:slides web decks, graphe:mentor pages"),
         ),
         d.guarded("pptx-renderer", False, lambda: pptx_renderer(platform)),
         program("node", "node", required=False, version_argv=version, why=PPTX_ONLY),

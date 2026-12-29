@@ -48,7 +48,7 @@ fi
 mkdir -- "$raw"
 : >"$raw/$MARK"
 if (( $# == 5 )); then
-  cp -rP -- "$from/." "$raw/"
+  cp -RP -- "$from/." "$raw/"
 else
   python3 "$here/ci_report.py" fetch "$repo" "$run" "$raw"
 fi

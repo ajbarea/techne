@@ -1,10 +1,10 @@
 ---
-description: "Verify a LaTeX project's bibliography: lint offline, verify against arXiv and Crossref, and check every cited key rendered."
+description: "Verify a LaTeX project's bibliography: lint offline, verify against arXiv, Crossref and OpenReview, and check every cited key rendered."
 ---
 
 # `dokimasia:check`
 
-Verify a LaTeX project's bibliography: lint any `.bib` or hand-written `thebibliography` offline, resolve its identifiers against arXiv and Crossref, and confirm every cited key rendered.
+Verify a LaTeX project's bibliography: lint any `.bib` or hand-written `thebibliography` offline, resolve its identifiers against arXiv, Crossref and OpenReview, and confirm every cited key rendered.
 
 Part of [dokimasia](../plugins/dokimasia.md): `/plugin install dokimasia@techne`.
 Named for the Athenian *dokimasia*, the scrutiny of a candidate's credentials before office.
@@ -26,7 +26,7 @@ Invoke by name in Claude Code:
 /dokimasia:check
 ```
 
-Or run the script directly from a techne checkout. It is one standard-library file and needs Python 3.11 or later. `--no-project` keeps `uv` from creating a `.venv` in your project; `python3` works too:
+Or run the script directly from a techne checkout. It uses only the standard library and needs Python 3.11 or later; `verify` also loads `polite_http.py` from the plugin's `_shared/` folder. `--no-project` keeps `uv` from creating a `.venv` in your project; `python3` works too:
 
 ```
 uv run --no-project --quiet python plugins/dokimasia/skills/check/scripts/dokimasia.py [--root DIR] [--require-built] [--no-cache] [{lint,verify,rendered}] [DOC.tex ...]
@@ -35,7 +35,7 @@ uv run --no-project --quiet python plugins/dokimasia/skills/check/scripts/dokima
 | Mode | Network | Checks |
 |---|---|---|
 | `lint` | no | Identifiers present and well formed, no duplicate keys across files, no dangling citation, no orphan entry, no citation of a key the reading log stages as unread. |
-| `verify` | yes | Title, first-author surname and year against the arXiv or Crossref record. |
+| `verify` | yes | Title, first-author surname and year against the arXiv, Crossref or OpenReview record. An entry that lives only on OpenReview is also checked for its venue and decision status. |
 | `rendered` | no | Every key a document cites is in its `.bbl`, or has a `\bibitem` in its hand-written list. |
 
 The mode defaults to `lint`. Exit codes: `0` nothing failed, `1` findings, `2` usage or configuration error (an unknown config key is one). For `verify`, only drift exits 1: unresolved, unverifiable and uncompared entries are listed on stdout and the run still exits 0, so read the summary line (`verified N, exempt N, unresolved N, ...`) before calling a bibliography verified.
@@ -51,7 +51,7 @@ Conflating them is how a blind spot goes quiet.
 - **Verified**: resolved and matched.
 - **Drift**: resolved, and the file differs from the source.
 - **Unresolved**: the entry has an identifier and the lookup did not answer. The reason is printed. This says nothing about the entry, and a throttled host is waited out rather than counted. Requests to each host are spaced across processes, and `Retry-After` is honored. A host that answers 403 is not asked again for 24 hours.
-- **Unverifiable**: no `eprint` and no `doi` (for a hand-written entry, none printed), so nothing can be resolved. Named on every run.
+- **Unverifiable**: no `eprint`, no `doi` and no OpenReview link or venue (for a hand-written entry, no arXiv id or DOI printed), or an OpenReview entry with no forum id whose title found no record, so nothing can be resolved. Named on every run.
 - **Uncompared**: a hand-written entry whose identifier resolved but which does not quote its title, so nothing printed can be matched to the record. Named on every run, and never counted as verified.
 - **Exempt**: listed in the config with a reason. The reason is printed.
 
@@ -92,7 +92,7 @@ The sample shows values, and the defaults are `orphans = true`, `cache = ".dokim
 
 ## Output
 
-Each finding and each list starts with a `dokimasia:` line; a drift finding adds two indented lines, `file  :` and `source:`, and a list adds one indented line per entry. Drift and lint findings go to stderr; the summary and `verify`'s unresolved, unverifiable and uncompared lists go to stdout. `verify` waits 3 seconds between arXiv lookups, and tries a lookup that answers 406, 429 or 503 three times in all, waiting 5 and then 20 seconds.
+Each finding and each list starts with a `dokimasia:` line; a drift finding adds two indented lines, `file  :` and `source:`, and a list adds one indented line per entry. Drift and lint findings go to stderr; the summary and `verify`'s unresolved, unverifiable and uncompared lists go to stdout. `verify` waits 3 seconds between arXiv or OpenReview lookups. A lookup that answers 429 or 503 (or 406 from arXiv) waits for `Retry-After`, else 5, 20 and 60 seconds, and is retried up to three times; no lookup waits longer than 90 seconds in all.
 
 ## Testing it
 

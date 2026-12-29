@@ -1,0 +1,232 @@
+{
+  "notes": [
+    {
+      "content": {
+        "venue": {
+          "value": "ICLR 2026 Poster"
+        },
+        "keywords": {
+          "value": [
+            "Deep Learning",
+            "Out-Of Distribution Detection",
+            "Information Geometry"
+          ]
+        },
+        "primary_area": {
+          "value": "probabilistic methods (Bayesian methods, variational inference, sampling, UQ, etc.)"
+        },
+        "abstract": {
+          "value": "Deep neural networks often remain overconfident on Out-of-Distribution (OoD) inputs. We revisit this problem through Riemannian information geometry. We model the network's predictions as a statistical manifold and find that OoD inputs exhibit higher local Fisher-Rao sensitivity. By quantifying this sensitivity with the trace of the Fisher Information Matrix (FIM), we derive a unifying geometric connection between two common OoD signals: feature magnitude and output uncertainty. Analyzing the limitations of this multiplicative form, we extend our analysis using a product manifold construction. This provides a theoretical framework for the robust additive scores used in state-of-the-art (SOTA) detectors and motivates our final, competitive method."
+        },
+        "_bibtex": {
+          "value": "@inproceedings{\nnguyen2026fisherrao,\ntitle={Fisher-Rao Sensitivity for Out-of-Distribution Detection in Deep Neural Networks},\nauthor={Anthony Nguyen and Antonin Bertrand and Sylvie Le H{\\'e}garat-Mascle and Emanuel Aldea and Mohammed Nabil EL-KORSO and Claire LUSTRAT and Franck FLORIN},\nbooktitle={The Fourteenth International Conference on Learning Representations},\nyear={2026},\nurl={https://openreview.net/forum?id=GEtOzC4MIi}\n}"
+        },
+        "title": {
+          "value": "Fisher-Rao Sensitivity for Out-of-Distribution Detection in Deep Neural Networks"
+        },
+        "pdf": {
+          "value": "/pdf/3bb6e739a51f8317c29f76326a3d73f41ec5962e.pdf"
+        },
+        "venueid": {
+          "value": "ICLR.cc/2026/Conference"
+        },
+        "paperhash": {
+          "value": "nguyen|fisherrao_sensitivity_for_outofdistribution_detection_in_deep_neural_networks"
+        },
+        "authorids": {
+          "value": [
+            "~Anthony_Nguyen4",
+            "~Antonin_Bertrand2",
+            "~Sylvie_Le_H\u00e9garat-Mascle2",
+            "~Emanuel_Aldea1",
+            "~Mohammed_Nabil_EL-KORSO1",
+            "~Claire_LUSTRAT1",
+            "~Franck_FLORIN1"
+          ]
+        },
+        "authors": {
+          "value": [
+            "Anthony Nguyen",
+            "Antonin Bertrand",
+            "Sylvie Le H\u00e9garat-Mascle",
+            "Emanuel Aldea",
+            "Mohammed Nabil EL-KORSO",
+            "Claire LUSTRAT",
+            "Franck FLORIN"
+          ]
+        }
+      },
+      "tmdate": 1796235844480,
+      "pdate": 1769435959743,
+      "tcdate": 1758106055230,
+      "writers": [
+        "ICLR.cc/2026/Conference",
+        "ICLR.cc/2026/Conference/Submission8986/Authors"
+      ],
+      "signatures": [
+        "ICLR.cc/2026/Conference/Submission8986/Authors"
+      ],
+      "forum": "GEtOzC4MIi",
+      "license": "CC BY 4.0",
+      "number": 8986,
+      "cdate": 1758106055230,
+      "readers": [
+        "everyone"
+      ],
+      "invitations": [
+        "ICLR.cc/2026/Conference/-/Submission",
+        "ICLR.cc/2026/Conference/-/Post_Submission",
+        "ICLR.cc/2026/Conference/Submission8986/-/Full_Submission",
+        "ICLR.cc/2026/Conference/Submission8986/-/Rebuttal_Revision",
+        "ICLR.cc/2026/Conference/-/Edit",
+        "ICLR.cc/2026/Conference/Submission8986/-/Camera_Ready_Revision"
+      ],
+      "mdate": 1796235844480,
+      "odate": 1759896705795,
+      "domain": "ICLR.cc/2026/Conference",
+      "id": "GEtOzC4MIi",
+      "version": 2
+    },
+    {
+      "content": {
+        "venue": {
+          "value": "CogMI 2021"
+        },
+        "pdf": {
+          "value": "https://ieeexplore.ieee.org/iel7/9750278/9750279/09750292.pdf"
+        },
+        "venueid": {
+          "value": "dblp.org/conf/COGMI/2021"
+        },
+        "paperhash": {
+          "value": "jha|on_detection_of_out_of_distribution_inputs_in_deep_neural_networks"
+        },
+        "authorids": {
+          "value": [
+            "~Susmit_Jha1",
+            "~Anirban_Roy3"
+          ]
+        },
+        "html": {
+          "value": "https://doi.org/10.1109/CogMI52975.2021.00044"
+        },
+        "_bibtex": {
+          "value": "@inproceedings{DBLP:conf/cogmi/JhaR21,\n  author={Susmit Jha and Anirban Roy},\n  title={On Detection of Out of Distribution Inputs in Deep Neural Networks},\n  year={2021},\n  cdate={1609459200000},\n  pages={282-288},\n  url={https://doi.org/10.1109/CogMI52975.2021.00044},\n  booktitle={CogMI},\n  crossref={conf/cogmi/2021}\n}\n"
+        },
+        "abstract": {
+          "value": "Deep neural networks (DNNs) have achieved near-human-level accuracy on many datasets across different domains. But they are known to produce incorrect predictions with high confidence on out-of-distribution (OOD) inputs. This challenge has limited the adoption of deep learning models in high-assurance systems such as autonomous driving, air traffic man-agement, and medical diagnosis. The problem of detecting when an input is outside the training distribution of a machine learning model, and hence, its prediction on this input cannot be trusted, has received significant attention recently. Several techniques based on statistical, geometric, topological, or relational signature have been developed to detect OOD inputs. In this paper, we investigate two major sources of uncertainty in a deep neural network's prediction on a given input. The first uncertainty source is aleatoric due to the ambiguity or noise in the input. The second is due to epistemic uncertainty arising due to insufficiency of training data and corresponds to the OOD inputs. We posit that the training of deep neural networks using usual objectives cannot distinguish between these two sources of uncertainty. We describe lightweight modifications to the training of deep neural networks that enable deep neural networks to learn representations that can be used to detect OODs. For evaluating our approach, we conducted experiments on CIFAR10 and SVHN as in-distribution data and Imagenet, SVHN (for CIFAR10), and CIFAR10 (for SVHN) as OOD data across different DNN architectures such as ResNet34. WideResNet, and DenseNet."
+        },
+        "title": {
+          "value": "On Detection of Out of Distribution Inputs in Deep Neural Networks"
+        },
+        "authors": {
+          "value": [
+            "Susmit Jha",
+            "Anirban Roy"
+          ]
+        }
+      },
+      "tmdate": 1747764459933,
+      "pdate": 1609459200000,
+      "tcdate": 1728272440140,
+      "writers": [
+        "~"
+      ],
+      "signatures": [
+        "~Susmit_Jha1"
+      ],
+      "forum": "X3F6axh5W3",
+      "license": "CC BY-SA 4.0",
+      "number": 140872,
+      "cdate": 1609459200000,
+      "readers": [
+        "everyone"
+      ],
+      "invitations": [
+        "DBLP.org/-/Record",
+        "DBLP.org/-/Edit",
+        "DBLP.org/-/Author_Coreference"
+      ],
+      "mdate": 1747764459933,
+      "domain": "DBLP.org",
+      "id": "X3F6axh5W3",
+      "version": 2
+    },
+    {
+      "content": {
+        "venue": {
+          "value": "ISSRE 2023"
+        },
+        "pdf": {
+          "value": "https://ieeexplore.ieee.org/iel7/10299935/10299936/10301261.pdf"
+        },
+        "venueid": {
+          "value": "dblp.org/conf/ISSRE/2023"
+        },
+        "paperhash": {
+          "value": "zhou|fixing_robust_outofdistribution_detection_for_deep_neural_networks"
+        },
+        "authorids": {
+          "value": [
+            "~Zhiyang_Zhou3",
+            "~Jie_Liu23",
+            "~Wensheng_Dou1",
+            "https://dblp.org/search/pid/api?q=author:Shuo_Li:",
+            "https://dblp.org/search/pid/api?q=author:Liangyi_Kang:",
+            "https://dblp.org/search/pid/api?q=author:Muzi_Qu:",
+            "~Dan_Ye2"
+          ]
+        },
+        "html": {
+          "value": "https://doi.org/10.1109/ISSRE59848.2023.00049"
+        },
+        "_bibtex": {
+          "value": "@inproceedings{DBLP:conf/issre/ZhouLDLKQY23,\n  author={Zhiyang Zhou and Jie Liu and Wensheng Dou and Shuo Li and Liangyi Kang and Muzi Qu and Dan Ye},\n  title={Fixing Robust Out-of-distribution Detection for Deep Neural Networks},\n  year={2023},\n  cdate={1672531200000},\n  pages={533-544},\n  url={https://doi.org/10.1109/ISSRE59848.2023.00049},\n  booktitle={ISSRE},\n  crossref={conf/issre/2023}\n}\n"
+        },
+        "abstract": {
+          "value": "Deep Neural Network (DNN) classifiers easily yield high confidence for Out-of-Distribution (OOD) examples beyond the training distribution, i.e., In-Distribution (ID), leading to classification errors. Detecting and rejecting various OOD examples is crucial for the reliability of DNNs. More challenging, well-built detections can also suffer from being re-bypassed by adversarial attacks perturbing unseen OOD examples. Some existing works introduce adversarial training on the auxiliary outliers to improve the robustness of OOD detection. However, in this work, we find that applying adversarial training on the auxiliary outliers is insufficient to make the detection robust to strong adaptive attacks. To fix this bug of OOD detection, we propose a semi-supervised adversarial training approach, RobDet, which mines adversarially perturbed ID examples from within the neighborhood of clean ID ones as auxiliary outliers and uses multiple \"other\" classes to train them together with other auxiliary clean and adversarially perturbed outliers to enhance the robustness of OOD detection without significantly sacrificing the performance on clean OOD examples. Experiments show that RobDet has a significant advantage in detecting malicious OOD examples generated by strong adaptive attacks while maintaining advanced performance in detecting clean OOD examples."
+        },
+        "title": {
+          "value": "Fixing Robust Out-of-distribution Detection for Deep Neural Networks"
+        },
+        "authors": {
+          "value": [
+            "Zhiyang Zhou",
+            "Jie Liu",
+            "Wensheng Dou",
+            "Shuo Li",
+            "Liangyi Kang",
+            "Muzi Qu",
+            "Dan Ye"
+          ]
+        }
+      },
+      "tmdate": 1762483023207,
+      "pdate": 1672531200000,
+      "tcdate": 1731477167167,
+      "writers": [
+        "~"
+      ],
+      "signatures": [
+        "~Wensheng_Dou1"
+      ],
+      "forum": "y5dgZWQYmZ",
+      "license": "CC BY-SA 4.0",
+      "number": 203899,
+      "cdate": 1672531200000,
+      "readers": [
+        "everyone"
+      ],
+      "invitations": [
+        "DBLP.org/-/Record",
+        "DBLP.org/-/Edit",
+        "DBLP.org/-/Author_Coreference"
+      ],
+      "mdate": 1762483023207,
+      "domain": "DBLP.org",
+      "id": "y5dgZWQYmZ",
+      "version": 2
+    }
+  ],
+  "count": 10000
+}

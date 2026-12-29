@@ -1,0 +1,28 @@
+name: cleanup-weekly
+
+# The dated half of the cleanup check on techne itself: expired transient files, rules and lessons
+# not reviewed in 90 days, quarantines past their end. A red run reaches the fleet's CI watch.
+# research(2026-12): `$/` names this repository's own action at the running commit
+# (https://github.blog/changelog/2026-07-21-reference-same-repository-actions-with-self-repository-syntax/);
+# zizmor's self-repository audit asks for it over `./`.
+
+on:
+  schedule:
+    - cron: "41 12 * * 1" # Mondays 12:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: $/.github/actions/cleanup
+        with:
+          dates: true

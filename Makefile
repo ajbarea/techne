@@ -10,8 +10,8 @@
 check-env:              ## Verify required tools are on PATH
 	@command -v uv >/dev/null || { echo "uv not on PATH (https://docs.astral.sh/uv/)"; exit 1; }
 
-setup: check-env        ## Install dev dependencies (uv sync)
-	@uv sync
+setup: check-env        ## Install dev dependencies (uv sync --locked)
+	@uv sync --locked
 
 manifests:              ## Verify plugin + marketplace manifest JSON (stdlib json.tool)
 	@for f in .claude-plugin/marketplace.json plugins/*/.claude-plugin/plugin.json; do \
@@ -60,7 +60,7 @@ GUARD_SKIP := ':!Makefile' ':!ROADMAP.md' ':!.claude/skill-context.md'
 
 # plugins/techne/_shared/ is the source for a file several plugins need; another plugin
 # carries a copy, since a plugin installs alone and can't read a sibling's files.
-guards:                 ## Stale-path + legacy-name + shared-copy + plugin-path + action-pin + private-name guards
+guards:                 ## Stale-path + legacy-name + shared-copy + plugin-path + action-pin + private-name + cleanup guards
 	@for f in plugins/*/_shared/*; do \
 		src="plugins/techne/_shared/$${f##*/}"; \
 		[ -f "$$src" ] && [ "$$f" != "$$src" ] || continue; \
@@ -75,6 +75,7 @@ guards:                 ## Stale-path + legacy-name + shared-copy + plugin-path 
 	fi
 	@bash scripts/check_action_pins.sh
 	@uv run python scripts/check_private_names.py
+	@python3 plugins/techne/_shared/cleanup.py check --ci --no-dates .
 
 # End-to-end cases need TeX Live (latex), the typst wheel (pdf), Playwright's Chromium (web
 # slides), poppler (PDF read-back) and PowerPoint or LibreOffice (the editable .pptx render
@@ -82,12 +83,28 @@ guards:                 ## Stale-path + legacy-name + shared-copy + plugin-path 
 # TECHNE_NO_POPPLER / TECHNE_NO_OFFICE declares the opt-out; without the declaration the suite
 # fails rather than skipping them unnoticed. The wheels are pulled per-run at the pins the skills use, rather than held as
 # dev dependencies.
-TEST_WITH := --with 'typst>=0.15,<0.16' --with playwright==1.63.0 --with axe-playwright-python==0.1.8 --with pillow --with python-pptx==1.0.2 --with colorspacious==1.1.2 --with numpy
-# PYTEST_ARGS goes on pytest's command line only (CI: -n logical --dist worksteal), never through
-# PYTEST_ADDOPTS, which the pytest runs that scripts/mutation.py starts would inherit.
+TEST_WITH := --with 'typst>=0.15,<0.16' --with playwright==1.63.0 --with axe-playwright-python==0.1.8 --with pillow --with python-pptx==1.0.2 --with colorspacious==1.1.2 --with numpy --with fonttools
+# The suite runs across pytest-xdist workers, one per CPU the process may use: nproc, with the
+# OpenMP limits it honours cleared, or xdist's auto where nproc is missing. PYTEST_WORKERS=N sets
+# the count, PYTEST_WORKERS=0 runs one process. worksteal rebalances the uneven browser and
+# subprocess cases. Cases marked serial hold a tight wall-clock bound, so they run alone after,
+# even when the parallel pass fails.
+# $(call pytest_passes,COMMAND,PATHS): the parallel pass, then the serial one (exit 5, nothing
+# marked serial in PATHS, passes); fails when either failed. Exit 2 (interrupted, or uv's usage or
+# install error the serial pass would repeat) skips the serial pass.
+XDIST_WORKERS = $(or $(strip $(PYTEST_WORKERS)),$(shell env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc 2>/dev/null),auto)
+# PYTEST_JUNIT_DIR and PYTEST_ARGS pass flags on pytest's command line only (never PYTEST_ADDOPTS,
+# which scripts/mutation.py's child pytest runs would inherit).
+PYTEST_JUNIT_DIR ?=
 PYTEST_ARGS ?=
+pytest_passes = p=0; \
+	$(if $(strip $(PYTEST_JUNIT_DIR)),mkdir -p $(PYTEST_JUNIT_DIR) && )$(1) -n $(XDIST_WORKERS) --dist worksteal -m "not serial" $(if $(strip $(PYTEST_JUNIT_DIR)),--junitxml=$(PYTEST_JUNIT_DIR)/parallel.xml) $(PYTEST_ARGS) $(2) || p=$$?; \
+	[ $$p -eq 2 ] && { echo "parallel pass stopped (exit 2): serial pass skipped" >&2; exit 2; }; \
+	$(1) -m serial $(if $(strip $(PYTEST_JUNIT_DIR)),--junitxml=$(PYTEST_JUNIT_DIR)/serial.xml) $(PYTEST_ARGS) $(2); s=$$?; [ $$s -eq 5 ] && s=0; \
+	[ $$s -eq 0 ] || echo "serial pass failed (exit $$s)" >&2; \
+	[ $$p -eq 0 ] && exit $$s; echo "parallel pass failed (exit $$p)" >&2; exit $$p
 test-unit:              ## pytest over skill-shipped Python
-	@uv run $(TEST_WITH) pytest $(PYTEST_ARGS)
+	@$(call pytest_passes,uv run $(TEST_WITH) pytest)
 
 # test-unit inside Anthropic's sandbox-runtime (srt, pinned in scripts/srt), settings template in
 # scripts/sandbox-test.json, logic in scripts/sandbox-test.sh. Inside: no network; writes only to the
@@ -105,12 +122,12 @@ sandbox-warm:
 # The hooks and the setup doctors run on the user's system python3, not the project venv.
 # 3.9 is macOS's.
 HOOKS_OLDEST_PYTHON := 3.9
-HOOK_TESTS := tests/test_git_guards.py tests/test_command_shapes.py tests/test_command_shapes_golden.py tests/test_phylax_conformance.py tests/test_secret_guard.py tests/test_body_gate.py tests/test_model_guard.py tests/test_email_greeting.py tests/test_elenchus_ledger.py tests/test_seele.py tests/test_budget.py tests/test_phylax_options.py tests/test_board_hook.py tests/test_repo_kind.py tests/test_repo_meta.py tests/test_resume_brief.py tests/test_sisters_hygiene_hook.py tests/test_stale_restart.py tests/test_plugin_keys.py tests/test_plugin_key_manifests.py $(wildcard tests/test_*doctor*.py)
+HOOK_TESTS := tests/test_git_guards.py tests/test_command_shapes.py tests/test_command_shapes_golden.py tests/test_phylax_conformance.py tests/test_secret_guard.py tests/test_body_gate.py tests/test_model_guard.py tests/test_email_greeting.py tests/test_sent_drafts.py tests/test_elenchus_ledger.py tests/test_seele.py tests/test_budget.py tests/test_phylax_options.py tests/test_phylax_probes.py tests/test_phylax_reach.py tests/test_board_hook.py tests/test_repo_kind.py tests/test_repo_meta.py tests/test_resume_brief.py tests/test_sisters_hygiene_hook.py tests/test_stale_restart.py tests/test_plugin_keys.py tests/test_plugin_key_manifests.py tests/test_vids_plain_python.py tests/test_applog.py $(wildcard tests/test_*doctor*.py)
 
 test-hooks-oldest:      ## Hook and doctor tests with the code under test run on the oldest python3
 	@py="$$(uv python find --no-project $(HOOKS_OLDEST_PYTHON) 2>/dev/null || { uv python install -q $(HOOKS_OLDEST_PYTHON) && uv python find --no-project $(HOOKS_OLDEST_PYTHON); })"; \
 	[ -n "$$py" ] || { echo "FAIL: no Python $(HOOKS_OLDEST_PYTHON) from uv" >&2; exit 1; }; \
-	TECHNE_GUARD_PYTHON="$$py" uv run pytest $(HOOK_TESTS)
+	export TECHNE_GUARD_PYTHON="$$py"; $(call pytest_passes,uv run pytest,$(HOOK_TESTS))
 
 actionlint:             ## actionlint GHA workflow validator (.github/workflows/), pinned in uv.lock
 	@uv run actionlint
@@ -142,7 +159,7 @@ bench-compare:          ## Fail when a hook's ratio to the floor in $(BENCH_OUT)
 	@uv run python bench/compare.py $(BENCH_BASELINE) $(BENCH_OUT)
 
 build:                  ## Build docs site (strict; mirrors docs.yml deploy)
-	@uv run zensical build --clean --strict
+	@uv run python -m zensical build --clean --strict
 
 ci: setup validate      ## Mirror CI end-to-end (validate.yml, which includes the docs build)
 
@@ -160,8 +177,8 @@ evals:                  ## Routing + behavior evals (claude plugin eval; runs on
 			--no-publish -j 2 --threshold 0.9) || failed="$$failed $$p"; \
 	done; \
 	[ -z "$$failed" ] || { echo "FAIL: routing evals below threshold in:$$failed" >&2; exit 1; }
-	@cd plugins/techne && claude plugin eval . --tag behavior --ablation none --trust-plugin \
-		--no-publish -j 2 --threshold 0.9 --scaffold
+	@for p in techne graphe; do (cd plugins/$$p && claude plugin eval . --tag behavior \
+		--ablation none --trust-plugin --no-publish -j 2 --threshold 0.9 --scaffold) || exit 1; done
 
 # The budget-mode quality trial (quality/PREREGISTRATION.md): the task replays and the skill
 # suites run on your login and draw on your plan's usage, so they stay out of validate.
@@ -244,7 +261,7 @@ clean:                  ## Remove ruff + build caches
 
 # Interactive — marked do_not_run in .claude/skill-context.md
 docs:                   ## Serve docs site locally (do-not-run)
-	@uv run zensical serve
+	@uv run python -m zensical serve
 
 help:                   ## Show this help
 	@grep -hE '^[a-zA-Z][a-zA-Z0-9_-]*:.*?##' $(MAKEFILE_LIST) \

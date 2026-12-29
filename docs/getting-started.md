@@ -32,7 +32,7 @@ Install each with `/plugin install <plugin>@techne`, then run its setup.
 | Triage an idea against prior work | [`heuresis`](plugins/heuresis.md) | `/heuresis:setup` | `/heuresis:idea --now <your idea>` |
 | Read and draft Gmail across accounts | [`epistole`](plugins/epistole.md) | `/epistole:setup` | `/epistole:catch-me-up` |
 | Check a Brightspace course site | [`schole`](plugins/schole.md) | `/schole:setup` | `/schole:courses` |
-| Block attribution lines, guard commits, restart on update | [`phylax`](plugins/phylax.md) | switch options on in `/config`, then `/phylax:setup` | `/phylax:setup` shows what is on |
+| Block attribution lines, guard commits, restart on update | [`phylax`](plugins/phylax.md) | switch options on in `/config`, then `/phylax:setup` | `/phylax:setup` tests what is on |
 | Hear a gist of each reply (WSL2 only) | [`keryx`](plugins/keryx.md) | `keryx status` | speaks the next reply |
 
 Each plugin's page under [Plugins](plugins/techne.md) lists what it needs, its commands, and its fixes.
@@ -94,7 +94,7 @@ Pick `techne:audit` and run it in a repo that has the [Makefile pattern](convent
 
 It runs the phases your `.claude/skill-context.md` lists, then prints one table row per command (terminal exit code, archive `SUMMARY` rc, steps, elapsed) and a one-line verdict such as `Full audit clean.` A failing row names the archive to open.
 
-Skills that change files show you the plan, report or diff before making changes. Review it, then say "go" or "apply" to execute it, or ask for changes.
+Most skills that change files show you the plan, report or diff first. Review it, then say "go" or "apply" to execute it, or ask for changes. `ci-audit`, and `docsync` and `logging` in [a repo that is yours alone](conventions.md#solo-and-team-repos), edit the working tree directly and leave the commit to you. There `docsync` also updates the repo's GitHub description, homepage and topics.
 
 Once one skill is familiar, combine them:
 

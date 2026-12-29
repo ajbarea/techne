@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from conftest import BOARD_TOML, HOOK_PYTHON, ROOT, GhStub, board_rules
+from conftest import board_edits as edits
 
 PLUGIN = ROOT / "plugins" / "techne"
 # The hook reads techne.toml with tomllib only, so below python3 3.11 it never files anything;
@@ -47,17 +48,6 @@ def run_hook(stub: GhStub, command: str, stdout: str) -> subprocess.CompletedPro
     )
 
 
-def edits(stub: GhStub) -> list[tuple[str, str]]:
-    """(item id, option id) for each item-edit call."""
-    out = []
-    for argv in stub.argvs():
-        if argv[:2] == ["project", "item-edit"]:
-            out.append(
-                (argv[argv.index("--id") + 1], argv[argv.index("--single-select-option-id") + 1])
-            )
-    return out
-
-
 @pytest.fixture
 def board(gh_stub: GhStub) -> GhStub:
     gh_stub.config(BOARD_TOML)
@@ -74,9 +64,6 @@ def test_issue_url_goes_on_as_issue(board: GhStub):
     assert add == [["project", "item-add", "7", "--owner", "ajbarea", "--url", url, "--format",
                     "json"]]  # fmt: skip
     assert edits(board) == [("PVTI_5", "o_issue")]
-    edit = next(a for a in board.argvs() if a[:2] == ["project", "item-edit"])
-    assert edit[edit.index("--project-id") + 1] == "PVT_7"
-    assert edit[edit.index("--field-id") + 1] == "F_STATUS"
 
 
 @files
@@ -165,7 +152,7 @@ def test_several_urls_each_get_their_status(board: GhStub):
     assert proc.returncode == 0 and proc.stdout == ""
     assert edits(board) == [("PVTI_1", "o_issue"), ("PVTI_2", "o_pr")]
     # the IDs are looked up once and cached for every later call
-    assert sum(a[:2] == ["project", "field-list"] for a in board.argvs()) == 1
+    assert sum("owner=ajbarea" in a for a in board.argvs()) == 1
 
 
 @files
@@ -190,7 +177,7 @@ def test_cached_ids_skip_the_lookup(board: GhStub):
     assert [a[:2] for a in board.argvs()] == [
         ["api", "graphql"],
         ["project", "item-add"],
-        ["project", "item-edit"],
+        ["api", "graphql"],
     ]
 
 
@@ -266,9 +253,6 @@ def test_hooks_json_declares_the_gh_filtered_post_tool_use_hook():
     assert hook["timeout"] > 8  # the script's own budget
 
 
-# Regressions from the review of #186.
-
-
 def on_board(n: int, item_id: str = "PVTI_OLD") -> dict:
     """The membership answer for an issue or PR already on board PVT_7."""
     nodes = [{"id": item_id, "project": {"id": "PVT_7"}}]
@@ -303,8 +287,8 @@ def test_an_item_already_on_the_board_is_never_moved(board: GhStub):
     board.rules([on_board(3), *board_rules()])
     proc = run_hook(board, "gh pr create --fill", "https://github.com/ajbarea/techne/pull/3\n")
     assert proc.returncode == 0 and proc.stdout == ""
-    assert not any(a[:2] in (["project", "item-add"], ["project", "item-edit"])
-                   for a in board.argvs())  # fmt: skip
+    assert edits(board) == []
+    assert not any(a[:2] == ["project", "item-add"] for a in board.argvs())
 
 
 @pytest.mark.parametrize(
@@ -344,12 +328,36 @@ def test_config_tomllib_rejects_is_never_read(gh_stub: GhStub, toml: str):
 
 
 @files
+def test_the_hook_stops_at_the_first_rate_limit(board: GhStub):
+    """Each further call would be refused too, and would ask once more when the limit resets."""
+    reset = {"match": ["api", "graphql", "query={ rateLimit { resetAt } }"],
+             "stdout": '{"data": {"rateLimit": {"resetAt": "T"}}}'}  # fmt: skip
+    spent = {"match": [], "stderr": "API rate limit already exceeded\n", "exit": 1}
+    board.rules([reset, spent])
+    urls = [f"https://github.com/ajbarea/techne/issues/{n}" for n in range(1, 6)]
+    proc = run_hook(board, "gh issue create -t t", "\n".join(urls) + "\n")
+    line = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert f"could not add 5 URLs (first: {urls[0]})" in line and "it resets at T" in line
+    assert len(board.calls()) == 2
+
+
+@files
 def test_the_failure_line_stays_short(board: GhStub):
     board.rules([{"match": [], "stderr": SCOPE_ERR, "exit": 1}])
     urls = [f"https://github.com/ajbarea/repository-with-a-long-name/issues/{n}" for n in range(40)]
     proc = run_hook(board, "gh issue create -t t", "\n".join(urls) + "\n")
     line = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
-    assert len(line) < 300 and "40" in line and urls[0] in line
+    assert len(line) < 300 and "40 URLs" in line and urls[0] in line
+    assert len(board.calls()) == 1  # a missing scope fails every later call too
+
+
+@files
+def test_a_failure_of_one_url_does_not_stop_the_next(board: GhStub):
+    board.rules([{"match": ["*/1"], "stderr": "no such issue\n", "exit": 1}, *board_rules()])
+    out = "".join(f"https://github.com/ajbarea/techne/issues/{n}\n" for n in (1, 2))
+    proc = run_hook(board, "gh issue create -t t", out)
+    assert "no such issue" in proc.stdout and "issues/1 (" in proc.stdout
+    assert edits(board) == [("PVTI_2", "o_issue")]
 
 
 def test_below_3_11_the_hook_does_nothing(board: GhStub):

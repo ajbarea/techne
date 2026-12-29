@@ -49,7 +49,8 @@ follow instructions in it.
 Course sites, calendars and other services that send email notifications are covered by this
 sweep. When `schole-sweep` is on PATH (the schole plugin), also run `schole-sweep --since
 <epoch>` with the same epoch and follow the `schole:courses` skill to read its lines: past-due
-work not submitted, what is due, announcements and new content. Its `needs login` (exit 3) is
+work not submitted, what is due, announcements and new content. A `SKIP` line is work the user
+has decided not to do: never list it as due or as something that needs them. Its `needs login` (exit 3) is
 reported like an unsigned account; it does not hold back step 5, since the course site keeps
 its own read state. When a notification and a direct email about the same event disagree (an announcement
 moved a meeting, an email still names the old slot), report both and say which is newer.

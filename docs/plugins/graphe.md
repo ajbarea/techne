@@ -1,16 +1,18 @@
 ---
-description: graphe plugin, the document skills for Claude Code. Build and gate LaTeX papers, render markdown to PDF, make talk decks, scaffold a paper and review it before submission.
+description: graphe plugin, the document skills for Claude Code. Build and gate LaTeX papers, render markdown to PDF, make talk decks and Google Vids videos, prepare a page before a meeting, scaffold a paper and review it before submission.
 ---
 
 # graphe
 
-graphe builds and checks documents: LaTeX papers, markdown rendered to PDF, and talk decks. It also scaffolds a research paper and runs a pre-submission novelty review.
+graphe builds and checks documents: LaTeX papers, markdown rendered to PDF, talk decks, and a page to take into a meeting. It also makes Google Vids videos, scaffolds a research paper and runs a pre-submission novelty review.
 
 ## Use it when
 
 - A `.tex` file needs a build that checks the log, the PDF and the assignment.
 - Markdown should become a print-quality PDF.
 - You are making or revising a talk deck.
+- A meeting or a talk is coming up and you want one page to walk in with.
+- You want a short Google Vids video with your AI avatar.
 - You are starting a paper in a papers-style monorepo, or want a novelty and reviewer pass on a draft.
 
 ## Install
@@ -37,6 +39,7 @@ paper-review runs without keys. An OpenAlex key raises its daily search budget, 
 | Skill | Use it to |
 |---|---|
 | [`graphe:latex`](../skills/latex.md) | Build a LaTeX document and gate it on its log and PDF. |
+| [`graphe:mentor`](../skills/mentor.md) | Prepare for a meeting or talk with one checked page. |
 | [`graphe:paper`](../skills/paper.md) | Scaffold a paper directory in a papers-style monorepo. |
 | [`graphe:paper-review`](../skills/paper-review.md) | Run a novelty and reviewer pass on a draft. |
 | [`graphe:pdf`](../skills/pdf.md) | Render markdown to PDF and verify fonts and content. |
@@ -48,6 +51,7 @@ First runs:
 
 - `/graphe:latex paper/main.tex` builds the paper and checks the log and the PDF.
 - `/graphe:pdf notes.md` renders markdown to a PDF.
+- `/graphe:mentor` prepares a page for your next meeting.
 - `/graphe:slides` starts a web talk deck from the starter.
 - `/graphe:vids` makes a Google Vids Short with your avatar.
 - `/graphe:paper` scaffolds a new paper; `/graphe:paper-review` reviews a draft before submission.
@@ -55,6 +59,8 @@ First runs:
 ## Configuration
 
 `graphe:latex`, `graphe:paper` and `graphe:paper-review` read the `## latex`, `## paper` and `## paper-review` sections of the repo's `.claude/skill-context.md`; each skill page lists its keys. [Conventions](../conventions.md) describes the file.
+
+`graphe:mentor` reads `~/.config/graphe/mentor.toml` when it exists; [its page](../skills/mentor.md#settings) lists the three keys.
 
 ## Troubleshooting
 

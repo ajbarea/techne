@@ -229,6 +229,64 @@
     sync();
   }
 
+  // What sits at a slide's foot: kept out of the body, and its height kept free below it.
+  const FOOT = ".footnote, .back";
+
+  // Everything under a slide's title goes in one .slide-body, which deck.css centres between the
+  // title and the foot. Notes and the foot stay where they are.
+  function wrapBodies() {
+    const stays = `aside.notes, ${FOOT}, script, style`;
+    for (const s of document.querySelectorAll(".reveal .slides section")) {
+      const title = s.querySelector(":scope > :is(h1, h2, h3)");
+      // A stack holds slides; reveal.js sizes an r-stretch only as a direct child of its slide.
+      if (!title || s.querySelector(":scope > :is(section, .r-stretch, .stretch)")) continue;
+      const parts = [];
+      for (let n = title.nextSibling; n; n = n.nextSibling) {
+        if (!(n.nodeType === 1 && n.matches(stays))) parts.push(n);
+      }
+      if (!parts.some((n) => n.nodeType === 1 || n.textContent.trim())) continue;
+      const body = html("div", { class: "slide-body" });
+      parts[0].before(body);
+      body.append(...parts);
+    }
+  }
+
+  // A pinned footnote or back link covers the bottom of its slide, so outside the phone view its
+  // height, measured once the fonts are in, is kept free below the body (deck.css reads
+  // --foot-room). Each is measured in a hidden copy of its own slide, so the slide's own styles
+  // apply. The page is then marked laid out, the mark `check` waits for on a deck with .slide-body.
+  function reserveFootnotes() {
+    if (!phone) {
+      const { width, height } = Reveal.getConfig();
+      for (const s of document.querySelectorAll(".reveal .slides section")) {
+        const feet = s.querySelectorAll(`:scope > :is(${FOOT})`);
+        if (!feet.length) continue;
+        // A copy of the slide (its id and classes too) beside it, so every rule that reaches the
+        // slide reaches the copy. A stack reveal.js has hidden is shown, unseen, for the read.
+        const ghost = s.cloneNode(false);
+        ghost.style.cssText = `display:block;position:absolute;left:-99999px;top:0;visibility:hidden;width:${width}px;height:${height}px`;
+        const stack = s.parentElement.matches("section") ? s.parentElement : null;
+        const stackStyle = stack ? stack.style.cssText : "";
+        if (stack && getComputedStyle(stack).display === "none") {
+          stack.style.display = "block";
+          stack.style.visibility = "hidden";
+        }
+        s.before(ghost);
+        let tallest = 0;
+        for (const f of feet) {
+          const copy = ghost.appendChild(f.cloneNode(true));
+          if (["absolute", "fixed"].includes(getComputedStyle(copy).position)) {
+            tallest = Math.max(tallest, copy.offsetHeight);
+          }
+        }
+        ghost.remove();
+        if (stack) stack.style.cssText = stackStyle;
+        if (tallest) s.style.setProperty("--foot-room", `${tallest + 16}px`);
+      }
+    }
+    document.documentElement.dataset.layout = "fit";
+  }
+
   bindValues();
   buildDots();
   document.querySelectorAll(".relmap[data-source]").forEach(buildMap);
@@ -236,6 +294,8 @@
   const chs = chapters();
   buildAgenda(chs);
   for (const k of document.querySelectorAll(".reveal .slides .kicker")) chapterInto(k, k.textContent);
+  // Only the phone view keeps reveal.js's own layout, unwrapped.
+  if (!phone) wrapBodies();
   if (phone) {
     document.documentElement.classList.add("phone");
     // A wide figure keeps a readable size and pans sideways instead of shrinking its labels.
@@ -248,10 +308,14 @@
     }
   }
 
+  // The canvas size; deck.css reads its height as --slide-h, so a printed slide keeps it.
+  const canvas = { width: phone ? 480 : 1280, height: phone ? 860 : 720 };
+  const h = canvas.height;
+  document.documentElement.style.setProperty("--slide-h", typeof h === "number" ? `${h}px` : h);
+
   Reveal.initialize({
     hash: true,
-    width: phone ? 480 : 1280,
-    height: phone ? 860 : 720,
+    ...canvas,
     margin: 0.04,
     center: false,
     slideNumber: "c/t",
@@ -269,4 +333,5 @@
   }).then(() => {
     if (!phone) buildRail(chs);
   });
+  document.fonts.ready.then(reserveFootnotes);
 })();

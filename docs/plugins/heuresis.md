@@ -41,7 +41,7 @@ First run: `/heuresis:idea --now <your idea>`. Without `--now`, the idea is save
 
 ## Commands and tools
 
-The skill drives a `heuresis` command and five agents. The agents are `scout-papers`, `scout-patents`, `scout-products`, `scout-context` and `judge`; Claude dispatches them, and they are not for direct use. The `heuresis` subcommands are `init`, `capture` (with `--via terminal|phone|form|import`), `context`, `similar`, `restate`, `search`, `add-record`, `pool`, `verify`, `apply`, `override`, `board`, `publish` and `version`. Claude runs them through the skills: `/heuresis:setup` runs `init`, and `/heuresis:idea` runs `publish` when pushing your ideas repository failed. heuresis puts no command on your PATH.
+The skill drives a `heuresis` command and five agents. The agents are `scout-papers`, `scout-patents`, `scout-products`, `scout-context` and `judge`; Claude dispatches them, and they are not for direct use. The `heuresis` subcommands are `init`, `capture` (with `--via terminal|phone|form|import`), `context`, `similar`, `restate`, `search`, `add-record`, `pool`, `verify`, `apply`, `decline`, `override`, `board`, `publish` and `version`. Claude runs them through the skills: `/heuresis:setup` runs `init`, and `/heuresis:idea` runs `publish` when pushing your ideas repository failed. heuresis puts no command on your PATH.
 
 ## Configuration
 
@@ -51,5 +51,5 @@ The ideas repository also holds `projects.toml` and `context.toml`, which `init`
 
 ## Troubleshooting
 
-- **A source shows `skipped` in the verdict's coverage line.** Its API key is not saved. `/heuresis:setup` lists which key each source needs; save it with `/plugin configure heuresis@techne` and restart Claude Code. The coverage line can also read `failed`, `empty`, or `ok` with a `partial:` note, which name what that source did.
-- **A verdict says "insufficient evidence".** The judge proposed `do` but a rule failed: no type, no closest rival named or one that could not be verified or compared on all four facets, or no paper source returned results. The reason line names which. Run `/heuresis:idea --retriage <id>` later.
+- **A source shows `skipped` in the verdict's coverage line.** Its API key is not saved. `/heuresis:setup` lists which key each source needs; save it with `/plugin configure heuresis@techne` and restart Claude Code. The coverage line can also read `failed`, `empty`, `refused` (it accepted none of the queries), `relaxed` (every paper found lacks one word of the query), `suspect` (nothing found in the whole run while another paper source found some), or `ok` with a `partial:` note, which name what that source did.
+- **A verdict says "insufficient evidence".** The judge proposed `do` but a rule failed: no type, no closest rival named or one that could not be verified or compared on all four facets, or no paper source found a paper with every word of a query. The reason line names which. Run `/heuresis:idea --retriage <id>` later.

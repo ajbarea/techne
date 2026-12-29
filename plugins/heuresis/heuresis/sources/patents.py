@@ -51,7 +51,10 @@ class Epo:
                 "Authorization": "Basic " + base64.b64encode(pair).decode(),
                 "Content-Type": "application/x-www-form-urlencoded",
             }
-            raw = http.post_form(EPO_AUTH, {"grant_type": "client_credentials"}, req_headers)
+            try:
+                raw = http.post_form(EPO_AUTH, {"grant_type": "client_credentials"}, req_headers)
+            except http.SourceError as exc:  # no status: a refused sign-in is not a refused query
+                raise http.SourceError(f"EPO sign-in: {exc}") from exc
             token = http.json_object(raw).get("access_token")
             if not isinstance(token, str) or not token:
                 raise http.SourceError("EPO token response had no access_token")

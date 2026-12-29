@@ -1,7 +1,10 @@
 # Sisters audit: the checks
 
 Run from the shell after the config preamble in `SKILL.md`, which sets `$SISTERS`,
-`$TEAM_SISTERS`, `$WORKSPACE` and `$GITHUB_USER`. Every check is read-only.
+`$TEAM_SISTERS`, `$WORKSPACE` and `$GITHUB_USER` and defines `sister_path NAME` and
+`sister_slug NAME`. A sister's folder is always `$(sister_path "$repo")` and its GitHub repo
+`$(sister_slug "$repo")`, never `$WORKSPACE/$repo` or `$GITHUB_USER/$repo`: a sister may live
+outside the workspace or belong to an organization. Every check is read-only.
 
 ## Contents
 
@@ -12,7 +15,7 @@ Run from the shell after the config preamble in `SKILL.md`, which sets `$SISTERS
 - [5. Branch and worktree hygiene](#5-branch-and-worktree-hygiene)
 - [6. Local `main` divergence from `origin/main`](#6-local-main-divergence-from-originmain)
 - [7. Toolchain pin drift in `pyproject.toml`](#7-toolchain-pin-drift-in-pyprojecttoml)
-- [8. Branch protection on `main`](#8-branch-protection-on-main)
+- [8. Branch protection on default branch](#8-branch-protection-on-default-branch)
 - [9. Codecov config presence + bot-comment silencing](#9-codecov-config-presence--bot-comment-silencing)
 - [10. `make clean` log-retention policy](#10-make-clean-log-retention-policy)
 - [11. Dependabot config coverage](#11-dependabot-config-coverage)
@@ -22,6 +25,8 @@ Run from the shell after the config preamble in `SKILL.md`, which sets `$SISTERS
 - [15. Agent instruction file](#15-agent-instruction-file)
 - [16. Logging standard](#16-logging-standard)
 - [17. Security floor](#17-security-floor)
+- [18. Citation metadata](#18-citation-metadata)
+- [19. Cleanup](#19-cleanup)
 
 ## 1. Action-pin drift
 
@@ -29,7 +34,7 @@ For every workflow file (`.github/workflows/*.yml` and `*.yaml`) across the acti
 
 ```
 for repo in $SISTERS; do
-  grep -hE '^\s*(-\s+)?uses:' $WORKSPACE/$repo/.github/workflows/*.y*ml 2>/dev/null \
+  grep -hE '^\s*(-\s+)?uses:' "$(sister_path "$repo")"/.github/workflows/*.y*ml 2>/dev/null \
     | sed -E 's/^\s*(-\s+)?uses:\s*//; s/\s*$//' \
     | awk -v r="$repo" '{print r "\t" $0}'
 done | sort
@@ -55,7 +60,7 @@ Verify by grep:
 ```
 for repo in $SISTERS; do
   echo "--- $repo ---"
-  grep -E '^## ' $WORKSPACE/$repo/.claude/skill-context.md
+  grep -E '^## ' "$(sister_path "$repo")"/.claude/skill-context.md
 done
 ```
 
@@ -74,7 +79,7 @@ Expected uniform settings:
 ```
 for repo in $SISTERS; do
   echo "--- $repo ---"
-  gh api "repos/$GITHUB_USER/$repo" --jq '{sq:.allow_squash_merge, mc:.allow_merge_commit, rb:.allow_rebase_merge, del:.delete_branch_on_merge, am:.allow_auto_merge}'
+  gh api "repos/$(sister_slug "$repo")" --jq '{sq:.allow_squash_merge, mc:.allow_merge_commit, rb:.allow_rebase_merge, del:.delete_branch_on_merge, am:.allow_auto_merge}'
 done
 ```
 
@@ -84,7 +89,7 @@ Report any repo that drifts from the canonical expectation.
 
 ```
 for repo in $SISTERS; do
-  gh pr list --repo "$GITHUB_USER/$repo" --state open --json number,title,headRefName,createdAt,isDraft,mergeable \
+  gh pr list --repo "$(sister_slug "$repo")" --state open --json number,title,headRefName,createdAt,isDraft,mergeable \
     --jq ".[] | [\"$repo\", (.number|tostring), .title, .headRefName, .mergeable, .createdAt] | @tsv"
 done
 ```
@@ -101,8 +106,8 @@ python3 <hygiene script>   # the hygiene.py path SKILL.md names
 
 One run covers every active sister: local branches, remote branches, worktrees, stashes and uncommitted changes in the main checkout. Each item lands in one of three groups:
 
-- **Safe to remove**: its PR merged into the default branch at this tip, or (a local branch with no PR) it is already in the default branch; a worktree on it is clean, unlocked, idle, not in use, and holds nothing ignored but build output.
-- **Needs a look**: unmerged commits, commits added after the merge, a PR merged into another branch, a closed-unmerged PR, a worktree that is dirty, busy, recently active or holding ignored work, a remote branch with no PR or someone else's.
+- **Safe to remove**: its PR merged into the default branch at this tip, or (a local branch with no PR) it is already in the default branch; a worktree on it is clean (or holds only a stale index whose tree is a commit inside the merged PR), unlocked, idle, not in use, and holds nothing ignored but build output. A branch other worktrees still use is kept when one of them is removed.
+- **Needs a look**: unmerged commits, commits added after the merge, a PR merged into another branch, a closed-unmerged PR, a worktree that is dirty, busy, recently active, holding ignored work, or holding a stale index (its branch ref moved elsewhere while the index or files kept the older versions, so a commit would undo the move) that no merged PR's history contains, an orphaned worktree (its branch ref does not exist), a worktree where a tracked file differs from git's copy although `git status` is silent, a local branch another worktree is rebasing or bisecting, a finished branch that lives on (a PR was opened against it, it had two merged PRs, an alias names it, or its name is one such as `develop` or `release/1.2`), a remote branch with no PR or someone else's, an `old-ref` (the ref of a branch gone from origin that keeps git from fetching a new one, such as `x` beside `x/y`; the line gives the commands, and `git remote prune` would lose the commits it names).
 - **Info**: branches of open PRs, stashes, uncommitted changes in the main checkout.
 
 "Ahead of `origin/main`" is not used: a squash merge leaves every merged branch ahead forever. Report the groups per repo, and if anything is safe to remove, offer clean mode (SKILL.md).
@@ -113,12 +118,16 @@ Fast check: is any repo's local `main` out of sync with `origin/main`?
 
 ```
 for repo in $SISTERS; do
-  git -C "$WORKSPACE/$repo" fetch --quiet origin
-  behind=$(git -C "$WORKSPACE/$repo" rev-list --count main..origin/main 2>/dev/null)
-  ahead=$(git -C "$WORKSPACE/$repo" rev-list --count origin/main..main 2>/dev/null)
+  git -C "$(sister_path "$repo")" -c maintenance.auto=false -c gc.auto=0 -c core.logAllRefUpdates=always \
+    fetch --quiet --no-prune --no-prune-tags --no-recurse-submodules --no-write-fetch-head \
+    --no-tags --refmap= origin +refs/heads/main:refs/remotes/origin/main
+  behind=$(git -C "$(sister_path "$repo")" rev-list --count main..origin/main 2>/dev/null)
+  ahead=$(git -C "$(sister_path "$repo")" rev-list --count origin/main..main 2>/dev/null)
   echo "$repo: ahead=$ahead behind=$behind"
 done
 ```
+
+These are the options of the survey's own fetch (`FETCH` in `hygiene.py`), and they stay whatever the user's settings say: a prune deletes the reflog of a branch GitHub deleted, git's automatic maintenance the record of a worktree whose folder is gone, and a refspec of the user's may force a tag to where origin has it. Each can be the last record of a commit.
 
 Report any non-zero ahead/behind. Behind = pull to catch up. Ahead = unpushed commits, investigate before continuing work.
 
@@ -136,7 +145,7 @@ Extract five pins per repo:
 
 ```
 for repo in $SISTERS; do
-  f=$WORKSPACE/$repo/pyproject.toml
+  f="$(sister_path "$repo")"/pyproject.toml
   [ -f "$f" ] || { echo "--- $repo --- no pyproject.toml, skip"; continue; }
   echo "--- $repo ---"
   grep -E '^requires-python\s*=' "$f"
@@ -156,34 +165,15 @@ Unlike action pins, the newest pin is **not** automatically the target. `require
 - **Tooling pins (ruff / ty / pytest)** → the newest pin is the default recommendation; these have no support-contract cost.
 - **`requires-python` / `target-version`** → surface the drift but do not recommend; ask the user which envelope they want to converge on.
 
-## 8. Branch protection on `main`
+## 8. Branch protection on default branch
 
-Every sister should have branch protection on `main` with at least one required status check, no force-pushes, and no branch deletions. Don't require a specific number of contexts; that varies by repo's CI shape; just check that at least one is wired and that force-push/deletion are blocked.
+Every sister's default branch should require at least one status check (from classic branch protection or a repository ruleset `required_status_checks` rule), block force-pushes, and block branch deletions. Don't require a specific number of contexts; that varies by repo's CI shape; just check that at least one is wired from either source and that force-push/deletion are blocked. Without required status checks, `gh pr merge --auto` merges at once without waiting for CI, even when `allow_auto_merge` is off.
 
 ```
-for repo in $SISTERS; do
-  raw=$(gh api "repos/$GITHUB_USER/$repo/branches/main/protection" 2>&1)
-  if echo "$raw" | grep -q '"Branch not protected"'; then
-    echo "$repo: main NOT protected -> enable protection with required CI checks"
-    continue
-  fi
-  printf '%s' "$raw" | python3 -c '
-import json, sys
-d = json.load(sys.stdin)
-ctx = (d.get("required_status_checks") or {}).get("contexts") or []
-fp = (d.get("allow_force_pushes") or {}).get("enabled", False)
-ad = (d.get("allow_deletions") or {}).get("enabled", False)
-issues = []
-if not ctx: issues.append("no required checks")
-if fp: issues.append("force-pushes allowed")
-if ad: issues.append("deletions allowed")
-status = "drift: " + ", ".join(issues) if issues else f"protected, {len(ctx)} required check(s) ✓"
-print(f"'"$repo"': {status}")
-'
-done
+python3 <branch_protection script> "$WORKSPACE" $SISTERS   # the branch_protection.py path SKILL.md names
 ```
 
-Report any sister whose `main` is unprotected, has zero required checks, or has `allow_force_pushes` / `allow_deletions` set. `enforce_admins` stays optional; leaving admin override on lets audit fixes ship in the same session, so treat it as a deliberate choice rather than drift unless the repo says otherwise.
+Add `--table` for a Markdown table view or `--json` for JSON. The script prints one line per sister (`covered`, `not covered`, or `unknown`), reads `default_branch` and `allow_auto_merge` from `GET /repos/{owner}/{repo}`, checks both `GET /repos/{owner}/{repo}/branches/{branch}/protection` and `GET /repos/{owner}/{repo}/rules/branches/{branch}`, and exits 0 on repo checks. An API error or missing admin permission on an otherwise unprotected branch is reported as `unknown`, never `covered`. When a branch is `not covered`, it inspects recent PR check runs (`GET /repos/{owner}/{repo}/commits/{sha}/check-runs`) and prints the suggested `gh api` command (never run by the audit) to add required checks naming the CI checks the repo already runs on PRs. `enforce_admins` stays optional; leaving admin override on lets audit fixes ship in the same session, so treat it as a deliberate choice rather than drift unless the repo says otherwise.
 
 ## 9. Codecov config presence + bot-comment silencing
 
@@ -192,17 +182,17 @@ Any sister whose CI workflows invoke `codecov/codecov-action` should also carry 
 ```
 for repo in $SISTERS; do
   uses_codecov=0
-  if grep -rq 'codecov/codecov-action' $WORKSPACE/$repo/.github/workflows/ 2>/dev/null; then
+  if grep -rq 'codecov/codecov-action' "$(sister_path "$repo")"/.github/workflows/ 2>/dev/null; then
     uses_codecov=1
   fi
   [ $uses_codecov -eq 0 ] && { echo "$repo: no codecov-action, skip"; continue; }
   cfg=""
   for candidate in codecov.yml .codecov.yml; do
-    [ -f "$WORKSPACE/$repo/$candidate" ] && { cfg=$candidate; break; }
+    [ -f "$(sister_path "$repo")/$candidate" ] && { cfg=$candidate; break; }
   done
   if [ -z "$cfg" ]; then
     echo "$repo: uses codecov-action but has no codecov.yml -> add one (sister convention: comment: false + target auto/2% + informational)"
-  elif ! grep -q '^comment:[[:space:]]*false' $WORKSPACE/$repo/$cfg; then
+  elif ! grep -q '^comment:[[:space:]]*false' "$(sister_path "$repo")"/$cfg; then
     echo "$repo: $cfg present but missing 'comment: false' -> bot comments will spam PRs"
   else
     echo "$repo: codecov-action + $cfg with comment: false ✓"
@@ -223,12 +213,12 @@ Detection covers both implementation shapes:
 
 ```
 for repo in $SISTERS; do
-  [ -d "$WORKSPACE/$repo/logs" ] || { echo "$repo: no logs/ dir, skip"; continue; }
+  [ -d "$(sister_path "$repo")/logs" ] || { echo "$repo: no logs/ dir, skip"; continue; }
   py_thr=$(grep -hE 'LOG_ARCHIVE_MAX_AGE_DAYS[[:space:]]*=[[:space:]]*[0-9]+' \
-             $WORKSPACE/$repo/scripts/*.py 2>/dev/null \
+             "$(sister_path "$repo")"/scripts/*.py 2>/dev/null \
            | grep -oE '[0-9]+' | head -1)
   mf_thr=$(grep -hE '\-mtime[[:space:]]+\+[0-9]+' \
-             "$WORKSPACE/$repo/Makefile" 2>/dev/null \
+             "$(sister_path "$repo")/Makefile" 2>/dev/null \
            | grep -oE '\+[0-9]+' | tr -d '+' | head -1)
   threshold="${py_thr:-$mf_thr}"
   if [ -z "$threshold" ]; then
@@ -253,15 +243,15 @@ Scope mirrors check 7: inspect primary manifests only. Skip `templates/` (scaffo
 
 ```
 for repo in $SISTERS; do
-  cfg="$WORKSPACE/$repo/.github/dependabot.yml"
-  [ -f "$cfg" ] || cfg="$WORKSPACE/$repo/.github/dependabot.yaml"
+  cfg="$(sister_path "$repo")/.github/dependabot.yml"
+  [ -f "$cfg" ] || cfg="$(sister_path "$repo")/.github/dependabot.yaml"
   if [ ! -f "$cfg" ]; then
     echo "$repo: NO .github/dependabot.yml -> add one (template: templates/dependabot.yml.example)"
     continue
   fi
   declared=$(grep -oE "package-ecosystem:[[:space:]]*['\"]?[a-z-]+" "$cfg" \
              | grep -oE '[a-z-]+$' | sort -u | tr '\n' ' ')
-  manifests=$(git -C "$WORKSPACE/$repo" ls-files 2>/dev/null | grep -vE '(^|/)(templates|tools)/')
+  manifests=$(git -C "$(sister_path "$repo")" ls-files 2>/dev/null | grep -vE '(^|/)(templates|tools)/')
   expected=""
   echo "$manifests" | grep -qE '(^|/)(pyproject\.toml|uv\.lock)$' && expected="$expected uv"
   echo "$manifests" | grep -qE '(^|/)package\.json$'            && expected="$expected npm"
@@ -301,9 +291,9 @@ Solo sisters that ship a hero asset (`docs/assets/*hero*` or `*banner*`) should 
 ```
 for repo in $SISTERS; do
   case " $TEAM_SISTERS " in *" $repo "*) echo "$repo: team repo, header convention N/A"; continue ;; esac
-  rdme="$WORKSPACE/$repo/README.md"
+  rdme="$(sister_path "$repo")/README.md"
   [ -f "$rdme" ] || { echo "$repo: no README, skip"; continue; }
-  hero=$(ls "$WORKSPACE/$repo/docs/assets/" 2>/dev/null | grep -iE '(hero|banner)' | head -1)
+  hero=$(ls "$(sister_path "$repo")/docs/assets/" 2>/dev/null | grep -iE '(hero|banner)' | head -1)
   [ -z "$hero" ] && { echo "$repo: no hero asset, convention N/A"; continue; }
   hdr=$(head -25 "$rdme")
   div=$(printf '%s\n' "$hdr" | grep -c '<div align="center">')
@@ -331,7 +321,7 @@ sister must ignore that path from a **committed** `.gitignore`. A rule that live
 
 ```
 for repo in $SISTERS; do
-  src=$(git -C "$WORKSPACE/$repo" check-ignore -v --no-index .claude/worktrees/probe 2>/dev/null | cut -d: -f1)
+  src=$(git -C "$(sister_path "$repo")" check-ignore -v --no-index .claude/worktrees/probe 2>/dev/null | cut -d: -f1)
   case "$src" in
     .gitignore) echo "$repo: ignored by .gitignore ✓" ;;
     .git/info/exclude) echo "$repo: ignored only by .git/info/exclude (machine-local) → add .claude/worktrees/ to .gitignore" ;;
@@ -353,10 +343,10 @@ under `docs/`, so a page missing from the nav is a live page nobody can reach; a
 build runs `scripts/prune_site.py` deletes those pages and is exempt.
 
 ```
-SYNC="$WORKSPACE/techne/plugins/techne/skills/docs-site/scripts/sync_shared.py"
+SYNC="$(sister_path techne || printf %s "$WORKSPACE/techne")/plugins/techne/skills/docs-site/scripts/sync_shared.py"
 [ -f "$SYNC" ] || echo "techne checkout has no sync_shared.py → pull techne main, then rerun check 14"
 for repo in $SISTERS; do
-  r="$WORKSPACE/$repo"
+  r="$(sister_path "$repo")"
   [ -f "$r/zensical.toml" ] && [ -f "$SYNC" ] || continue
   out=$(python3 "$SYNC" --check "$r" 2>&1); rc=$?
   case $rc in
@@ -415,12 +405,13 @@ error).
 
 Each sister meets techne's logging standard (`techne:logging`'s
 `references/standard.md`): its linters reject stray prints and badly formed log calls, no
-secret reaches a log call, every log file has a cap, shell errors go to stderr, a CI job that
-writes a log file uploads it on failure, and no log file is committed. The script is the one
+secret reaches a log call, a copy of the shared logger matches techne's, every log file has a
+cap, shell errors go to stderr, a refusal logs what it compared and the test that failed, a CI
+job that writes a log file uploads it on failure, and no log file is committed. The script is the one
 `/techne:logging` runs, so the rules cannot drift between the two.
 
 ```
-python3 <logcheck script> --summary $(for r in $SISTERS; do printf '%s ' "$WORKSPACE/$r"; done)   # the logcheck.py path SKILL.md names
+python3 <logcheck script> --summary $(for r in $SISTERS; do printf '%s ' "$(sister_path "$r")"; done)   # the logcheck.py path SKILL.md names
 ```
 
 It prints one line per sister, `<repo>: logging standard ✓` or `<repo>: N findings (<rule>
@@ -454,3 +445,75 @@ the repo; without it (a team or collaborator repo) the line says the settings we
 never that they are off, and the workflow checks still run. Report each line
 that is not ✓; fix each repo by its own PR.
 
+## 18. Citation metadata
+
+Each sister with Zenodo on (a Zenodo webhook on the repo, or, when the webhooks cannot be read,
+a Zenodo DOI in its README or `CITATION.cff`) follows the
+[citation convention](https://ajbarea.github.io/techne/conventions/#citation-metadata-and-zenodo):
+one `CITATION.cff` and no `.zenodo.json`, since Zenodo ignores `CITATION.cff` when both exist.
+The file's title is `<name>: <tagline>` (the repo's name or its README title); every author has
+given and family names, an ORCID URL with a valid checksum and an affiliation (an entity
+author needs only its name); keywords are lowercase strings except acronyms; `license` and
+`repository-code` are set; the concept DOI is there once the repo has a published (not draft)
+release; a quoted `version` is no older than the latest published release. The DOI must resolve
+to a Zenodo record, must be the concept DOI rather than one version's, and that record must
+carry the same title, creators (`Family, Given` with ORCID and affiliation) and keywords. One
+ORCID must carry the same names and affiliation in every sister. Source:
+<https://help.zenodo.org/docs/github/describe-software/citation-file/>.
+
+```
+uv run --no-project --quiet --with pyyaml python3 <citation script> "$WORKSPACE" $SISTERS   # the citation.py path SKILL.md names
+```
+
+It prints one line per sister, `<repo>: citation ✓`, `<repo>: Zenodo off (skipped)`,
+`<repo>: citation not checked (...)` (GitHub could not be read and nothing local names a Zenodo
+DOI, or the check itself failed) or `<repo>: N citation gaps: <gap>; ...`, with notes in
+parentheses for what it could not read (webhooks or releases with gh's own error, a Zenodo record
+it could not fetch, no release yet), then one line per ORCID whose names or affiliation differ
+between sisters. It always exits 0, and one sister's failure never stops the others. Report each
+gap line, each not-checked line and each ORCID line. Fix the file by PR; a released record that differs is fixed
+in Zenodo's edit form, which keeps its DOI, never by a new version.
+
+## 19. Cleanup
+
+Finished work is recorded once, in git and GitHub: merged PRs, closed issues, releases and
+`git log`. A file that keeps its own growing list of what shipped costs context in every
+session and goes stale. Each sister's `ROADMAP.md` is forward-only (milestones, next-up order,
+design rules, backlog) with no done-log section; `IMPL.md` stays the branch's short resume
+state; agent instruction files stay under budget; and a transient file (one the repo's
+`## cleanup` section names with `- transient: <glob>`) carries `owner` plus `expires` or
+`reviewed` frontmatter, its own or a `README.md` above it, and is not past it. Budgets:
+agent instruction files 200 lines and 25,000 bytes, from Claude Code's
+[memory docs](https://code.claude.com/docs/en/memory) ("target under 200 lines per CLAUDE.md
+file"; its every-session load cap is 25KB); `IMPL.md` 50 lines (the
+[working-docs convention](https://ajbarea.github.io/techne/conventions/#implmd-and-roadmapmd-working-docs));
+`ROADMAP.md` 300 lines; a `reviewed` date counts for 90 days, after Microsoft HVE-core's
+[freshness check](https://microsoft.github.io/hve-core/docs/contributing/documentation-maintenance).
+A repo changes any of them in its `## cleanup` section.
+
+Rules are pruned as well as added, and a flaky test is fixed or deleted, never retried until it
+passes: the Claude Code team "turn misses into rules - and routinely prune them" and delete flaky
+tests "so the agent doesn't get trained to just retry until things pass" (Addy Osmani, "How the
+Claude Code team thinks about verification", 2026-11). So each `### slug:` entry in a file the
+repo names with `- rules: <glob>` (lessons, a bug-class catalog) needs a **Since**, **Reviewed**
+or **Incidents** date within 90 days, and a rules file without entries (a `CLAUDE.md`) a
+`<!-- reviewed: YYYY-MM-DD -->` line. Every retry or flaky marker in a tracked test file or test
+config (pytest-rerunfailures, `@flaky`, a `retries:` or `retry:` key set to anything but 0 or a quoted string,
+`retryTimes`, a test runner's `--retries` or `--retry` flag, a retry action, a skip that says
+flaky) needs `quarantine: until YYYY-MM-DD #<issue>` on its line or the two above, at most
+30 days out ([OneUptime](https://oneuptime.com/blog/post/2026-07-28-quarantine-flaky-tests/view),
+[GitLab](https://handbook.gitlab.com/handbook/engineering/testing/quarantine-process/)); past
+it, the test is fixed or deleted. Retries kept 4,962 of 5,000 buggy builds green in one
+[experiment](https://devops.com/your-ci-retries-are-hiding-real-bugs).
+
+```
+python3 <cleanup script> check $(for r in $SISTERS; do printf '%s ' "$(sister_path "$r")"; done)   # the cleanup.py path SKILL.md names
+```
+
+It prints one line per finding, `<repo>: <finding> → <fix>`, or `<repo>: cleanup ✓`, and exits 0
+(`--ci` exits 1 on a finding, for a repo's own CI). Report each line that is not ✓. A done-log
+section is pruned by [clean mode](../SKILL.md#clean-mode)'s harvest step; a budget overrun is
+fixed by hand, in the repo's own PR. A registered report gets no `ROADMAP.md` finding, since
+its text is never edited: a sister marked `registered_report = true`, or a repo whose
+`## cleanup` says `- prune: off (registered report)`, the mark its own CI can read.
+`cleanup.py done-log` shows what would move.

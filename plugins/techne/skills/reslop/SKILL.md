@@ -70,7 +70,7 @@ The injected `## slop_ground_truth` section (if present) names the files or docs
          and seamlessly integrates with the federated simulation pipeline.
          Under the hood it imports the strategy module and instantiates it."""
   new: """Import a simulation strategy by name; raise ValueError if unknown."""
-  why: original used marketing prose ("comprehensive", "elegantly", "seamlessly") and restated mechanism the function body already shows.
+  why: original used marketing prose ("elegantly handles all edge cases", "seamlessly") and restated mechanism the function body already shows.
 ```
 
 Include the `why:` line only when the edit is borderline — skip it for obvious cuts.

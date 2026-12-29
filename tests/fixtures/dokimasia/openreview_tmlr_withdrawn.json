@@ -1,0 +1,223 @@
+{
+  "notes": [
+    {
+      "content": {
+        "venue": {
+          "value": "IJCAI 2025"
+        },
+        "pdf": {
+          "value": "https://www.ijcai.org/proceedings/2025/0053.pdf"
+        },
+        "venueid": {
+          "value": "dblp.org/conf/IJCAI/2025"
+        },
+        "paperhash": {
+          "value": "mendu|towards_safer_pretraining_analyzing_and_filtering_harmful_content_in_webscale_datasets_for_responsible_llms"
+        },
+        "authorids": {
+          "value": [
+            "~Sai_Krishna_Mendu1",
+            "~Harish_Yenala1",
+            "https://dblp.org/search/pid/api?q=author:Aditi_Gulati:",
+            "~Shanu_Kumar1",
+            "~Parag_Agrawal1"
+          ]
+        },
+        "html": {
+          "value": "https://doi.org/10.24963/ijcai.2025/53"
+        },
+        "_bibtex": {
+          "value": "@inproceedings{DBLP:conf/ijcai/MenduYGKA25,\n  author={Sai Krishna Mendu and Harish Yenala and Aditi Gulati and Shanu Kumar and Parag Agrawal},\n  title={Towards Safer Pretraining: Analyzing and Filtering Harmful Content in Webscale Datasets for Responsible LLMs},\n  year={2025},\n  cdate={1735689600000},\n  pages={466-474},\n  url={https://doi.org/10.24963/ijcai.2025/53},\n  booktitle={IJCAI},\n  crossref={conf/ijcai/2025}\n}\n"
+        },
+        "abstract": {
+          "value": "Large language models (LLMs) have become integral to various real-world applications, leveraging massive, web-sourced datasets like Common Crawl, C4, and FineWeb for pretraining. While these datasets provide linguistic data essential for high-quality natural language generation, they often contain harmful content, such as hate speech, misinformation, and biased narratives. Training LLMs on such unfiltered data risks perpetuating toxic behaviors, spreading misinformation, and amplifying societal biases which can undermine trust in LLM-driven applications and raise ethical concerns about their use. This paper presents a large-scale analysis of inappropriate content across these datasets, offering a comprehensive taxonomy that categorizes harmful webpages into Topical and Toxic based on their intent. We also introduce a prompt evaluation dataset, a high-accuracy Topical and Toxic Prompt (TTP), and a transformer-based model (HarmFormer) for harmful content filtering. Additionally, we create a new multi-harm open-ended toxicity benchmark (HAVOC) and provide crucial insights into how models respond to adversarial toxic inputs. Our work offers insights into ensuring safer LLM pretraining and serves as a resource for Responsible AI (RAI) compliance. Disclaimer: This paper includes potentially offensive content due to the nature of the research."
+        },
+        "title": {
+          "value": "Towards Safer Pretraining: Analyzing and Filtering Harmful Content in Webscale Datasets for Responsible LLMs"
+        },
+        "authors": {
+          "value": [
+            "Sai Krishna Mendu",
+            "Harish Yenala",
+            "Aditi Gulati",
+            "Shanu Kumar",
+            "Parag Agrawal"
+          ]
+        }
+      },
+      "tmdate": 1793987543736,
+      "pdate": 1735689600000,
+      "externalIds": [
+        "dblp:conf/ijcai/MenduYGKA25"
+      ],
+      "tcdate": 1759851341150,
+      "writers": [
+        "~"
+      ],
+      "signatures": [
+        "~Parag_Agrawal1"
+      ],
+      "forum": "aTpgfMgVFA",
+      "license": "CC BY-SA 4.0",
+      "number": 640247,
+      "cdate": 1735689600000,
+      "readers": [
+        "everyone"
+      ],
+      "invitations": [
+        "DBLP.org/-/Record",
+        "DBLP.org/-/Edit",
+        "DBLP.org/-/Author_Coreference"
+      ],
+      "mdate": 1793987543736,
+      "domain": "DBLP.org",
+      "id": "aTpgfMgVFA",
+      "version": 2
+    },
+    {
+      "content": {
+        "venue": {
+          "value": "CoRR 2025"
+        },
+        "pdf": {
+          "value": "https://arxiv.org/pdf/2505.02009v3"
+        },
+        "venueid": {
+          "value": "OpenReview.net/Public_Article"
+        },
+        "paperhash": {
+          "value": "mendu|towards_safer_pretraining_analyzing_and_filtering_harmful_content_in_webscale_datasets_for_responsible_llms"
+        },
+        "html": {
+          "value": "https://doi.org/10.48550/arXiv.2505.02009"
+        },
+        "_bibtex": {
+          "value": "@article{DBLP:journals/corr/abs-2505-02009,\n  publtype={informal},\n  author={Sai Krishna Mendu and Harish Yenala and Aditi Gulati and Shanu Kumar and Parag Agrawal},\n  title={Towards Safer Pretraining: Analyzing and Filtering Harmful Content in Webscale datasets for Responsible LLMs},\n  year={2025},\n  month={May},\n  cdate={1746057600000},\n  journal={CoRR},\n  volume={abs/2505.02009},\n  url={https://doi.org/10.48550/arXiv.2505.02009}\n}\n"
+        },
+        "abstract": {
+          "value": "Large language models (LLMs) have become integral to various real-world applications, leveraging massive, web-sourced datasets like Common Crawl, C4, and FineWeb for pretraining. While these datasets provide linguistic data essential for high-quality natural language generation, they often contain harmful content, such as hate speech, misinformation, and biased narratives. Training LLMs on such unfiltered data risks perpetuating toxic behaviors, spreading misinformation, and amplifying societal biases which can undermine trust in LLM-driven applications and raise ethical concerns about their use. This paper presents a large-scale analysis of inappropriate content across these datasets, offering a comprehensive taxonomy that categorizes harmful webpages into Topical and Toxic based on their intent. We also introduce a prompt evaluation dataset, a high-accuracy Topical and Toxic Prompt (TTP), and a transformer-based model (HarmFormer) for harmful content filtering. Additionally, we create a new multi-harm open-ended toxicity benchmark (HAVOC) and provide crucial insights into how models respond to adversarial toxic inputs. We share TTP, TTP-Eval, HAVOC and a sample of C4 inferenced on HarmFormer. Our work offers insights into ensuring safer LLM pretraining and serves as a resource for Responsible AI (RAI) compliance."
+        },
+        "title": {
+          "value": "Towards Safer Pretraining: Analyzing and Filtering Harmful Content in Webscale datasets for Responsible LLMs"
+        },
+        "authors": {
+          "value": [
+            {
+              "fullname": "Sai Krishna Mendu",
+              "username": ""
+            },
+            {
+              "fullname": "Harish Yenala",
+              "username": "~Harish_Yenala1"
+            },
+            {
+              "fullname": "Aditi Gulati",
+              "username": ""
+            },
+            {
+              "fullname": "Shanu Kumar",
+              "username": "~Shanu_Kumar1"
+            },
+            {
+              "fullname": "Parag Agrawal",
+              "username": ""
+            }
+          ]
+        }
+      },
+      "tmdate": 1787297013767,
+      "pdate": 1767139200000,
+      "externalIds": [
+        "dblp:journals/corr/abs-2505-02009"
+      ],
+      "tcdate": 1779819379706,
+      "writers": [
+        "~",
+        "OpenReview.net/Public_Article/DBLP.org",
+        "OpenReview.net/Support"
+      ],
+      "signatures": [
+        "~Harish_Yenala1"
+      ],
+      "forum": "oAEJBoY9WL",
+      "license": "CC BY-SA 4.0",
+      "number": 31524,
+      "cdate": 1746057600000,
+      "readers": [
+        "everyone"
+      ],
+      "invitations": [
+        "OpenReview.net/Public_Article/DBLP.org/-/Record",
+        "OpenReview.net/Public_Article/-/Edit",
+        "OpenReview.net/Public_Article/-/Authorship_Claim"
+      ],
+      "mdate": 1787297013767,
+      "domain": "OpenReview.net/Public_Article",
+      "id": "oAEJBoY9WL",
+      "version": 2
+    },
+    {
+      "content": {
+        "submission_length": {
+          "value": "Long submission (more than 12 pages of main content)"
+        },
+        "venue": {
+          "value": "Withdrawn by Authors"
+        },
+        "abstract": {
+          "value": "Web-scale pretraining datasets for large language models (LLMs) contain harmful content, and existing binary filtering approaches either fail to prevent toxicity leakage or remove high-quality contextual material, reducing downstream utility. To address this trade-off, Mendu et al. (2025) introduced a three-dimensional safety taxonomy and the Topical and Toxic Prompt (TTP). However, their evaluation relied primarily on proprietary models, limiting reproducibility and scalability. In this work, we address this limitation by reproducing and evaluating the proposed taxonomy and prompt-based framework using several open-weight models. We benchmark TTP across a comprehensive cohort of open-weight architectures, identifying Llama 3.3 70B as a cost-effective alternative that matches GPT-4o. We replicate the original web-scale harm analysis on Common Crawl, C4, and FineWeb, reproduce the HAVOC benchmark to measure toxicity leakage, and extend the study by deploying HarmFormer at the scale of 1 million pages per dataset. We also report computational and environmental costs for each pipeline. Our results confirm that open-weight models are viable for transparent, reproducible dataset curation. However, we observe that the Safe-Topical boundary depends on the model chosen. Specifically, open-weight models consistently detect at rates twice as high as originally reported, particularly in Ideological Harm."
+        },
+        "_bibtex": {
+          "value": "@article{\nanonymous2026re,\ntitle={[Re] Towards Safer Pretraining: Analyzing and Filtering Harmful Content in Web-Scale Datasets for Responsible {LLM}s},\nauthor={Anonymous},\njournal={Submitted to Transactions on Machine Learning Research},\nyear={2026},\nurl={https://openreview.net/forum?id=QqMlGswuJw},\nnote={Withdrawn}\n}"
+        },
+        "title": {
+          "value": "[Re] Towards Safer Pretraining: Analyzing and Filtering Harmful Content in Web-Scale Datasets for Responsible LLMs"
+        },
+        "changes_since_last_submission": {
+          "value": "Adjusted layout, header, margins and corrected few typos."
+        },
+        "pdf": {
+          "value": "/pdf/8451ee7bbb6eea8fdd41bdb286a8c48b1a6dc6ca.pdf"
+        },
+        "venueid": {
+          "value": "TMLR/Withdrawn_Submission"
+        },
+        "previous_TMLR_submission_url": {
+          "value": "https://openreview.net/forum?id=bzWvnloUVg"
+        },
+        "assigned_action_editor": {
+          "value": "~Shuiwang_Ji1"
+        }
+      },
+      "tmdate": 1796820876149,
+      "tcdate": 1777904485203,
+      "writers": [
+        "TMLR",
+        "TMLR/Paper8761/Authors"
+      ],
+      "signatures": [
+        "TMLR/Paper8761/Authors"
+      ],
+      "forum": "QqMlGswuJw",
+      "number": 8761,
+      "license": "CC BY 4.0",
+      "cdate": 1777904485203,
+      "readers": [
+        "everyone"
+      ],
+      "invitations": [
+        "TMLR/-/Submission",
+        "TMLR/-/Edit",
+        "TMLR/-/Under_Review",
+        "TMLR/Paper8761/-/Revision",
+        "TMLR/-/Withdrawn"
+      ],
+      "mdate": 1796820876149,
+      "odate": 1779738725180,
+      "domain": "TMLR",
+      "id": "QqMlGswuJw",
+      "version": 2
+    }
+  ],
+  "count": 10000
+}

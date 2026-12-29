@@ -183,6 +183,17 @@ def test_literal_pathspecs_env_does_not_hide_files(am, tmp_path, monkeypatch):
     assert am.check(root) == [nested("sub/CLAUDE.md", "sub")]
 
 
+@pytest.mark.parametrize("var", ["GIT_DIR", "GIT_INDEX_FILE"])
+def test_an_inherited_repo_variable_does_not_point_the_check_at_another_repo(
+    am, tmp_path, monkeypatch, var
+):
+    root = repo(tmp_path, {"AGENTS.md": "# a\n"}, {"sub/CLAUDE.md": "x\n"})
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    monkeypatch.setenv(var, str(other / ".git" / ("index" if var == "GIT_INDEX_FILE" else "")))
+    assert am.check(root) == [nested("sub/CLAUDE.md", "sub")]
+
+
 def test_directory_named_claude_md_is_not_flagged(am, tmp_path):
     root = repo(tmp_path, {"AGENTS.md": "# a\n", "CLAUDE.md/notes.txt": "x\n"})
     (root / "other" / "CLAUDE.local.md").mkdir(parents=True)

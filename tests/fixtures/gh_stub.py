@@ -4,7 +4,8 @@ GH_STUB_RULES names a JSON list of rules, {"match": [tokens], "stdout": str, "st
 "exit": int, "sleep": seconds}; the first rule whose tokens all appear in argv answers, and a
 call no rule matches exits 1. A token matches an equal argument; a token "*x" matches an
 argument ending in x. GH_STUB_LOG names a JSON-lines file that gets {"argv", "stdin"}
-for every call.
+for every call. With --include in argv the answer starts, as gh's does, with a status line, a
+rule's "headers" and an empty line.
 """
 
 import json
@@ -29,6 +30,10 @@ def matches(token: str) -> bool:
 for rule in rules:
     if all(matches(token) for token in rule["match"]):
         time.sleep(rule.get("sleep", 0))
+        if "--include" in argv:
+            headers = {"Content-Type": "application/json", **rule.get("headers", {})}
+            sys.stdout.write(rule.get("status", "HTTP/2.0 200 OK") + "\n")
+            sys.stdout.write("".join(f"{k}: {v}\r\n" for k, v in headers.items()) + "\r\n")
         sys.stdout.write(rule.get("stdout", ""))
         sys.stderr.write(rule.get("stderr", ""))
         sys.exit(rule.get("exit", 0))

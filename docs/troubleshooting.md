@@ -12,13 +12,13 @@ Answers to common questions, then fixes for the problems people hit most. Each p
 Yes. Each skill is independent. You can use `audit` without `ci-audit`, or `docsync` without any others.
 
 **What if a skill wants to change my code and I disagree?**
-Skills that edit show a plan or diff first. Review it, edit by hand if needed, and approve before execution.
+Most skills that edit show a plan or diff first: review it, edit by hand if needed, and approve. `ci-audit`, and `docsync` and `logging` in [a repo that is yours alone](conventions.md#solo-and-team-repos), edit the working tree directly and leave the commit to you, so review the diff before you commit. There `docsync` also updates the repo's GitHub description, homepage and topics.
 
 **Can I customize skill behavior?**
 Yes. Use `.claude/skill-context.md` for per-repo overrides and `~/.claude/techne.toml` for multi-repo config. See [Configuration](configuration.md) and [Conventions](conventions.md).
 
 **Does techne change my git history?**
-Only if you approve. `auto-commit` branches, commits, pushes and opens a PR only after you say "go" on its plan. `audit` and `catchup` are read-only, and `sisters` is read-only in report mode; its clean mode removes finished branches and worktrees only after you approve the list. `docsync` and `ci-audit` edit files but leave committing to you.
+Only if you approve, or switch on one option. `auto-commit` branches, commits, pushes and opens a PR only after you say "go" on its plan. `audit` and `catchup` are read-only, and `sisters` is read-only in report mode; its clean mode removes finished branches and worktrees only after you approve the list. Its auto mode, which the `clean_finished_work` option runs at session start, removes without asking a branch or worktree whose PR merged; it is off by default. `docsync`, `ci-audit` and `logging` edit files but leave committing to you.
 
 **What is the difference between `deslop` and `reslop`?**
 `deslop` finds and trims AI filler (verbose, redundant prose). `reslop` rewrites docstrings from the actual code. Use `deslop` for triage and `reslop` when you want replacement prose, not deletion. See [Examples](examples.md#pre-release-documentation-audit).

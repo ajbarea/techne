@@ -193,7 +193,7 @@ def test_audit_drops_entry_when_write_fails(tmp_path, monkeypatch):
     assert not (tmp_path / "audit.jsonl").exists()
 
 
-# --- fix round 1 ---
+# --- sender fallback and draft retries ---
 
 
 def test_sender_falls_back_and_caches_when_send_as_list_fails():
@@ -385,7 +385,7 @@ def test_audit_serialises_non_json_values(tmp_path):
     assert data["attachments"] == ["/x/y.pdf"]
 
 
-# --- fix round 2 ---
+# --- shared sleep budget, audit fallbacks, draft outcomes ---
 
 
 def test_search_shares_one_sleep_budget_across_hits():

@@ -308,3 +308,17 @@ jobs:
 """
     out = run(tmp_path, make_repo(tmp_path, {"ci.yml": text}))
     assert "security floor ✓" in out
+
+
+def test_slug_reads_the_sister_not_an_inherited_git_dir(tmp_path, monkeypatch):
+    from conftest import _load
+
+    mod = _load("techne_sisters_security_floor_slug", SCRIPT)
+    root = tmp_path / "sister"
+    other = tmp_path / "other"
+    for path, name in ((root, "sister"), (other, "decoy")):
+        subprocess.run(["git", "init", "-q", str(path)], check=True)
+        url = f"git@github.com:aj/{name}.git"
+        subprocess.run(["git", "-C", str(path), "remote", "add", "origin", url], check=True)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    assert mod.slug(root) == "aj/sister"

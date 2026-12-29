@@ -1,4 +1,4 @@
-<!-- budget: 600 words -->
+<!-- budget: 900 words -->
 # Deviations from the pre-registration
 
 Each entry is dated, gives its reason, and is named in the report. `PREREGISTRATION.md` itself does not change.
@@ -14,3 +14,13 @@ Each entry is dated, gives its reason, and is named in the report. `PREREGISTRAT
 **The four void runs.** techne-206, techne-166, sphragis-149 and sphragis-186, repeat 3, normal mode, under the old task hash. They stay in `quality/results/2026-10-29-baseline-void/` and are reported, but they are not pooled: `analyze.py` already refuses a set whose input hashes differ. In techne-166, a quoted relative name with a backslash was accepted as a Chrome profile. The old note's "a Windows path" allowed that reading, so the note now says a drive-letter path. The run's reviewer flagged a different input in the same function (`lighthouse_profile`: a non-ASCII drive-letter path, whose octal escapes the unquote left in place). The folder also keeps `discards.jsonl`, whose one record is a techne-206 attempt that ended on an API error before the run that counted.
 
 **Restart.** The baseline reruns from the start in `quality/results/2026-10-29-baseline-2/`, under the new task hash.
+
+## 2026-12-22: budget-mode step 1 moves to two ordinary weeks
+
+**What changed.** `PREREGISTRATION-step1.md` and `quality/step1/digest.py` (`START`, `END`): the budget arm runs from Mon 2027-01-11 13:00 to Mon 2027-01-25 13:00, and the normal arm from Wed 2027-01-13 13:00 to Wed 2027-01-27 13:00, two whole usage weeks from each account's own reset. The earlier period stays 2026-12-07 to 2026-12-21. No Test 1 digest had been written. Tests, margin, metric, levers and analysis are unchanged.
+
+**Dropped and reported.** Two jobs were labelled into the trial on 2026-12-21 and fall outside the new period: the faces redesign (13:20) and a video script (14:30). Neither was a Test 1 bulk-reading job. They are dropped from Test 2 and listed in the report, with any pace-guard holds from that day. The two Haiku smoke digests of 2026-12-21 read public documents only; they tested the scripts and score nothing.
+
+**Why.** Anthropic's holiday promotion doubles usage until 2027-01-03 and gives each account a free limit reset. The pace guard is set in meter percent, so with the allowance doubled it would almost never bind, and the old period would have tested it almost entirely inside the promotion. Saving allowance that would otherwise go unused also goes against the owner's rule that no free usage goes to waste. Holiday work is not ordinary work either. Practitioner guidance warns that mixing promotion and ordinary data can skew a result, and advises testing outside such periods when the result must hold afterwards ([ROI Revolution](https://roirevolution.com/blog/should-you-run-a-b-tests-during-the-holiday-season/); [CXL](https://cxl.com/blog/holiday-testing-guide/), not reachable on 2026-12-22).
+
+**What it can bias.** Test 1 stays pinned to the models in `digest.py`, so its reference does not change. Test 2 gains a confound, now listed in its section: the earlier period ran on Opus 5.5 at the end of a semester, and the new period runs on Opus 5.6 at the start of one.

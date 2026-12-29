@@ -41,4 +41,8 @@ bench/results/
 
 # scripts/mutation.py works in a scratch copy; mutmut run here would leave its mutants
 mutants/
-pytest-results.xml
+pytest-results/
+
+# docs-site Mermaid renderer, if run in place
+**/docs_hooks/node_modules/
+.cache/mermaid-svg/

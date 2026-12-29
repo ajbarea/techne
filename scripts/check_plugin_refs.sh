@@ -40,7 +40,7 @@ for plugin in plugins/*/; do
 	done <<<"$refs"
 done
 # The plugins the docs say run in other agent CLIs. Elsewhere a skill that reads plugin options
-# or the plugin data directory runs on Claude Code alone for now, so its variables stay.
+# or the plugin data directory runs on Claude Code alone, so its variables stay.
 PORTABLE=" techne graphe dokimasia "
 skill_defs=("\`<skill-dir>\` is the directory holding this SKILL.md."
 	"\`<skill-dir>\` is the directory holding this SKILL.md, and \`<plugin-root>\` is the plugin's root directory, two levels above it.")

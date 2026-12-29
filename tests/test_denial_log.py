@@ -4,6 +4,8 @@ next guarded call share one id, run through the hooks.json handlers as Claude Co
 from __future__ import annotations
 
 import datetime
+import errno
+import fcntl
 import json
 import os
 import pathlib
@@ -13,9 +15,17 @@ import subprocess
 import sys
 import time
 import zoneinfo
+from itertools import chain
 
 import pytest
-from conftest import ROOT, hook_env, hook_handlers, load_phylax_hooks, run_hook_handler
+from conftest import (
+    ROOT,
+    assert_log_line,
+    hook_env,
+    hook_handlers,
+    load_phylax_hooks,
+    run_hook_handler,
+)
 
 SESSION = "0b8f5a2c-6d1e-4f3a-9c7b-2e4d6f8a1b3c"
 OTHER = "9f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"
@@ -56,7 +66,7 @@ def pending(state: pathlib.Path) -> pathlib.Path:
     return state / "phylax" / "pending-denials"
 
 
-def bash(state, cwd, command, *, on, session=SESSION, agent_id=None, **tool_input):
+def bash(state, cwd, command, *, on, session=SESSION, agent_id=None, env_extra=None, **tool_input):
     handler = hook_handlers("phylax", "PreToolUse", "Bash")[0]
     payload = {
         **({"agent_id": agent_id} if agent_id else {}),
@@ -65,7 +75,7 @@ def bash(state, cwd, command, *, on, session=SESSION, agent_id=None, **tool_inpu
         "tool_name": "Bash",
         "tool_input": {"command": command, **tool_input},
     }
-    env = hook_env(on, drop=("PHYLAX_",), XDG_STATE_HOME=str(state))
+    env = hook_env(on, drop=("PHYLAX_",), XDG_STATE_HOME=str(state), **(env_extra or {}))
     proc = run_hook_handler("phylax", handler, json.dumps(payload), env)
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout) if proc.stdout.strip() else None
@@ -295,8 +305,30 @@ def dl(monkeypatch, state):
     return mod
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat ghs_and_lows_by_city",
+        "cat daily_highs_and_lows_by_city_2026_and_every_year_before.csv",
+        "git log ghs_12345_eyes_only",
+        "python -c 'ghp_token_rotation_schedule_for_the_whole_team()'",
+        "echo ghs_",
+        "git switch xapp-config-loader",
+        "ls docs/xwfp-workflow-notes",
+        "echo xapp-1 xoxd- xwfp-",
+        "ls myxapp-1234567890",
+        "git switch task-ant-colony-optimization-notes",
+        "pytest task_test_internationalization",
+        "ls surveyJsonLibrary.components.min.js",
+    ],
+)
+def test_a_name_that_only_starts_like_a_token_is_kept(dl, command):
+    assert dl.redact(command) == command
+
+
 REDACT_CASES = [
     ("git clone https://ghp_" + "a1" * 18 + "@github.com", "@github.com", "ghp_"),
+    ("echo ghs_12345_" + "eyJhbGci.eyJFWEFN.c2ln_bm9-x now", "echo [REDACTED] now", "ghs_"),
     ('curl -H "x-api-key: sk-ant-api03-' + "Ab_-" * 20 + '"', "x-api-key", "sk-ant"),
     ("ANTHROPIC_API_KEY=sk-ant-" + "z" * 30 + " claude", "ANTHROPIC_API_KEY=", "zzzz"),
     ("OPENAI_KEY=sk-proj-" + "q" * 40, "OPENAI_KEY", "qqqq"),
@@ -393,12 +425,126 @@ REDACT_CASES = [
     ("echo Bearer ya29." + "Ab1" * 100, "echo Bearer", "Ab1"),
     ("AKIA" + "ABCDEFGHIJKLMNOP", "[REDACTED]", "AKIA"),
     ("xoxb-" + "1" * 10 + "-abc", "[REDACTED]", "xoxb"),
+    ("log xoxc-" + "111-222-" + "EXAMPLE1" * 4, "log [REDACTED]", "EXAMPLE1"),
+    ("log xoxe-" + "1-" + "EXAMPLE1" * 8, "log [REDACTED]", "EXAMPLE1"),
+    ("log xoxe.xoxp-" + "1-" + "EXAMPLE1" * 8, "log xoxe.[REDACTED]", "EXAMPLE1"),
+    ('ssh h "export API_KEY=\\"EXAMPLE1\\""', 'ssh h "export API_KEY=[REDACTED]"', "EXAMPLE1"),
+    ("sh -c 'API_KEY=\\'two EXAMPLE1\\''", "API_KEY=[REDACTED]", "EXAMPLE1"),
+    ("my_glpat-" + "runner-registration-token='two EXAMPLE1'", "=[REDACTED]", "EXAMPLE1"),
+    ("xapp-prod1-secret='two EXAMPLE1 words'", "[REDACTED][REDACTED]", "EXAMPLE1"),
+    ("log xapp-" + "1-A111-222-" + "EXAMPLE1" * 8 + " end", "log [REDACTED] end", "EXAMPLE1"),
+    ("log xwfp-" + "111-222-" + "EXAMPLE1" * 4 + " end", "log [REDACTED] end", "EXAMPLE1"),
+    ("log xoxd-" + "EXAMPLE1%2B" + "EXAMPLE2" * 6 + "%3D end", "log [REDACTED] end", "EXAMPLE"),
+    ("log xoxd-" + "EXAMPLE1+/" + "EXAMPLE2" * 6 + "== end", "log [REDACTED] end", "EXAMPLE"),
     (f"Authorization: Bearer {FAKE}.x", "Bearer [REDACTED]", FAKE),
     (f"https://amy:{FAKE}@host/x", "https://[REDACTED]@host/x", FAKE),
     (f"mysql {PASSWORD_FLAG} {FAKE} -u me", f"{PASSWORD_FLAG} [REDACTED] -u me", FAKE),
     ("password=x run", "password=[REDACTED] run", "=x "),
+    ("printf 'password=\"abc\"\\nEXAMPLE1' > .f; psql -l", "' > .f; psql -l", "EXAMPLE1"),
     ('export GITHUB_TOKEN="two words" ok', "GITHUB_TOKEN=[REDACTED] ok", "two words"),
 ]
+
+
+@pytest.mark.parametrize(
+    "text",  # {v} is the secret, so no scanner reads one after a password's name
+    [
+        # A command's or a setting's name is part of what the late token forms match.
+        "/opt/xapp-tools-2026/bin/mysql -p{v} db",
+        "./xapp-kpimon2/sshpass -p {v} ssh h",
+        "kubectl config set users.xapp-robot-2026.token {v}",
+        "my_gl" + "pat-" + "ci-runner-tools-image-mysql -p{v} db",
+        # A token's own form comes before the name rules, which stop inside a long value.
+        "https://{v}:gl" + "pat-" + "x" * 300 + "@h/x",
+        "sk_li" + "ve_" + "x" * 100 + "_secret={v}",
+        "sk-" + "ant-" + "x" * 24 + "-token=az login -p {v}",
+        # KEY= takes the backslash of an escaped quote, so the next rule finds the value's end.
+        'curl -d "{\\"password\\": \\"{v};token=\\\\\\"x\\\\\\"\\"}"',
+        'psql -c "IDENTIFIED WITH token=\\"a;b\\" AS key=\\"c\\" BY \'{v}\'"',
+    ],
+)
+def test_the_late_rules_do_not_uncover_what_the_others_hide(dl, text):
+    text = text.replace("{v}", FAKE)
+    assert FAKE not in dl.clip(text)
+    assert FAKE not in dl.shown({"tool_input": {"prompt": "Run: " + text}})
+
+
+@pytest.mark.parametrize(
+    "search",
+    [
+        "grep -rn 'password=\\\"' src",
+        "sed -i 's/api_key=\\\"/x/' f",
+        'sed -i "s/token=\\\'/x/" f',
+        'rg "secret=\\"" src',
+        'rg "password=\\\'" src',
+    ],
+)
+@pytest.mark.parametrize(
+    ("secret", "depths"),
+    [
+        ('mysql -p"EXAMPLE1" db', 3),
+        ("mysql -p'EXAMPLE1' db", 3),
+        ('export DB_PASSWORD="two EXAMPLE1"', 3),
+        ("export DB_PASSWORD='two EXAMPLE1 words'", 3),
+        ('sshpass -p "EXAMPLE1 words" ssh h', 3),
+        ("x " + TOKEN_FLAG + ' "EXAMPLE1"', 3),
+        ("curl -u " + '"amy:EXAMPLE1" h', 1),  # its rule knows no escaped quote
+        ('curl -d \'{"password": "EXAMPLE1"}\' h', 1),
+    ],
+)
+def test_a_search_for_a_quote_does_not_uncover_the_next_secret(dl, search, secret, depths):
+    """At any depth of quoting: inside ssh h "..." every quote is escaped."""
+    text = f"{search} && {secret}"
+    for _ in range(depths):
+        for out in (dl.clip(text), dl.shown({"tool_input": {"prompt": "Run:\n" + text}})):
+            assert "EXAMPLE1" not in out
+        text = 'ssh h "' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+@pytest.mark.parametrize(
+    ("text", "out"),
+    [
+        ('ssh h "TOKEN=\\"it\'s E1 two\\" ./run"', 'ssh h "TOKEN=[REDACTED] ./run"'),
+        ('ssh h "TOKEN=\\"it\'s\nE1 two\\" ./run"', 'ssh h "TOKEN=[REDACTED] ./run"'),
+        ('ssh h "TOKEN=\\"two\nE1', 'ssh h "TOKEN=[REDACTED]'),
+        (
+            'ssh j "ssh h \\"TOKEN=\\\\\\"two E1\\\\\\" x\\""',
+            'ssh j "ssh h \\"TOKEN=[REDACTED] x\\""',
+        ),
+        (
+            'ssh h "rg \'token=\\"\' f; TOKEN=\\"two E1\\" x"',
+            'ssh h "rg \'token=[REDACTED]"\' f; TOKEN=[REDACTED] x"',
+        ),
+        (
+            'grep token=\\"abc f; export API_KEY=\\"E1 two\\" x',
+            "grep token=[REDACTED]=[REDACTED] x",
+        ),
+        (
+            """sh "rg 'token=\\"' f; TOKEN=\\'a \\"two E1\\' x\"""",
+            """sh "rg 'token=[REDACTED]"' f; TOKEN=[REDACTED] x\"""",
+        ),
+        (
+            'ssh h "grep \\"token=\\" f; x \\"y\\""',
+            'ssh h "grep \\"token=[REDACTED]" f; x \\"y\\""',
+        ),
+        ('sh "c(\\"token=\\"); x \\"y\\""', 'sh "c(\\"token=[REDACTED]"); x \\"y\\""'),
+        (
+            'sh "rg \'token=\\"\' f"; git push --force',
+            'sh "rg \'token=[REDACTED]"\' f"; git push --force',
+        ),
+        (
+            "grep 'token=\\\"' src && git push --force",
+            "grep 'token=[REDACTED]\"' src && git push --force",
+        ),
+        (
+            "sed -i 's/api_key=\\\"/x/' f && git push --force",
+            "sed -i 's/api_key=[REDACTED]' f && git push --force",
+        ),
+        ('echo "TOKEN=E1"; git push --force', 'echo "TOKEN=[REDACTED]"; git push --force'),
+        ('sh "x \\"TOKEN=E1\\"; git push"', 'sh "x \\"TOKEN=[REDACTED]"; git push"'),
+    ],
+)
+def test_a_value_in_escaped_quotes_is_hidden_whole_and_nothing_after_it(dl, text, out):
+    assert dl.redact(text) == out
 
 
 @pytest.mark.parametrize(("text", "kept", "gone"), REDACT_CASES)
@@ -557,6 +703,8 @@ _KEYWORDS = [
     "npm_",
     "-----BEGIN ",
     "://a",
+    "xapp-",
+    "xoxd-%",
 ]
 _SEPARATORS = ["", " ", ":", ": ", "=", ":a", ":-", "=a", " -p", " -u", " --token ", "'"]
 ADVERSARIAL = sorted(
@@ -567,17 +715,17 @@ ADVERSARIAL = sorted(
 
 @pytest.mark.parametrize("fragment", ADVERSARIAL)
 def test_every_redaction_pattern_stays_linear(dl, fragment):
-    # Time each pattern at two sizes, best of three: four times the input takes about four
+    # Time each pattern at two sizes, per call: four times the input takes about four
     # times as long when linear and sixteen when quadratic, whatever the machine's speed.
-    def took(n: int, pattern: str, repl: str, times: int = 3) -> float:
+    def at(n: int, pattern: str, repl: str):
         text = fragment * max(1, n // len(fragment))
-        return cpu_median(lambda: re.sub(pattern, repl, text), times)
+        return lambda: re.sub(pattern, repl, text)
 
     for pattern, repl in all_patterns(dl):
-        if took(20000, pattern, repl, times=1) < 0.005:
-            continue  # fast at the large size: no growth worth measuring
-        large, small = took(20000, pattern, repl), took(5000, pattern, repl)
-        assert large / max(small, 1e-6) < 9, (pattern, fragment, small, large)
+        assert grows_linearly(at(20000, pattern, repl), at(5000, pattern, repl)), (
+            pattern,
+            fragment,
+        )
 
 
 def test_the_two_pending_paths_agree_and_ignore_a_relative_state_home(monkeypatch, tmp_path):
@@ -687,32 +835,199 @@ def test_a_folder_another_session_made_first_is_used(dl, state, monkeypatch):
     assert record.stat().st_mode & 0o777 == 0o600
 
 
+@pytest.mark.parametrize(
+    ("now", "want"),
+    [
+        (1700000000.9995, "2023-11-14T22:13:20.999Z"),
+        (1700000000.0, "2023-11-14T22:13:20.000Z"),
+        (1700000001.5, "2023-11-14T22:13:21.500Z"),
+        (86399.123, "1970-01-01T23:59:59.123Z"),
+    ],
+)
+def test_the_time_is_utc_to_the_millisecond(monkeypatch, tmp_path, now, want):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    monkeypatch.setattr(jl.time, "time", lambda: now)
+    assert jl.utc_now() == want
+    path = tmp_path / "log.jsonl"
+    jl.append(str(path), "t", "INFO", "e", "m", {"n": 1})
+    assert json.loads(path.read_text())["ts"] == want
+
+
 def test_the_log_rotates_past_its_cap(monkeypatch, tmp_path):
     (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
     path = str(tmp_path / "x" / "log.jsonl")
-    jl.append(path, {"n": 1}, max_bytes=10)
-    jl.append(path, {"n": 2}, max_bytes=10)
+    jl.append(path, "t", "INFO", "e", "m", {"n": 1}, max_bytes=10)
+    jl.append(path, "t", "INFO", "e", "m", {"n": 2}, max_bytes=10)
     assert json.loads((tmp_path / "x" / "log.jsonl.1").read_text())["n"] == 1
     (row,) = [json.loads(line) for line in open(path)]
     assert row["n"] == 2 and "ts" in row
 
 
+def test_the_log_rotates_where_there_are_no_file_locks(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    monkeypatch.setattr(jl, "fcntl", None)
+    opened = []
+    real = os.open
+    monkeypatch.setattr(jl.os, "open", lambda *a, **k: opened.append(a) or real(*a, **k))
+    path = tmp_path / "log.jsonl"
+    path.write_text("x" * 50)
+    jl.rotate(str(path), 10)
+    assert (tmp_path / "log.jsonl.1").read_text() == "x" * 50
+    assert not path.exists() and opened == []  # Windows would refuse to rename an open file
+
+
 def test_a_log_of_exactly_the_cap_is_not_rotated(monkeypatch, tmp_path):
     (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
     path = tmp_path / "log.jsonl"
-    jl.append(str(path), {"n": 1})
-    jl.append(str(path), {"n": 2}, max_bytes=path.stat().st_size)
+    jl.append(str(path), "t", "INFO", "e", "m", {"n": 1})
+    with monkeypatch.context() as m:
+        m.setattr(jl, "rotate", lambda *_: pytest.fail("a log at its cap is not full yet"))
+        jl.append(str(path), "t", "INFO", "e", "m", {"n": 2}, max_bytes=path.stat().st_size)
     assert not (tmp_path / "log.jsonl.1").exists()
     assert len(path.read_text().splitlines()) == 2
+    jl.rotate(str(path), path.stat().st_size)  # another process may have made it this size
+    assert path.exists()
 
 
-def test_the_secret_gate_log_goes_through_the_shared_writer(monkeypatch, tmp_path):
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+def test_a_log_another_process_just_rotated_is_not_rotated_again(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    path, kept = tmp_path / "log.jsonl", tmp_path / "log.jsonl.1"
+    kept.write_text("the full log\n")
+    path.write_text("new\n")
+    jl.rotate(str(path), 100)  # this process saw the old file, past the cap
+    assert (kept.read_text(), path.read_text()) == ("the full log\n", "new\n")
+
+
+def test_a_log_rotated_and_filled_again_meanwhile_is_not_rotated(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    path, kept = tmp_path / "log.jsonl", tmp_path / "log.jsonl.1"
+    path.write_text("old " * 9)
+
+    def another_process_was_first(*_):
+        os.replace(path, kept)
+        path.write_text("new " * 9)
+
+    monkeypatch.setattr(jl.fcntl, "flock", another_process_was_first)
+    jl.rotate(str(path), 10)
+    assert (kept.read_text(), path.read_text()) == ("old " * 9, "new " * 9)
+
+
+def test_a_full_log_that_cannot_be_moved_still_gets_the_line(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    path = tmp_path / "log.jsonl"
+    path.write_text("x" * 50 + "\n")
+    (tmp_path / "log.jsonl.1" / "in the way").mkdir(parents=True)
+    jl.append(str(path), "t", "INFO", "e", "m", {"n": 1}, max_bytes=10)
+    assert json.loads(path.read_text().splitlines()[1])["n"] == 1
+
+
+@pytest.mark.parametrize("page", ["docs/configuration.md", "docs/plugins/phylax.md"])
+def test_the_docs_give_the_logs_cap(monkeypatch, page):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    said = set(re.findall(r"\((\d+ [KM]B), then rotated", (ROOT / page).read_text()))
+    assert said == {f"{jl.LOG_MAX >> 20} MB"}
+
+
+def test_a_log_on_a_drive_without_locks_keeps_its_cap(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+
+    def no_locks(*_):
+        raise OSError(errno.ENOLCK, "no locks available")
+
+    monkeypatch.setattr(jl.fcntl, "flock", no_locks)
+    path = tmp_path / "log.jsonl"
+    path.write_text("x" * 50)
+    jl.rotate(str(path), 10)
+    assert (tmp_path / "log.jsonl.1").read_text() == "x" * 50 and not path.exists()
+
+
+def test_the_lock_is_asked_for_as_nfs_needs_it(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    modes = []
+    monkeypatch.setattr(
+        jl.fcntl, "flock", lambda fd, _: modes.append(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE)
+    )
+    path = tmp_path / "log.jsonl"
+    path.write_text("x" * 50)
+    jl.rotate(str(path), 10)
+    assert modes == [os.O_WRONLY]  # opened to read, NFS would refuse an exclusive lock
+
+
+def test_a_full_log_another_process_is_rotating_still_gets_the_line(monkeypatch, tmp_path):
+    (jl,) = load_phylax_hooks(monkeypatch, "jsonl_log")
+    path = tmp_path / "log.jsonl"
+    path.write_text("x" * 50 + "\n")
+    with path.open() as held:
+        fcntl.flock(held, fcntl.LOCK_SH)  # so only asking for LOCK_EX is refused
+        jl.append(str(path), "t", "INFO", "e", "m", {"n": 1}, max_bytes=10)
+    assert not (tmp_path / "log.jsonl.1").exists()
+    assert json.loads(path.read_text().splitlines()[1])["n"] == 1
+
+
+def test_processes_that_fill_a_log_at_once_lose_no_line(tmp_path):
+    hooks = ROOT / "plugins" / "phylax" / "hooks"
+    log = tmp_path / "log.jsonl"
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import jsonl_log\n"
+        "for n in range(200):\n"
+        "    row = {'who': sys.argv[3], 'n': n}\n"
+        "    jsonl_log.append(sys.argv[2], 't', 'INFO', 'e', 'm', row, max_bytes=100_000)\n"
+    )
+    procs = [
+        subprocess.Popen([sys.executable, "-I", "-c", code, str(hooks), str(log), str(i)])
+        for i in range(4)
+    ]
+    assert [p.wait(60) for p in procs] == [0] * 4
+    kept = tmp_path / "log.jsonl.1"
+    lines = [json.loads(x) for f in (kept, log) for x in f.read_text().splitlines()]
+    assert sorted((r["who"], r["n"]) for r in lines) == [
+        (str(i), n) for i in range(4) for n in range(200)
+    ]
+
+
+def test_the_secret_gate_logs_whole_lines(monkeypatch, state):
+    trace = {"trace_id": "a" * 32, "span_id": "b" * 16}
+    monkeypatch.setenv("TRACEPARENT", f"00-{'a' * 32}-{'b' * 16}-01")
+    monkeypatch.setenv("XDG_STATE_HOME", str(state))
     (ss,) = load_phylax_hooks(monkeypatch, "secret_scan")
-    ss.log_event({"outcome": "caught"})
-    (row,) = [json.loads(line) for line in ss.log_path().read_text().splitlines()]
-    assert row["outcome"] == "caught" and "ts" in row
+    ss.log_refusal("commit", "blocked", {"repo": "r", "findings": []})
+    ss.log_refusal("push", "no_verdict", {"repo": "r", "reason": "timed out"})
+    found, unread = [json.loads(line) for line in ss.log_path().read_text().splitlines()]
+    assert_log_line(
+        found,
+        **trace,
+        level="WARN",
+        target="phylax.secret_gate",
+        event="secret_gate.blocked",
+        message="block_secrets refused a commit: a secret was found",
+        kind="commit",
+        repo="r",
+        findings=[],
+    )
+    assert_log_line(
+        unread,
+        **trace,
+        level="ERROR",
+        target="phylax.secret_gate",
+        event="secret_gate.no_verdict",
+        message="block_secrets refused a push: the scan gave no verdict",
+        kind="push",
+        repo="r",
+        reason="timed out",
+    )
     assert ss.log_path().stat().st_mode & 0o777 == 0o600
+
+
+def test_an_installed_copy_logs_the_version_it_is_installed_as(tmp_path):
+    hooks = tmp_path / "phylax" / "0a1b2c3d4e5f" / "hooks"
+    hooks.mkdir(parents=True)
+    source = ROOT / "plugins/phylax/hooks/jsonl_log.py"
+    (hooks / "jsonl_log.py").write_text(source.read_text())
+    code = "import sys; sys.path.insert(0, sys.argv[1]); import jsonl_log as j; print(j.version())"
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", code, str(hooks)], capture_output=True, text=True, check=True
+    )
+    assert out.stdout.strip() == "0a1b2c3d4e5f"
 
 
 def test_a_deny_sweeps_records_a_session_left_behind(dl, state):
@@ -812,6 +1127,7 @@ def test_every_git_refusal_goes_through_verdict_deny():
     assert direct == ["self.denies.append(why)"]  # inside Verdict.deny itself
 
 
+@pytest.mark.serial
 @pytest.mark.parametrize(
     "text",
     ["a-" * 50000, "-" * 50000, "QUJD-_" * 35000, "x" * 200000, "token=" + "a" * 100000],
@@ -972,8 +1288,8 @@ def test_harness_of(dl, data, want):
         ({"tool_input": {"command": "ls"}, "toolCall": {"args": {"CommandLine": "x"}}}, "ls"),
         ({"toolCall": {"args": {"CommandLine": "agy cmd", "command": "y"}}}, "agy cmd"),
         ({"toolCall": {"args": {"command": "agy2"}}}, "agy2"),
-        ({"tool_input": {"prompt": "p"}}, "{'prompt': 'p'}"),
-        ({"toolCall": None, "tool_input": None}, "{}"),
+        ({"tool_input": {"prompt": "p"}}, {"prompt": "p"}),
+        ({"toolCall": None, "tool_input": None}, {}),
     ],
 )
 def test_command_of_each_shape(dl, data, want):
@@ -1019,8 +1335,12 @@ def test_next_call_rows_carry_every_field(dl, state, monkeypatch):
     t[0] = 1002.123456
     dl.check_next_call({**data, "tool_use_id": "toolu_6"}, "Bash", "git status")
     deny, nxt = rows(state)
-    assert deny == {
-        "ts": deny["ts"],
+    assert re.fullmatch(r"[a-f][0-9a-f]{11}", deny["run_id"])
+    assert nxt["run_id"] == deny["run_id"]
+    first = {
+        "level": "WARN",
+        "target": "phylax.denials",
+        "message": "block_commits_md refused a call",
         "epoch": 1000.0,
         "id": call_id,
         "event": "deny",
@@ -1032,8 +1352,10 @@ def test_next_call_rows_carry_every_field(dl, state, monkeypatch):
         "command": "git add COMMITS.md",
         "reason": "no",
     }
-    assert nxt == {
-        "ts": nxt["ts"],
+    second = {
+        "level": "INFO",
+        "target": "phylax.denials",
+        "message": "the session's next call after a refusal",
         "epoch": 1002.123456,
         "id": call_id,
         "event": "next_call",
@@ -1046,8 +1368,10 @@ def test_next_call_rows_carry_every_field(dl, state, monkeypatch):
         "same_action": False,
         "seconds_after": 2.123,
     }
+    assert_log_line(deny, **first)
+    assert_log_line(nxt, **second)
     assert re.fullmatch(r"1000-[0-9a-f]{8}", call_id)
-    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4}", deny["ts"])
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", deny["ts"])
 
 
 def test_the_default_command_is_read_from_the_hook_input(dl, state):
@@ -1056,6 +1380,184 @@ def test_the_default_command_is_read_from_the_hook_input(dl, state):
     dl.check_next_call({"session_id": SESSION, "toolCall": {"args": {"CommandLine": "ls"}}}, "x")
     deny, nxt = rows(state)
     assert deny["command"] == "git add COMMITS.md" and nxt["command"] == "ls"
+
+
+TOKEN = "ghp_" + "EXAMPLE1" * 4 + "abcd"
+
+
+@pytest.mark.parametrize("before", ["\n", "\t", "\r\n", "\x1b", "\u2028", "\\", "x\n\n"])
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        lambda t: {"prompt": t},
+        lambda t: {"model": "opus", "edits": [{"new": ["a", t]}, 3, None]},
+        lambda t: {t: 1},
+        lambda t: {"q": "it's", "prompt": f"a 'quoted' \"word\" {t}"},
+    ],
+)
+def test_a_token_after_an_escaped_character_is_redacted(dl, state, before, wrap):
+    data = {"session_id": SESSION, "tool_input": wrap(f"use{before}{TOKEN}\nand go on")}
+    dl.record_denial(data, "require_subagent_model", "no")
+    dl.check_next_call(data, "Agent")
+    for row in rows(state):
+        assert "EXAMPLE1" not in row["command"] and "[REDACTED]" in row["command"]
+        assert "and go on" in row["command"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "GITHUB_" + "TOKEN='two EXAMPLE1 words' then",
+        "./deploy " + TOKEN_FLAG + " 'EXAMPLE1' then",
+        "curl " + "-u" + " 'amy:EXAMPLE1' then",
+        "curl -H 'X-Api-" + "Key: two EXAMPLE1' then",
+        "sshpass -p 'EXAMPLE1' then",
+        "{'pass" + "word': 'two EXAMPLE1 words'} then",
+    ],
+)
+def test_a_quoted_value_is_redacted_in_an_input_with_both_quotes(dl, line):
+    # str() writes the single quotes of a text that holds both kinds as \\'.
+    for gap in (" ", "\n"):
+        out = dl.shown({"tool_input": {"prompt": 'say "hi"' + gap + line}})
+        assert "EXAMPLE1" not in out and "words" not in out and "then" in out
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "jq '.mysql.password' c.json, then sshpass -p '{}' ssh h \"uptime\"",
+        "docker login needs '-u' and '-p'. Then \"run\" mysql -p'{}' db",
+        "Look for 'token=', then \"run\" sshpass -p '{}' ssh h",
+        'Fetch it with wget, password="abc"\nThe root login is amy / {}',
+    ],
+)
+def test_what_a_pass_over_the_plain_input_hides_stays_hidden(dl, prompt):
+    """The first pass reads the text as str() wrote it: \\' starts no value there, \\n ends none."""
+    text = prompt.format("EXAMPLE1")
+    assert "EXAMPLE1" not in dl.shown({"tool_input": {"prompt": text}})
+
+
+BEGIN = "-----BEGIN " + "PRIVATE KEY-----"
+END = "-----END " + "PRIVATE KEY-----"
+
+
+@pytest.mark.parametrize(
+    ("given", "kept"),
+    [
+        ({"lines": [BEGIN + "\n", "EXAMPLE1\n", END + "\n"], "then": "go"}, "go"),
+        ({"a": BEGIN + "\n", "b": {"c": "EXAMPLE1"}, "d": END, "e": "go"}, "go"),
+        ({"lines": ["go on\nGITHUB_" + "TOKEN='first\n", "EXAMPLE1'"]}, "go on"),
+        ({"args": ["go on\n", "--pass" + "word '", "EXAMPLE1 two'"]}, "go on"),
+        ({"password": "\nEXAMPLE1 two", "then": "go"}, "go"),
+        ({"pass" + "word": "mysql " + PASSWORD_FLAG + "'a b' pass" + "word: EXAMPLE1"}, "pass"),
+    ],
+)
+def test_what_is_a_secret_only_with_the_text_around_it_is_redacted(dl, given, kept):
+    out = dl.shown({"tool_input": given})
+    assert "EXAMPLE1" not in out and kept in out
+
+
+TOKENS = {  # one of each form, whole, built from pieces
+    "github": TOKEN,
+    "github app": "ghs_" + "12345_" + "eyJhbGci.eyJFWEFN.c2ln_bm9-EXAMPLE1",
+    "github fine-grained": "github_" + "pat_" + "EXAMPLE1" * 8,
+    "gitlab": "glpat-" + "EXAMPLE1" * 3,
+    "anthropic": "sk-" + "ant-" + "EXAMPLE1" * 5,
+    "openai": "sk-" + "proj-" + "EXAMPLE1" * 5,
+    "stripe": "sk_" + "live_" + "EXAMPLE1" * 3,
+    "hugging face": "hf_" + "EXAMPLE1" * 4,
+    "pypi": "pypi-" + "AgE" + "EXAMPLE1" * 4,
+    "npm": "npm_" + "EXAMPLE1" * 4 + "abcd",
+    "aws": "AKIA" + "EXAMPLE1" * 2,
+    "aws session": "ASIA" + "EXAMPLE1" * 2,
+    "slack": "xoxb-" + "111-" + "EXAMPLE1" * 3,
+    "slack app": "xapp-" + "1-A1-" + "EXAMPLE1" * 6,
+    "google": "AIza" + "EXAMPLE1" * 4 + "abc",
+    "jwt": "eyJ" + "EXAMPLE1.eyJ" + "EXAMPLE1." + "EXAMPLE1",
+}
+
+
+@pytest.mark.parametrize(
+    "before", ["\\n", "\\t", "\\r", "\\r\\n", "\\\\n", "\\u000a", "\\u000A", "\n", " "]
+)
+@pytest.mark.parametrize("form", TOKENS)
+def test_a_token_after_a_written_out_escape_is_redacted(dl, form, before):
+    text = f'curl -d \'{{"m":"x{before}{TOKENS[form]}"}}\' https://h/x'
+    for given in ({"command": text}, {"prompt": text}, {"a": [{"b": text}]}):
+        out = dl.shown({"tool_input": given})
+        assert "EXAMPLE1" not in out and "[REDACTED]" in out and "https://h/x" in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "p",
+        "it's",
+        "a\nb",
+        "a\tb\r\n",
+        "\x1b[0m \xa0",
+        "\u2028 é 中",
+        "\U000e0001",
+        "C:\\new\\table\\",
+        "a\\n",
+        "\ud800",
+    ],
+)
+def test_an_input_shows_its_text_without_escapes(dl, text):
+    quote = '"' if "'" in text else "'"
+    given = {"prompt": text, "n": [1, {"a": None}]}
+    out = dl.shown({"tool_input": given})
+    assert out == "{'prompt': " + quote + text + quote + ", 'n': [1, {'a': None}]}"
+
+
+def test_a_token_is_seen_whole_when_the_row_ends_inside_it(dl):
+    command = "x " * (dl.COMMAND_MAX // 2 - 5) + "glpat-" + "EXAMPLE1" * 100 + " end"
+    out = dl.shown({"tool_input": {"command": command}})
+    assert "[REDACTED]" in out and "EXAMPLE1" not in out
+
+
+def test_a_command_is_shown_whatever_its_type(dl):
+    assert dl.shown({"tool_input": {"command": ["ls", "a\n" + TOKEN]}}) == "['ls', 'a\n[REDACTED]']"
+    assert dl.shown({"tool_input": {"command": "ls"}}, command="") == ""
+
+
+def test_a_long_input_is_cut_named_by_its_size_and_cheap(dl):
+    given = {"prompt": f"a\n{TOKEN}\n" + "word\n" * 400_000, "more": ["\n" + TOKEN] * 20_000}
+    started = time.process_time()
+    out = dl.shown({"tool_input": given})
+    assert time.process_time() - started < 1
+    assert "EXAMPLE1" not in out and out.endswith(f"…[{len(str(given))} chars]")
+    assert len(out) < dl.COMMAND_MAX + 30
+
+
+def test_only_what_a_row_can_show_is_redacted(dl, monkeypatch):
+    seen = []
+    real = dl.redact
+    monkeypatch.setattr(dl, "redact", lambda text: seen.append(len(text)) or real(text))
+    dl.shown({"tool_input": {"many": ["\n" + TOKEN] * 20_000}})
+    assert len(seen) == 2 and max(seen) <= dl.WINDOW
+
+
+def test_no_place_near_the_cut_shows_part_of_a_token(dl):
+    for room in range(dl.COMMAND_MAX - 60, dl.WINDOW + 80, 7):
+        given = {"a": "x\n" * (room // 3), "b": [f"y\n{TOKEN}\n{TOKEN}"]}
+        assert "EXAMPLE1" not in dl.shown({"tool_input": given}), room
+
+
+def test_a_token_the_window_cuts_stays_hidden_when_a_key_before_it_shrinks(dl):
+    # The key leaves so little text that the end of the window is shown.
+    for filler in range(400, 560):
+        prompt = f"{BEGIN}\n{'k' * 1400}\n{END}\n{'f' * filler} {TOKEN} more words"
+        assert "EXAMPLE1" not in dl.shown({"tool_input": {"prompt": prompt}}), filler
+
+
+def test_a_deep_input_is_still_logged(dl, state):
+    given: object = "\n" + TOKEN
+    for _ in range(300):
+        given = [given]
+    dl.record_denial({"session_id": SESSION, "tool_input": {"x": given}}, "g", "no")
+    [row] = rows(state)
+    assert "EXAMPLE1" not in row["command"] and "[REDACTED]" in row["command"]
 
 
 def test_a_command_of_exactly_the_limit_is_not_marked_cut(dl):
@@ -1251,30 +1753,92 @@ def test_prose_naming_a_flag_loses_the_next_word_by_design(dl):
     assert dl.redact("feat: add --token flag") == "feat: add --token [REDACTED]"
 
 
-def cpu_median(run, times: int = 3) -> float:
-    """The median CPU time of RUN: CPU time, unlike wall time, does not count the moments
-    another process holds the core, so a loaded machine does not fail the sweep."""
+def cpu_per_call(run, times: int = 3, span: float = 0.02) -> float:
+    """The median CPU seconds one call of RUN takes. CPU time, unlike wall time, does not
+    count the moments another process holds the core, so a loaded machine does not fail
+    the sweep. Each sample repeats RUN until the process clock has moved SPAN seconds, as
+    timeit's autorange does, because a runner's process clock can tick in milliseconds
+    and read a fast call as 0.0 (techne#432)."""
     took = []
     for _ in range(times):
-        start = time.process_time()
-        run()
-        took.append(time.process_time() - start)
+        calls, start = 0, time.process_time()
+        while True:
+            run()
+            calls += 1
+            spent = time.process_time() - start
+            if spent >= span or calls >= 1_000_000:
+                break
+        took.append(spent / calls)
     return sorted(took)[len(took) // 2]
 
 
+def grows_linearly(large, small, fast: float = 0.005) -> bool:
+    """Whether a call on four times the input (LARGE) costs under nine times one on the
+    base input (SMALL): about four when linear, sixteen when quadratic, whatever the
+    machine's speed. One call of LARGE under FAST seconds has no growth worth measuring;
+    a single call cannot read faster than the work it did, so that skip never hides a
+    slow pattern, and a noisy one only sends it to the measured comparison."""
+    start = time.process_time()
+    large()
+    if time.process_time() - start < fast:
+        return True
+    big = cpu_per_call(large)
+    return big < fast or big / max(cpu_per_call(small), 1e-9) < 9
+
+
+class CoarseClock:
+    """A process clock that ticks every 4 ms, like a runner's (techne#432); each call
+    of a fake workload advances the true CPU time by its cost."""
+
+    def __init__(self):
+        self.true = 0.0
+
+    def __call__(self) -> float:
+        return self.true // 0.004 * 0.004
+
+    def work(self, cost: float):
+        def run():
+            self.true += cost
+
+        return run
+
+
+@pytest.mark.parametrize(
+    ("small", "large", "linear"),
+    [
+        (0.002, 0.008, True),  # under one tick at the base size: must not read as 0.0
+        (0.0015, 0.024, False),  # quadratic
+        (0.0005, 0.002, True),  # fast at the large size
+        (0.002, 0.012, True),  # six times: linear with noise
+        (0.002, 0.026, False),  # thirteen times
+    ],
+)
+def test_linearity_reads_a_coarse_clock_right(monkeypatch, small, large, linear):
+    clock = CoarseClock()
+    monkeypatch.setattr(time, "process_time", clock)
+    assert grows_linearly(clock.work(large), clock.work(small)) is linear
+
+
 def all_patterns(dl):
-    """Every redaction pattern, each once: the general ones and each command-anchored flag
-    pattern (USERINFO and SQL_PASSWORD serve several commands)."""
+    """Every redaction pattern, each once: the general ones, each command-anchored flag
+    pattern (USERINFO and SQL_PASSWORD serve several commands) and the late ones."""
     return list(
-        dict.fromkeys([*dl.TOKEN_PATTERNS, *(f for _, _, flags in dl.ANCHORED for f in flags)])
+        dict.fromkeys(
+            [
+                *dl.TOKEN_PATTERNS,
+                *(f for _, _, flags in dl.ANCHORED for f in flags),
+                (dl.ESCAPED_VALUE, r"\1"),
+                *dl.LATE_PATTERNS,
+            ]
+        )
     )
 
 
 @pytest.mark.parametrize("head", ["curl ", "curl -u ", "mysql -p", "npm set a_auth ", "x;", "'"])
 def test_redact_as_a_whole_stays_linear(dl, head):
-    small = cpu_median(lambda: dl.redact(head * 5000))
-    large = cpu_median(lambda: dl.redact(head * 20000))
-    assert large < 0.01 or large / max(small, 1e-6) < 9, (head, small, large)
+    assert grows_linearly(
+        lambda: dl.redact(head * 20000), lambda: dl.redact(head * 5000), fast=0.01
+    ), head
 
 
 # A keyword's head, then one long run: a pattern whose classes overlap after its head (curl's
@@ -1290,27 +1854,29 @@ _HEADS = [k + sep for k in _KEYWORDS for sep in ("", " ", "=", ":", " -u ", " -p
 
 @pytest.mark.parametrize("tail", ["=", " ", "a", ":", "-", "'", "a:"])
 def test_every_redaction_pattern_stays_linear_on_a_long_tail(dl, tail):
-    def took(n: int, text_head: str, pattern: str, repl: str, times: int = 3) -> float:
+    def at(n: int, text_head: str, pattern: str, repl: str):
         text = text_head + tail * n
-        return cpu_median(lambda: re.sub(pattern, repl, text), times)
+        return lambda: re.sub(pattern, repl, text)
 
     for head in _HEADS:
         for pattern, repl in all_patterns(dl):
-            if took(10000, head, pattern, repl, times=1) < 0.005:
-                continue  # fast at the large size: no growth worth measuring
-            large, small = took(10000, head, pattern, repl), took(2500, head, pattern, repl)
-            assert large / max(small, 1e-6) < 9, (pattern, head, tail, small, large)
+            assert grows_linearly(at(10000, head, pattern, repl), at(2500, head, pattern, repl)), (
+                pattern,
+                head,
+                tail,
+            )
 
 
 def test_every_pattern_has_triggers_that_never_hide_a_match(dl):
     # A pattern runs only when one of its triggers is in the text, so a trigger list that
     # misses a shape the pattern matches would silently skip that secret.
-    assert len(dl.TRIGGERS) == len(dl.TOKEN_PATTERNS)
+    tables = [(dl.TOKEN_PATTERNS, dl.TRIGGERS), (dl.LATE_PATTERNS, dl.LATE_TRIGGERS)]
+    assert all(len(patterns) == len(triggers) for patterns, triggers in tables)
     texts = [*ORDINARY, *ADVERSARIAL, *_HEADS]
     texts += [t for t, _, _ in REDACT_CASES]
     texts += [t.replace("%", "-").format(v=FAKE) for t in SWEEP]
     for text in texts:
-        for (pattern, _), triggers in zip(dl.TOKEN_PATTERNS, dl.TRIGGERS, strict=True):
+        for (pattern, _), triggers in chain(*(zip(*table, strict=True) for table in tables)):
             if re.search(pattern, text):
                 assert dl.triggered(text.lower(), triggers), (pattern, text[:80])
         for words, triggers, flags in dl.ANCHORED:
@@ -1452,3 +2018,48 @@ def test_the_closed_list_sweep_is_redacted(dl, template):
 )
 def test_the_sweep_leaves_its_tools_plain_lines_alone(dl, text):
     assert dl.redact(text) == text
+
+
+# --- the trace context: a denial joins the unit of work that made the call ----------------
+
+TRACE, SPAN = "4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7"
+
+
+def test_a_denial_carries_the_sessions_trace_and_a_utc_time(state, repo):
+    command = f"git commit -m 'feat: x' -m '{TRAILER}'"
+    tp = f"00-{TRACE}-{SPAN}-01"
+    assert denied(
+        bash(
+            state,
+            repo,
+            command,
+            on=["block_attribution_trailers"],
+            # a zone far from UTC, so local time marked Z fails on a UTC runner too
+            env_extra={"TRACEPARENT": tp, "TZ": "Asia/Kolkata"},
+        )
+    )
+    (deny,) = rows(state)
+    assert (deny["trace_id"], deny["span_id"]) == (TRACE, SPAN)
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", deny["ts"])
+    stamp = datetime.datetime.fromisoformat(deny["ts"].replace("Z", "+00:00")).timestamp()
+    assert abs(stamp - deny["epoch"]) < 2  # UTC, not local time marked Z
+
+
+@pytest.mark.parametrize(
+    "tp",
+    [
+        "",
+        "garbage",
+        f"00-{'0' * 32}-{SPAN}-01",
+        f"00-{TRACE}-{'0' * 16}-01",
+        f"00-{TRACE.upper()}-{SPAN}-01",
+        f"00-{TRACE}-{SPAN}-01-extra",
+    ],
+)
+def test_no_valid_trace_context_writes_no_trace_fields(state, repo, tp):
+    command = f"git commit -m 'feat: x' -m '{TRAILER}'"
+    assert denied(
+        bash(state, repo, command, on=["block_attribution_trailers"], env_extra={"TRACEPARENT": tp})
+    )
+    (deny,) = rows(state)
+    assert "trace_id" not in deny and "span_id" not in deny

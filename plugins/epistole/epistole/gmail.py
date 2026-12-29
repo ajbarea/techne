@@ -105,6 +105,7 @@ class Mailbox:
         self.rand = rand
         self._sender: str | None = None
         self._signature = ""
+        self.sender_name = ""
 
     @staticmethod
     def _retryable(exc: HttpError, idempotent: bool) -> bool:
@@ -193,12 +194,13 @@ class Mailbox:
     def _default_send_as(self, tries: int) -> dict:
         """Gmail's default send-as entry. Raises if Gmail does not name one."""
         res = self._run(self.users.settings().sendAs().list(userId="me"), tries=tries)
-        found = next(
-            (a for a in res.get("sendAs", []) if a.get("isDefault") and a.get("sendAsEmail")),
-            None,
-        )
+        known = res.get("sendAs", [])
+        found = next((a for a in known if a.get("isDefault") and a.get("sendAsEmail")), None)
         if found is None:
             raise LookupError("Gmail lists no default send-as address")
+        # Gmail puts the primary address's name in From when the alias has none of its own.
+        names = [a.get("displayName") for a in (found, *known) if a is found or a.get("isPrimary")]
+        self.sender_name = next((n for n in names if n), "")
         return found
 
     def fetch_sender(self, tries: int = 1) -> str:

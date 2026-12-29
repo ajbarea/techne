@@ -6,10 +6,12 @@ verdicts, inline review threads) plus the state changes that carry no comment.
 The per-PR REST loop this replaces cost two calls per open PR.
 
 Usage:
-    sweep.py <repo> [--since ISO8601] [--window-days N] [--prs N] [--issues N]
+    sweep.py [<repo>] [--since ISO8601] [--window-days N] [--prs N] [--issues N]
+             [--max-events N]
 
-<repo> is "owner/name", a bare name resolved against workspace_root in
+<repo> is "owner/name", a bare name resolved to a sister's checkout in
 ~/.claude/techne.toml, or a path to a clone or to any directory inside one.
+Without it, the current directory's repo is swept.
 Clones nested beneath a path argument are reported, not swept.
 Writes JSON to stdout; diagnostics to stderr.
 """
@@ -17,6 +19,7 @@ Writes JSON to stdout; diagnostics to stderr.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -39,7 +42,11 @@ TECHNE_TOML = tc.techne_toml()
 # cost ceiling; raise with --prs/--issues for a backlog sweep.
 DEFAULT_PRS = 50
 DEFAULT_ISSUES = 50
-NESTED_PAGE = 50
+NESTED_PAGE = 20
+REQUESTS_PAGE = 20
+
+# What GitHub answers when a query takes too long: its resource limit, or a gateway timeout.
+TOO_MUCH = re.compile(r"Resource limits for this query exceeded|HTTP 50[24]|unexpected end of JSON")
 
 # No participation and no --since means there is no anchor to work from. Two
 # weeks is long enough to cover a holiday and short enough to stay readable.
@@ -87,7 +94,7 @@ SIGNAL_KINDS = {"comment", "review", "inline_comment", "pr_opened", "issue_opene
 MAX_EVENTS = 80
 
 QUERY = """
-query($owner:String!, $name:String!, $prs:Int!, $issues:Int!, $nested:Int!) {
+query($owner:String!, $name:String!, $prs:Int!, $issues:Int!, $nested:Int!, $requests:Int!) {
   repository(owner:$owner, name:$name) {
     viewerPermission
     pullRequests(first:$prs, orderBy:{field:UPDATED_AT, direction:DESC}) {
@@ -98,21 +105,25 @@ query($owner:String!, $name:String!, $prs:Int!, $issues:Int!, $nested:Int!) {
         reviewDecision
         mergeable mergeStateStatus
         commits(last:1) { nodes { commit { statusCheckRollup { state } } } }
-        reviewRequests(first:20) {
+        reviewRequests(first:$requests) {
           nodes {
             requestedReviewer {
               __typename
               ... on User { login }
+              ... on Bot { login }
               ... on Team { slug }
             }
           }
         }
         comments(last:$nested) { nodes { createdAt author { login } body } }
-        reviews(last:$nested) { nodes { submittedAt state author { login } body } }
+        reviews(last:$nested) { nodes { submittedAt state author { __typename login } body } }
+        verdicts: reviews(last:$nested, states:[APPROVED, CHANGES_REQUESTED, DISMISSED]) {
+          nodes { submittedAt state author { __typename login } }
+        }
         reviewThreads(last:$nested) {
           nodes {
             isResolved
-            comments(first:$nested) {
+            comments(last:$nested) {
               nodes { createdAt author { login } body path line }
             }
           }
@@ -151,16 +162,32 @@ def run(cmd, **kw):
     return proc.stdout.strip()
 
 
-def workspace_root():
-    """workspace_root from techne.toml (`~` expanded), or the parent of cwd when there is none
-    or the file cannot be read."""
+def named_checkout(name):
+    """Where a bare NAME is: the [[sisters]] entry by that name (its `path`, else
+    workspace_root/NAME, from techne_config), else workspace_root/NAME, else NAME beside the
+    current folder when techne.toml has no workspace_root or cannot be read. Only that entry is
+    read, so a malformed entry elsewhere changes nothing; when it is the one malformed, catchup
+    stops and says why rather than guess a folder that may hold another clone."""
+    root = Path.cwd().parent
     try:
         cfg = tc.load(TECHNE_TOML)
-        root = tc.workspace_root(cfg) if cfg else None
     except tc.ConfigError as exc:
         print(f"catchup: {exc}; looking for repos beside the current folder", file=sys.stderr)
-        root = None
-    return root or Path.cwd().parent
+        return root / name
+    if cfg is None:
+        return root / name
+    try:
+        sister = tc.entry_named(cfg, name, TECHNE_TOML)
+    except tc.ConfigError as exc:
+        sys.exit(f"catchup: {exc}. Fix that entry in {TECHNE_TOML}, or pass owner/name.")
+    own = tc.own_path(sister) if sister else None
+    if own is not None:  # the sister's own path needs nothing else from techne.toml
+        return own
+    try:
+        root = tc.workspace_root(cfg) or root
+    except tc.ConfigError as exc:
+        print(f"catchup: {exc}; looking for repos beside the current folder", file=sys.stderr)
+    return root / name
 
 
 def git_root(path):
@@ -223,7 +250,7 @@ def resolve_repo(name):
         elif "/" in name:
             return name, None  # owner/name, not a path on this machine
         else:
-            candidates.append(workspace_root() / name)
+            candidates.append(named_checkout(name))
     else:
         candidates.append(Path.cwd())
     for path in candidates:
@@ -240,26 +267,38 @@ def resolve_repo(name):
     )
 
 
-def graphql(owner, name, prs, issues):
-    out = run(
-        [
-            "gh",
-            "api",
-            "graphql",
-            "-f",
-            f"query={QUERY}",
-            "-F",
-            f"owner={owner}",
-            "-F",
-            f"name={name}",
-            "-F",
-            f"prs={prs}",
-            "-F",
-            f"issues={issues}",
-            "-F",
-            f"nested={NESTED_PAGE}",
-        ]
+def _accepted_again(reason):
+    """When a used-up rate limit resets, as a sentence, or "" when GitHub does not say.
+
+    Read from a refused answer's own headers: `gh api rate_limit` can show thousands of points
+    left meanwhile. A secondary limit says how long to wait, and asking again prolongs it.
+    """
+    if "secondary" in reason:
+        return ""
+    probe = ["gh", "api", "-i", "graphql", "-f", "query={viewer{login}}"]
+    answer = subprocess.run(probe, capture_output=True, text=True).stdout
+    reset = re.search(r"(?im)^x-ratelimit-reset: *(\d+)", answer)
+    if not reset:
+        return ""
+    return (
+        datetime.fromtimestamp(int(reset[1]))
+        .astimezone()
+        .strftime(" GitHub accepts queries again at %H:%M %Z.")
     )
+
+
+def graphql(owner, name, prs, issues, nested):
+    given = {"owner": owner, "name": name, "prs": prs, "issues": issues}
+    given |= {"nested": nested, "requests": REQUESTS_PAGE}
+    fields = [arg for k, v in given.items() for arg in ("-F", f"{k}={v}")]
+    try:
+        out = run(["gh", "api", "graphql", "-f", f"query={QUERY}", *fields])
+    except SystemExit as exc:
+        _, failed, reason = str(exc).rpartition(" failed: ")
+        if not failed:
+            raise
+        again = _accepted_again(reason) if "rate limit" in reason else ""
+        sys.exit(f"catchup: GitHub refused the query: {reason}{again}")  # without its 60 lines
     payload = json.loads(out)
     if payload.get("errors"):
         sys.exit(
@@ -269,6 +308,24 @@ def graphql(owner, name, prs, issues):
     if repo is None:
         sys.exit(f"catchup: repository {owner}/{name} not found or not visible to this token")
     return repo
+
+
+def scan(owner, name, prs, issues):
+    """The repo, the page sizes it was read with, and why they are smaller than asked, if so.
+
+    A query GitHub finds too heavy is asked once more with smaller pages. Any other failure, and
+    a second one, stops the sweep with its reason. So does a rate limit, which smaller pages do
+    not lift.
+    """
+    pages = {"prs": prs, "issues": issues, "nested": NESTED_PAGE}
+    try:
+        return graphql(owner, name, **pages), pages, None
+    except SystemExit as exc:
+        refused = TOO_MUCH.search(str(exc))
+        if not refused:
+            raise
+    pages = {page: max(1, size // 2) for page, size in pages.items()}
+    return graphql(owner, name, **pages), pages, refused[0]
 
 
 def first_line(body, limit=200):
@@ -472,6 +529,73 @@ def _review_request(pr, me):
     }
 
 
+def _reviewers(pr):
+    """What each reviewer last said, oldest first: facts to read, not a verdict on the PR.
+
+    `reviewDecision` can be null or REVIEW_REQUIRED while someone asks for changes, and GitHub's
+    own `latestReviews` drops a reviewer who was asked again, so this reads the raw reviews.
+
+    A comment does not replace an approval or a request for changes; `commented_since` has the
+    time of the latest one after it, in a review or in the conversation. The author's replies to
+    inline comments arrive as reviews and are left out, as is the viewer's own pending review.
+    Deleted accounts all have a null author, so each of their reviews is an entry of its own
+    rather than one answering for another.
+    """
+    author = (pr.get("author") or {}).get("login")
+    asked = {(n.get("requestedReviewer") or {}).get("login") for n in pr["reviewRequests"]["nodes"]}
+    comments = [r for r in pr["reviews"]["nodes"] if r["state"] == "COMMENTED"]
+    ordered = sorted(pr["verdicts"]["nodes"] + comments, key=lambda r: r["submittedAt"])
+    latest = {}
+    for n, review in enumerate(ordered):
+        who = review.get("author") or {}
+        login = who.get("login")
+        if login and login == author:
+            continue
+        before = latest.get(login)
+        if review["state"] == "COMMENTED" and before and before["state"] != "COMMENTED":
+            before["commented_since"] = review["submittedAt"]
+            continue
+        latest[login or n] = {
+            "who": login or "ghost",
+            "bot": who.get("__typename") == "Bot",
+            "state": review["state"],
+            "when": review["submittedAt"],
+            "commented_since": None,
+            "re_requested": bool(login) and login in asked,
+        }
+    for comment in pr["comments"]["nodes"]:
+        entry = latest.get((comment.get("author") or {}).get("login"))
+        if entry and comment["createdAt"] > (entry["commented_since"] or entry["when"]):
+            entry["commented_since"] = comment["createdAt"]
+    return sorted(latest.values(), key=lambda r: r["when"])
+
+
+def _cut_off(repo, nested):
+    """Every scanned item, of any kind and state, with a list whose page came back full: an
+    older entry of it may be missing from everything the sweep reports."""
+    sizes = {
+        "comments": nested,
+        "reviews": nested,
+        "verdicts": nested,
+        "reviewThreads": nested,
+        "reviewRequests": REQUESTS_PAGE,
+    }
+
+    def full(node):
+        lists = [k for k, size in sizes.items() if k in node and len(node[k]["nodes"]) >= size]
+        threads = node.get("reviewThreads", {}).get("nodes", [])
+        long = any(len(t["comments"]["nodes"]) >= nested for t in threads)
+        return [*lists, "reviewThreads"] if long and "reviewThreads" not in lists else lists
+
+    items = [("pr", n) for n in repo["pullRequests"]["nodes"]]
+    items += [("issue", n) for n in repo["issues"]["nodes"]]
+    return [
+        {"item_type": kind, **{k: n[k] for k in ("number", "state", "title", "url")}, "lists": cut}
+        for kind, n in items
+        if (cut := full(n))
+    ]
+
+
 def _tally_states(nodes):
     """Count nodes by state, so a scan total is never read as an open count."""
     tally = {}
@@ -595,7 +719,7 @@ def main():
         "--max-events",
         type=int,
         default=MAX_EVENTS,
-        help="cap on returned events; items addressed to you are always kept",
+        help="cap on returned events; the cap never drops one addressed to you",
     )
     args = ap.parse_args()
 
@@ -610,7 +734,7 @@ def main():
     )
     me = run(["gh", "api", "user", "--jq", ".login"])
 
-    repo = graphql(owner, name, args.prs, args.issues)
+    repo, pages, refused = scan(owner, name, args.prs, args.issues)
     events = collect(repo, me)
 
     # Items the user opened: activity on these is relevant even without a mention.
@@ -643,7 +767,7 @@ def main():
 
     pr_nodes = repo["pullRequests"]["nodes"]
     mergeable_unresolved = _settle_mergeable(slug, pr_nodes)
-    truncated = len(pr_nodes) >= args.prs or len(repo["issues"]["nodes"]) >= args.issues
+    truncated = len(pr_nodes) >= pages["prs"] or len(repo["issues"]["nodes"]) >= pages["issues"]
 
     json.dump(
         {
@@ -653,6 +777,8 @@ def main():
             "anchor_source": source,
             "window_capped": capped,
             "truncated": truncated,
+            "cut_off": _cut_off(repo, pages["nested"]),
+            "scan_reduced": {"because": refused, "pages": pages} if refused else None,
             "nested_clones": nested,
             "mergeable_unresolved": mergeable_unresolved,
             "counts": {
@@ -663,8 +789,8 @@ def main():
                 "scanned_prs_by_state": _tally_states(pr_nodes),
                 "scanned_issues": len(repo["issues"]["nodes"]),
                 "scanned_issues_by_state": _tally_states(repo["issues"]["nodes"]),
-                "pr_cap": args.prs,
-                "issue_cap": args.issues,
+                "pr_cap": pages["prs"],
+                "issue_cap": pages["issues"],
                 "viewer_reviews_in_scan": _viewer_reviews(pr_nodes, me),
                 "viewer_permission": repo.get("viewerPermission"),
             },
@@ -681,7 +807,7 @@ def main():
                     "mergeStateStatus": p.get("mergeStateStatus"),
                     "checks": _checks_state(p),
                     **_review_request(p, me),
-                    "reviews": len(p["reviews"]["nodes"]),
+                    "reviewers": _reviewers(p),
                     "unresolved_threads": sum(
                         1 for t in p["reviewThreads"]["nodes"] if not t.get("isResolved")
                     ),

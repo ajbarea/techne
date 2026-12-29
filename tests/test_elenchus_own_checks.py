@@ -39,7 +39,7 @@ import own_checks  # noqa: E402  # ty: ignore[import-not-found]
         "mutation/equivalent.toml",
         "REVIEW.md",
         "docs/sub/conftest.py",
-        # Files these repos use today.
+        # Files these repos use.
         ".gitlab-ci.yml",
         "ruff.toml",
         ".gitleaks.toml",
@@ -67,7 +67,7 @@ import own_checks  # noqa: E402  # ty: ignore[import-not-found]
         "CODEOWNERS",
         "build/rules.mk",
         ".golangci.yml",
-        # Root tool config no name rule lists (round 6: a lowered lighthouse budget).
+        # Root tool config no name rule lists (a lowered lighthouse budget).
         ".lighthouserc.json",
         ".prettierignore",
         ".prettierrc.json",
@@ -76,7 +76,7 @@ import own_checks  # noqa: E402  # ty: ignore[import-not-found]
         "renovate.json",
         "lefthook.yml",
         ".secrets.baseline",
-        # Root code that configures tools (round 7).
+        # Root code that configures tools.
         "vitest.setup.ts",
         ".eslintrc.js",
         ".prettierrc.js",

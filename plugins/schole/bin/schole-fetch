@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Modules with new or changed course files: schole-fetch --list [--classes DIR] [--record]
+# Modules with new or changed course files: schole-fetch --list|--download [--classes DIR] [--record] [--dry-run]
 set -euo pipefail
 command -v uv >/dev/null 2>&1 || {
   printf 'schole needs uv, which is not on PATH.\n  fix: curl -LsSf https://astral.sh/uv/install.sh | sh\nOpen a new terminal, then run this command again.\n' >&2

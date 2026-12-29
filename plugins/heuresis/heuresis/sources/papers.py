@@ -68,6 +68,9 @@ class Arxiv:
     def search(self, query: str, limit: int) -> list[Record]:
         return _records(S.arxiv_search(query, limit=limit))
 
+    def left_out(self, query: str) -> list[str]:
+        return S.arxiv_left_out(query)
+
     def evidence(self, record: Record) -> str | None:
         return None  # Atom XML at evidence_url; verify extracts its text
 

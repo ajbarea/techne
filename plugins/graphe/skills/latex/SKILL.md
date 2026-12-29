@@ -17,9 +17,11 @@ made below and the runner is in this skill.
 ## Write it plain first
 
 Before drafting or revising the document's prose, read `<plugin-root>/_shared/plain-prose.md`
-and write to it: one claim per sentence, counts rather than qualities, no
-restating lines, and every number and summary checked against its source. A
-draft that needs a separate concision pass was written in the wrong register.
+and write to it: sections that open with what they are for, paragraphs that
+say why before what, one claim per sentence inside them, counts rather than
+qualities, no restating lines, and every number and summary checked against
+its source. A draft that needs a separate concision pass was written in the
+wrong register.
 
 Set the length budget before the first sentence, and declare it on one comment
 line of the root `.tex`: `% budget: 4 pages`, `% budget: 3000 words`, or both
@@ -77,6 +79,10 @@ skipped on the run where it mattered.
 | BLOCK | `budget` | The PDF is over the declared budget, or the budget line cannot be read. Pages count the whole PDF; words come from the source through `texcount` (needs it on PATH), bibliography left out, as Overleaf counts. The root and the files it loads by `\input` or `\include` have their `\iffalse` and `comment` blocks left out, which Overleaf's count keeps; files that the `import` or `subfiles` packages load are followed by `texcount` itself, which counts their hidden blocks. |
 | REVIEW | `budget` | No budget declared in the root `.tex`, or a declared limit cannot be measured (the PDF's pages cannot be counted or `texcount` is missing for a word limit). When the build failed and left an old PDF, the PDF checks (including the budget) are skipped. |
 | REVIEW | `prose` | Patterns from the `prose-patterns` block of `_shared/plain-prose.md`, plus sentences over 40 words. `--no-prose` skips it. |
+| REVIEW | `cohesion` | Read from the source: a section split into parts whose opening is under two sentences or 40 words (`no-opening`), and three or more headed blocks in a row where fewer than half give a reason in their first sentence (`bare-run`). A headed block opens with `\paragraph`, or, outside a list, a bold, italic or small-caps run of up to eight words ending in `.` or `:` (`\textbf{Context.}`, `{\bf Context.}`, or a heading macro whose body is such a run). Accepted papers have some of each, so each is a look, not a verdict. `--no-prose` skips it. A document where no `\section` was read (sections loaded by `\import` or `\subfile`) gets an INFO line, not a pass. |
+| WARN | `cohesion` | `list-profile`: two of three measures (sections with no opening, sentences inside headed blocks, numbers per sentence) above every accepted paper in `_shared/cohesion-calibration.csv`. Rewrite the flagged sections as connected paragraphs before submitting. |
+| BLOCK | `lessons` | A heading in `VENUE.md` or `FEEDBACK.md` beside the source that records a decision, feedback, a grade or reviews, with no `Lesson: <slug>` line naming a lesson in `_shared/lessons/`, `Lesson: pending <slug> (owner/repo#N)` naming the issue or PR that adds it, or `Lesson: none (why)`. A `FEEDBACK.md` with no such heading is one judgment. Only a heading that names how judging works and nothing more ("Review process", "Decision dates", "Grading rubric") is skipped; a lesson under a judgment covers its subsections. Record the lesson with `/techne:lessons`, then name it. |
+| REVIEW | `lessons` | A `pending` lesson not yet in `_shared/lessons/` (once it ships, the line BLOCKs until `pending` is replaced by the slug), or a heading that may record a judgment ("Outcomes", "Comments from the editor", a document title) with no `Lesson:` line. Write each judgment under a `##` heading that starts with what it is: Decision, Reviews, Grade or Feedback. |
 
 `--markers`, `--overfull-pt` and `--engine` move the thresholds. Read the
 `## latex` section of `<repo>/.claude/skill-context.md` (`bash "<plugin-root>/_shared/skill_context.sh" <target>` prints it) for per-repo marker

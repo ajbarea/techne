@@ -81,7 +81,7 @@ a.skill-card:hover {
 
 /* Skill Card Title */
 .skill-card .skill-name {
-  font-family: var(--md-code-font, "JetBrains Mono"), monospace;
+  font-family: var(--md-code-font-family);
   font-size: 1rem;
   font-weight: 700;
   color: var(--link-color);

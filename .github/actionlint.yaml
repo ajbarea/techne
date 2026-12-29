@@ -3,6 +3,9 @@ self-hosted-runner:
     - ubuntu-26.04
 
 paths:
+  .github/workflows/cleanup-weekly.yml:
+    ignore:
+      - 'specifying action "\$/.*" in invalid format'
   .github/workflows/mutation.yml:
     ignore:
       - 'specifying action "\$/.*" in invalid format'

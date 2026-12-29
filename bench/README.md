@@ -22,7 +22,7 @@ For each case: the median wall time of the floor and of the hook, their ratio, t
 
 A case is judged by its ratio to the floor, so a faster or slower machine moves both sides. Both summaries must use the same python3 minor version, since a faster-starting python3 has a lower floor.
 
-A growth of the wall-clock ratio past 1.15x fails. When both summaries have instruction counts, a growth of the instruction ratio past 1.05x fails too. Instructions alone would miss a hook that now waits on a lock, a sleep or the network, since waiting retires no instructions. GitHub's runners do not count instructions, so against `baseline-ci.json` only wall time is checked. The wall threshold comes from twelve `bench` workflow runs on five CPU models (2026-11-04); the baseline is the per-case median of the seven whose summaries were kept; the instruction threshold from repeated runs on AJ's PC (WSL2, 30 runs per case):
+When both summaries count instructions (two runs on one machine can), an instruction ratio grown past 1.05x fails and wall time is shown: interleaved local runs move it past 1.15x. A hook that now waits retires no more instructions; the per-PR latency budgets and this weekly CI run catch it: GitHub's runners count no instructions, so against `baseline-ci.json` a wall-clock ratio grown past 1.15x fails. The wall threshold comes from twelve `bench` workflow runs on five CPU models (2026-11-04); the baseline is the per-case median of the seven whose summaries were kept; the instruction threshold from repeated runs on AJ's PC (WSL2, 30 runs per case):
 
 | Ratio | Largest spread of any case |
 |---|---|
@@ -32,7 +32,7 @@ A growth of the wall-clock ratio past 1.15x fails. When both summaries have inst
 | Wall clock, AJ's PC, python3 3.12 | 1.09x |
 | Wall clock, AJ's PC, python3 3.14 | 1.71x (one run of one case; the next largest was 1.16x) |
 
-1.05x leaves room for a different CPU or C library picking other code paths. 1.15x is three times the slowest run's distance above the baseline and, a test checks, below every case's per-PR budget. A busy local machine moves more: rerun a wall-only failure, or pass `--wall-threshold` to `bench/compare.py`.
+1.05x leaves room for a different CPU or C library picking other code paths. 1.15x is three times the slowest run's distance above the baseline and, a test checks, below every case's per-PR budget. A busy machine moves more: rerun a wall-only failure, or pass `--wall-threshold` to `bench/compare.py`.
 
 ## Refreshing the baseline
 

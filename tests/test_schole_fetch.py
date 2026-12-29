@@ -139,7 +139,7 @@ def course_site(toc_status=200, toc=None):
                 "PagingInfo": {"HasMoreItems": False},
             }
         ),
-        "/d2l/api/le/1.30/7/content/toc": (toc_status, json.dumps(toc or TOC)),
+        f"{d2l.LE}/7/content/toc": (toc_status, json.dumps(toc or TOC)),
     }
     seen: list[str] = []
 
@@ -157,7 +157,7 @@ def test_list_only_reads_the_enrollments_and_the_toc(tmp_path):
     lines, state = fetch.list_lines(get, "", {"7": SEEN}, tmp_path)
     assert seen == [
         "/d2l/api/lp/1.30/enrollments/myenrollments/?orgUnitTypeId=3&pageSize=200",
-        "/d2l/api/le/1.30/7/content/toc",
+        f"{d2l.LE}/7/content/toc",
     ]
     assert lines[0] == "COURSE Sample Course :: repo abcd111-ml :: 1 modules with changes"
     assert lines[1] == (

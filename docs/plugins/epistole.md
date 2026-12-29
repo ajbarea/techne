@@ -54,7 +54,7 @@ The MCP server's tools appear as `mcp__plugin_epistole_epistole__<tool>`.
 | `create_draft` | Creates a draft in an account, optionally as a reply, with attachments from your allowed folders. A new draft gets the account's Gmail signature; a reply does not. |
 | `update_draft` | Replaces a draft's content and keeps its thread. |
 | `download_attachment` | Saves an attachment into your download folder. Never overwrites a file. |
-| `send_draft` | Sends a draft after you approve it. |
+| `send_draft` | Sends a draft after you approve it. Takes the approved text as `body`, and refuses a draft that is anything else, showing both texts. |
 
 Every id is account-qualified (`alias:id`), and a tool refuses an id whose account differs from the `account` you named.
 
@@ -93,6 +93,7 @@ epistole runs on your computer and sends nothing to its author. Read the [episto
 
 ## Troubleshooting
 
+- **`send_draft` says the draft was not sent.** The draft is not what epistole writes for the approved text. If you edited it in Gmail, send it from Gmail, or have Claude call `update_draft` with the text you approved and then `send_draft`. If you did not, an older version was probably saved over it, or your Gmail signature changed since: `update_draft` fixes both.
 - **`/mcp` shows epistole failed, or the `accounts` tool is missing.** The server starts through `uv`. Run `command -v uv`; if it prints nothing, install uv with `curl -LsSf https://astral.sh/uv/install.sh | sh`, then restart Claude Code, because the server takes its PATH from the session that starts it. If uv is installed, the first start was probably still downloading packages: reconnect epistole from `/mcp`.
 - **An account `needs login`.** Run `!epistole-login <alias>`. Google stops honoring a token when you change your password, when it goes unused for 6 months, or when an administrator revokes the app.
 - **Sign-in ends on a page saying access is blocked (`Error 400: admin_policy_enforced`).** An administrator limits third-party access to Gmail. Only the administrator can fix that, or use a personal account.
