@@ -6,7 +6,7 @@ import base64
 import mimetypes
 import os
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from email.message import EmailMessage
 from email.utils import getaddresses
 from html import escape
@@ -21,16 +21,27 @@ MAX_REFERENCES = 20
 MAX_RECIPIENTS = 500
 MAX_PATH_CHARS = 4096
 MAX_MIME_DEPTH = 50
+MAX_FETCHES = 20  # text parts of one mail read by attachment id
 
 # How far an attribution ("On <date>, <name> wrote:") runs when mail programs wrap it.
 ATTRIBUTION_LINES = 3
 ATTRIBUTION_CHARS = 500  # a longer line is not one
-WRAP_AT = 60  # no mail program wraps a line that would have been shorter than this
-_DATED = re.compile(  # an address, a time or a whole date; "the 2026 budget" is none
-    r"@|\d:\d\d|\d[/.-]\d+[/.-]\d|\d [^\W\d]+\.?,? \d{4}|[^\W\d]\.? \d{1,2},? \d{4}"
+# The words of an attribution's date, and what the date must hold: a day, a month and a year.
+_WHEN = re.compile(
+    r"(?i)(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+    r"|\d{1,4}(?:st|nd|rd|th|\.)?|\d+(?:[/.-]\d+){2}\.?|\d\d?[:.]\d\d(?:[:.]\d\d)?(?:am|pm)?"
+    r"|at|[ap]\.?m\.?|(?:utc|gmt)?[+-]\d[\d:]*|utc|gmt|[ecmp][ds]t"
 )
-_BY_ADDRESS = re.compile(r"@[^\s@]+\s+wrote:\s*$")
-_TIME = re.compile(r"\d[:.]\d\d")
+_DATE = re.compile(
+    r"(?i)\d[/.-]\d+[/.-]\d|\d(?:st|nd|rd|th|\.)? [a-z]{3,9}\.?,? \d{4}"
+    r"|[a-z]{3,9}\.? \d\d?(?:st|nd|rd|th)?,? \d{4}"
+)
+_NAME_PARTS = {  # words of a name that start with a small letter
+    *("al", "bin", "da", "de", "del", "den", "der", "di", "du", "el", "la", "le", "van"),
+    *("via", "von", "y"),
+}
+_PRONOUNS = re.compile(r"\(\w+(?:/\w+)+\)")
+_TYPED = re.compile(r">+[^\s>]")  # a quote mark with no space after it
 _LINE_END = re.compile(r"\r\n|\r|\n")  # splitlines() also breaks at \x85, \u2028 and others
 # _Text marks where a blockquote starts and ends with these, each on a line of its own. CITE is
 # the start of one that mail programs write around a quote, not around an indented passage.
@@ -267,11 +278,31 @@ def _drop_unclosed(html: str) -> str:
     return html
 
 
+def _is_attribution(text: str) -> bool:
+    """Whether text is "On <date>, <name or address> wrote:" and nothing else. It is trimmed
+    without a word, so a sentence of the sender's own must not pass: every word has to belong
+    to a date or a name."""
+    words = text.split()
+    if len(words) < 4 or words[0] != "On" or words[-1] != "wrote:":
+        return False
+    at = 1
+    while _WHEN.fullmatch(words[at].rstrip(",")):  # stops at "wrote:"
+        at += 1
+    who = words[at:-1]
+    return bool(who and _DATE.search(" ".join(words[1:at])) and all(map(_in_a_name, who)))
+
+
+def _in_a_name(word: str) -> bool:
+    if "@" in word or _PRONOUNS.fullmatch(word.rstrip(",")):
+        return True
+    word = word.strip("\"'()[]<>,")
+    if word == "I" or word.endswith(("!", "?", ":", ";")):
+        return False
+    return not word[:1].islower() or word in _NAME_PARTS
+
+
 def _attribution_lines(lines: list[str]) -> int:
-    """How many of the last lines are an attribution ("On <date>, <name> wrote:"); 0 for none.
-    What the sender wrote above a quote must not pass for one, so it needs a date or an address,
-    and one over several lines needs a time, an address at its end and a first line as long as
-    mail programs leave it."""
+    """How many of the last lines are an attribution, which mail programs may wrap; 0 for none."""
     lines = lines[-ATTRIBUTION_LINES:]
     if not lines or not lines[-1].rstrip().endswith("wrote:"):
         return 0
@@ -282,17 +313,7 @@ def _attribution_lines(lines: list[str]) -> int:
         if not first:
             return 0
         if first.startswith("On "):
-            if count == 1:
-                return int(bool(_DATED.search(first)))
-            whole = " ".join(lines[-count:])
-            wrapped = len(first) + 1 + len(lines[1 - count].split()[0]) > WRAP_AT
-            real = (
-                wrapped
-                and _BY_ADDRESS.search(whole)
-                and _TIME.search(whole)
-                and first[-1] not in ".!?:;"
-            )
-            return count if real else 0
+            return count if _is_attribution(" ".join(lines[-count:])) else 0
     return 0
 
 
@@ -300,7 +321,8 @@ def _mark_quotes(text: str) -> str:
     """Start each line of an HTML quote with "> ", as plain text does. A blockquote is a quote
     right after an attribution; any other is an indented passage, until a quote has been seen:
     then one that a mail program wrote is the next piece of it, split around an answer. One that
-    is never closed stays unmarked, since its end is unknown."""
+    is never closed stays unmarked, since its end is unknown. In a mail with such a quote, a ">"
+    outside it was typed by the sender, and gets a space before it, as in RFC 3676."""
     kept: list[str] = []
     last = -1  # the last line with text outside a quote
     depth = 0
@@ -323,9 +345,11 @@ def _mark_quotes(text: str) -> str:
                 quote, seen, last = None, True, -1
             depth -= 1  # only compared, so a stray end tag does no harm
         else:
-            kept.append(line)
+            kept.append(" " + mark if quote is None and mark.startswith(">") else line)
             if mark and quote is None:
                 last = len(kept) - 1
+    if not seen:  # the mail's quotes, if any, are lines that start with ">"
+        kept = [ln[1:] if ln.startswith(" >") else ln for ln in kept]
     return "\n".join(kept)
 
 
@@ -336,7 +360,9 @@ def _html_to_text(html: str) -> str:
     text = _LINE_END.sub("\n", "".join(parser.out).replace("\xa0", " "))
     text = re.sub(r"[ \t]+", " ", text)
     text = _mark_quotes(text)
-    return re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", text).strip()
+    text = re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", text).rstrip()
+    shown = text.lstrip()
+    return f" {shown}" if shown.startswith(">") and text.endswith(f" {shown}") else shown
 
 
 def _decode(part: dict, fetch: Callable[[str], bytes]) -> str:
@@ -351,18 +377,6 @@ def _decode(part: dict, fetch: Callable[[str], bytes]) -> str:
         return raw.decode(charset, "replace")
     except (LookupError, UnicodeError):
         return raw.decode("utf-8", "replace")
-
-
-def _texts(payload: dict, mime_type: str, depth: int = 0) -> Iterator[dict]:
-    """The unnamed parts of this type that have text, or an id to fetch it with."""
-    if payload.get("filename") or payload.get("mimeType") == "message/rfc822":
-        return
-    body = payload.get("body", {})
-    if payload.get("mimeType") == mime_type and (body.get("data") or body.get("attachmentId")):
-        yield payload
-    elif depth < MAX_MIME_DEPTH:
-        for part in payload.get("parts", []):
-            yield from _texts(part, mime_type, depth + 1)
 
 
 def attachments(payload: dict, depth: int = 0) -> list[dict]:
@@ -386,48 +400,125 @@ def attachments(payload: dict, depth: int = 0) -> list[dict]:
     return found
 
 
-def _is_unnamed_file(part: dict) -> bool:
-    """Whether this part is a file sent without a name: Gmail gives its id and no text."""
+def _is_file(part: dict) -> bool:
+    """Whether this unnamed part was sent as a file: Gmail gives its id and no text."""
     kind = headers(part).get("content-disposition", "").strip().lower()
-    return kind.startswith("attachment") and not part["body"].get("data")
+    return kind.startswith("attachment") and not part.get("body", {}).get("data")
 
 
-def body_text(payload: dict, fetch: Callable[[str], bytes] = lambda _: b"") -> str:
-    """The message's text, plain before HTML. Gmail may send a part as an attachment id in place
-    of its data; fetch gets the bytes for one, or b"" when it cannot."""
-    for unnamed_file in (False, True):  # a file is read only when there is no other text
-        for kind in ("text/plain", "text/html"):
-            parts = (p for p in _texts(payload, kind) if _is_unnamed_file(p) is unnamed_file)
-            if (part := next(parts, None)) is None:
-                continue
-            text = _decode(part, fetch)
-            if kind == "text/html":
-                text = _html_to_text(text)
-            if text.strip():
-                return text
-    return ""
+def _text_kind(part: dict, depth: int = 0) -> str:
+    """The type of the first text in this part; "" for none."""
+    kind = part.get("mimeType", "")
+    if kind in ("text/plain", "text/html"):
+        return "" if part.get("filename") or _is_file(part) else kind
+    if kind == "message/rfc822" or depth >= MAX_MIME_DEPTH:
+        return ""
+    return next(filter(None, (_text_kind(p, depth + 1) for p in part.get("parts", []))), "")
 
 
-def _is_quoted(line: str) -> bool:
-    return line.startswith((">", " >"))
+class _Body:
+    """The texts of one mail, in order, and the size of each part that is left out."""
+
+    def __init__(self, fetch: Callable[[str], bytes]) -> None:
+        self.fetch = fetch
+        self.fetches = 0
+        self.left: list[int] = []
+        self.files: list[dict] = []  # unnamed files, read only when there is no other text
+
+    def leave(self, part: dict) -> list[tuple[str, str]]:
+        self.left.append(part.get("body", {}).get("size", 0))
+        return []
+
+    def leaf(self, part: dict) -> list[tuple[str, str]]:
+        kind, body = part["mimeType"], part.get("body", {})
+        if not body.get("data"):
+            if not body.get("attachmentId"):
+                return self.leave(part) if body.get("size") else []
+            if self.fetches >= MAX_FETCHES:
+                return self.leave(part)
+            self.fetches += 1
+        text = _decode(part, self.fetch)
+        if kind == "text/html":
+            text = _html_to_text(text)
+        return [(kind, text)] if text.strip() else []
+
+    def read(self, part: dict, depth: int = 0) -> list[tuple[str, str]]:
+        """The type and text of each text in this part. A part Gmail lists as an attachment is
+        named in the answer, so it is no loss; any other text is shown or counted."""
+        kind, body = part.get("mimeType", ""), part.get("body", {})
+        if depth > MAX_MIME_DEPTH or kind == "message/rfc822":
+            return self.leave(part)
+        if part.get("filename") and body.get("attachmentId"):
+            return []
+        if kind.startswith("text/"):
+            if part.get("filename") or kind not in ("text/plain", "text/html"):
+                return self.leave(part)
+            if _is_file(part) and body.get("attachmentId"):
+                self.files.append(part)
+                return []
+            return self.leaf(part)
+        parts = part.get("parts", [])
+        if kind != "multipart/alternative":
+            return [text for p in parts for text in self.read(p, depth + 1)]
+        # One of the forms of the same text: plain, else HTML, else any other.
+        forms: dict[str, list[dict]] = {"text/plain": [], "text/html": [], "text/": [], "": []}
+        for p in parts:
+            other = "text/" if p.get("mimeType", "").startswith("text/") else ""
+            forms[_text_kind(p, depth + 1) or ("" if _is_file(p) else other)].append(p)
+        extra = forms.pop("")  # not another form: an attached mail, a file
+        found: list[tuple[str, str]] = []
+        for form in forms.values():
+            found = found or [text for p in form for text in self.read(p, depth + 1)]
+        return found + [text for p in extra for text in self.read(p, depth + 1)]
+
+
+def body_text(
+    payload: dict,
+    fetch: Callable[[str], bytes] = lambda _: b"",
+    left_out: list[int] | None = None,
+) -> str:
+    """Every text of the message, in order; of a text sent as plain and HTML, the plain one.
+    Gmail may send a part as an attachment id in place of its data; fetch gets the bytes for
+    one, or b"" when it cannot. left_out receives the size of each part that is not shown."""
+    body = _Body(fetch)
+    found = body.read(payload)
+    for part in body.files:
+        found += body.leave(part) if found else body.leaf(part)
+    if left_out is not None:
+        left_out += body.left
+    texts: list[str] = []
+    before = ("", "")
+    for kind, text in found:
+        same = "".join(text.split())
+        if before[0] in (kind, "") or before[1] != same:  # some programs send both side by side
+            texts.append(text)
+        before = (kind, same)
+    if len(texts) < 2:
+        return "".join(texts)
+    return "\n\n".join(text.strip("\r\n") for text in texts)
 
 
 def split_quoted(text: str) -> tuple[str, int]:
-    """text without its quoted lines (">") and the attributions above them, and how many
-    characters a reader should be told are missing. That is 0 for the usual reply, which has
-    the sender's text and then a quote with its attribution to the end."""
+    """text without its quoted lines and the attributions above them, and how many characters a
+    reader should be told are missing. That is 0 for the usual reply, which has the sender's
+    text and then one quote with its attribution to the end. A quoted line starts with ">" in
+    its first column: format=flowed mail sends a ">" the sender typed as " >" (RFC 3676, 4.4),
+    and in other mail nothing tells it for certain, so a quote in two pieces or with two styles
+    of mark is not the usual one."""
     kept: list[str] = []
     last = -1  # the last line with text
-    removed = 0
-    after = None  # where the text after the first quote starts in kept
+    removed = pieces = 0
+    after = 0  # where the text after the first quote starts in kept
     opening: list[str] = []  # the first quote's first lines, without their marks
+    styles: set[bool] = set()
     above = in_quote = attributed = False
     for line in _LINE_END.split(text):
-        if not _is_quoted(line):
+        if not line.startswith(">"):
             if line.strip():
                 last = len(kept)
             elif in_quote:
-                continue  # the quote's own blank line stands in for these
+                in_quote = False
+                continue  # the quote's own blank line stands in for this one
             in_quote = False
             kept.append(line)
             continue
@@ -436,20 +527,25 @@ def split_quoted(text: str) -> tuple[str, int]:
             if count:
                 removed += sum(len(ln) + 1 for ln in kept[last + 1 - count : last + 1])
                 del kept[last + 1 - count :]
-            if after is None:
+            if not pieces:
                 attributed, above = bool(count), any(ln.strip() for ln in kept)
                 after = len(kept)
             if kept and kept[-1].strip():
                 kept.append("")
             in_quote = True
+            pieces += 1
         removed += len(line) + 1
-        if len(opening) < ATTRIBUTION_LINES and (inner := line.lstrip("> ")):
-            opening.append(inner)
+        inner = line.lstrip("> ")
+        if inner:
+            styles.add(bool(_TYPED.match(line)))
+            if len(opening) < ATTRIBUTION_LINES:
+                opening.append(inner)
     # Apple Mail puts the attribution inside the quote.
     attributed = attributed or any(
         _attribution_lines(opening[:n]) == n for n in range(1, len(opening) + 1)
     )
-    if attributed and above and not any(ln.strip() for ln in kept[after:]):
+    usual = attributed and above and pieces == 1 and len(styles) < 2
+    if usual and not any(ln.strip() for ln in kept[after:]):
         removed = 0
     return "\n".join(kept).strip(), removed
 

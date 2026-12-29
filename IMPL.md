@@ -1,8 +1,8 @@
 # epistole shows a reply written below or between quotes
 
-Branch `headless-techne-replies`, one PR to techne. Closes #733.
+Branch `headless-techne-replies`, PR #735. Closes #733 and #736.
 
-- Done: `read_thread` trims only quoted lines, notes any trimming that is not a quote at the end of a reply, and fetches a text part Gmail sends as an attachment id. A 400 names a step the tool has, and a cut row of `search` says where the rest is.
+- Done: `read_thread` hides no line a person wrote without a line that says so. It trims only quotes and strict "On <date>, <name> wrote:" lines, shows every text part in order, counts the parts it leaves out, and stops fetching when the answer is full or the network fails. The tool's own lines stand outside the wrapper.
 - Next: CI green, a live check on a real account by the orchestrator, review, merge.
 - Verify: `uv run pytest -q tests/test_epistole_mime.py tests/test_epistole_server.py`, then `make lint` and `make guards`.
 

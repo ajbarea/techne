@@ -651,6 +651,13 @@ _SWEEP.update(
 )
 
 
+def _alternatives(depth: int, leaves: int) -> dict:
+    payload: dict = {"mimeType": "multipart/mixed", "parts": [{"mimeType": "image/png"}] * leaves}
+    for _ in range(depth):
+        payload = {"mimeType": "multipart/alternative", "parts": [payload]}
+    return payload
+
+
 _AT_SIGNS = f"On {'@' * 490}<br>{'@' * 499}<br>{'@' * 480} x wrote:"
 _SWEEP.update(
     {
@@ -684,6 +691,11 @@ _SWEEP.update(
         ),
         "trim-at-signs": lambda _: partial(
             mime.split_quoted, (_AT_SIGNS.replace("<br>", "\n") + "\n> q\n") * 600
+        ),
+        "mime-nested-alternatives": lambda _: partial(mime.body_text, _alternatives(50, 20_000)),
+        "mime-many-parts": lambda _: partial(
+            mime.body_text,
+            {"mimeType": "multipart/mixed", "parts": [_part("text/plain", "x")] * 50_000},
         ),
         "html-attributions-unclosed": lambda _: partial(
             mime.body_text, _html(f"<p>{_ATTR}</p><blockquote>x" * 16_000)
@@ -890,7 +902,6 @@ LONG_ATTR = ATTR.replace("Ann Example", "Ann Example-Longname-Writer (Example De
         ("New\n\n> " + LONG_ATTR.replace("<", "<\n> ") + "\n> old", "New", False),
         (f"New\n\n> old\n> {ATTR}\n>> older", "New", True),
         ("Begin forwarded message:\n\n> From: Ann\n> news", "Begin forwarded message:", True),
-        (f"New\n\n{ATTR}\n > old\n > older", "New", False),
         # Only a line end starts a line: these characters are inside the quoted one.
         (f"New\n\n{ATTR}\n> old\x85 and\u2028more\x0bof\x0cit\x1d", "New", False),
         # Another language: the quoted lines go, its attribution is kept, and a note is due.
@@ -923,7 +934,6 @@ LONG_ATTR = ATTR.replace("Ann Example", "Ann Example-Longname-Writer (Example De
                 "5.10.2026",
                 "10/5/26",
                 "2026-10-05",
-                "Mon 9:05",
             )
         ],
         ("Hi\nOn page 3 of it you wrote:\n> x", None, True),
@@ -1016,9 +1026,9 @@ _FILE = [{"name": "Content-Disposition", "value": " Attachment"}]
     "parts, asked, shown",
     [
         ([_by_id("text/plain")], ["A1"], "by id A1"),
-        ([_by_id("text/plain"), _part("text/html", "<p>html</p>")], ["A1"], "by id A1"),
+        ([_by_id("text/plain"), _part("text/html", "<p>html</p>")], ["A1"], "by id A1\n\nhtml"),
         ([_by_id("text/html")], ["A1"], "by id A1"),
-        ([_part("text/plain", "plain"), _by_id("text/html")], [], "plain"),
+        ([_part("text/plain", "plain"), _by_id("text/html")], ["A1"], "plain\n\nby id A1"),
         ([_part("text/plain", " "), _by_id("text/html")], ["A1"], "by id A1"),
         ([_by_id("text/plain", filename="notes.txt")], [], ""),  # a file the user can download
         ([_by_id("image/png")], [], ""),
@@ -1048,3 +1058,158 @@ def test_a_fetched_part_is_read_in_its_own_charset_and_a_failed_one_falls_back_t
     assert mime.body_text(_by_id("text/plain", headers=headers), lambda _: b"caf\xe9") == "café"
     parts = [_by_id("text/plain"), _part("text/html", "<p>html</p>")]
     assert mime.body_text({"mimeType": "multipart/alternative", "parts": parts}) == "html"
+
+
+# --- several text parts in one mail ----------------------------------------------------------
+
+_PNG = {"mimeType": "image/png", "filename": "a.png", "body": {"attachmentId": "P", "size": 5}}
+
+
+def _multi(kind: str, *parts: dict) -> dict:
+    return {"mimeType": f"multipart/{kind}", "parts": list(parts)}
+
+
+def _plain(body: str, **kw: Any) -> dict:
+    return {**_part("text/plain", body), **kw}
+
+
+_LEAF = {"mimeType": "text/calendar", "filename": "", "body": {"data": "aGk", "size": 2}}
+_MAIL = {"mimeType": "message/rfc822", "filename": "x.eml", "body": {"size": 7}}
+
+
+@pytest.mark.parametrize(
+    "payload, shown, left",
+    [
+        # Apple Mail: words, a picture, more words.
+        (_multi("mixed", _plain("one"), _PNG, _plain("two")), "one\n\ntwo", 0),
+        # A mailing list adds a plain footer to an HTML post.
+        (_multi("mixed", _html("<p>post</p>"), _plain("footer")), "post\n\nfooter", 0),
+        (
+            _multi("mixed", _multi("alternative", _plain("a"), _html("<p>b</p>")), _plain("f")),
+            "a\n\nf",
+            0,
+        ),
+        (
+            _multi("alternative", _plain("a"), _multi("mixed", _html("b"), _PNG, _html("c"))),
+            "a",
+            0,
+        ),
+        (_multi("alternative", _plain(" "), _multi("mixed", _html("b"), _html("c"))), "b\n\nc", 0),
+        (_multi("alternative", _html("<p>b</p>"), _plain("a")), "a", 0),
+        (_multi("alternative", _plain("a"), _plain("b"), _html("c")), "a\n\nb", 0),
+        # The same text twice, outside an alternative: one is shown.
+        (_multi("mixed", _plain("a  b\n"), _html("<p>a b</p>")), "a  b\n", 0),
+        (_multi("mixed", _plain("+1"), _html("<p>-1</p>")), "+1\n\n-1", 0),
+        (_multi("mixed", _plain("Yes"), _PNG, _plain("Yes")), "Yes\n\nYes", 0),
+        # What is left out is counted; a file Gmail lists is not, nor another form of the text.
+        (_multi("mixed", _plain("a"), _by_id("text/plain", headers=_FILE)), "a", 1),
+        (_multi("alternative", _plain("a"), _by_id("text/plain", headers=_FILE)), "a", 1),
+        (_multi("mixed", _plain("a"), _LEAF), "a", 1),
+        (_multi("alternative", _plain("a"), _LEAF), "a", 0),
+        (_multi("alternative", _LEAF), "", 1),
+        (_multi("alternative", _plain("a"), _MAIL), "a", 1),
+        (_multi("mixed", _plain("a"), _MAIL, _MAIL), "a", 2),
+        (_multi("mixed", _plain("a"), _plain("b", filename="b.txt")), "a", 1),
+        (_multi("mixed", _plain("a"), _by_id("text/plain", filename="b.txt"), _PNG), "a", 0),
+        ({"mimeType": "text/plain", "body": {"size": 40}}, "", 1),
+        (_nested(mime.MAX_MIME_DEPTH + 1, _part("text/plain", "deep")), "", 1),
+    ],
+)
+def test_every_text_part_is_shown_in_order_or_counted(payload, shown, left):
+    out: list[int] = []
+    assert mime.body_text(payload, lambda _: b"by id", out) == shown
+    assert len(out) == left
+
+
+def test_a_failed_or_blank_part_does_not_stop_the_next_one():
+    got = {"A1": b"", "A2": b" \n", "A3": b"third"}
+    parts = [_by_id("text/plain", aid) for aid in got]
+    assert mime.body_text(_multi("mixed", *parts), got.__getitem__) == "third"
+    files = [_by_id("text/plain", aid, headers=_FILE) for aid in got]
+    left: list[int] = []
+    assert mime.body_text(_multi("mixed", *files), got.__getitem__, left) == "third"
+    assert left == []
+
+
+def test_the_fetches_of_one_mail_are_bounded():
+    asked: list[str] = []
+    left: list[int] = []
+
+    def fetch(aid):
+        asked.append(aid)
+        return b"x"
+
+    parts = [_by_id("text/plain", f"A{n}") for n in range(mime.MAX_FETCHES + 3)]
+    mime.body_text(_multi("mixed", *parts), fetch, left)
+    assert len(asked) == mime.MAX_FETCHES and left == [9, 9, 9]
+
+
+@pytest.mark.parametrize(
+    "text, shown, noted",
+    [
+        # RFC 3676 sends a typed ">" at the start of a line as " >"; only column 0 is a quote.
+        (f"New\n\n{ATTR}\n> old\n\n >5 people is fine", "New\n\n >5 people is fine", True),
+        (f"New\n\n{ATTR}\n > old", f"New\n\n{ATTR}\n > old", False),
+        # A typed ">" in other plain text looks like a quote, so a line is due.
+        (f"New\n\n{ATTR}\n> old\n\n>5 people is fine", "New", True),
+        (f"New\n\n{ATTR}\n> old\n>5 people is fine", "New", True),
+        (f"New\n\n{ATTR}\n>old\n> 5 people is fine", "New", True),
+        (f"New\n\n{ATTR}\n> old\n\n> 5 people is fine", "New", True),
+        (f"New\n\n{ATTR}\n>old\n>\n>>older\n> >oldest", "New", True),
+        (f"New\n\n{ATTR}\n>old\n>\n>>older", "New", False),
+        # A sentence of the sender's own is never taken for an attribution.
+        *[
+            (f"Hi\n\n{own}\n> old", f"Hi\n\n{own}", True)
+            for own in (
+                "On Friday at 10:30 I will bring the signed contract to the office, as\n"
+                "bob@example.com wrote:",
+                "On 5 Jan 2026 at 10:00 I will bring the signed contract to the office, as\n"
+                "bob@example.com wrote:",
+                "On 5 Jan 2026 I agree with what Ann wrote:",
+                "On 5 Jan 2026 at 10:00 I will come, as Ann <ann@example.com> wrote:",
+                "On 5 Jan 2026 I wrote:",
+                "On 5 Jan 2026 we agreed with what Ann wrote:",
+                "On 5 Jan 2026 at 10:00 Ann <ann@example.com> called, as Bo wrote:",
+                "On 5 Jan 2026 Yes! Ann wrote:",
+                "On Friday at 10:30 Ann wrote:",
+                "On 5 Jan 2026 wrote:",
+            )
+        ],
+        # The shapes mail programs write.
+        *[
+            (f"New\n\n{line}\n> old", "New", False)
+            for line in (
+                "On Mon, Jan 5, 2026 at 10:00\u202fAM Ann Example <ann@example.com> wrote:",
+                "On Jan 5, 2026, at 10:00 AM, Ann van der Example <ann@example.com> wrote:",
+                "On Monday, January 5th, 2026 at 10:00 AM, Example, Ann <a@b.example> wrote:",
+                "On Monday, January 5, 2026 at 10:00:00 AM UTC-5 Ann E. Example wrote:",
+                "On Mon, Jan 05, 2026 at 10:00:00AM -0500, Ann (she/her) wrote:",
+                "On 1/5/26 10:00 AM, Ann Example via Google Groups wrote:",
+                "On 05.01.2026 10:00, ann@example.com wrote:",
+                'On 2026-01-05 10:00, "Example, Ann" <\nann@example.com> wrote:',
+                "On 5 Jan 2026 at 10:00, <ann@example.com> wrote:",
+                "On 5 Jan 2026, 李雷 wrote:",
+            )
+        ],
+    ],
+)
+def test_what_counts_as_a_quote_and_its_attribution(text, shown, noted):
+    out, hidden = mime.split_quoted(text)
+    assert (out, bool(hidden)) == (shown, noted)
+
+
+@pytest.mark.parametrize(
+    "html, shown, noted",
+    [
+        ("New{a}<blockquote>old</blockquote><div>&gt;5 is fine</div>", "New\n >5 is fine", True),
+        ("&gt;5 is fine{a}<blockquote>old</blockquote>", ">5 is fine", False),
+        ("<div>&gt;5 is fine</div>{a}<blockquote>o</blockquote>Bye", ">5 is fine\nBye", True),
+        # A quote typed as ">" lines, with no blockquote, is trimmed as in plain text.
+        ("New{a}&gt; old<br>&gt; older", "New", False),
+        ("New{a}&gt; old<br><div>&gt;5 is fine</div>", "New", True),
+    ],
+)
+def test_a_typed_mark_in_html_is_the_senders_own(html, shown, noted):
+    text = mime.body_text(_html(html.replace("{a}", f"<div>{_HTML_ATTR}<br></div>")))
+    out, hidden = mime.split_quoted(text)
+    assert (re.sub(r"\n+", "\n", out), bool(hidden)) == (shown, noted)
