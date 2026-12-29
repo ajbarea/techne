@@ -323,6 +323,10 @@ DRIVER = None if NO_BROWSER else _driver()
 needs_driver = pytest.mark.skipif(DRIVER is None, reason="no playwright (TECHNE_NO_BROWSER=1)")
 
 
+# How long the shipped step waits for the first row of the Shorts list, as its own message says.
+ROWS_LIMIT = '.waitFor({ state: "visible", timeout: 30000 })'
+
+
 def run_step(
     tmp_path,
     step: str,
@@ -336,6 +340,12 @@ def run_step(
     path = spec(tmp_path, channel, **fields)
     url = ["--url", "https://youtube.com/shorts/abcdefghijk"] if step == "comment" else []
     assert su.main([str(path), step, *url]) == 0
+    if existing == "NONE":
+        # The list never shows a row, so the step waits its whole limit: 2 s here, not 30.
+        script = tmp_path / f"upload.{step}.js"
+        text = script.read_text()
+        assert text.count(ROWS_LIMIT) == 1, "the 30 s wait for the Shorts list is gone"
+        script.write_text(text.replace(ROWS_LIMIT, ROWS_LIMIT.replace("30000", "2000")))
     node, package = DRIVER
     done = subprocess.run(
         [

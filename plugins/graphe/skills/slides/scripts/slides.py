@@ -1953,6 +1953,8 @@ _SMALLEST_TEXT = """([i, per]) => {
 _FITS_LATER = "!!document.querySelector('.slide-body')"
 _FITTED = "document.documentElement.dataset.layout === 'fit'"
 FIT_WAIT_MS = 5000
+# How long reveal.js gets to start.
+READY_WAIT_MS = 15000
 _SIDEWAYS = "document.documentElement.scrollWidth > visualViewport.width + 1"
 _VIEWPORT_META = "!!document.querySelector('meta[name=viewport]')"
 # Chromium logs this for every failed load, which the asset gate already reports by URL.
@@ -2076,7 +2078,8 @@ def _open(
         page.add_init_script(init)
     try:
         page.goto(deck.resolve().as_uri() + query)
-        page.wait_for_function("window.Reveal && Reveal.isReady && Reveal.isReady()", timeout=15000)
+        ready = "window.Reveal && Reveal.isReady && Reveal.isReady()"
+        page.wait_for_function(ready, timeout=READY_WAIT_MS)
     except Exception as exc:
         if seen:
             # Files that failed on the desktop too did not stop it there; only errors explain.

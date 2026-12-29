@@ -223,7 +223,8 @@ def run_doctor(
 ) -> subprocess.CompletedProcess:
     """Run a doctor the way the setup skill does: on the system python3, in a bare env. phylax's
     looks for its session in PROC, a stand-in for /proc made by claude_session(). That session has
-    the same env, with START over it, where None takes a variable out."""
+    the same env, with START over it, where None takes a variable out. Its administrator set
+    nothing: what this machine's did is not read, nor Windows asked, which can take over 10 s."""
     base = {
         "PATH": path,
         "HOME": str(home),
@@ -243,6 +244,8 @@ def run_doctor(
         code = (
             f"import runpy, sys; sys.path[:0] = {folders}; sys.dont_write_bytecode = True;"
             f" import installed, pathlib; installed.PROC = pathlib.Path({str(proc)!r});"
+            " installed.MANAGED = installed.WINDOWS = installed.REG = ();"
+            " installed.PROFILES = installed.PROC / 'no-profiles';"
             " sys.dont_write_bytecode = False; del sys.argv[0];"
             " runpy.run_path(sys.argv[0], run_name='__main__')"
         )

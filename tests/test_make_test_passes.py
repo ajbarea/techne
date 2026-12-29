@@ -115,6 +115,22 @@ def test_each_pass_keeps_its_own_results_file(tmp_path, target, asked):
         assert ("--durations=25" in line) is asked, line
 
 
+def test_only_the_command_line_can_narrow_the_suite():
+    """`make test-changed` passes TEST_FILES to test-unit. One that a shell exported must not make
+    a full run, `make validate` or CI skip the rest."""
+    env = {k: v for k, v in os.environ.items() if k not in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL")}
+    env["TEST_FILES"] = "tests/test_seele.py"
+
+    def recipe(*given: str) -> str:
+        argv = ["make", "-n", "test-unit", *given]
+        return subprocess.run(
+            argv, cwd=ROOT, env=env, capture_output=True, text=True, check=True
+        ).stdout
+
+    assert "test_seele" not in recipe()
+    assert recipe("TEST_FILES=tests/test_mentor.py").count("tests/test_mentor.py") == 2
+
+
 @pytest.mark.parametrize("setting", ["", "PYTEST_WORKERS=", "PYTEST_WORKERS= ", "PYTEST_WORKERS=3"])
 def test_the_worker_count_is_never_empty(setting):
     """An unset or empty PYTEST_WORKERS falls back to the CPU count; a number is used as given.
