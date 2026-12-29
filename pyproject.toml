@@ -140,3 +140,56 @@ extra-paths = ["tests", "plugins/epistole", "plugins/heuresis", "plugins/schole"
 ]
 "plugins/graphe/_shared/cohesion_check.py" = ["tests/test_cohesion_check.py"]
 "plugins/graphe/_shared/lesson_link.py" = ["tests/test_lesson_link.py"]
+
+# scripts/changed_tests.py (`make test-changed`): the tests to run for a change in a folder (a key
+# that ends in `/`) or to a file, beside those that name the file. They read the whole folder, or
+# copy it. `tests/` stands for every test, [] says that no test reads the file.
+[tool.techne.test-changed]
+"uv.lock" = ["tests/"]
+"docs/" = [
+    "tests/test_docs_coverage.py",
+    "tests/test_docs_nav.py",
+    "tests/test_dokimasia.py",
+    "tests/test_epistole_packaging.py",
+    "tests/test_plugin_packaging.py",
+    "tests/test_shared_css.py",
+]
+"plugins/" = [
+    "tests/test_dokimasia.py",
+    "tests/test_epistole_packaging.py",
+    "tests/test_frontmatter_strict_yaml.py",
+    "tests/test_lessons.py",
+    "tests/test_plugin_key_manifests.py",
+    "tests/test_plugin_packaging.py",
+    "tests/test_polite_http.py",
+    "tests/test_repo_kind.py",
+    "tests/test_skill_context.py",
+    "tests/test_validate_skill_frontmatter.py",
+]
+"plugins/graphe/" = ["tests/test_graphe_doctor.py", "tests/test_graphe_missing_tools.py"]
+"plugins/phylax/" = [
+    "tests/test_phylax_conformance.py",
+    "tests/test_phylax_doctor.py",
+    "tests/test_phylax_probes.py",
+    "tests/test_phylax_reach.py",
+]
+"plugins/techne/" = [
+    "tests/test_catchup_sweep.py",
+    "tests/test_doctor_lib.py",
+    "tests/test_techne_config.py",
+]
+"bench/" = ["tests/test_bench.py"]
+"quality/" = ["tests/test_quality_analyze.py", "tests/test_quality_run.py", "tests/test_quality_step1.py"]
+".github/" = []
+".github-template/" = []
+"AGENTS.md" = ["tests/test_plugin_packaging.py"]
+"IMPL.md" = []
+"LICENSE" = []
+"ROADMAP.md" = []
+"plans/" = []
+"specs/" = []
+"scripts/check_python_pin.py" = []
+"scripts/dev-runner.sh" = []
+"scripts/mod-types/" = []
+"scripts/srt/" = []
+"templates/Makefile.example" = []

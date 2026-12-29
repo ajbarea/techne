@@ -4,7 +4,7 @@
 ## that techne itself documents at docs/conventions.md.
 ##
 
-.PHONY: help check-env setup manifests citation plugin-validate plugin-test test-hooks-oldest frontmatter fix lint shellcheck guards test-unit test-sandboxed sandbox-warm actionlint zizmor test validate build ci clean docs evals evals-bash quality quality-trial quality-skills install-probe heuresis-gold freshness mod-types bench bench-compare
+.PHONY: help check-env setup manifests citation plugin-validate plugin-test test-hooks-oldest frontmatter fix lint shellcheck guards hook-digests test-unit test-changed test-sandboxed sandbox-warm actionlint zizmor test validate build ci clean docs evals evals-bash quality quality-trial quality-skills install-probe heuresis-gold freshness mod-types bench bench-compare
 .DEFAULT_GOAL := help
 
 check-env:              ## Verify required tools are on PATH
@@ -58,14 +58,25 @@ SKILL_NAMES := $(shell find plugins/*/skills -mindepth 1 -maxdepth 1 -type d -pr
 # Excluded because they name the forbidden patterns in order to document them.
 GUARD_SKIP := ':!Makefile' ':!ROADMAP.md' ':!.claude/skill-context.md'
 
+# The SHA-256 of each phylax hook as this version ships it, which /phylax:setup compares with the
+# installed ones. Files not yet in git count, so a new hook is not forgotten.
+HOOK_DIGESTS := plugins/phylax/skills/setup/scripts/hooks.sha256
+hook_digests = cd plugins/phylax/hooks && git ls-files --cached --others --exclude-standard | LC_ALL=C sort -u | xargs sha256sum
+
+hook-digests:           ## Write phylax's hooks.sha256 again, after any change to one of its hooks
+	@new="$$($(hook_digests))" && printf '%s\n' "$$new" >$(HOOK_DIGESTS)
+
 # plugins/techne/_shared/ is the source for a file several plugins need; another plugin
 # carries a copy, since a plugin installs alone and can't read a sibling's files.
-guards:                 ## Stale-path + legacy-name + shared-copy + plugin-path + action-pin + private-name + cleanup guards
+guards:                 ## Stale-path + legacy-name + shared-copy + hook-digest + plugin-path + action-pin + private-name + cleanup guards
 	@for f in plugins/*/_shared/*; do \
 		src="plugins/techne/_shared/$${f##*/}"; \
 		[ -f "$$src" ] && [ "$$f" != "$$src" ] || continue; \
 		cmp -s "$$f" "$$src" || { echo "FAIL: $$f differs from $$src" >&2; exit 1; }; \
 	done
+	@new="$$($(hook_digests))" && [ "$$new" = "$$(cat $(HOOK_DIGESTS))" ] || { \
+		echo "FAIL: $(HOOK_DIGESTS) does not match plugins/phylax/hooks; to update it, run: make hook-digests" >&2; exit 1; \
+	}
 	@bash scripts/check_plugin_refs.sh
 	@if git grep -n --untracked -E '\.claude/skills/_shared' -- $(GUARD_SKIP); then \
 		echo "FAIL: still references the old absolute _shared path" >&2; exit 1; \
@@ -103,8 +114,15 @@ pytest_passes = p=0; \
 	$(1) -m serial $(if $(strip $(PYTEST_JUNIT_DIR)),--junitxml=$(PYTEST_JUNIT_DIR)/serial.xml) $(PYTEST_ARGS) $(2); s=$$?; [ $$s -eq 5 ] && s=0; \
 	[ $$s -eq 0 ] || echo "serial pass failed (exit $$s)" >&2; \
 	[ $$p -eq 0 ] && exit $$s; echo "parallel pass failed (exit $$p)" >&2; exit $$p
+# The test files to run, all of them when empty. Only make's command line can set it, as
+# scripts/changed_tests.py does: one left in the environment would cut a full run short.
+TEST_FILES :=
 test-unit:              ## pytest over skill-shipped Python
-	@$(call pytest_passes,uv run $(TEST_WITH) pytest)
+	@$(call pytest_passes,uv run $(TEST_WITH) pytest,$(TEST_FILES))
+
+PART :=
+test-changed:           ## Only the tests of the files changed against origin/main, within 240 s
+	@uv run python scripts/changed_tests.py $(if $(strip $(PART)),--part $(PART))
 
 # test-unit inside Anthropic's sandbox-runtime (srt, pinned in scripts/srt), settings template in
 # scripts/sandbox-test.json, logic in scripts/sandbox-test.sh. Inside: no network; writes only to the

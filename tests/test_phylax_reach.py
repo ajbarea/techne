@@ -831,9 +831,7 @@ def copy(tmp_path):
 
 
 def test_the_digests_are_those_of_the_shipped_hooks(world):
-    """After a change to a hook, write them again:
-    cd plugins/phylax/hooks && git ls-files | xargs sha256sum > ../skills/setup/scripts/hooks.sha256
-    """
+    """After a change to a hook, write them again with `make hook-digests`."""
     assert world.host.digests(PHYLAX) == world.host.shipped()
     assert {"register.ts", "hooks.json"} <= world.host.shipped().keys()
 
