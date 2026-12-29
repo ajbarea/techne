@@ -1,16 +1,11 @@
-# phylax restarts only a session that can be resumed
+# catchup's limit holds when the events for you fill it
 
-Branch `fix/restart-725`, one PR to techne. Closes #725.
+Branch `headless-techne-720`, one PR to techne. Closes #720.
 
-- The rule since review round 3: positive evidence. `watch()` in `plugins/phylax/hooks/stale_restart.py` follows each process from `SessionStart` and keeps, per turn, a mark for the prompt (`prompt_id`) and one for the last reply (a digest). `in_transcript()` looks for a mark from the place in the file where its turn began. `saved_blocker()` holds a session unless all marks are found; a missing one marks the process for good. It replaced the checks for `CLAUDE_CODE_SKIP_PROMPT_HISTORY`, the child marker and the version. The resume still unsets both variables.
-- The hook runs before every prompt, so `restart_hook.py` is only an entry: python3 keeps the bytecode of the module `stale_restart.py`, not that of a script. Import what only a restart needs inside its function.
-- The doctor's `session-file` line asks `watch_blocker()` and `folder_blocker()`.
-- In `_handoff()`, every step that can take seconds (`claude --version`, tmux) comes before `last_look()`: transcript, idle, last turn. Then `send()` checks the process and signals it. Keep new slow steps above `last_look()`.
-- Since review round 4: `unbroken()` goes up from the last reply, from `parentUuid` to `parentUuid`, to the place that was checked before, and compares the 4 KiB before that place. At a compaction it goes on from `preservedSegment.tailUuid`, which was in the file in all 295 real ones; `logicalParentUuid` was not in 57. `newest()` gives the message a resume starts from. `open_elsewhere()` looks for a second process with the conversation. `watch()` takes the record away while it reads, so a killed hook leaves the session held.
-- Checked live on 2.1.357: a hook's `prompt_id` is the `promptId` of the transcript's user line.
-- After any change in `hooks/`: `cd plugins/phylax/hooks && git ls-files | xargs sha256sum > ../skills/setup/scripts/hooks.sha256`.
-- Next: CI green, a fresh reader's review, merge.
-- Verify: `uv run pytest -q tests/test_stale_restart.py tests/test_phylax_doctor.py tests/test_phylax_probes.py tests/test_phylax_reach.py tests/test_phylax_conformance.py`, the same with `TECHNE_GUARD_PYTHON` set to a Python 3.9, then `make lint` and `make guards`.
+- Done: `select_reported()` in `plugins/techne/skills/catchup/scripts/sweep.py` took `rest[-budget:]`, which is all of `rest` when `budget` is 0. It now counts from the front. The test covers a limit with room left, exactly filled, passed, and 0.
+- Every other negative slice in the plugins has a length that is a constant or cannot be 0, so none changed. The copies under `eval-fixtures/with-rivals/` are gitignored output of `scripts/eval-plugin.sh`.
+- Next: CI green, review, merge.
+- Verify: `uv run pytest -q tests/test_catchup_sweep.py`, then `make lint` and `make guards`.
 
 ## Carried over from main, still open
 

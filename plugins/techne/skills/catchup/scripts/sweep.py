@@ -701,8 +701,8 @@ def select_reported(new_events, my_items, max_events):
     if len(candidates) > max_events:
         keep = [e for e in candidates if addressed_to(e, my_items)]
         rest = [e for e in candidates if not addressed_to(e, my_items)]
-        budget = max(0, max_events - len(keep))
-        reported = sorted(keep + rest[-budget:], key=lambda e: e["ts"])
+        budget = max(0, max_events - len(keep))  # may be 0, and rest[-0:] is all of rest
+        reported = sorted(keep + rest[len(rest) - budget :], key=lambda e: e["ts"])
     else:
         reported = candidates
     return reported, state_collapsed, len(candidates) - len(reported)

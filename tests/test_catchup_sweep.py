@@ -970,6 +970,25 @@ def test_more_addressed_events_than_budget_are_all_still_kept(sw):
     assert omitted == 0
 
 
+@pytest.mark.parametrize(
+    ("for_you", "limit", "others_shown"),
+    [
+        pytest.param(3, 5, 2, id="room-left"),
+        pytest.param(5, 5, 0, id="exactly-filled"),
+        pytest.param(6, 5, 0, id="passed"),
+        pytest.param(0, 0, 0, id="limit-zero"),
+    ],
+)
+def test_events_for_you_that_fill_the_limit_leave_the_others_out(sw, for_you, limit, others_shown):
+    mine = [
+        ev(f"2026-09-{n:02d}T00:00:00Z", mentions=True, number=n) for n in range(1, for_you + 1)
+    ]
+    others = [ev(f"2026-09-{n:02d}T00:00:00Z", number=n) for n in range(11, 21)]
+    reported, _, omitted = sw.select_reported([*mine, *others], set(), limit)
+    assert reported == mine + others[len(others) - others_shown :]
+    assert omitted == len(others) - others_shown
+
+
 def test_reported_events_come_back_in_time_order(sw):
     events = [ev("2026-09-09T00:00:00Z"), ev("2026-09-02T00:00:00Z", mentions=True)]
     reported, _, _ = sw.select_reported(events, set(), 80)
