@@ -29,7 +29,7 @@ WRAP_AT = 60  # no mail program wraps a line that would have been shorter than t
 _DATED = re.compile(  # an address, a time or a whole date; "the 2026 budget" is none
     r"@|\d:\d\d|\d[/.-]\d+[/.-]\d|\d [^\W\d]+\.?,? \d{4}|[^\W\d]\.? \d{1,2},? \d{4}"
 )
-_BY_ADDRESS = re.compile(r"@\S+\s+wrote:\s*$")
+_BY_ADDRESS = re.compile(r"@[^\s@]+\s+wrote:\s*$")
 _TIME = re.compile(r"\d[:.]\d\d")
 _LINE_END = re.compile(r"\r\n|\r|\n")  # splitlines() also breaks at \x85, \u2028 and others
 # _Text marks where a blockquote starts and ends with these, each on a line of its own. CITE is
@@ -273,9 +273,7 @@ def _attribution_lines(lines: list[str]) -> int:
     and one over several lines needs a time, an address at its end and a first line as long as
     mail programs leave it."""
     lines = lines[-ATTRIBUTION_LINES:]
-    if not lines or len(lines[-1]) > ATTRIBUTION_CHARS:
-        return 0
-    if not lines[-1].rstrip().endswith("wrote:"):
+    if not lines or not lines[-1].rstrip().endswith("wrote:"):
         return 0
     for count in range(1, len(lines) + 1):
         if len(lines[-count]) > ATTRIBUTION_CHARS:  # before strip(), which reads all of it
@@ -308,12 +306,15 @@ def _mark_quotes(text: str) -> str:
     depth = 0
     quote: tuple[int, int] | None = None  # its depth, and its first line in kept
     seen = False
+    judged, attributed = -1, False  # the last line looked at, and whether an attribution ends there
     for line in text.split("\n"):
         mark = line.strip()
         if mark in (_OPEN, _CITE):
             depth += 1
-            above = kept[max(0, last + 1 - ATTRIBUTION_LINES) : last + 1]
-            if quote is None and (_attribution_lines(above) or (seen and mark == _CITE)):
+            if quote is None and judged != last:  # once per line, not once per blockquote
+                above = kept[max(0, last + 1 - ATTRIBUTION_LINES) : last + 1]
+                judged, attributed = last, bool(_attribution_lines(above))
+            if quote is None and (attributed or (seen and mark == _CITE)):
                 quote = (depth, len(kept))
         elif mark == _CLOSE:
             if quote and depth == quote[0]:
@@ -394,16 +395,17 @@ def _is_unnamed_file(part: dict) -> bool:
 def body_text(payload: dict, fetch: Callable[[str], bytes] = lambda _: b"") -> str:
     """The message's text, plain before HTML. Gmail may send a part as an attachment id in place
     of its data; fetch gets the bytes for one, or b"" when it cannot."""
-    # min() and sorted() keep the order of equals: a file is read only when there is no other text.
-    found = [list(_texts(payload, kind)) for kind in ("text/plain", "text/html")]
-    text = ""
-    for part in sorted((min(p, key=_is_unnamed_file) for p in found if p), key=_is_unnamed_file):
-        text = _decode(part, fetch)
-        if part["mimeType"] == "text/html":
-            text = _html_to_text(text)
-        if text.strip():
-            return text
-    return text
+    for unnamed_file in (False, True):  # a file is read only when there is no other text
+        for kind in ("text/plain", "text/html"):
+            parts = (p for p in _texts(payload, kind) if _is_unnamed_file(p) is unnamed_file)
+            if (part := next(parts, None)) is None:
+                continue
+            text = _decode(part, fetch)
+            if kind == "text/html":
+                text = _html_to_text(text)
+            if text.strip():
+                return text
+    return ""
 
 
 def _is_quoted(line: str) -> bool:

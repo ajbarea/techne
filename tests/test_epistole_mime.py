@@ -651,6 +651,47 @@ _SWEEP.update(
 )
 
 
+_AT_SIGNS = f"On {'@' * 490}<br>{'@' * 499}<br>{'@' * 480} x wrote:"
+_SWEEP.update(
+    {
+        "trim-blank-then-quotes": lambda _: partial(
+            mime.split_quoted, f"x{chr(10) * (MB // 4)}" + ">\n\n" * (MB // 4)
+        ),
+        "trim-attribution-runs": lambda _: partial(
+            mime.split_quoted, f"{_ATTR}\n> x\n\n\n" * 28_000
+        ),
+        "trim-long-wrapped-attribution": lambda _: partial(
+            mime.split_quoted, "On 1/1 " + "a" * (MB // 2) + "\n" + "b" * (MB // 2) + " wrote:\n> x"
+        ),
+        "html-blank-blockquotes": lambda _: partial(
+            mime.body_text, _html("x" + "<br><blockquote></blockquote>" * 30_000)
+        ),
+        "html-long-attribution-blockquotes": lambda _: partial(
+            mime.body_text,
+            _html(f"<p>On {'x' * (MB // 2)} wrote:</p>" + "<blockquote>" * 5_000),
+        ),
+        "html-long-wrapped-attribution-blockquotes": lambda _: partial(
+            mime.body_text,
+            _html(f"<p>On 1{'x' * (MB // 2)}<br>wrote:</p>" + "<blockquote>" * 1_000),
+        ),
+        "html-long-spaces-blockquotes": lambda _: partial(
+            mime.body_text,
+            _html(f"<p>{_EMSP * (MB // 2)}x<br>wrote:</p>" + "<blockquote>" * 5_000),
+        ),
+        "html-at-signs-blockquotes": lambda _: partial(
+            mime.body_text,
+            _html(_AT_SIGNS + "<blockquote>" * 5_000),
+        ),
+        "trim-at-signs": lambda _: partial(
+            mime.split_quoted, (_AT_SIGNS.replace("<br>", "\n") + "\n> q\n") * 600
+        ),
+        "html-attributions-unclosed": lambda _: partial(
+            mime.body_text, _html(f"<p>{_ATTR}</p><blockquote>x" * 16_000)
+        ),
+    }
+)
+
+
 @pytest.mark.parametrize("case", list(_SWEEP), ids=list(_SWEEP))
 def test_public_functions_stay_linear_on_adversarial_input(case, tmp_path):
     call = _SWEEP[case](tmp_path)
@@ -961,39 +1002,6 @@ def test_a_full_read_of_html_marks_the_quoted_lines():
     assert [ln for ln in text.splitlines() if ln.strip()] == ["New", ATTR, "> a", "> b", "Below"]
 
 
-_SWEEP.update(
-    {
-        "trim-blank-then-quotes": lambda _: partial(
-            mime.split_quoted, f"x{chr(10) * (MB // 4)}" + ">\n\n" * (MB // 4)
-        ),
-        "trim-attribution-runs": lambda _: partial(
-            mime.split_quoted, f"{_ATTR}\n> x\n\n\n" * 28_000
-        ),
-        "trim-long-wrapped-attribution": lambda _: partial(
-            mime.split_quoted, "On 1/1 " + "a" * (MB // 2) + "\n" + "b" * (MB // 2) + " wrote:\n> x"
-        ),
-        "html-blank-blockquotes": lambda _: partial(
-            mime.body_text, _html("x" + "<br><blockquote></blockquote>" * 30_000)
-        ),
-        "html-long-attribution-blockquotes": lambda _: partial(
-            mime.body_text,
-            _html(f"<p>On {'x' * (MB // 2)} wrote:</p>" + "<blockquote>" * 5_000),
-        ),
-        "html-long-wrapped-attribution-blockquotes": lambda _: partial(
-            mime.body_text,
-            _html(f"<p>On 1{'x' * (MB // 2)}<br>wrote:</p>" + "<blockquote>" * 1_000),
-        ),
-        "html-long-spaces-blockquotes": lambda _: partial(
-            mime.body_text,
-            _html(f"<p>{_EMSP * (MB // 2)}x<br>wrote:</p>" + "<blockquote>" * 5_000),
-        ),
-        "html-attributions-unclosed": lambda _: partial(
-            mime.body_text, _html(f"<p>{_ATTR}</p><blockquote>x" * 16_000)
-        ),
-    }
-)
-
-
 # --- a text part Gmail sends only as an attachment id ----------------------------------------
 
 
@@ -1019,6 +1027,7 @@ _FILE = [{"name": "Content-Disposition", "value": " Attachment"}]
         # An unnamed file is the message's text only when nothing else is.
         ([_part("text/html", "<p>html</p>"), _by_id("text/plain", headers=_FILE)], [], "html"),
         ([_by_id("text/plain", headers=_FILE), _part("text/plain", "plain")], [], "plain"),
+        ([_by_id("text/plain", headers=_FILE), _part("text/plain", " ")], ["A1"], "by id A1"),
         ([_by_id("text/plain", headers=_FILE)], ["A1"], "by id A1"),
     ],
 )
