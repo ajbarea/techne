@@ -107,26 +107,78 @@ def section(heading: str) -> str:
     return text.split(f"## {heading}\n")[1].split("\n## ")[0]
 
 
-# One key sentence a rule: taking it out, or turning it round, fails here.
+# Each rule as its whole sentence, so a word dropped, added or turned round inside one fails here.
+# A change on purpose edits both. The limit: a new sentence that contradicts one is not seen.
 RULES = {
-    "narrow": "a later round reads what changed since.** Its scope is `git diff <last",
-    "untouched rest": "It does not go through the untouched rest again",
-    "empty range": "an empty range reviews nothing",
-    "last whole read": "One exception: work reviewed until clean (see **Pause when it"
-    " runs long**) stops only after a round that read the whole change",
-    "sweep": "looks for the same class across the whole PR, fixes every instance and lists",
-    "sweep checked": "The next reader checks that list",
-    "no repeats": "**No finding is reported twice.**",
-    "approach": "From the third round that has new Blocking or Should-fix findings, the report",
-    "approach pauses": "or when a reader says the approach itself should change",
-    "pre-existing": "**A `Pre-existing` finding does not hold the merge.**",
-    "pre-existing exception": "only when the PR claims to fix exactly that",
+    "scope": (
+        "Its scope is `git diff <last reviewed head>..<head>`, the open findings, and "
+        "whatever that change touches: callers, guards, sibling paths."
+    ),
+    "empty range": ("Commit the fixes first: an empty range reviews nothing."),
+    "merge and rebase": (
+        "After a merge of the default branch, read `git log -p --first-parent --remerge-diff` "
+        "over that range, which leaves out what the merge brought in; after a rebase, `git "
+        "range-diff --creation-factor=100 <default branch> <last reviewed head> <head>`."
+    ),
+    "untouched rest": (
+        "It does not go through the untouched rest again: about 59% of what Anthropic's own "
+        "reviewer kept flagging had been there since its first pass "
+        "([source](https://claude.dev/blog/solving-code-review-at-anthropic/))."
+    ),
+    "code-review range": (
+        "In the high tier the command is `/code-review medium <last reviewed head>..<head>`; "
+        "it takes the whole change after a merge or rebase, when a round is rerun at the high "
+        "tier, and in a last whole read."
+    ),
+    "sweep": (
+        "Before pushing the fix, the author looks for the same class across the whole PR, "
+        "fixes every instance and lists the places looked at."
+    ),
+    "sweep checked": (
+        "The next reader checks that list; a place it missed or wrongly cleared is a new "
+        "finding of that class."
+    ),
+    "no repeats": (
+        "The reader gives each finding it was handed one line (fixed, still open, or worse), "
+        "and leaves a deferred one out unless the change made it worse or reaches it by a new "
+        "path."
+    ),
+    "approach": (
+        "From the third round that has new Blocking or Should-fix findings, the report also "
+        "says whether the approach itself should change, and to what."
+    ),
+    "pre-existing": ("- **A `Pre-existing` finding does not hold the merge.**"),
+    "pre-existing tag": (
+        "The tag is for a fault the default branch already has, which the change neither "
+        "worsens nor newly reaches."
+    ),
+    "pre-existing issue": (
+        "The loop's owner files it as an issue (a security hole in a public repo goes to the "
+        'user instead, as does everything under "keep it local").'
+    ),
+    "pre-existing exception": (
+        "It holds the merge, under its ordinary severity, only when the PR claims to fix "
+        "exactly that."
+    ),
+    "last whole read": (
+        "One exception: work reviewed until clean (see **Pause when it runs long**) stops "
+        "only after a round that read the whole change ends this way, since a narrow round "
+        "cannot see a fault that round 1 missed."
+    ),
+    "pause": (
+        "Stop and report when the loop passes it, or when a reader says the approach itself "
+        "should change; resume only on the user's go-ahead."
+    ),
 }
 
 
 @pytest.mark.parametrize("rule", RULES)
 def test_the_loop_section_states_the_rule_once(rule):
     assert section("When the review loop ends").count(RULES[rule]) == 1
+
+
+def test_code_review_runs_on_the_scope_of_the_round_for_both_owners_of_a_loop():
+    assert section("Protocol").count("run `/code-review medium` on the round's scope") == 2
 
 
 def test_no_older_rule_contradicts_the_narrow_round():
