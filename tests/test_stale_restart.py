@@ -28,6 +28,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "plugins" / "phylax"
 SCRIPT = PLUGIN / "hooks" / "stale_restart.py"
 HOOKS_JSON = PLUGIN / "hooks" / "hooks.json"
+ENTRY = PLUGIN / "hooks" / "restart_hook.py"
 MANIFEST = PLUGIN / ".claude-plugin" / "plugin.json"
 OPTION = "restart_on_update"
 EVENTS = ("SessionStart", "Notification", "Stop", "UserPromptSubmit", "SessionEnd")
@@ -646,7 +647,7 @@ def run_hook(env, event: dict, extra_env: dict | None = None) -> dict | None:
     test says else."""
     event = {"transcript_path": env["transcript"], "prompt_id": PROMPT, **event}
     proc = subprocess.run(
-        [HOOK_PYTHON, str(SCRIPT)],
+        [HOOK_PYTHON, str(ENTRY)],
         input=json.dumps(event),
         capture_output=True,
         text=True,
@@ -682,6 +683,7 @@ def test_hook_launches_one_handoff_and_says_so(tmux_env):
     assert "a new tmux window" in out["systemMessage"]
     (call,) = calls(tmux_env)
     assert call.startswith("tmux new-window -t =work: -n claude-restart -c /work ")
+    assert f"{SCRIPT} handoff " in call
     plan = plan_of(tmux_env)
     assert plan["flags"] == ["--model", "opus"]
     assert plan["respawn"] == {"pane": "%3", "shell": None}
@@ -1134,7 +1136,7 @@ def test_a_missing_message_costs_one_read(sr, tmp_path, monkeypatch, separators)
             reads.append(end) if b"gone" in what else None
             return super().rfind(what, start, end)
 
-    monkeypatch.setattr(sr.mmap, "mmap", Counted)
+    monkeypatch.setattr(mmap, "mmap", Counted)
     size = path.stat().st_size
     assert not sr.unbroken(sr.looked(str(path), 0), size, size)
     assert len(reads) == 1
@@ -1411,6 +1413,32 @@ def test_a_hook_killed_at_any_point_holds_the_session(sr, env, live, monkeypatch
     assert path.exists()
 
 
+def loaded(argv: list[str], env: dict, text: str = "") -> set[str]:
+    """The modules that python3 loads for ARGV."""
+    argv = [HOOK_PYTHON, "-X", "importtime", *argv]
+    proc = subprocess.run(argv, input=text, capture_output=True, text=True, env=env, check=True)
+    return {line.rpartition("|")[2].strip() for line in proc.stderr.splitlines()}
+
+
+def test_a_prompt_loads_only_what_it_needs(tmux_env):
+    """It waits for this hook. python3 compiles the script that it runs on every start, about 14
+    ms for all of stale_restart.py, but keeps the bytecode of a module."""
+    assert ENTRY.stat().st_size < 2000
+    talk = Talk(tmux_env).play("s")
+    event = {"hook_event_name": "UserPromptSubmit", "session_id": SID, "prompt_id": "next"}
+    text = json.dumps({**event, "transcript_path": str(talk.path)})
+    needed = loaded(["-c", "import hashlib, json, mmap, pathlib, re, signal"], tmux_env["env"])
+    extra = loaded([str(ENTRY)], tmux_env["env"], text) - needed
+    assert extra & {"stale_restart", "subprocess", "shutil", "shlex", "typing"} == {"stale_restart"}
+    seen = json.loads(seen_path(tmux_env, 4242, "777").read_text())
+    assert (seen["lost"], seen["prompt"]) == (None, "next")
+
+
+def test_every_event_runs_the_entry():
+    commands = re.findall(r"hooks/(\w*restart\w*\.py)", HOOKS_JSON.read_text())
+    assert commands == [ENTRY.name] * 5
+
+
 def test_two_hooks_at_once_never_drop_a_turn(sr, env, live, monkeypatch):
     """The one that finds no record leaves the session held, whichever ends last."""
     path, look = seen_path(env, 4242, "777"), sr.watched
@@ -1475,7 +1503,7 @@ def test_hook_skips_a_cwd_wt_cannot_pass(env, live):
 )
 def test_hook_tolerates_bad_input(env, payload):
     proc = subprocess.run(
-        [HOOK_PYTHON, str(SCRIPT)], input=payload, capture_output=True, text=True, env=env["env"]
+        [HOOK_PYTHON, str(ENTRY)], input=payload, capture_output=True, text=True, env=env["env"]
     )
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
     assert sorted(p.name for p in env["state"].iterdir()) == []
@@ -1488,20 +1516,16 @@ def test_hooks_json_wires_the_option_to_its_events():
     config = json.loads(HOOKS_JSON.read_text())
     assert config["hooks"]["Notification"][0]["matcher"] == "idle_prompt"
     for event in EVENTS:
-        (handler,) = [
-            h for h in hook_handlers("phylax", event) if "stale_restart.py" in h["command"]
-        ]
+        (handler,) = [h for h in hook_handlers("phylax", event) if ENTRY.name in h["command"]]
         assert f"$CLAUDE_PLUGIN_OPTION_{OPTION.upper()}" in handler["command"]
-        assert '"${CLAUDE_PLUGIN_ROOT}/hooks/stale_restart.py"' in handler["command"]
+        assert '"${CLAUDE_PLUGIN_ROOT}/hooks/restart_hook.py"' in handler["command"]
 
 
 def test_hooks_json_skips_python_when_off(tmp_path):
     empty = tmp_path / "bin"
     empty.mkdir()
     for event in EVENTS:
-        (handler,) = [
-            h for h in hook_handlers("phylax", event) if "stale_restart.py" in h["command"]
-        ]
+        (handler,) = [h for h in hook_handlers("phylax", event) if ENTRY.name in h["command"]]
         shell = hook_shell("phylax", handler, python=None)
         proc = subprocess.run(
             ["/bin/sh", "-c", shell],

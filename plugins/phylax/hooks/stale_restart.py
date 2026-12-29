@@ -3,7 +3,7 @@
 
 Two entry points share one safety check:
 
-- `stale_restart.py` (no arguments) is the hook. On Notification `idle_prompt` it reads this
+- `restart_hook.py` is the hook, and runs main() here. On Notification `idle_prompt` it reads this
   session's `sessions/<pid>.json` in its config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`),
   and when the session is idle and the `claude` on PATH is newer, it writes a plan and opens a
   tmux window or Windows Terminal tab running the handoff. On Stop it records what the turn left
@@ -27,22 +27,19 @@ unexpected, the check fails closed. Runs on the system python3, so it stays comp
 from __future__ import annotations
 
 import errno
-import hashlib
+import io
 import json
-import mmap
 import os
 import re
 import select
-import shlex
-import shutil
 import signal
 import stat
-import subprocess
 import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import BinaryIO
+
+# The hook runs before every prompt, so a module that only the restart needs is imported there.
 
 
 def config_folder() -> Path:
@@ -62,17 +59,17 @@ SHELL_WAIT = float(os.environ.get("PHYLAX_RESTART_SHELL_WAIT", "3"))
 LATE_WAIT = float(os.environ.get("PHYLAX_RESTART_LATE_WAIT", "60"))
 # A plan whose handoff never ran (the launcher failed silently) stops blocking after this.
 PLAN_TTL = 600
-VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+VERSION = r"(\d+)\.(\d+)\.(\d+)"
 # Session ids name state files, so anything but a plain id is ignored.
 SESSION_ID_RE = re.compile(r"[A-Za-z0-9-]+")
 SHELLS = {"bash", "zsh"}
 # Each message in a transcript names the one before it. A compaction names none, but the last
 # message that it kept, which a resume brings back with the others it kept. Its logical parent is
 # often not in the file (57 of 295 real ones); that message was in all of them.
-PARENT_RE = re.compile(rb'"parentUuid":(\s*)"([^"]+)"')
-KEPT_RE = re.compile(rb'"tailUuid":(\s*)"([^"]+)"')
+PARENT = rb'"parentUuid":(\s*)"([^"]+)"'
+KEPT = rb'"tailUuid":(\s*)"([^"]+)"'
 COMPACTION = b'"compact_boundary"'
-MODEL_RE = re.compile(r"claude-[a-z0-9.-]+")
+MODEL = r"claude-[a-z0-9.-]+"
 FAMILIES = ("opus", "sonnet", "haiku", "fable")
 EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 MODES = {"default", "plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions"}
@@ -260,6 +257,8 @@ def send(pid: int, start: str, sig: int) -> bool:
 
 
 def claude_path() -> str | None:
+    import shutil
+
     found = shutil.which("claude")
     return os.path.abspath(found) if found else None
 
@@ -268,20 +267,22 @@ def installed_version(path: str | None) -> str | None:
     """The version the `claude` on PATH would start, without running it when possible."""
     if not path:
         return None
+    import subprocess
+
     real = Path(os.path.realpath(path))
     # Native installs symlink ~/.local/bin/claude to .../claude/versions/<version>.
-    if real.parent.name == "versions" and VERSION_RE.fullmatch(real.name):
+    if real.parent.name == "versions" and re.fullmatch(VERSION, real.name):
         return real.name
     try:
         out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return None
-    m = VERSION_RE.search(out)
+    m = re.search(VERSION, out)
     return m.group(0) if m else None
 
 
 def version_key(version: object) -> tuple[int, ...] | None:
-    m = VERSION_RE.fullmatch(version) if isinstance(version, str) else None
+    m = re.fullmatch(VERSION, version) if isinstance(version, str) else None
     return tuple(int(g) for g in m.groups()) if m else None
 
 
@@ -361,7 +362,7 @@ def folder_blocker() -> str | None:
     return "CLAUDE_CONFIG_DIR is a relative path and moves with the folder; make it absolute"
 
 
-def opened(path: str) -> BinaryIO:
+def opened(path: str) -> io.BufferedReader:
     # Without O_NONBLOCK, opening a pipe would wait for a writer.
     return open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK))
 
@@ -396,6 +397,8 @@ def blocks(entry: dict) -> list[dict]:
 
 def digest(text: str) -> str:
     """A reply is kept as this only: the user may have switched saving off on purpose."""
+    import hashlib
+
     return hashlib.sha256(text.strip().encode("utf-8", "surrogatepass")).hexdigest()
 
 
@@ -430,6 +433,8 @@ def newest(path: str, place: int) -> int:
 def looked(path: str, at: int) -> dict:
     """The transcript is known up to AT. The digest of what is before AT tells it from a file put
     in its place, which can be longer, and to which ext4 gives the old inode number."""
+    import hashlib
+
     last = b""
     if at:
         with opened(path) as f:
@@ -442,6 +447,9 @@ def unbroken(mark: dict, tip: int, place: int) -> bool:
     """Go up from the message that ends at TIP, as a resume does, from parent to parent. The reply
     of MARK, which ends at PLACE, is on the way, and no message is missing from there up to what
     was looked at before."""
+    import mmap
+
+    named, kept = re.compile(PARENT), re.compile(KEPT)
     path, done, reached = mark["path"], mark["done"], False
     try:
         if looked(path, done)["seam"] != mark["seam"]:
@@ -452,7 +460,7 @@ def unbroken(mark: dict, tip: int, place: int) -> bool:
                 if tip <= (done if reached else place):
                     return reached
                 begin = m.rfind(b"\n", 0, tip - 1) + 1
-                parent = PARENT_RE.search(m, begin, tip) or KEPT_RE.search(m, begin, tip)
+                parent = named.search(m, begin, tip) or kept.search(m, begin, tip)
                 if parent is None:  # the first message, or a compaction that does not say
                     return reached and m.find(COMPACTION, begin, tip) < 0
                 at = m.rfind(b'"uuid":%s"%s"' % parent.groups(), 0, begin)
@@ -655,7 +663,7 @@ def last_model(transcript: object) -> str | None:
             model = message.get("model") if isinstance(message, dict) else None
             # Claude Code writes "<synthetic>" for replies it makes up itself.
             if entry["type"] == "assistant" and isinstance(model, str):
-                last = model if MODEL_RE.fullmatch(model) else last
+                last = model if re.fullmatch(MODEL, model) else last
     except OSError:
         pass
     return last
@@ -808,6 +816,8 @@ def tmux_pane(session: dict) -> str | None:
 
 
 def tmux_out(*args: str) -> str | None:
+    import subprocess
+
     try:
         proc = subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
@@ -837,6 +847,8 @@ def respawnable_pane(session: dict) -> dict | None:
 
 def launcher_for(in_tmux_pane: bool) -> str | None:
     """The launcher this process's environment allows: the setup doctor calls it too."""
+    import shutil
+
     if in_tmux_pane and shutil.which("tmux"):
         return "tmux"
     wsl = os.environ.get("WSL_DISTRO_NAME") and os.environ.get("WT_SESSION")
@@ -866,12 +878,16 @@ def resume_script(plan: dict) -> str:
     a Windows Terminal tab closes itself (closeOnExit closes only on exit code 0). The
     marker path is expanded by this shell, so it matches the state dir its session uses.
     """
+    import shlex
+
     cmd = shlex.join(resume_args(plan))
     marker = '"${XDG_RUNTIME_DIR:-/tmp}/phylax-restart-$(id -u)/close-$$"'
     return f'{cmd}; if [ -e {marker} ]; then rm -f {marker}; exit 0; fi; exec "$0" -l'
 
 
 def launch_argv(launcher: str, plan: dict, plan_path: Path) -> list[str] | None:
+    import shlex
+
     handoff = shlex.join([sys.executable, os.path.abspath(__file__), "handoff", str(plan_path)])
     if launcher == "tmux":
         session_name = plan["tmux"].partition(":")[0]
@@ -1020,6 +1036,9 @@ def hook() -> int:
     plan_path = take_plan_slot(session_id)
     if plan_path is None:
         return 0
+    import shutil
+    import subprocess
+
     login = os.path.basename(os.environ.get("SHELL", ""))
     cwd = session.get("cwd") or event.get("cwd") or os.getcwd()
     flags = carry_flags(session["pid"])
@@ -1353,6 +1372,8 @@ def close_old(
 
 
 def resume_command(plan: dict) -> str:
+    import shlex
+
     return f"cd {shlex.quote(plan['cwd'])} && {shlex.join(resume_args(plan))}"
 
 

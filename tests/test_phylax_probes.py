@@ -223,7 +223,7 @@ def test_each_event_of_an_option_is_run(tmp_path, plugin, event):
         ("budget.py", {"budget_mode"}),
         ("email_greeting.py", {"email_greeting"}),
         ("sent_drafts.py", {"check_sent_drafts"}),
-        ("stale_restart.py", {"restart_on_update"}),
+        ("restart_hook.py", {"restart_on_update"}),
     ],
 )
 def test_one_hook_missing_from_hooks_json(tmp_path, plugin, script, guards):
