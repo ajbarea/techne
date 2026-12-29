@@ -18,7 +18,7 @@ Our reviews use other words. Map them like this:
 
 - **Important** is our Blocking or Should-fix. Blocking: it loses data, opens a security hole, leaks something private, breaks a feature that worked, or the change does not do what it says. Should-fix: a wrong result or a crash on an input that a caller in the repo, or a documented usage, can produce.
 - **Nit** is our Minor. Style, naming and refactoring are Nit at most.
-- **Pre-existing** is a fault the default branch already has and the change does not worsen. When the pull request claims to fix exactly that fault, it is Important.
+- **Pre-existing** is a fault the default branch already has and the change neither worsens nor newly reaches. When the pull request claims to fix exactly that fault, it is Important.
 
 ## Evidence
 

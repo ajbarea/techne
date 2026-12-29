@@ -114,11 +114,11 @@ RULES = """
 - **Round 1 reads the whole change; a later round reads what changed since.** Its scope is `git
 diff <last reviewed head>..<head>`, the open findings, and whatever that change touches: callers,
 guards, sibling paths. Commit the fixes first: an empty range reviews nothing. After a merge of
-the default branch, read `git log -p --first-parent --remerge-diff` over that range, which leaves
-out what the merge brought in; after a rebase, `git range-diff --creation-factor=100 <default
-branch> <last reviewed head> <head>`, and `git show` each commit it marks `>`. It does not go
-through the untouched rest again: about 59% of what Anthropic's own reviewer kept flagging had
-been there since its first pass
+the default branch, read `git log -p --remerge-diff <last reviewed head>..<head> --not <default
+branch>`, which leaves out what came from there; after a rebase, `git range-diff
+--creation-factor=100 <default branch> <last reviewed head> <head>`, and `git show` each commit it
+marks `>` (new) or `<` (dropped). It does not go through the untouched rest again: about 59% of
+what Anthropic's own reviewer kept flagging had been there since its first pass
 ([source](https://claude.dev/blog/solving-code-review-at-anthropic/)). The claim to break is that
 each fix works and opens nothing worse. In the high tier the command is `/code-review medium <last
 reviewed head>..<head>`; it takes the whole change after a merge or rebase, when a round is rerun
@@ -127,10 +127,10 @@ at the high tier, and in a last whole read.
 the whole PR, fixes every instance and lists the places looked at. The next reader checks that
 list; a place it missed or wrongly cleared is a new finding of that class. With no list, as on
 someone else's PR, the reader sweeps.
-- **No finding is reported twice.** The reader gives each finding it was handed one line (fixed,
-still open, or worse), and leaves a deferred one out unless the change made it worse or reaches it
-by a new path. From the third round that has new Blocking or Should-fix findings, the report also
-says whether the approach itself should change, and to what.
+- **No finding is reported twice.** The reader gives each finding it was handed one line, ending
+in `: fixed`, `: still open` or `: worse`, and leaves a deferred one out unless the change made it
+worse or reaches it by a new path. From the third round that has new Blocking or Should-fix
+findings, the report also says whether the approach itself should change, and to what.
 - **A `Pre-existing` finding does not hold the merge.** The tag is for a fault the default branch
 already has, which the change neither worsens nor newly reaches. The loop's owner files it as an
 issue (a security hole in a public repo goes to the user instead, as does everything under "keep

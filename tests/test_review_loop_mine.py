@@ -61,6 +61,15 @@ KNOWN = {"techne", "klepsydra"}
             "1. ✅ **Should-fix** resolved\n## New findings\n1. **Should-fix** [boundary-input] x",
             [("should-fix", "boundary-input"), ("should-fix", "boundary-input")],
         ),
+        # Nor is the line elenchus asks for on each earlier finding, or its evidence field.
+        (
+            "- r1 Blocking `boundary-input` `a.py:2`: still open\n"
+            "- r1 Should-fix `vacuous-guard` `b.py:3`: worse\n"
+            "- r1 Should-fix `vacuous-guard` `b.py:9`: fixed\n## New\n"
+            "1. **Should-fix** [boundary-input] the wait is: worse than before\n"
+            "- **Evidence** — a Blocking exit code, still open after a run",
+            [("should-fix", "boundary-input")],
+        ),
         # A fixed finding written as a heading opens no section.
         (
             "### Finding 1 (Blocking): fixed, CONFIRMED\n- detail\n- more\n"

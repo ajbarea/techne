@@ -70,10 +70,12 @@ NEGATED_RE = re.compile(
 LABEL_RE = re.compile(r"^\*\*\s*(?:\d+|[A-Z]\d?)[.)]\s")
 # A verify round's status line for an earlier finding, not a new one.
 RESOLVED_RE = re.compile(
-    r"✅|\b(?:fixed|resolved|closed|addressed)\b\s*[.:*)]|[:(]\s*(?:fixed|resolved)\b", re.I
+    r"✅|\b(?:fixed|resolved|closed|addressed)\b\s*[.:*)]|[:(]\s*(?:fixed|resolved)\b"
+    r"|:\s*(?:still open|worse)[\s.*]*$",
+    re.I,
 )
 # The severity field of elenchus's own output format, under a finding already opened.
-FIELD_RE = re.compile(r"^\s*[-*]\s+\*\*(?:severity|class|anchor|verdict)\*\*", re.I)
+FIELD_RE = re.compile(r"^\s*[-*]\s+\*\*(?:severity|class|anchor|evidence|verdict)\*\*", re.I)
 NEW_RE = re.compile(r"`?new:\s*([^`\]\n.;,|)]{2,60})`?", re.I)
 
 
