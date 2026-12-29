@@ -1074,6 +1074,7 @@ def _plain(body: str, **kw: Any) -> dict:
 
 
 _LEAF = {"mimeType": "text/calendar", "filename": "", "body": {"data": "aGk", "size": 2}}
+_LISTED = {"mimeType": "message/global", "filename": "f", "body": {"attachmentId": "A", "size": 9}}
 _MAIL = {"mimeType": "message/rfc822", "filename": "x.eml", "body": {"size": 7}}
 
 
@@ -1141,6 +1142,9 @@ _MAIL = {"mimeType": "message/rfc822", "filename": "x.eml", "body": {"size": 7}}
         (_by_id("application/pdf"), "", 1),
         (_multi("mixed", _plain("a"), _by_id("application/pdf", filename="b.pdf")), "a", 0),
         (_multi("mixed", _plain("a"), _by_id("image/png")), "a", 0),
+        # The text of an attached mail is not the sender's.
+        (_multi("mixed", _plain("a"), {**_LISTED, "parts": [_plain("in")]}), "a", 0),
+        (_multi("alternative", {**_LISTED, "parts": [_plain("in")]}, _html("a")), "a", 0),
         (_multi("signed", _plain("a"), _by_id("application/pgp-signature")), "a", 0),
         (_multi("signed", _plain("a"), _by_id("application/pkcs7-signature")), "a", 0),
         (_multi("mixed", _plain("a"), _by_id("message/delivery-status", filename="d")), "a", 0),

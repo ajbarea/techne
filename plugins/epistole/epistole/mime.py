@@ -444,7 +444,7 @@ def _text_kind(part: dict, depth: int = 0) -> str:
     kind = part.get("mimeType", "")
     if kind in ("text/plain", "text/html"):
         return "" if part.get("filename") or _is_file(part) else kind
-    if kind == "message/rfc822" or depth >= MAX_MIME_DEPTH:
+    if kind.startswith("message/") or depth >= MAX_MIME_DEPTH:
         return ""
     return next(filter(None, (_text_kind(p, depth + 1) for p in part.get("parts", []))), "")
 
@@ -519,9 +519,9 @@ class _Body:
                 self.files.append(part)
                 return []
             return self.leave(part)
+        if part.get("filename") and body.get("attachmentId"):
+            return []
         if kind.startswith("text/"):
-            if part.get("filename"):
-                return []
             return self.leaf(part) if kind in ("text/plain", "text/html") else self.leave(part)
         parts = part.get("parts", [])
         if kind != "multipart/alternative":
