@@ -123,9 +123,18 @@ jobs:
           counts = collections.Counter()
           elapsed = 0.0
           bad = {}  # a case that fails and then errors in teardown is written twice
+          results = pathlib.Path("pytest-results")
+          # Each make target starts by making its folder, then runs these two passes.
+          missing = [
+              path.relative_to(results).with_suffix("").as_posix()
+              for folder in (results, results / "oldest")
+              if folder.is_dir()
+              for path in (folder / "parallel.xml", folder / "serial.xml")
+              if not path.exists()
+          ]
           unread = []
-          for path in sorted(pathlib.Path("pytest-results").rglob("*.xml")):
-              run = path.relative_to("pytest-results").with_suffix("").as_posix()
+          for path in sorted(results.rglob("*.xml")):
+              run = path.relative_to(results).with_suffix("").as_posix()
               try:
                   root = ET.parse(path).getroot()
               except ET.ParseError:  # pytest was killed while writing it
@@ -144,6 +153,8 @@ jobs:
               f"### pytest: {passed} passed, {counts['failures']} failed, {counts['errors']} errors,"
               f" {counts['skipped']} skipped in {elapsed:.0f} s\n"
           )
+          for run in missing:
+              print(f"- {run}: it wrote no results file, so its tests are not counted")
           for run in unread:
               print(f"- {run}: its results file is cut short, so its tests are not counted")
           for line in list(bad)[:30]:

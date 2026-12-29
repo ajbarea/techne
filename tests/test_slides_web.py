@@ -1545,8 +1545,6 @@ BACKUP_PROBE = f"{PROBE}<h2>Probe: backup high</h2>{HIGH}</section>"
 @pytest.fixture(scope="module")
 def balanced(sl, tmp_path_factory):
     """The starter with the probe slides added, checked once: findings by slide number."""
-    if not HAVE_BROWSER:
-        pytest.skip("no Chromium (declared by TECHNE_NO_BROWSER)")
     deck = tmp_path_factory.mktemp("balance") / "deck"
     shutil.copytree(STARTER, deck)
     index = deck / "index.html"
