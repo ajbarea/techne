@@ -22,6 +22,9 @@ MAX_RECIPIENTS = 500
 MAX_PATH_CHARS = 4096
 MAX_MIME_DEPTH = 50
 MAX_FETCHES = 20  # text parts of one mail read by attachment id
+MAX_COMPARED = (
+    2_000_000  # characters of base64: a longer HTML form is not compared with the plain one
+)
 
 # How far an attribution ("On <date>, <name> wrote:") runs when mail programs wrap it.
 ATTRIBUTION_LINES = 3
@@ -64,6 +67,7 @@ _NAME_PARTS = {  # words of a name that are written small
     ),
 }
 _AROUND = "\"'()[]<>,"  # what may stand around a word of a name
+_ADDRESS = re.compile(r"(?:mailto:)?[^\s@]+@[^\s@]+\.[^\s@.]+")
 _PRONOUNS = re.compile(r"\(\w+(?:/\w+)+\)")
 _TYPED = re.compile(r">+[^\s>]")  # a quote mark with no space after it
 _LINE_END = re.compile(r"\r\n|\r|\n")  # splitlines() also breaks at \x85, \u2028 and others
@@ -326,9 +330,13 @@ def _is_attribution(text: str) -> bool:
 
 
 def _in_a_name(word: str) -> bool:
-    if "@" in word or _PRONOUNS.fullmatch(word.rstrip(",")):
+    if _PRONOUNS.fullmatch(word.rstrip(",")):
         return True
     word = word.strip(_AROUND)
+    if "@" in word:
+        return bool(_ADDRESS.fullmatch(word))
+    if re.search(r"[\d$\u20ac\u00a3%#=+]", word):  # an amount or a number is the sender's own
+        return False
     if word == "I" or word.startswith(("I'", "I\u2019")) or word.endswith(("!", "?", ":", ";")):
         return False
     return not word.islower() or word in _NAME_PARTS
@@ -434,7 +442,10 @@ def attachments(payload: dict, depth: int = 0) -> list[dict]:
 
 
 def _is_file(part: dict) -> bool:
-    """Whether this unnamed part was sent as a file: Gmail gives its id and no text."""
+    """Whether this part was sent as a file without a name: Gmail gives its id and no text. One with
+    a name is listed as an attachment."""
+    if part.get("filename"):
+        return False
     kind = headers(part).get("content-disposition", "").strip().lower()
     return kind.startswith("attachment") and not part.get("body", {}).get("data")
 
@@ -447,6 +458,20 @@ def _text_kind(part: dict, depth: int = 0) -> str:
     if kind.startswith("message/") or depth >= MAX_MIME_DEPTH:
         return ""
     return next(filter(None, (_text_kind(p, depth + 1) for p in part.get("parts", []))), "")
+
+
+def _inline(part: dict) -> bool:
+    """Whether every text of this form came with its data, and is short enough to compare."""
+    body = part.get("body", {})
+    if part.get("mimeType", "").startswith("text/") and not part.get("filename"):
+        return not body.get("attachmentId") and len(body.get("data") or "") <= MAX_COMPARED
+    return all(map(_inline, part.get("parts", [])))
+
+
+def _words(texts: list[tuple[str, str]]) -> set[str]:
+    """The words of the texts, without web addresses, which only one form may spell out."""
+    plain = (re.sub(r"(?:https?://|mailto:)\S+", " ", text) for _, text in texts)
+    return {word for text in plain for word in re.findall(r"\w+", text.casefold())}
 
 
 _SIGNATURES = {  # what a signed or encrypted mail carries beside its text
@@ -510,6 +535,17 @@ class _Body:
         for p in part.get("parts", []):
             self.skip(p, depth + 1, kind == "multipart/alternative")
 
+    def more(self, html: list[tuple[str, str]], plain: list[tuple[str, str]]) -> list:
+        """The HTML form when over a tenth of its words are not in the plain one. Fewer are counted
+        as a part that is not shown."""
+        words = _words(html)
+        missing = len(words - _words(plain))
+        if missing * 10 > len(words):
+            return html
+        if missing:
+            self.left.append(sum(len(text) for _, text in html))
+        return []
+
     def read(self, part: dict, depth: int = 0) -> list[tuple[str, str]]:
         """The type and text of each text in this part. A part Gmail lists as an attachment is
         named in the answer, so it is no loss; any other text is shown or counted."""
@@ -526,17 +562,23 @@ class _Body:
         parts = part.get("parts", [])
         if kind != "multipart/alternative":
             return [text for p in parts for text in self.read(p, depth + 1)]
-        # One of the forms of the same text: plain, else HTML, else any other.
+        # One of the forms of the same text: plain, else HTML, else any other. Some programs put
+        # only a remark in the plain form: then the HTML one is shown as well.
         forms: dict[str, list[dict]] = {"text/plain": [], "text/html": [], "text/": [], "": []}
         for p in parts:
             other = "text/" if p.get("mimeType", "").startswith("text/") else ""
-            forms[_text_kind(p, depth + 1) or ("" if _is_file(p) else other)].append(p)
+            file = p.get("filename") or _is_file(p)
+            forms[_text_kind(p, depth + 1) or ("" if file else other)].append(p)
         extra = forms.pop("")  # not another form: an attached mail, a file
         found: list[tuple[str, str]] = []
-        for form in forms.values():
-            for p in form if found else ():
-                self.skip(p, depth + 1)
-            found = found or [text for p in form for text in self.read(p, depth + 1)]
+        for name, form in forms.items():
+            if not found:
+                found = [text for p in form for text in self.read(p, depth + 1)]
+            elif name == "text/html" and all(map(_inline, form)):
+                found += self.more([text for p in form for text in self.read(p, depth + 1)], found)
+            else:
+                for p in form:
+                    self.skip(p, depth + 1)
         return found + [text for p in extra for text in self.read(p, depth + 1)]
 
 
@@ -545,7 +587,8 @@ def body_text(
     fetch: Callable[[str], bytes] = lambda _: b"",
     left_out: list[int] | None = None,
 ) -> str:
-    """Every text of the message, in order; of a text sent as plain and HTML, the plain one.
+    """Every text of the message, in order; of a text sent as plain and HTML, the plain one, and
+    the HTML one too when much of it is not in the plain one.
     Gmail may send a part as an attachment id in place of its data; fetch gets the bytes for
     one, or b"" when it cannot. left_out receives the size of each part that is not shown."""
     body = _Body(fetch)

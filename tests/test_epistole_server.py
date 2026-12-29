@@ -2925,6 +2925,16 @@ def test_nothing_more_is_fetched_after_a_network_failure(env, monkeypatch):
     assert tool_lines(out).count("a text part was not read: ") == 8
 
 
+def test_one_read_fetches_a_bounded_number_of_parts(env, monkeypatch):
+    app, svc, _, _ = env
+    monkeypatch.setattr(server._Parts, "MOST", 5)
+    by_id_thread(svc, 9, 10)
+    out = read(app)
+    assert fetches(svc) == 5 and out.count("y" * 10) == 5
+    assert tool_lines(out).count("over 5 parts in one read, so start at this message") == 4
+    assert read(app, start=6).count("y" * 10) == 4
+
+
 @pytest.mark.parametrize("failure", [http_error(404), http_error(400), ValueError("bad data")])
 def test_a_missing_part_does_not_stop_the_next_fetch(env, failure):
     app, svc, _, _ = env

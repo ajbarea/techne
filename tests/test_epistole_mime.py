@@ -86,14 +86,16 @@ def test_plain_preferred_over_html():
         "mimeType": "multipart/alternative",
         "parts": [
             {"mimeType": "text/plain", "body": {"data": b64("plain")}},
-            {"mimeType": "text/html", "body": {"data": b64("<p>html</p>")}},
+            {"mimeType": "text/html", "body": {"data": b64("<p><b>plain</b></p>")}},
         ],
     }
     assert mime.body_text(payload) == "plain"
 
 
 def test_trim_quoted_cuts_reply_chain():
-    text = "New text\n\nOn Mon, Oct 5, 2026 at 4:45 PM Someone <s@x> wrote:\n> old\n> older"
+    text = (
+        "New text\n\nOn Mon, Oct 5, 2026 at 4:45 PM Someone <s@example.com> wrote:\n> old\n> older"
+    )
     assert mime.trim_quoted(text) == "New text"
 
 
@@ -1073,6 +1075,8 @@ def _plain(body: str, **kw: Any) -> dict:
     return {**_part("text/plain", body), **kw}
 
 
+_BOTH = "Use HTML.\n\nSign by Friday"
+_TEN = "a b c d e f g h i j"
 _LEAF = {"mimeType": "text/calendar", "filename": "", "body": {"data": "aGk", "size": 2}}
 _LISTED = {"mimeType": "message/global", "filename": "f", "body": {"attachmentId": "A", "size": 9}}
 _MAIL = {"mimeType": "message/rfc822", "filename": "x.eml", "body": {"size": 7}}
@@ -1086,18 +1090,29 @@ _MAIL = {"mimeType": "message/rfc822", "filename": "x.eml", "body": {"size": 7}}
         # A mailing list adds a plain footer to an HTML post.
         (_multi("mixed", _html("<p>post</p>"), _plain("footer")), "post\n\nfooter", 0),
         (
-            _multi("mixed", _multi("alternative", _plain("a"), _html("<p>b</p>")), _plain("f")),
+            _multi("mixed", _multi("alternative", _plain("a"), _html("<p>a</p>")), _plain("f")),
             "a\n\nf",
             0,
         ),
         (
-            _multi("alternative", _plain("a"), _multi("mixed", _html("b"), _PNG, _html("c"))),
+            _multi("alternative", _plain("a"), _multi("mixed", _html("a"), _PNG, _html("A"))),
             "a",
             0,
         ),
         (_multi("alternative", _plain(" "), _multi("mixed", _html("b"), _html("c"))), "b\n\nc", 0),
-        (_multi("alternative", _html("<p>b</p>"), _plain("a")), "a", 0),
-        (_multi("alternative", _plain("a"), _plain("b"), _html("c")), "a\n\nb", 0),
+        (_multi("alternative", _html("<p>a</p>"), _plain("a")), "a", 0),
+        (_multi("alternative", _plain("a"), _plain("b"), _html("b a")), "a\n\nb", 0),
+        # A plain form that is only a remark, or that a reader cannot see: the HTML one too.
+        (_multi("alternative", _plain("Use HTML."), _html("Sign by Friday")), _BOTH, 0),
+        (_multi("alternative", _html("Sign by Friday"), _plain("Use HTML.")), _BOTH, 0),
+        (_multi("alternative", _plain("\ufeff"), _html("a")), "\ufeff\n\na", 0),
+        (_multi("alternative", _plain("[cid:a.png@1]"), _html("Hi")), "[cid:a.png@1]\n\nHi", 0),
+        # A tenth of the words or less: counted. Web addresses are no words.
+        (_multi("alternative", _plain(_TEN[2:]), _html(_TEN)), _TEN[2:], 1),
+        (_multi("alternative", _plain(_TEN[4:]), _html(_TEN)), f"{_TEN[4:]}\n\n{_TEN}", 0),
+        (_multi("alternative", _plain("a"), _html("a https://example.com/b")), "a", 0),
+        # The words of a form sent by id are not known without a fetch.
+        (_multi("alternative", _plain("a"), _by_id("text/html")), "a", 0),
         # The same text twice, outside an alternative: one is shown.
         (_multi("mixed", _plain("a  b\n"), _html("<p>a b</p>")), "a  b\n", 0),
         (_multi("mixed", _plain("+1"), _html("<p>-1</p>")), "+1\n\n-1", 0),
@@ -1112,10 +1127,15 @@ _MAIL = {"mimeType": "message/rfc822", "filename": "x.eml", "body": {"size": 7}}
         (_multi("mixed", _plain("a"), _MAIL, _MAIL), "a", 2),
         (_multi("mixed", _plain("a"), _plain("b", filename="b.txt")), "a", 1),
         (_multi("mixed", _plain("a"), _by_id("text/plain", filename="b.txt"), _PNG), "a", 0),
+        # As Gmail sends a text file: a name, an id and the header. It is listed.
+        (_multi("mixed", _plain("a"), _by_id("text/plain", filename="b", headers=_FILE)), "a", 0),
+        (_multi("mixed", _plain("a"), _by_id("text/csv", filename="b", headers=_FILE)), "a", 0),
+        (_by_id("text/plain", filename="b.txt", headers=_FILE), "", 0),
+        (_multi("alternative", _by_id("text/csv", filename="b", headers=_FILE), _LEAF), "", 1),
         ({"mimeType": "text/plain", "body": {"size": 40}}, "", 1),
         # In the form that is not used, what is not another form of the text still counts.
         (
-            _multi("alternative", _plain("a"), _multi("mixed", _html("b"), _MAIL, _html("c"))),
+            _multi("alternative", _plain("a"), _multi("mixed", _html("a"), _MAIL, _html("A"))),
             "a",
             1,
         ),
@@ -1123,7 +1143,7 @@ _MAIL = {"mimeType": "message/rfc822", "filename": "x.eml", "body": {"size": 7}}
             _multi(
                 "alternative",
                 _plain("a"),
-                _multi("mixed", _html("b"), _plain("x", filename="b.txt"), _PNG, _LEAF),
+                _multi("mixed", _html("a"), _plain("x", filename="b.txt"), _PNG, _LEAF),
             ),
             "a",
             2,
@@ -1198,6 +1218,16 @@ def test_the_fetches_of_one_mail_are_bounded():
         (f"New\n\n{ATTR}\n> old\n\n> 5 people is fine", "New", True),
         (f"New\n\n{ATTR}\n>old\n>\n>>older\n> >oldest", "New", True),
         (f"New\n\n{ATTR}\n>old\n>\n>>older", "New", False),
+        # An amount, a number or a word with "@" is no name.
+        *[
+            (f"New\n\n{line}\n> old", f"New\n\n{line}", True)
+            for line in (
+                "On 5 May 2026 $1500 OK wrote:",
+                "On 5 May 2026 Flight UA12 OK wrote:",
+                "On 5 May 2026 Meet @Anna wrote:",
+                "On 5 May 2026 Meet Anna@5 wrote:",
+            )
+        ],
         # A sentence of the sender's own is never taken for an attribution.
         *[
             (f"Hi\n\n{own}\n> old", f"Hi\n\n{own}", True)
