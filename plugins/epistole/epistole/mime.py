@@ -6,7 +6,7 @@ import base64
 import mimetypes
 import os
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from email.message import EmailMessage
 from email.utils import getaddresses
 from html import escape
@@ -26,7 +26,10 @@ MAX_MIME_DEPTH = 50
 ATTRIBUTION_LINES = 3
 ATTRIBUTION_CHARS = 500  # a longer line is not one
 WRAP_AT = 60  # no mail program wraps a line that would have been shorter than this
-_DATED = re.compile(r"@|\d{4}|\d:\d\d|\d[/.-]\d")
+_DATED = re.compile(  # an address, a time or a whole date; "the 2026 budget" is none
+    r"@|\d:\d\d|\d[/.-]\d+[/.-]\d|\d [^\W\d]+\.?,? \d{4}|[^\W\d]\.? \d{1,2},? \d{4}"
+)
+_BY_ADDRESS = re.compile(r"@\S+\s+wrote:\s*$")
 _TIME = re.compile(r"\d[:.]\d\d")
 _LINE_END = re.compile(r"\r\n|\r|\n")  # splitlines() also breaks at \x85, \u2028 and others
 # _Text marks where a blockquote starts and ends with these, each on a line of its own. CITE is
@@ -267,23 +270,30 @@ def _drop_unclosed(html: str) -> str:
 def _attribution_lines(lines: list[str]) -> int:
     """How many of the last lines are an attribution ("On <date>, <name> wrote:"); 0 for none.
     What the sender wrote above a quote must not pass for one, so it needs a date or an address,
-    and one over several lines needs a time, an address and a first line as long as mail
-    programs leave it."""
+    and one over several lines needs a time, an address at its end and a first line as long as
+    mail programs leave it."""
     lines = lines[-ATTRIBUTION_LINES:]
     if not lines or len(lines[-1]) > ATTRIBUTION_CHARS:
         return 0
     if not lines[-1].rstrip().endswith("wrote:"):
         return 0
     for count in range(1, len(lines) + 1):
+        if len(lines[-count]) > ATTRIBUTION_CHARS:  # before strip(), which reads all of it
+            return 0
         first = lines[-count].strip()
-        if not first or len(first) > ATTRIBUTION_CHARS:
+        if not first:
             return 0
         if first.startswith("On "):
             if count == 1:
                 return int(bool(_DATED.search(first)))
             whole = " ".join(lines[-count:])
             wrapped = len(first) + 1 + len(lines[1 - count].split()[0]) > WRAP_AT
-            real = wrapped and "@" in whole and _TIME.search(whole) and first[-1] not in ".!?:;"
+            real = (
+                wrapped
+                and _BY_ADDRESS.search(whole)
+                and _TIME.search(whole)
+                and first[-1] not in ".!?:;"
+            )
             return count if real else 0
     return 0
 
@@ -342,20 +352,16 @@ def _decode(part: dict, fetch: Callable[[str], bytes]) -> str:
         return raw.decode("utf-8", "replace")
 
 
-def _find(payload: dict, mime_type: str, depth: int = 0) -> dict | None:
-    """The first unnamed part of this type that has text, or an id to fetch it with."""
+def _texts(payload: dict, mime_type: str, depth: int = 0) -> Iterator[dict]:
+    """The unnamed parts of this type that have text, or an id to fetch it with."""
     if payload.get("filename") or payload.get("mimeType") == "message/rfc822":
-        return None
+        return
     body = payload.get("body", {})
     if payload.get("mimeType") == mime_type and (body.get("data") or body.get("attachmentId")):
-        return payload
-    if depth >= MAX_MIME_DEPTH:
-        return None
-    for part in payload.get("parts", []):
-        found = _find(part, mime_type, depth + 1)
-        if found is not None:
-            return found
-    return None
+        yield payload
+    elif depth < MAX_MIME_DEPTH:
+        for part in payload.get("parts", []):
+            yield from _texts(part, mime_type, depth + 1)
 
 
 def attachments(payload: dict, depth: int = 0) -> list[dict]:
@@ -388,9 +394,10 @@ def _is_unnamed_file(part: dict) -> bool:
 def body_text(payload: dict, fetch: Callable[[str], bytes] = lambda _: b"") -> str:
     """The message's text, plain before HTML. Gmail may send a part as an attachment id in place
     of its data; fetch gets the bytes for one, or b"" when it cannot."""
-    parts = [p for kind in ("text/plain", "text/html") if (p := _find(payload, kind))]
+    # min() and sorted() keep the order of equals: a file is read only when there is no other text.
+    found = [list(_texts(payload, kind)) for kind in ("text/plain", "text/html")]
     text = ""
-    for part in sorted(parts, key=_is_unnamed_file):
+    for part in sorted((min(p, key=_is_unnamed_file) for p in found if p), key=_is_unnamed_file):
         text = _decode(part, fetch)
         if part["mimeType"] == "text/html":
             text = _html_to_text(text)

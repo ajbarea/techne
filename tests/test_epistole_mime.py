@@ -866,6 +866,25 @@ LONG_ATTR = ATTR.replace("Ann Example", "Ann Example-Longname-Writer (Example De
         (f"On 5 Jan 2026 at 10:00 {'I can come ' * 5}there.\nAnn <a@b.c> wrote:\n> x", None, True),
         (f"On 5 Jan 2026 {'I can come ' * 5}there\nAnn <a@b.c> wrote:\n> x", None, True),
         (f"On 5 Jan 2026 at 10:00 {'I can come ' * 5}there\nand Ann wrote:\n> x", None, True),
+        ("Hi\nOn the 2026 budget, I disagree with what Ann wrote:\n> x", None, True),
+        ("Hi\nOn the $3.50 fee, I disagree with what Ann wrote:\n> x", None, True),
+        (
+            "Hi\nOn 6 Jan 2026 at 10:30 I will call bo@example.com about the contract\n"
+            "and the thing Ann wrote:\n> x",
+            None,
+            True,
+        ),
+        *[
+            (f"New\n\nOn {when} Ann wrote:\n> old", "New", False)
+            for when in (
+                "5 Oct 2026",
+                "Oct 5, 2026,",
+                "5.10.2026",
+                "10/5/26",
+                "2026-10-05",
+                "Mon 9:05",
+            )
+        ],
         ("Hi\nOn page 3 of it you wrote:\n> x", None, True),
         ("Hi,\n\nOn page 3, see the picture of what Ann wrote:\n", None, False),
         (f"New\n\n{ATTR}", None, False),
@@ -964,6 +983,10 @@ _SWEEP.update(
             mime.body_text,
             _html(f"<p>On 1{'x' * (MB // 2)}<br>wrote:</p>" + "<blockquote>" * 1_000),
         ),
+        "html-long-spaces-blockquotes": lambda _: partial(
+            mime.body_text,
+            _html(f"<p>{_EMSP * (MB // 2)}x<br>wrote:</p>" + "<blockquote>" * 5_000),
+        ),
         "html-attributions-unclosed": lambda _: partial(
             mime.body_text, _html(f"<p>{_ATTR}</p><blockquote>x" * 16_000)
         ),
@@ -995,6 +1018,7 @@ _FILE = [{"name": "Content-Disposition", "value": " Attachment"}]
         ([{"mimeType": "text/plain", "body": {"size": 0}}], [], ""),
         # An unnamed file is the message's text only when nothing else is.
         ([_part("text/html", "<p>html</p>"), _by_id("text/plain", headers=_FILE)], [], "html"),
+        ([_by_id("text/plain", headers=_FILE), _part("text/plain", "plain")], [], "plain"),
         ([_by_id("text/plain", headers=_FILE)], ["A1"], "by id A1"),
     ],
 )
