@@ -1130,7 +1130,7 @@ def test_a_missing_message_costs_one_read(sr, tmp_path, monkeypatch, separators)
     path.write_text("".join(json.dumps(x, separators=separators) + "\n" for x in lines))
 
     class Counted(mmap.mmap):
-        def rfind(self, what, start, end):
+        def rfind(self, what, start=0, end=0, /):
             reads.append(end) if b"gone" in what else None
             return super().rfind(what, start, end)
 
