@@ -107,74 +107,61 @@ def section(heading: str) -> str:
     return text.split(f"## {heading}\n")[1].split("\n## ")[0]
 
 
-# Each rule as its whole sentence, so a word dropped, added or turned round inside one fails here.
-# A change on purpose edits both. The limit: a new sentence that contradicts one is not seen.
-RULES = {
-    "scope": (
-        "Its scope is `git diff <last reviewed head>..<head>`, the open findings, and "
-        "whatever that change touches: callers, guards, sibling paths."
-    ),
-    "empty range": ("Commit the fixes first: an empty range reviews nothing."),
-    "merge and rebase": (
-        "After a merge of the default branch, read `git log -p --first-parent --remerge-diff` "
-        "over that range, which leaves out what the merge brought in; after a rebase, `git "
-        "range-diff --creation-factor=100 <default branch> <last reviewed head> <head>`."
-    ),
-    "untouched rest": (
-        "It does not go through the untouched rest again: about 59% of what Anthropic's own "
-        "reviewer kept flagging had been there since its first pass "
-        "([source](https://claude.dev/blog/solving-code-review-at-anthropic/))."
-    ),
-    "code-review range": (
-        "In the high tier the command is `/code-review medium <last reviewed head>..<head>`; "
-        "it takes the whole change after a merge or rebase, when a round is rerun at the high "
-        "tier, and in a last whole read."
-    ),
-    "sweep": (
-        "Before pushing the fix, the author looks for the same class across the whole PR, "
-        "fixes every instance and lists the places looked at."
-    ),
-    "sweep checked": (
-        "The next reader checks that list; a place it missed or wrongly cleared is a new "
-        "finding of that class."
-    ),
-    "no repeats": (
-        "The reader gives each finding it was handed one line (fixed, still open, or worse), "
-        "and leaves a deferred one out unless the change made it worse or reaches it by a new "
-        "path."
-    ),
-    "approach": (
-        "From the third round that has new Blocking or Should-fix findings, the report also "
-        "says whether the approach itself should change, and to what."
-    ),
-    "pre-existing": ("- **A `Pre-existing` finding does not hold the merge.**"),
-    "pre-existing tag": (
-        "The tag is for a fault the default branch already has, which the change neither "
-        "worsens nor newly reaches."
-    ),
-    "pre-existing issue": (
-        "The loop's owner files it as an issue (a security hole in a public repo goes to the "
-        'user instead, as does everything under "keep it local").'
-    ),
-    "pre-existing exception": (
-        "It holds the merge, under its ordinary severity, only when the PR claims to fix "
-        "exactly that."
-    ),
-    "last whole read": (
-        "One exception: work reviewed until clean (see **Pause when it runs long**) stops "
-        "only after a round that read the whole change ends this way, since a narrow round "
-        "cannot see a fault that round 1 missed."
-    ),
-    "pause": (
-        "Stop and report when the loop passes it, or when a reader says the approach itself "
-        "should change; resume only on the user's go-ahead."
-    ),
-}
+# The bullets of the loop section that hold these rules, whole, so a word or a sentence dropped,
+# added or turned round in one fails here. A change on purpose edits both. The limit: a contradiction
+# written elsewhere in the skill is not seen.
+RULES = """
+- **Round 1 reads the whole change; a later round reads what changed since.** Its scope is `git
+diff <last reviewed head>..<head>`, the open findings, and whatever that change touches: callers,
+guards, sibling paths. Commit the fixes first: an empty range reviews nothing. After a merge of
+the default branch, read `git log -p --first-parent --remerge-diff` over that range, which leaves
+out what the merge brought in; after a rebase, `git range-diff --creation-factor=100 <default
+branch> <last reviewed head> <head>`, and `git show` each commit it marks `>`. It does not go
+through the untouched rest again: about 59% of what Anthropic's own reviewer kept flagging had
+been there since its first pass
+([source](https://claude.dev/blog/solving-code-review-at-anthropic/)). The claim to break is that
+each fix works and opens nothing worse. In the high tier the command is `/code-review medium <last
+reviewed head>..<head>`; it takes the whole change after a merge or rebase, when a round is rerun
+at the high tier, and in a last whole read.
+- **A finding starts a sweep.** Before pushing the fix, the author looks for the same class across
+the whole PR, fixes every instance and lists the places looked at. The next reader checks that
+list; a place it missed or wrongly cleared is a new finding of that class. With no list, as on
+someone else's PR, the reader sweeps.
+- **No finding is reported twice.** The reader gives each finding it was handed one line (fixed,
+still open, or worse), and leaves a deferred one out unless the change made it worse or reaches it
+by a new path. From the third round that has new Blocking or Should-fix findings, the report also
+says whether the approach itself should change, and to what.
+- **A `Pre-existing` finding does not hold the merge.** The tag is for a fault the default branch
+already has, which the change neither worsens nor newly reaches. The loop's owner files it as an
+issue (a security hole in a public repo goes to the user instead, as does everything under "keep
+it local"). It holds the merge, under its ordinary severity, only when the PR claims to fix
+exactly that.
+- **Stop** in every other case: what remains is Minor, Informational, `Pre-existing`, unreachable,
+or recorded as open. One exception: work reviewed until clean (see **Pause when it runs long**)
+stops only after a round that read the whole change ends this way, since a narrow round cannot see
+a fault that round 1 missed.
+- **Pause when it runs long.** The budget is the one the user set, in rounds or in the reviewer's
+own working time (not time spent waiting for the owner). Stop and report when the loop passes it,
+or when a reader says the approach itself should change; resume only on the user's go-ahead. With
+no budget set, it follows the stakes. Docs, notes and small edits get three rounds; after the
+third, report what is open instead of starting a fourth. Substantive code and paper changes stop
+at the first clean round, with a ceiling of five, then report what is open. Registered study
+rules, governance and security code, destructive operations, and anything the user asks for are
+reviewed until clean. When the loop stops with fixes made after its last round, one more fresh
+reader verifies those fixes.
+"""
 
 
-@pytest.mark.parametrize("rule", RULES)
-def test_the_loop_section_states_the_rule_once(rule):
-    assert section("When the review loop ends").count(RULES[rule]) == 1
+def bullets(text: str) -> dict[str, str]:
+    """Each `- **Title** text` bullet by its title, on one line."""
+    found = re.findall(r"^- (\*\*.+?\*\*)(.*?)(?=^- |\Z)", text, re.M | re.S)
+    return {" ".join(title.split()): " ".join(rest.split()) for title, rest in found}
+
+
+def test_the_loop_section_holds_each_rule_word_for_word():
+    pinned, now = bullets(RULES), bullets(section("When the review loop ends"))
+    assert len(pinned) == 6
+    assert {title: now.get(title) for title in pinned} == pinned
 
 
 def test_code_review_runs_on_the_scope_of_the_round_for_both_owners_of_a_loop():
@@ -202,7 +189,12 @@ def reader_prompt() -> str:
 
 def test_the_brief_names_both_commits_and_what_came_before():
     prompt = reader_prompt()
-    for part in ("<last reviewed head>..<head>", "Findings so far:", "Places swept:"):
+    for part in (
+        "Scope: <the whole change, or <last reviewed head>..<head>>.",
+        "Tier run:",
+        "Findings so far:",
+        "Places swept:",
+    ):
         assert part in prompt, part
 
 

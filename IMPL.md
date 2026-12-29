@@ -7,7 +7,6 @@ Branch `headless-techne-rounds`, one PR to techne, for #569.
 - Next: CI green, review, merge.
 - Verify: `make test-changed`, `make lint`, `make guards`.
 - Open in #569: the measures (rounds to clean, findings acted on, the eval of past incidents), `REVIEW.md` in the other repos, `/security-review` as a gate.
-- Later, from #737: `test_slides_web.py` and `test_mutation.py` are the slowest test files. Refresh the times with `make test-unit PYTEST_JUNIT_DIR=DIR`, then `uv run python scripts/changed_tests.py --record DIR`.
 
 ## Carried over from main, still open
 
