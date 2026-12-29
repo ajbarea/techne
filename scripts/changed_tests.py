@@ -110,7 +110,9 @@ def used(node: ast.AST) -> set[str]:
 def defined(node: ast.stmt) -> set[str]:
     """The names a top-level statement gives its module."""
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return {node.name}
+        called = [k.value for d in node.decorator_list if isinstance(d, ast.Call)
+                  for k in d.keywords if k.arg == "name"]  # fmt: skip
+        return {node.name} | {str(v.value) for v in called if isinstance(v, ast.Constant)}
     if isinstance(node, (ast.Import, ast.ImportFrom)):
         return {(a.asname or a.name).partition(".")[0] for a in node.names}
     targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
@@ -224,14 +226,13 @@ class Selection:
         listed = [tests for at, tests in self.folders.items()
                   if fnmatch.fnmatchcase(path, at + "*" if at.endswith("/") else at)]  # fmt: skip
         walkers = {test for tests in listed for test in tests}
-        if path in self.tests:
+        if TEST_FILE.search(path):  # also one that is gone or has another name now
             stem = re.escape(pathlib.PurePosixPath(path).stem)
             imports = re.compile(rf"^\s*(?:from|import)\b.*\b{stem}\b", re.MULTILINE)
-            return {path} | walkers | {n for n, t in self.tests.items() if imports.search(t)}
+            importers = {name for name, text in self.tests.items() if imports.search(text)}
+            return importers | walkers | ({path} & self.tests.keys())
         if EVERY in walkers:
             return set(self.tests)
-        if TEST_FILE.search(path):  # a test file that is gone
-            return walkers
         found = set(self.mapped.get(path, ())) | self.naming(path)
         if not found:
             names = self.namer(path)
@@ -243,7 +244,7 @@ class Selection:
             at, _, name = at.rpartition("/")
             if self.folder_names[name] == 1:
                 found = self.naming(f"{at}/{name}", folder=True)
-        if not found and not listed and (self.root / path).exists():
+        if not found and not listed and os.path.lexists(self.root / path):
             raise Undecided(
                 f"no test names {path}, nor the code that uses it. Name its tests in"
                 " [tool.techne.test-changed] in pyproject.toml ([] when there are none)"
@@ -253,11 +254,14 @@ class Selection:
 
 def durations(root: pathlib.Path) -> dict[str, float]:
     try:
-        return json.loads((root / DURATIONS).read_text())
+        took = json.loads((root / DURATIONS).read_text())
+        if not all(math.isfinite(seconds) for seconds in took.values()):
+            raise ValueError("a time is not a number")
     except FileNotFoundError:
         return {}
-    except ValueError as exc:
+    except (ValueError, TypeError, AttributeError) as exc:
         raise Undecided(f"{DURATIONS} cannot be read: {exc}") from exc
+    return took
 
 
 def record(results: pathlib.Path, root: pathlib.Path) -> int:
@@ -307,7 +311,7 @@ def run(tests: list[str], root: pathlib.Path, limit: float) -> int:
     """`make test-unit` on TESTS; its process group is ended at LIMIT, or when this is stopped."""
     argv = ["make", "-s", "test-unit", f"TEST_FILES={' '.join(tests)}"]
     # Of the make that started this, and flags that could make the run test less than it says.
-    outer = ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "PYTEST_ARGS", "PYTEST_ADDOPTS")
+    outer = ("MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS", "MAKELEVEL", "PYTEST_ARGS", "PYTEST_ADDOPTS")
     env = {k: v for k, v in os.environ.items() if k not in outer}
     ends = (signal.SIGTERM, signal.SIGHUP)
     before = [signal.signal(sent, lambda sent, _: sys.exit(128 + sent)) for sent in ends]
@@ -325,6 +329,8 @@ def run(tests: list[str], root: pathlib.Path, limit: float) -> int:
         )
         return 4
     finally:
+        for sent in ends:  # a second signal would cut the next line short
+            signal.signal(sent, signal.SIG_IGN)
         mutation.kill_group(proc)
         for sent, handler in zip(ends, before, strict=True):
             signal.signal(sent, handler)
@@ -344,14 +350,17 @@ def main(argv: list[str] | None = None, root: pathlib.Path = ROOT) -> int:
         parser.error(f"--part {args.part}: want I/N, such as 1/3")
     began = time.monotonic()
     why: dict[str, list[str]] = collections.defaultdict(list)
-    undecided = []
+    undecided, gone = [], []
     try:
         fork, changed = changes(args.base, root)
         selection, known = Selection(root), durations(root)
         for path in changed:
             try:
-                for test in selection.of(path, fork):
+                tests = selection.of(path, fork)
+                for test in tests:
                     why[test].append(path)
+                if not tests and not os.path.lexists(root / path):
+                    gone.append(path)
             except Undecided as exc:
                 undecided.append(str(exc))
     except (Undecided, SyntaxError, subprocess.CalledProcessError) as exc:
@@ -364,6 +373,8 @@ def main(argv: list[str] | None = None, root: pathlib.Path = ROOT) -> int:
     took = {test: known.get(test, UNKNOWN) for test in why}
     needed = estimate(took.values(), count)
     print(f"left to CI, which runs every test: {short(selection.tests.keys() - why) or 'none'}")
+    if gone:
+        print(f"gone, and no test names them: {' '.join(gone)}")
     if not why:
         print("no test belongs to them")
         return 0

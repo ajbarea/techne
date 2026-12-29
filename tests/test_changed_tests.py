@@ -163,6 +163,24 @@ def test_a_test_file_brings_the_tests_that_import_it(repo, capsys):
     git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
     touch(repo, "tests/test_q.py")
     assert picked(repo, capsys) == {"q", "other"}
+    git(repo, "mv", "tests/test_q.py", "tests/test_moved.py")  # the import now fails
+    assert picked(repo, capsys) == {"moved", "other"}
+
+
+def test_a_fixture_with_another_name_than_its_function_reaches_its_tests(repo, capsys):
+    path = repo / "tests/conftest.py"
+    named = '@pytest.fixture(name="lib")\ndef _lib():'
+    path.write_text(path.read_text().replace("@pytest.fixture\ndef lib():", named))
+    git(repo, "commit", "-qam", "y")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    path.write_text(path.read_text().replace("return LIB", "return LIB * 2"))
+    assert picked(repo, capsys) == {"lib"}
+
+
+def test_a_file_that_is_gone_and_no_test_names_is_said(repo, capsys):
+    (repo / "plugins/p/lost.py").unlink()
+    assert ct.main([], repo) == 0
+    assert "gone, and no test names them: plugins/p/lost.py" in capsys.readouterr().out
 
 
 def test_a_test_file_that_is_gone_is_not_run(repo, capsys):
@@ -199,8 +217,9 @@ def test_a_file_nothing_names_is_said_and_fails(repo, capsys):
     assert "run now" not in said.out
 
 
-def test_times_that_cannot_be_read_are_said_and_fail(repo, capsys):
-    (repo / "tests/durations.json").write_text("<<<<<<< HEAD")
+@pytest.mark.parametrize("text", ["<<<<<<< HEAD", "[]", '{"tests/test_q.py": "9"}', '{"a": NaN}'])
+def test_times_that_cannot_be_read_are_said_and_fail(repo, capsys, text):
+    (repo / "tests/durations.json").write_text(text)
     assert ct.main([], repo) == 2
     assert "durations.json" in capsys.readouterr().err
 
