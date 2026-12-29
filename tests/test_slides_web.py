@@ -116,6 +116,13 @@ def web(tmp_path):
 CLAIM = "<h2>[Claim headline: one full sentence the figure proves]</h2>"
 
 
+@pytest.fixture
+def never_starts(sl, monkeypatch):
+    """The deck of this test never starts, so the check waits its whole limit: 5 s here."""
+    assert sl.READY_WAIT_MS == 15000
+    monkeypatch.setattr(sl, "READY_WAIT_MS", 5000)
+
+
 def _check(sl, path, **kw):
     return sl.check(path, **kw)
 
@@ -523,6 +530,7 @@ def test_footnotes_on_most_slides_are_reviewed_on_a_web_deck(sl, web, gates):
 
 
 @needs_browser
+@pytest.mark.usefixtures("never_starts")
 def test_a_page_that_is_not_a_reveal_deck_is_unreadable(sl, tmp_path, gates):
     page = tmp_path / "page.html"
     page.write_text("<!doctype html><title>t</title><h1>Hello</h1>")
@@ -708,6 +716,7 @@ def test_motion_names_only_the_slide_that_moves(sl, web):
 
 
 @needs_browser
+@pytest.mark.usefixtures("never_starts")
 def test_a_deck_that_never_starts_says_why(sl, web, gates):
     path = web(
         '(function () {\n  "use strict";',
@@ -846,6 +855,7 @@ def test_screen_reader_only_text_is_not_overflow(sl, web, gates):
 
 
 @needs_browser
+@pytest.mark.usefixtures("never_starts")
 def test_a_module_deck_is_told_to_set_window_reveal(sl, tmp_path):
     deck = _stock(tmp_path, OPENING)
     text = deck.read_text().replace(
@@ -883,6 +893,7 @@ def test_the_pin_guard_reads_skill_templates_at_any_depth(tmp_path):
 
 
 @needs_browser
+@pytest.mark.usefixtures("never_starts")
 def test_render_on_a_page_that_is_not_a_deck_leaves_no_marker(sl, tmp_path):
     page = tmp_path / "page.html"
     page.write_text("<!doctype html><title>t</title><h1>Hello</h1>")
@@ -929,6 +940,7 @@ def test_clipped_screen_reader_text_is_skipped_but_off_slide_text_is_not(sl, web
 
 
 @needs_browser
+@pytest.mark.usefixtures("never_starts")
 def test_a_deck_that_starts_only_on_wide_screens_names_the_phone(sl, tmp_path):
     deck = _stock(tmp_path, OPENING)
     deck.write_text(
@@ -993,6 +1005,7 @@ def test_a_clipped_shape_that_spills_is_still_overflow(sl, web, gates):
 
 
 @needs_browser
+@pytest.mark.usefixtures("never_starts")
 def test_a_phone_failure_is_not_blamed_on_files_missing_everywhere(sl, tmp_path):
     deck = _stock(tmp_path, OPENING.replace("</h2>", '</h2><img src="gone.png" alt="gone">'))
     deck.write_text(

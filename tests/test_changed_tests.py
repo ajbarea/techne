@@ -213,6 +213,16 @@ def test_too_much_for_one_command_runs_nothing_and_gives_parts_that_cover_it(rep
     assert sorted(ran) == sorted(every)
 
 
+def test_a_file_too_long_for_any_command_is_named_and_the_rest_runs(repo, capfd):
+    """Not a success: a test of the change did not run."""
+    for name in ("q", "run"):
+        (repo / f"tests/test_{name}.py").write_text("def test_a(): pass\n")
+    (repo / "tests/durations.json").write_text(json.dumps({"tests/test_q.py": 9000}))
+    assert ct.main([], repo) == 3
+    said = capfd.readouterr()
+    assert "NOT RUN" in said.err and "tests/test_q.py" in said.err and "1 passed" in said.out
+
+
 @pytest.mark.parametrize("part", ["0/2", "3/2", "2", "1/0", "a/b"])
 def test_a_part_that_is_none_is_refused(repo, part):
     with pytest.raises(SystemExit) as stopped:
@@ -241,7 +251,9 @@ def pid_in(path: pathlib.Path) -> int:
 def test_a_run_past_the_limit_is_stopped_with_all_it_started(repo, tmp_path, monkeypatch, capfd):
     pid = tmp_path / "pid"
     (repo / "tests/test_q.py").write_text(SLOW.format(pid=str(pid)))
+    (repo / "tests/durations.json").write_text('{"tests/test_q.py": 0}')
     monkeypatch.setattr(ct, "LIMIT", 4.0)
+    monkeypatch.setattr(ct, "START", 0.0)
     assert ct.main([], repo) == 4
     assert "STOPPED" in capfd.readouterr().err
     assert_gone(pid_in(pid))

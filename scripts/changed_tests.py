@@ -17,12 +17,13 @@ tests of a file are:
 
 The rest is left to CI, which runs every test, and is named. The run goes through `make test-unit`,
 so it has the same workers, wheels and serial pass. tests/durations.json says how long each file
-takes: a selection that would not fit runs nothing and prints the parts to run instead. --record
-writes that file anew from the JUnit results of `make test-unit PYTEST_JUNIT_DIR=DIR`.
+takes: a selection that would not fit runs nothing and prints the parts to run instead, and a file
+that would not fit by itself is named and not run. --record writes durations.json anew from the
+JUnit results of `make test-unit PYTEST_JUNIT_DIR=DIR`.
 
 Exit 0 when the tests passed, or no test belongs to the change; 1 when one failed; 2 when it could
-not tell what changed or which tests to run; 3 when they do not fit in one command; 4 when they ran
-past the limit and were stopped.
+not tell what changed or which tests to run; 3 when some did not run because they do not fit in one
+command; 4 when they ran past the limit and were stopped.
 """
 
 from __future__ import annotations
@@ -354,7 +355,14 @@ def main(argv: list[str] | None = None, root: pathlib.Path = ROOT) -> int:
     if not why:
         print("no test belongs to them")
         return 0
-    chosen = sorted(why)
+    alone = sorted(test for test in took if estimate([took[test]], count) > LIMIT)
+    for test in alone:
+        print(
+            f"NOT RUN, too long for one command with {count} workers: {test}, about"
+            f" {estimate([took.pop(test)], count):.0f} s. CI runs it",
+            file=sys.stderr,
+        )
+    chosen = sorted(took)
     if part:
         chosen = split(took, int(part[2]))[int(part[1]) - 1]
         rest = took.keys() - set(chosen)
@@ -380,10 +388,11 @@ def main(argv: list[str] | None = None, root: pathlib.Path = ROOT) -> int:
         reasons = why[test]
         more = f" and {len(reasons) - 2} more" if len(reasons) > 2 else ""
         print(f"  {test} ({took[test]:.0f} s): {', '.join(reasons[:2])}{more}")
-    if args.list or not chosen:
-        return 0
     sys.stdout.flush()
-    return run(chosen, root, LIMIT - (time.monotonic() - began))
+    code = 0
+    if chosen and not args.list:
+        code = run(chosen, root, LIMIT - (time.monotonic() - began))
+    return code or (3 if alone else 0)
 
 
 if __name__ == "__main__":

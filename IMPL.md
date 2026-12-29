@@ -1,10 +1,11 @@
-# epistole says what its answers leave out
+# An agent can run the tests of its change in one command
 
-Branch `headless-techne-epistole`, one PR to techne. Closes #366, #337 and #506.
+Branch `headless-techne-suite`, one PR to techne. Closes #734.
 
-- Done: `read_thread` counts the characters a cut leaves out and names the call that returns them; it prints To and Cc, keeps long bodies up to a cap, and takes `start`. `search` says when there are more results and gives a draft's draft id. `update_draft` and `send_draft` name the id they want.
-- Next: CI green, a live check on a real account by the orchestrator, review, merge.
-- Verify: `uv run pytest -q tests/test_epistole_server.py tests/test_epistole_contract.py`, then `make lint` and `make guards`.
+- Done: `make test-changed` (`scripts/changed_tests.py`, table `[tool.techne.test-changed]`, times in `tests/durations.json`). `make guards` compares phylax's hooks with `hooks.sha256`, and `make hook-digests` writes it. The fold-back tests no longer visit every entry of `/tmp`. No doctor test asks this machine's Windows for its policy.
+- Next: CI green, review, merge.
+- Verify: `make test-changed`, `make lint`, `make guards`.
+- Later: `test_slides_web.py` (about 800 s of work) and `test_mutation.py` (about 290 s) are the slowest files left. Refresh the times with `make test-unit PYTEST_JUNIT_DIR=DIR`, then `uv run python scripts/changed_tests.py --record DIR`.
 
 ## Carried over from main, still open
 
