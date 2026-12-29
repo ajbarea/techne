@@ -354,7 +354,7 @@ def _in_a_name(word: str, addressed: bool) -> bool:
     word = word.strip(_AROUND)
     if "@" in word:
         return bool(_ADDRESS.fullmatch(word))
-    if not addressed and re.search(r"[\d$\u20ac\u00a3%#=+]", word):  # an amount, not a name
+    if re.search(r"[$\u20ac\u00a3%]" if addressed else r"[\d$\u20ac\u00a3%#=+]", word):  # an amount
         return False
     if word == "I" or word.startswith(("I'", "I\u2019")) or word.endswith(("!", "?", ":", ";")):
         return False
@@ -564,12 +564,14 @@ class _Body:
         such as "see the HTML version" they may be the words of the answer."""
         words = _words(trim_quoted(text) for _, text in html)
         there = _words(trim_quoted(text) for _, text in plain)
+        everything = _words(text for _, text in plain)
         if len(there & words) * 2 > len(there):
-            there = _words(text for _, text in plain)
+            there = everything
         missing = len(words - there)
         if missing * 10 > len(words):
             return html
-        if missing:
+        # A quote that only the HTML form has may hold answers typed into it.
+        if missing or _words(text for _, text in html) - everything:
             self.left.append(sum(len(text) for _, text in html))
         return []
 

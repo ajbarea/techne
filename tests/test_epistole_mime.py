@@ -1075,6 +1075,10 @@ def _plain(body: str, **kw: Any) -> dict:
     return {**_part("text/plain", body), **kw}
 
 
+_CITED = (
+    "On 5 Jan 2026, Ann wrote:"
+    '<blockquote class="gmail_quote">old text<p>We withdraw</p></blockquote>'
+)
 _BOTH = "Use HTML.\n\nSign by Friday"
 _TEN = "a b c d e f g h i j"
 _LEAF = {"mimeType": "text/calendar", "filename": "", "body": {"data": "aGk", "size": 2}}
@@ -1130,6 +1134,12 @@ _MAIL = {"mimeType": "message/rfc822", "filename": "x.eml", "body": {"size": 7}}
             _multi("alternative", _plain("Yes, do\n\n> a b c"), _html("Yes, do<hr>a b c")),
             "Yes, do\n\n> a b c",
             0,
+        ),
+        # Only the HTML form has the quote, and an answer typed into it.
+        (
+            _multi("alternative", _plain("Hi, see below"), _html(f"Hi, see below<br>{_CITED}")),
+            "Hi, see below",
+            1,
         ),
         (_multi("alternative", _plain("Ok"), _html("Ok \U0001f44e")), "Ok\n\nOk \U0001f44e", 0),
         # The same words, written another way.
@@ -1254,6 +1264,7 @@ def test_the_fetches_of_one_mail_are_bounded():
                 "On 5 May 2026 $1500 OK wrote:",
                 "On 5 May 2026 Flight UA12 OK wrote:",
                 "On 5 May 2026 Meet @Anna wrote:",
+                "On 5 May 2026 Refund $500 To Ann <ann@example.com> wrote:",
                 "On 5 May 2026 Meet Anna@5 wrote:",
             )
         ],
