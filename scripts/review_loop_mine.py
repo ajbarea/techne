@@ -71,7 +71,7 @@ LABEL_RE = re.compile(r"^\*\*\s*(?:\d+|[A-Z]\d?)[.)]\s")
 # A verify round's status line for an earlier finding, not a new one.
 RESOLVED_RE = re.compile(
     r"✅|\b(?:fixed|resolved|closed|addressed)\b\s*[.:*)]|[:(]\s*(?:fixed|resolved)\b"
-    r"|:\s*(?:still open|worse)[\s.*]*$",
+    r"|:[\s*`]*(?:still open|worse)[\s.*`]*$",
     re.I,
 )
 # The severity field of elenchus's own output format, under a finding already opened.
