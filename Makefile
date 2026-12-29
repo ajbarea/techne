@@ -93,9 +93,14 @@ TEST_WITH := --with 'typst>=0.15,<0.16' --with playwright==1.63.0 --with axe-pla
 # marked serial in PATHS, passes); fails when either failed. Exit 2 (interrupted, or uv's usage or
 # install error the serial pass would repeat) skips the serial pass.
 XDIST_WORKERS = $(or $(strip $(PYTEST_WORKERS)),$(shell env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc 2>/dev/null),auto)
-pytest_passes = p=0; $(1) -n $(XDIST_WORKERS) --dist worksteal -m "not serial" $(2) || p=$$?; \
+# PYTEST_JUNIT_DIR and PYTEST_ARGS pass flags on pytest's command line only (never PYTEST_ADDOPTS,
+# which scripts/mutation.py's child pytest runs would inherit).
+PYTEST_JUNIT_DIR ?=
+PYTEST_ARGS ?=
+pytest_passes = p=0; \
+	$(if $(strip $(PYTEST_JUNIT_DIR)),mkdir -p $(PYTEST_JUNIT_DIR) && )$(1) -n $(XDIST_WORKERS) --dist worksteal -m "not serial" $(if $(strip $(PYTEST_JUNIT_DIR)),--junitxml=$(PYTEST_JUNIT_DIR)/parallel.xml) $(PYTEST_ARGS) $(2) || p=$$?; \
 	[ $$p -eq 2 ] && { echo "parallel pass stopped (exit 2): serial pass skipped" >&2; exit 2; }; \
-	$(1) -m serial $(2); s=$$?; [ $$s -eq 5 ] && s=0; \
+	$(1) -m serial $(if $(strip $(PYTEST_JUNIT_DIR)),--junitxml=$(PYTEST_JUNIT_DIR)/serial.xml) $(PYTEST_ARGS) $(2); s=$$?; [ $$s -eq 5 ] && s=0; \
 	[ $$s -eq 0 ] || echo "serial pass failed (exit $$s)" >&2; \
 	[ $$p -eq 0 ] && exit $$s; echo "parallel pass failed (exit $$p)" >&2; exit $$p
 test-unit:              ## pytest over skill-shipped Python

@@ -3,7 +3,7 @@ name: mutation
 # Mutation testing of the hook modules listed under [tool.techne.mutation] in pyproject.toml
 # (scripts/mutation.py). On a pull request it mutates only the functions the pull request changed
 # and fails when a mutant survives that mutation/equivalent.toml does not explain. Weekly it
-# mutates every function, in 16 shards, and reports the score per module without failing on a
+# mutates every function, in 32 shards, and reports the score per module without failing on a
 # survivor (an error still fails): a survivor already on main is a test to write, not a
 # regression. The weekly run skips the confirming rerun of each survivor (--no-confirm), which
 # cost 70% of its time; the pull request run keeps it, since it gates. A pull request that
@@ -114,13 +114,16 @@ jobs:
   full:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    # The slowest shard took 42 min on 2026-11-04. On 2026-11-29 a full shard took
-    # 57 (521 mutants) and the other 15 were stopped at 60 (shard 1 had done 409).
+    # In the four scheduled runs of December 2026, 16 shards took 71 to 125 min each and three hit
+    # the 120-min limit (one on 12-03, two on 12-23). 32 shards halve each one's mutants, for about
+    # 4 more minutes of startup per added shard.
     timeout-minutes: 120
     strategy:
       fail-fast: false
+      # 16 at a time leaves room under the account's 40 concurrent jobs (Pro) for other repos' CI.
+      max-parallel: 16
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -128,10 +131,14 @@ jobs:
 
       - uses: $/.github/actions/mutation-deps
 
-      - name: Mutate shard ${{ matrix.shard }} of 16
+      # A step limit under the job's: a long shard stops here, its own step named, and the steps
+      # after it keep their time.
+      - name: Mutate shard ${{ matrix.shard }} of ${{ strategy.job-total }}
+        timeout-minutes: 115
         env:
           SHARD: ${{ matrix.shard }}
-        run: uv run --no-sync python scripts/mutation.py --shard "$SHARD/16" --no-confirm --out "mutation-$SHARD.json" --report-only
+          TOTAL: ${{ strategy.job-total }}
+        run: uv run --no-sync python scripts/mutation.py --shard "$SHARD/$TOTAL" --no-confirm --out "mutation-$SHARD.json" --report-only
 
       # Also when the shard failed or was stopped: the results file holds every finished mutant.
       - if: always()

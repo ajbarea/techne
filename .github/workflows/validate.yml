@@ -91,8 +91,9 @@ jobs:
           npm ci --prefix "$cli" --ignore-scripts --no-audit --no-fund --loglevel=error
           echo "MERMAID_SVG_CLI_DIR=$cli" >> "$GITHUB_ENV"
 
+      # Slowest tests are named in the log; JUnit XML feeds the summary below.
       - name: Structural checks + pytest
-        run: make test
+        run: make test PYTEST_JUNIT_DIR=pytest-results PYTEST_ARGS="--durations=25"
         env:
           # No TeX Live on the runner, so graphe:latex's end-to-end cases cannot
           # build. Declaring the opt-out is what keeps them from skipping unseen:
@@ -107,9 +108,68 @@ jobs:
           # has tmux they run regardless; the declaration only permits its absence.
           TECHNE_NO_TMUX: "1"
 
-
       - name: Hook tests on the oldest supported python3
-        run: make test-hooks-oldest
+        run: make test-hooks-oldest PYTEST_JUNIT_DIR=pytest-results/oldest
+
+      # After both test steps, so a failure in either is listed.
+      - name: Test summary
+        if: ${{ !cancelled() && hashFiles('pytest-results/**/*.xml') != '' }}
+        run: |
+          python3 - <<'PY' >>"$GITHUB_STEP_SUMMARY"
+          import collections
+          import pathlib
+          import xml.etree.ElementTree as ET
+
+          counts = collections.Counter()
+          elapsed = 0.0
+          bad = {}  # a case that fails and then errors in teardown is written twice
+          results = pathlib.Path("pytest-results")
+          # Each make target starts by making its folder, then runs these two passes.
+          missing = [
+              path.relative_to(results).with_suffix("").as_posix()
+              for folder in (results, results / "oldest")
+              if folder.is_dir()
+              for path in (folder / "parallel.xml", folder / "serial.xml")
+              if not path.exists()
+          ]
+          unread = []
+          for path in sorted(results.rglob("*.xml")):
+              run = path.relative_to(results).with_suffix("").as_posix()
+              try:
+                  root = ET.parse(path).getroot()
+              except ET.ParseError:  # pytest was killed while writing it
+                  unread.append(run)
+                  continue
+              for suite in root.iter("testsuite"):
+                  elapsed += float(suite.get("time", 0))
+                  for key in ("tests", "failures", "errors", "skipped"):
+                      counts[key] += int(suite.get(key, 0))
+              for case in root.iter("testcase"):
+                  if case.find("failure") is not None or case.find("error") is not None:
+                      name = f"{case.get('classname')}::{case.get('name')}".strip(":")
+                      bad[f"- `{name.replace('`', chr(39))}` ({run})"] = None
+          passed = counts["tests"] - counts["failures"] - counts["errors"] - counts["skipped"]
+          print(
+              f"### pytest: {passed} passed, {counts['failures']} failed, {counts['errors']} errors,"
+              f" {counts['skipped']} skipped in {elapsed:.0f} s\n"
+          )
+          for run in missing:
+              print(f"- {run}: it wrote no results file, so its tests are not counted")
+          for run in unread:
+              print(f"- {run}: its results file is cut short, so its tests are not counted")
+          for line in list(bad)[:30]:
+              print(line)
+          if len(bad) > 30:
+              print(f"- and {len(bad) - 30} more, in the log and the uploaded results")
+          PY
+
+      - name: Keep the test results when the tests fail
+        if: ${{ failure() && hashFiles('pytest-results/**/*.xml') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pytest-results
+          path: pytest-results/
+          retention-days: 14
 
       - name: Build docs site (same command docs.yml deploys with)
         env:

@@ -40,16 +40,21 @@ def _chromium_runs() -> bool:
 
 
 HAVE_BROWSER = not OPTED_OUT and _chromium_runs()
-needs_browser = pytest.mark.skipif(
-    not HAVE_BROWSER, reason="no Chromium (declared by TECHNE_NO_BROWSER)"
-)
+# A web case skips only on a declared absence or missing libraries, never on the probe: under
+# xdist each worker probes for itself, and the one whose launch failed would skip its share of
+# the cases unseen while the presence check passed on another worker. Run, they fail instead.
+if OPTED_OUT:
+    _NO_BROWSER = "no Chromium (declared by TECHNE_NO_BROWSER)"
+else:
+    _NO_BROWSER = "playwright or axe-playwright-python is not importable (run through make test)"
+needs_browser = pytest.mark.skipif(OPTED_OUT or not HAVE_LIBS, reason=_NO_BROWSER)
 
 
 def test_the_browser_is_present_or_its_absence_is_declared():
     """Green by absence is the failure this guards."""
     assert HAVE_BROWSER or OPTED_OUT, (
         "Playwright's Chromium is not available and TECHNE_NO_BROWSER is unset: every web "
-        "deck case would have skipped. Run `make test-unit` after `uv run --with "
+        "deck case would have skipped or failed. Run `make test-unit` after `uv run --with "
         "playwright==1.63.0 playwright install chromium`, or set TECHNE_NO_BROWSER=1."
     )
 
@@ -1540,8 +1545,6 @@ BACKUP_PROBE = f"{PROBE}<h2>Probe: backup high</h2>{HIGH}</section>"
 @pytest.fixture(scope="module")
 def balanced(sl, tmp_path_factory):
     """The starter with the probe slides added, checked once: findings by slide number."""
-    if not HAVE_BROWSER:
-        pytest.skip("no Chromium (declared by TECHNE_NO_BROWSER)")
     deck = tmp_path_factory.mktemp("balance") / "deck"
     shutil.copytree(STARTER, deck)
     index = deck / "index.html"

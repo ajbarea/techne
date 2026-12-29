@@ -91,6 +91,30 @@ def test_both_passes_run_and_either_failing_fails_the_target(
         assert f"serial pass failed (exit {serial})" in done.stderr
 
 
+@pytest.mark.parametrize("target", ["test-unit", "test-hooks-oldest"])
+@pytest.mark.parametrize("asked", [True, False])
+def test_each_pass_keeps_its_own_results_file(tmp_path, target, asked):
+    """CI's summary reads one JUnit file per pass, so the serial pass must not write over the
+    parallel one's, and both take PYTEST_ARGS. Neither flag is there unless asked for."""
+    results = tmp_path / "results"
+    given = [f"PYTEST_JUNIT_DIR={results}", "PYTEST_ARGS=--durations=25"] if asked else []
+    skip = ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "PYTEST_JUNIT_DIR", "PYTEST_ARGS")
+    recipe = subprocess.run(
+        ["make", "-n", target, *given],
+        cwd=ROOT,
+        env={k: v for k, v in os.environ.items() if k not in skip},
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    parallel, split, serial = recipe.partition(" || p=$?")
+    assert split and "-m serial" in serial, recipe
+    for name, line in (("parallel", parallel), ("serial", serial)):
+        files = re.findall(r"--junitxml=(\S+)", line)
+        assert files == ([f"{results}/{name}.xml"] if asked else []), line
+        assert ("--durations=25" in line) is asked, line
+
+
 @pytest.mark.parametrize("setting", ["", "PYTEST_WORKERS=", "PYTEST_WORKERS= ", "PYTEST_WORKERS=3"])
 def test_the_worker_count_is_never_empty(setting):
     """An unset or empty PYTEST_WORKERS falls back to the CPU count; a number is used as given.
