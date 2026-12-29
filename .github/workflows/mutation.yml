@@ -114,9 +114,9 @@ jobs:
   full:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    # At 16 shards all 16 ran past 60 min (71.4-125.0 min) and 2 of 16 hit the 120-min limit on
-    # 2026-12-23 (run 51362052625). 32 shards halves each shard's mutant work (~45-65 min);
-    # the extra 16 startups add ~66 runner-min (~1,710 vs 1,644 runner-min).
+    # In the four scheduled runs of December 2026, 16 shards took 71 to 125 min each and three hit
+    # the 120-min limit (one on 12-03, two on 12-23). 32 shards halve each one's mutants, for about
+    # 4 more minutes of startup per added shard.
     timeout-minutes: 120
     strategy:
       fail-fast: false

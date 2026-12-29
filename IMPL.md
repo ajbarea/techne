@@ -20,9 +20,3 @@ Branch `fix/restart-725`, one PR to techne. Closes #725.
 - Next cleanup slice: keep some finished worktrees on purpose with `git worktree lock --reason`, and show the reason in the report. Then move klepsydra's pin in `scripts/ci-gate-finished.sh`; klepsydra#621 and #1064 hold that state.
 - Tests and mutants of `hygiene.py` run only in a `bwrap` box without `/home`, `/mnt` or the network. The recipe and the tools are in `~/.local/state/fleet-orchestrator/` (`sandbox-destructive-tests.md`, `hygiene-box/`).
 - `/phylax:setup` (#716 is merged): #645 also asks for a message at the moment hooks are turned off in a session. The doctor sees the setting only when it runs. Not tried on Windows and macOS.
-
-## CI summary, 32 mutation shards, and web probe guard (ci/best-practice, #386)
-
-- Merged `origin/main` (parallel `make test-unit` and pixel-tolerance export check kept from main).
-- Kept: JUnit summary and failure XML upload in `validate.yml` (`PYTEST_JUNIT_DIR`), 32 mutation shards (`max-parallel: 16`, step timeout 115 min under job 120 min), and `tests/test_slides_web.py` failing on Chromium launch failure instead of skipping.
-- Next: `make lint`, `make validate`, push, update PR #387, wait for green CI.
