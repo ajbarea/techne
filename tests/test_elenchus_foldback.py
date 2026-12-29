@@ -397,7 +397,7 @@ def test_a_shell_that_hangs_does_not_hang_the_run(world):
     shell = program(world["stub"] / "sh", "#!/bin/bash\ntrap '' TERM\nsleep 40\n")
     seed_state(world)
     start = time.monotonic()
-    assert run(world, SHELL=str(shell), ELENCHUS_SHELL_SECONDS="1").returncode == 1
+    assert run(world, SHELL=str(shell), ELENCHUS_SHELL_SECONDS="0.2").returncode == 1
     assert time.monotonic() - start < 20
     assert "cannot find claude" in log(world)
 
@@ -570,7 +570,9 @@ def test_a_child_the_shell_leaves_behind_holds_nothing(world):
 
 
 # The catalog's own format test and the private-name scanner, over a catalog small enough to edit
-# from a stand-in. uv runs them with the python that runs these tests.
+# from a stand-in. uv runs them with the python that runs these tests. Without --confcutdir, pytest
+# takes the folder of the -c file, /dev, and then visits every entry of the folders above the test:
+# 6 s a run in a /tmp of 40,000 entries.
 REAL_UV = f"""#!/bin/bash
 echo "$*" >>"$STUB_DIR/uv-ran"
 case "$1 $2" in
@@ -578,7 +580,7 @@ case "$1 $2" in
 "run pytest")
     [ -z "$STUB_PYTEST" ] || exit "$STUB_PYTEST"
     shift 2; exec {sys.executable} -m pytest -p no:cacheprovider -c /dev/null \\
-    --rootdir . "$@" -k 'well_formed or budget' ;;
+    --rootdir . --confcutdir . "$@" -k 'well_formed or budget' ;;
 "run python") shift 2; exec {sys.executable} "$@" ;;
 esac
 """

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import re
 import shlex
 import shutil
@@ -203,6 +204,45 @@ def test_old_claude_code_falls_back_to_the_command_hook(tmp_path, env):
     assert found["mod"][0] == "optional"
     # The program this session runs says which copy of phylax it has, so PATH does not matter.
     assert proc.returncode == 0 and found["installed"][0] == "ok"
+
+
+def test_what_this_machine_is_set_to_reaches_no_doctor_run(tmp_path, env):
+    """The doctor asked the real Windows for its policy, through WSL's reg.exe. On a busy PC that
+    took longer than the 10 s it gets, and a run that should be ready was not (#734)."""
+    plugin = tmp_path / "plugin"
+    skipped = shutil.ignore_patterns("__pycache__", "evals", "eval-fixtures", "tests")
+    shutil.copytree(PLUGIN, plugin, ignore=skipped)
+    machine = tmp_path / "machine"
+    (machine / "managed-settings.d").mkdir(parents=True)
+    (machine / "managed-settings.d" / "x.json").write_text('{"disableAllHooks": true}')
+    profile = machine / "com.anthropic.claudecode.plist"
+    profile.write_bytes(plistlib.dumps({"disableAllHooks": True}))
+    reg = machine / "reg.exe"
+    reg.write_text(f"#!/bin/sh\ntouch {machine}/asked\nexit 5\n")
+    reg.chmod(0o755)
+    source = plugin / "skills" / "setup" / "scripts" / "installed.py"
+    places = {"MANAGED": f"(Path({str(machine)!r}),)", "WINDOWS": f"(Path({str(machine)!r}),)",
+              "PROFILES": f"Path({str(machine)!r})", "REG": f"(Path({str(reg)!r}),)"}  # fmt: skip
+    text = source.read_text()
+    for name, place in places.items():
+        text, found = re.subn(rf"^{name} = .*$", lambda _, n=name, p=place: f"{n} = {p}", text,
+                              flags=re.M)  # fmt: skip
+        assert found == 1, name
+    source.write_text(text)
+    row = {**INSTALLED[0], "installPath": str(plugin)}
+    script = plugin / "skills" / "setup" / "scripts" / "doctor.py"
+    system = tmp_path / "system"
+    proc = run_doctor(
+        script,
+        *args(block_pkill_full=True),
+        f"project={tmp_path}",
+        path=stub_dir(tmp_path, STUBS, ("git", "cat", "grep")),
+        home=tmp_path,
+        env={**env, **claude_session(system, claude_stub([row]))},
+        proc=system,
+    )
+    assert doctor_lines(proc)["hooks-on"][0] == "ok", proc.stdout
+    assert not (machine / "asked").exists()
 
 
 @pytest.mark.parametrize(
