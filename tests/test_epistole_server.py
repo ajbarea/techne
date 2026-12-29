@@ -2931,7 +2931,8 @@ def test_one_read_fetches_a_bounded_number_of_parts(env, monkeypatch):
     by_id_thread(svc, 9, 10)
     out = read(app)
     assert fetches(svc) == 5 and out.count("y" * 10) == 5
-    assert tool_lines(out).count("over 5 parts in one read, so start at this message") == 4
+    said = tool_lines(out)
+    assert all(f"for one read; call read_thread with start={n}]" in said for n in range(6, 10))
     assert read(app, start=6).count("y" * 10) == 4
 
 

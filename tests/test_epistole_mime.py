@@ -1107,12 +1107,41 @@ _MAIL = {"mimeType": "message/rfc822", "filename": "x.eml", "body": {"size": 7}}
         (_multi("alternative", _html("Sign by Friday"), _plain("Use HTML.")), _BOTH, 0),
         (_multi("alternative", _plain("\ufeff"), _html("a")), "\ufeff\n\na", 0),
         (_multi("alternative", _plain("[cid:a.png@1]"), _html("Hi")), "[cid:a.png@1]\n\nHi", 0),
-        # A tenth of the words or less: counted. Web addresses are no words.
+        # A tenth of the words or less: counted.
         (_multi("alternative", _plain(_TEN[2:]), _html(_TEN)), _TEN[2:], 1),
         (_multi("alternative", _plain(_TEN[4:]), _html(_TEN)), f"{_TEN[4:]}\n\n{_TEN}", 0),
-        (_multi("alternative", _plain("a"), _html("a https://example.com/b")), "a", 0),
-        # The words of a form sent by id are not known without a fetch.
-        (_multi("alternative", _plain("a"), _by_id("text/html")), "a", 0),
+        (
+            _multi("alternative", _plain("a <https://example.com/b>"), _html("a")),
+            "a <https://example.com/b>",
+            0,
+        ),
+        (
+            _multi("alternative", _plain("a"), _html("a https://b.example")),
+            "a\n\na https://b.example",
+            0,
+        ),
+        (
+            _multi("alternative", _plain("See HTML\n\n> a b c"), _html("a b c")),
+            "See HTML\n\n> a b c\n\na b c",
+            0,
+        ),
+        # A reply whose HTML quote has no mark: the plain form has it all.
+        (
+            _multi("alternative", _plain("Yes, do\n\n> a b c"), _html("Yes, do<hr>a b c")),
+            "Yes, do\n\n> a b c",
+            0,
+        ),
+        (_multi("alternative", _plain("Ok"), _html("Ok \U0001f44e")), "Ok\n\nOk \U0001f44e", 0),
+        # The same words, written another way.
+        (
+            _multi("alternative", _plain("_caf\u00e9_ now"), _html("<i>cafe\u0301</i> n&shy;ow")),
+            "_caf\u00e9_ now",
+            0,
+        ),
+        # What a form sent by id says, or one too long or too deep, is not known: counted.
+        (_multi("alternative", _plain("a"), _by_id("text/html")), "a", 1),
+        (_multi("alternative", _plain("a"), _html("a " * mime.MAX_COMPARED)), "a", 1),
+        (_multi("alternative", _plain("a"), _nested(1_000, _html("a"))), "a", 1),
         # The same text twice, outside an alternative: one is shown.
         (_multi("mixed", _plain("a  b\n"), _html("<p>a b</p>")), "a  b\n", 0),
         (_multi("mixed", _plain("+1"), _html("<p>-1</p>")), "+1\n\n-1", 0),
@@ -1152,7 +1181,7 @@ _MAIL = {"mimeType": "message/rfc822", "filename": "x.eml", "body": {"size": 7}}
             _multi(
                 "alternative",
                 _plain("a"),
-                _multi("mixed", _html("b"), _by_id("text/plain", headers=_FILE)),
+                _multi("mixed", _html("a"), _by_id("text/plain", headers=_FILE)),
             ),
             "a",
             1,
@@ -1271,6 +1300,8 @@ def test_the_fetches_of_one_mail_are_bounded():
                 "On 5 Jan 2026, 李雷 wrote:",
                 "On Tues, Sept 5, 2026 at 10:00 AM Ana dos Santos <ana@example.com> wrote:",
                 "On Thurs, 5 February 2026 10:00, ann <ann@example.com> wrote:",
+                "On 5 May 2026 at 10:00, Ann B <ann@example.com<mailto:ann@example.com>> wrote:",
+                "On 5 May 2026 at 10:00, Team 42 <team42@example.com> wrote:",
                 "On 5 Dec. 2026 at 10:00, Department of Physics and Astronomy <a@b.example> wrote:",
                 "On 5 May 2026 at 10:00, eBay Support <no-reply@example.com> wrote:",
             )

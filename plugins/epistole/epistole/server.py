@@ -77,6 +77,7 @@ class _Parts:
     sign-in, rate limit), or MOST parts, nothing more is asked for."""
 
     MOST = 100  # 2,000 of the 6,000 quota units of a minute
+    FULL = "too many parts for one read"
 
     def __init__(self, mb: Mailbox) -> None:
         self.mb = mb
@@ -90,7 +91,7 @@ class _Parts:
             return b"", self.stopped
         self.asked += 1
         if self.asked > self.MOST:
-            self.stopped = f"over {self.MOST} parts in one read, so start at this message"
+            self.stopped = self.FULL
             return b"", self.stopped
         try:
             data = self.mb.attachment(message_id, attachment_id, self.budget)
@@ -103,8 +104,9 @@ class _Parts:
         return data, "" if data else "Gmail sent no data"
 
 
-def _read_body(parts: _Parts, m: dict) -> tuple[str, str]:
-    """The message's escaped text, and a line for each reason a part of it is missing."""
+def _read_body(parts: _Parts, m: dict, number: int) -> tuple[str, str]:
+    """The message's escaped text, and a line for each reason a part of it is missing. number is
+    the message's place in the thread."""
     failed: list[str] = []
     left: list[int] = []
 
@@ -118,7 +120,10 @@ def _read_body(parts: _Parts, m: dict) -> tuple[str, str]:
     missing = ""
     if failed:
         why = ", ".join(dict.fromkeys(failed))
-        missing = f"\n[a text part was not read: {why}; try again, or read it in Gmail]"
+        again = "try again, or read it in Gmail"
+        if parts.FULL in failed:
+            again = f"call read_thread with start={number}"
+        missing = f"\n[a text part was not read: {why}; {again}]"
     if left:
         what, them = ("1 part", "it") if len(left) == 1 else (f"{len(left)} parts", "them")
         size = f" ({sum(left)} bytes)" if sum(left) else ""
@@ -615,7 +620,7 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
         read: list[tuple[int, dict, str, str]] = []
         used = 0
         for n, m in enumerate(messages[start - 1 :], start):
-            read.append((n, m, *_read_body(parts, m)))
+            read.append((n, m, *_read_body(parts, m, n)))
             # The last cap gives the smallest blocks: past the limit, no later message fits.
             used += len(_message_block(alias, m, n, caps[-1], *read[-1][2:]))
             if used > LIMIT:

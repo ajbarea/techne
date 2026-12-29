@@ -6,6 +6,7 @@ import base64
 import mimetypes
 import os
 import re
+import unicodedata
 from collections.abc import Callable, Iterable
 from email.message import EmailMessage
 from email.utils import getaddresses
@@ -22,9 +23,7 @@ MAX_RECIPIENTS = 500
 MAX_PATH_CHARS = 4096
 MAX_MIME_DEPTH = 50
 MAX_FETCHES = 20  # text parts of one mail read by attachment id
-MAX_COMPARED = (
-    2_000_000  # characters of base64: a longer HTML form is not compared with the plain one
-)
+MAX_COMPARED = 500_000  # characters of base64: a longer HTML form is not compared
 
 # How far an attribution ("On <date>, <name> wrote:") runs when mail programs wrap it.
 ATTRIBUTION_LINES = 3
@@ -67,7 +66,10 @@ _NAME_PARTS = {  # words of a name that are written small
     ),
 }
 _AROUND = "\"'()[]<>,"  # what may stand around a word of a name
-_ADDRESS = re.compile(r"(?:mailto:)?[^\s@]+@[^\s@]+\.[^\s@.]+")
+_ADDRESS = re.compile(  # Outlook writes ann@example.com<mailto:ann@example.com>
+    r"(?:mailto:)?[^\s@]+@[^\s@]+\.[^\s@.<]+(?:<mailto:[^\s@]+@[^\s@]+)?"
+)
+_WORD = re.compile(r"[^\W_]+|[\u2600-\u27bf\U0001f000-\U0001faff]")  # or an emoji
 _PRONOUNS = re.compile(r"\(\w+(?:/\w+)+\)")
 _TYPED = re.compile(r">+[^\s>]")  # a quote mark with no space after it
 _LINE_END = re.compile(r"\r\n|\r|\n")  # splitlines() also breaks at \x85, \u2028 and others
@@ -259,7 +261,22 @@ def headers(payload: dict) -> dict[str, str]:
     return {h["name"].lower(): h["value"] for h in payload.get("headers", [])}
 
 
-_BLOCKS = {"br", "p", "div", "li", "tr", "table", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"}
+_BLOCKS = {
+    "br",
+    "hr",
+    "p",
+    "div",
+    "li",
+    "tr",
+    "table",
+    "blockquote",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+}
 _SKIPPED = ("script", "style", "title")
 
 
@@ -326,16 +343,18 @@ def _is_attribution(text: str) -> bool:
     name = who[0].strip(_AROUND).lower()
     if len(who) == 2 and who[1].strip(_AROUND).lower().startswith(f"{name}@"):
         return True  # ann <ann@example.com>
-    return all(map(_in_a_name, who))
+    addressed = bool(_ADDRESS.fullmatch(who[-1].strip(_AROUND)))
+    return all(_in_a_name(word, addressed) for word in who)
 
 
-def _in_a_name(word: str) -> bool:
+def _in_a_name(word: str, addressed: bool) -> bool:
+    """addressed: the name ends in an address, so a number in it is part of the name."""
     if _PRONOUNS.fullmatch(word.rstrip(",")):
         return True
     word = word.strip(_AROUND)
     if "@" in word:
         return bool(_ADDRESS.fullmatch(word))
-    if re.search(r"[\d$\u20ac\u00a3%#=+]", word):  # an amount or a number is the sender's own
+    if not addressed and re.search(r"[\d$\u20ac\u00a3%#=+]", word):  # an amount, not a name
         return False
     if word == "I" or word.startswith(("I'", "I\u2019")) or word.endswith(("!", "?", ":", ";")):
         return False
@@ -460,18 +479,21 @@ def _text_kind(part: dict, depth: int = 0) -> str:
     return next(filter(None, (_text_kind(p, depth + 1) for p in part.get("parts", []))), "")
 
 
-def _inline(part: dict) -> bool:
+def _inline(part: dict, depth: int) -> bool:
     """Whether every text of this form came with its data, and is short enough to compare."""
     body = part.get("body", {})
+    if depth > MAX_MIME_DEPTH:
+        return False
+    if _is_file(part):  # counted by itself
+        return True
     if part.get("mimeType", "").startswith("text/") and not part.get("filename"):
         return not body.get("attachmentId") and len(body.get("data") or "") <= MAX_COMPARED
-    return all(map(_inline, part.get("parts", [])))
+    return all(_inline(p, depth + 1) for p in part.get("parts", []))
 
 
-def _words(texts: list[tuple[str, str]]) -> set[str]:
-    """The words of the texts, without web addresses, which only one form may spell out."""
-    plain = (re.sub(r"(?:https?://|mailto:)\S+", " ", text) for _, text in texts)
-    return {word for text in plain for word in re.findall(r"\w+", text.casefold())}
+def _words(texts: Iterable[str]) -> set[str]:
+    same = (unicodedata.normalize("NFKC", text).replace("\xad", "") for text in texts)
+    return {word for text in same for word in _WORD.findall(text.casefold())}
 
 
 _SIGNATURES = {  # what a signed or encrypted mail carries beside its text
@@ -537,9 +559,14 @@ class _Body:
 
     def more(self, html: list[tuple[str, str]], plain: list[tuple[str, str]]) -> list:
         """The HTML form when over a tenth of its words are not in the plain one. Fewer are counted
-        as a part that is not shown."""
-        words = _words(html)
-        missing = len(words - _words(plain))
+        as a part that is not shown. The words of a quote in the plain form stand for those of an
+        HTML quote without marks, but only below a reply that the HTML form has too: below a remark
+        such as "see the HTML version" they may be the words of the answer."""
+        words = _words(trim_quoted(text) for _, text in html)
+        there = _words(trim_quoted(text) for _, text in plain)
+        if len(there & words) * 2 > len(there):
+            there = _words(text for _, text in plain)
+        missing = len(words - there)
         if missing * 10 > len(words):
             return html
         if missing:
@@ -574,11 +601,15 @@ class _Body:
         for name, form in forms.items():
             if not found:
                 found = [text for p in form for text in self.read(p, depth + 1)]
-            elif name == "text/html" and all(map(_inline, form)):
+                continue
+            compared = name == "text/html" and all(_inline(p, depth + 1) for p in form)
+            if compared:
                 found += self.more([text for p in form for text in self.read(p, depth + 1)], found)
-            else:
-                for p in form:
-                    self.skip(p, depth + 1)
+                continue
+            for p in form:
+                self.skip(p, depth + 1)
+            if name == "text/html" and form:  # it may say more than the plain one
+                self.left.append(0)
         return found + [text for p in extra for text in self.read(p, depth + 1)]
 
 
