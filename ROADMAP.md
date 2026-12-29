@@ -74,13 +74,6 @@ when the drift they would catch recurs.
   runners restrict unprivileged user namespaces through AppArmor, so bwrap needs a profile there;
   measure one runner before adding the job, and pin srt the same way the Makefile does. Next hardening
   step: deny `~` and allow back only what the tests need.
-- **epistole: reach drafts it did not create.** `search in:drafts` returns message ids, but
-  `update_draft` and `send_draft` take the Gmail draft id (`r…`), and no tool lists drafts, so a
-  draft made in Gmail or by another session cannot be edited or sent. Fix: a read-only
-  `list_drafts` tool that returns each draft's id, message id, recipients, subject and
-  attachments, or let `update_draft`/`send_draft` accept a message id and resolve it through
-  `drafts.list`; a test for each path. Hit 2026-10-17; the workaround called
-  `users().drafts().list(q=…)` through epistole's own client.
 - **heuresis phases 3 to 6** (spec: `specs/2026-10-15-heuresis-design.md`, "Build order"). Each
   phase gets its own implementation plan.
   - **Evaluation follow-ups.** A verified-novel `candidate` case, so the set again checks that a

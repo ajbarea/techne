@@ -3,7 +3,8 @@
 Error injection: `svc.fail["drafts.send"] = [HttpError(...), TimeoutError()]` makes the next
 executions of that method raise those, one per call, then behave normally. A None entry lets
 that call succeed. Method names: messages.list, messages.get, messages.attachments.get,
-threads.get, drafts.create, drafts.update, drafts.get, drafts.send, settings.sendAs.list.
+threads.get, drafts.create, drafts.list, drafts.update,
+drafts.get, drafts.send, settings.sendAs.list.
 Every execution is recorded in `svc.calls`. `svc.after[name] = fn` runs fn once, after that
 method has computed its result (a concurrent edit landing between two calls).
 
@@ -120,6 +121,21 @@ class _Drafts:
 
         return _Req(self.svc, "drafts.create", run)
 
+    def list(self, userId, maxResults=100, pageToken=None):
+        def run():
+            start = int(pageToken or 0)
+            ids = list(self.svc.drafts)
+            out: dict = {}
+            if ids[start : start + maxResults]:  # Gmail omits an empty list
+                out["drafts"] = [
+                    {"id": d, "message": {"id": "m-" + d}} for d in ids[start : start + maxResults]
+                ]
+            if start + maxResults < len(ids):
+                out["nextPageToken"] = str(start + maxResults)
+            return out
+
+        return _Req(self.svc, "drafts.list", run)
+
     def update(self, userId, id, body):
         def run():
             self.svc.drafts[id] = body
@@ -131,9 +147,9 @@ class _Drafts:
         _check_format(format, FORMATS)
 
         def run():
-            if format != "raw":
+            if format != "raw" and id in self.svc.draft_views:
                 return self.svc.draft_views[id]
-            if id not in self.svc.drafts:
+            if format != "raw" or id not in self.svc.drafts:
                 raise http_error(404)
             stored = self.svc.drafts[id]["message"]
             message = {"id": "m-" + id}

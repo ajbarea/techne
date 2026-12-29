@@ -49,8 +49,8 @@ The MCP server's tools appear as `mcp__plugin_epistole_epistole__<tool>`.
 | Tool | What it does |
 |---|---|
 | `accounts` | Shows whether the Google client is set up, and each account's address, sign-in state and send-as address. Never opens a browser. |
-| `search` | Searches one account, or `all`, with Gmail query syntax. Takes `max_results` (1 to 50) and `page_token`, which works with one account. |
-| `read_thread` | Reads a thread by id. `full=true` keeps quoted replies and lists more attachments per message. Bodies come back marked as untrusted content. |
+| `search` | Searches one account, or `all`, with Gmail query syntax. Takes `max_results` (1 to 50) and `page_token`, which works with one account. A last line says when there are more results and how to get them. A draft's row carries the draft id that `update_draft` and `send_draft` take. |
+| `read_thread` | Reads a thread by id, with From, To, Cc, Date and Subject per message. Quoted replies are trimmed, and so is the end of a body over 20,000 characters (less in a thread too long for one answer); the cut says how many characters are missing. `full=true` keeps both and lists more recipients and attachments. `start` begins at a later message. Bodies come back marked as untrusted content. |
 | `create_draft` | Creates a draft in an account, optionally as a reply, with attachments from your allowed folders. A new draft gets the account's Gmail signature; a reply does not. |
 | `update_draft` | Replaces a draft's content and keeps its thread. |
 | `download_attachment` | Saves an attachment into your download folder. Never overwrites a file. |
@@ -94,6 +94,7 @@ epistole runs on your computer and sends nothing to its author. Read the [episto
 ## Troubleshooting
 
 - **`send_draft` says the draft was not sent.** The draft is not what epistole writes for the approved text. If you edited it in Gmail, send it from Gmail, or have Claude call `update_draft` with the text you approved and then `send_draft`. If you did not, an older version was probably saved over it, or your Gmail signature changed since: `update_draft` fixes both.
+- **`no draft '…'`.** The draft was sent or deleted, or the id is a message or thread id. Search `in:drafts` for the draft id.
 - **`/mcp` shows epistole failed, or the `accounts` tool is missing.** The server starts through `uv`. Run `command -v uv`; if it prints nothing, install uv with `curl -LsSf https://astral.sh/uv/install.sh | sh`, then restart Claude Code, because the server takes its PATH from the session that starts it. If uv is installed, the first start was probably still downloading packages: reconnect epistole from `/mcp`.
 - **An account `needs login`.** Run `!epistole-login <alias>`. Google stops honoring a token when you change your password, when it goes unused for 6 months, or when an administrator revokes the app.
 - **Sign-in ends on a page saying access is blocked (`Error 400: admin_policy_enforced`).** An administrator limits third-party access to Gmail. Only the administrator can fix that, or use a personal account.

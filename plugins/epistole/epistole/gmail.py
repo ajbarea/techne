@@ -191,6 +191,21 @@ class Mailbox:
                     raise
         return out, res.get("nextPageToken")
 
+    def draft_ids(self, message_ids: set[str]) -> dict[str, str]:
+        """The draft id of each of these messages that is a draft. Only drafts.list ties the
+        two ids together (5 units a page)."""
+        found: dict[str, str] = {}
+        token = None
+        while True:
+            req = self.users.drafts().list(userId="me", maxResults=500, pageToken=token)
+            res = self._run(req)
+            for d in res.get("drafts", []):
+                if d["message"]["id"] in message_ids:
+                    found[d["message"]["id"]] = d["id"]
+            token = res.get("nextPageToken")
+            if not token or len(found) == len(message_ids):
+                return found
+
     def _default_send_as(self, tries: int) -> dict:
         """Gmail's default send-as entry. Raises if Gmail does not name one."""
         res = self._run(self.users.settings().sendAs().list(userId="me"), tries=tries)
