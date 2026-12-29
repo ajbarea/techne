@@ -66,6 +66,18 @@ def test_search_next_page_wire():
     ]
 
 
+def test_draft_ids_wire():
+    box, http = mailbox(
+        {"drafts": [{"id": "r1", "message": {"id": "a", "threadId": "t"}}], "nextPageToken": "P2"},
+        {"drafts": [{"id": "r2", "message": {"id": "b", "threadId": "t"}}], "nextPageToken": "P3"},
+    )
+    assert box.draft_ids({"b"}) == {"b": "r2"}
+    assert http.seen == [
+        ("GET", f"{P}/drafts", {"maxResults": ["500"]}, None),
+        ("GET", f"{P}/drafts", {"maxResults": ["500"], "pageToken": ["P2"]}, None),
+    ]
+
+
 @pytest.mark.parametrize(
     "call, expected",
     [

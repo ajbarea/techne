@@ -633,7 +633,7 @@ class Looks:
 
 def _partial(call: Call) -> bool:
     """Whether a listing shows only some of the drafts it could: a later page, a page with more
-    after it, or as many rows from one account as were asked for (epistole says nothing then)."""
+    after it, or as many rows from one account as were asked for (its JSON is silent then)."""
     if call.input.get("page_token") or call.input.get("pageToken"):
         return True
     if any(key in MORE for key, _ in call.shown):

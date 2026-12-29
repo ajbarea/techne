@@ -1,11 +1,10 @@
-# catchup's limit holds when the events for you fill it
+# epistole says what its answers leave out
 
-Branch `headless-techne-720`, one PR to techne. Closes #720.
+Branch `headless-techne-epistole`, one PR to techne. Closes #366, #337 and #506.
 
-- Done: `select_reported()` in `plugins/techne/skills/catchup/scripts/sweep.py` took `rest[-budget:]`, which is all of `rest` when `budget` is 0. It now counts from the front. The test covers a limit with room left, exactly filled, passed, and 0.
-- Every other negative slice in the plugins has a length that is a constant or cannot be 0, so none changed. The copies under `eval-fixtures/with-rivals/` are gitignored output of `scripts/eval-plugin.sh`.
-- Next: CI green, review, merge.
-- Verify: `uv run pytest -q tests/test_catchup_sweep.py`, then `make lint` and `make guards`.
+- Done: `read_thread` counts the characters a cut leaves out and names the call that returns them; it prints To and Cc, keeps long bodies up to a cap, and takes `start`. `search` says when there are more results and gives a draft's draft id. `update_draft` and `send_draft` name the id they want.
+- Next: CI green, a live check on a real account by the orchestrator, review, merge.
+- Verify: `uv run pytest -q tests/test_epistole_server.py tests/test_epistole_contract.py`, then `make lint` and `make guards`.
 
 ## Carried over from main, still open
 

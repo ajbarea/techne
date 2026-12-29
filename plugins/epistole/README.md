@@ -16,8 +16,8 @@ Requires [uv](https://docs.astral.sh/uv/). The first start downloads about 30 MB
 | Tool | What it does |
 | --- | --- |
 | `accounts` | Shows whether the Google client is set up, and each account's address, sign-in state and send-as address. Never opens a browser. |
-| `search` | Searches one account, or `all`, with Gmail query syntax. Returns thread and message ids with sender, subject, date and snippet. |
-| `read_thread` | Reads a thread by id. Bodies come back wrapped as untrusted content, followed by each message's attachments with their names, sizes and attachment ids. |
+| `search` | Searches one account, or `all`, with Gmail query syntax. Returns thread and message ids with sender, subject, date and snippet, plus the draft id of a draft, and says when there are more results. |
+| `read_thread` | Reads a thread by id, with each message's recipients. A cut body says how many characters are missing and how to read them. Bodies come back wrapped as untrusted content, followed by each message's attachments with their names, sizes and attachment ids. |
 | `create_draft` | Creates a draft in an account, optionally as a reply, with attachments from your allowed folders. A new draft gets the account's Gmail signature; a reply does not. |
 | `update_draft` | Replaces a draft's content and keeps its thread, appending the Gmail signature again on a draft that is not a reply. |
 | `download_attachment` | Saves an attachment, named by the message id and attachment id that `read_thread` lists, into your download folder. Never overwrites a file. |

@@ -187,14 +187,14 @@ def test_read_thread_budget_keeps_tags_balanced(env):
     assert len(out) <= server.LIMIT
     assert out.count("<untrusted-email") == out.count("</untrusted-email>") >= 1
     shown = out.count("<untrusted-email")
-    assert shown < 10 and f"[{10 - shown} more messages not shown]" in out
+    assert shown < 10 and f"[{10 - shown} more messages not shown; " in out
 
 
 def test_large_thread_is_truncated(env):
     app, svc, _, _ = env
     svc.messages["m1"]["payload"]["body"]["data"] = b64("x" * 200_000)
     out = text(call(app, "read_thread", thread_id="school:t1", full=True))
-    assert len(out) <= server.LIMIT and "[truncated]" in out
+    assert len(out) <= server.LIMIT and "[truncated: " in out
     assert out.count("<untrusted-email") == out.count("</untrusted-email>") == 1
 
 
@@ -2238,7 +2238,7 @@ def test_a_refusal_shows_long_texts_whole_and_bounds_huge_ones(env):
     svc.drafts.clear()
     drafted(app, "<untrusted-email " + "word " * 30_000)
     out = refused(app, svc, body="<untrusted-email " + "more " * 30_000)
-    assert "[truncated]" in out and len(out) < server.LIMIT
+    assert "[truncated: " in out and len(out) < server.LIMIT
     assert out.count("<untrusted-email") == 1
 
 
@@ -2258,3 +2258,301 @@ def test_checking_a_long_text_takes_linear_time(env):
     small = min(seconds(3_000) for _ in range(3))  # over 100 kB
     large = min(seconds(24_000) for _ in range(3))
     assert large < small * 8 * 4  # quadratic would be 64 times
+
+
+# What an answer leaves out: cut bodies, recipients, further results, draft ids.
+
+
+def thread_of(svc, *bodies):
+    svc.threads["t1"]["messages"] = [msg(f"m{i}", body=b) for i, b in enumerate(bodies, 1)]
+
+
+def read(app, **args):
+    return text(call(app, "read_thread", thread_id="school:t1", **args))
+
+
+def words(label, count):
+    """Text with a marked end, 10 characters a word."""
+    return "".join(f"{label}{i:08d} " for i in range(count)) + f"{label}-END"
+
+
+def test_a_long_body_is_kept_and_only_quoted_replies_are_trimmed(env):
+    app, svc, _, _ = env
+    thread_of(svc, words("a", 1_500) + "\n\nOn Mon, 5 Jan 2026 b@example.com wrote:\n> older text")
+    out = read(app)
+    assert "a-END" in out and "older text" not in out and "truncated" not in out
+    assert "older text" in read(app, full=True)
+
+
+def test_a_body_over_the_cap_says_what_is_missing_and_how_to_get_it(env):
+    app, svc, _, _ = env
+    body = words("a", 3_000)
+    thread_of(svc, body)
+    out = read(app)
+    found = re.search(
+        r"\n\[truncated: (\d+) more characters over the 20000-character cap; "
+        r"call read_thread with full=true for the rest\]",
+        out,
+    )
+    assert found, out[-300:]
+    shown = out[out.index("a00000000") : found.start()]
+    assert shown == body[: len(body) - int(found.group(1))]
+    assert len(shown) + len(found.group(0)) <= server.BODY_CAPS[0]
+    whole = read(app, full=True)
+    assert body in whole and "truncated" not in whole
+
+
+@pytest.mark.parametrize("extra, cut", [(0, False), (1, True)])
+def test_the_cap_itself_is_not_a_cut(env, extra, cut):
+    app, svc, _, _ = env
+    thread_of(svc, "x" * (server.BODY_CAPS[0] + extra))
+    assert ("truncated" in read(app)) is cut
+
+
+def test_the_marker_leads_to_the_rest_in_a_thread_too_long_for_one_answer(env):
+    app, svc, _, _ = env
+    thread_of(svc, words("a", 3_000), words("b", 3_000), words("c", 3_000))
+    out = read(app)
+    assert "[truncated: " in out and "more messages" not in out
+    assert "c-END" not in read(app, full=True)
+    assert "call read_thread with full=true, start=3 for the rest]" in out
+    assert "c-END" in read(app, full=True, start=3)
+
+
+def test_long_bodies_do_not_push_later_messages_out(env):
+    app, svc, _, _ = env
+    thread_of(svc, *[words("a", 1_500)] * 9, "the newest message")
+    out = read(app)
+    assert "the newest message" in out and "more messages not shown" not in out
+    assert "over the 4000-character cap" in out and len(out) <= server.LIMIT
+
+
+def test_a_body_too_long_for_any_answer_does_not_promise_the_rest(env):
+    app, svc, _, _ = env
+    thread_of(svc, "x" * 90_000)
+    assert "full=true for more]" in read(app)
+    out = read(app, full=True)
+    found = re.search(r"\[truncated: (\d+) more characters; read the rest in Gmail\]", out)
+    assert found and out.count("x" * 10) * 10 + int(found.group(1)) >= 90_000 - 20
+    assert "full=true" not in out and len(out) <= server.LIMIT
+
+
+def test_no_full_read_is_offered_when_attachments_leave_it_less_room(env):
+    app, svc, _, _ = env
+    m = _with_attachment()
+    people = ", ".join(f"person{i}@example.com" for i in range(200))
+    m["payload"]["headers"] += [{"name": n, "value": people} for n in ("To", "Cc")]
+    m["payload"]["parts"] += [
+        {"filename": f"f{i}", "body": {"attachmentId": "i" * 900, "size": 1}} for i in range(100)
+    ]
+    m["payload"]["parts"][0]["body"]["data"] = b64("x" * 30_000)
+    svc.threads["t1"]["messages"] = [m]
+    out = read(app)
+    assert "over the 20000-character cap; read the rest in Gmail]" in out
+    assert "call read_thread with full=true" not in out  # the long headers may still offer it
+    assert out.count("x") > read(app, full=True).count("x")
+
+
+@pytest.mark.parametrize("quoted, offered", [(4_000, False), (2_000, False), (500, True)])
+def test_a_full_read_is_offered_only_when_it_shows_more_new_text(env, quoted, offered):
+    app, svc, _, _ = env
+    thread_of(svc, "> old line 000\n" * quoted + words("a", 5_000))
+    out, whole = read(app), read(app, full=True)
+    assert ("full=true for more]" in out) is offered
+    assert ("read the rest in Gmail]" in out) is not offered
+    new = [len(re.findall(r"a\d{8} ", o)) for o in (out, whole)]
+    assert (new[1] > new[0]) is offered
+
+
+@pytest.mark.parametrize("full, args", [(True, "full=true, start="), (False, "start=")])
+def test_hidden_messages_can_be_read_with_start(env, full, args):
+    app, svc, _, _ = env
+    thread_of(svc, *[f"body-{i}. " + "y" * 9_000 for i in range(1, 31)])
+    seen, start = [], 1
+    for _ in range(30):
+        out = read(app, full=full, start=start)
+        assert len(out) <= server.LIMIT
+        seen += re.findall(r"body-(\d+)\.", out)
+        more = re.search(rf"\[\d+ more messages not shown; .* {args}(\d+)\]$", out)
+        if not more:
+            break
+        start = int(more.group(1))
+    assert seen == [str(i) for i in range(1, 31)]
+
+
+def test_an_answer_fills_the_limit_and_never_passes_it():
+    seen = set()
+    for size in range(server.LIMIT - 1_100, server.LIMIT - 900):
+        out, hidden = server._fit(["a" * size, "b" * 900, "c" * 900], 1, True)
+        assert len(out) <= server.LIMIT
+        seen.add((hidden, len(out) == server.LIMIT))
+    assert seen == {(1, False), (1, True), (2, False)}
+
+
+@pytest.mark.parametrize("start", [0, -1, 2])
+def test_a_start_outside_the_thread_is_refused(env, start):
+    expect_error(
+        env[0], "read_thread", "messages in the thread: 1", thread_id="school:t1", start=start
+    )
+
+
+def test_read_thread_shows_to_and_cc_and_nothing_for_an_empty_one(env):
+    app, svc, _, _ = env
+    to = {"name": "To", "value": "Ann <ann@example.com>, bo@example.com"}
+    svc.threads["t1"]["messages"] = [
+        msg("m1", extra=[to, {"name": "Cc", "value": "cy@example.com"}]),
+        msg("m2", extra=[to, {"name": "CC", "value": " "}]),
+        msg("m3"),
+    ]
+    first, second, third = read(app).split("\n\n<untrusted-email")
+    assert "\nTo: Ann <ann@example.com>, bo@example.com\nCc: cy@example.com\n" in first
+    assert "\nTo: Ann" in second and "Cc:" not in second
+    assert "To:" not in third and "Cc:" not in third
+
+
+def test_a_long_recipient_list_says_it_is_cut_and_full_shows_it(env):
+    app, svc, _, _ = env
+    people = ", ".join(f"person{i}@example.com" for i in range(60))
+    to = [{"name": "To", "value": people}]
+    svc.threads["t1"]["messages"] = [msg("m1", extra=to), msg("m2", extra=to)]
+    cut = r"To: .*\n\[truncated: \d+ more characters; full=true{} shows more\]\nDate:"
+    first, second = read(app).split("\n\n<untrusted-email")
+    assert re.search(cut.format(""), first) and re.search(cut.format(", start=2"), second)
+    assert people in read(app, full=True)
+
+    to[0]["value"] = people * 3  # past what a full read shows of a header
+    assert "more characters; read the rest in Gmail]\nDate:" in read(app, full=True)
+
+
+def found(app, **args):
+    """search's rows and what follows them."""
+    out = text(call(app, "search", **args))
+    body, tail = out.split("\n", 1)[1].rsplit("\n</untrusted-email>", 1)
+    return json.loads(body), tail
+
+
+def test_search_says_there_are_more_results_and_how_to_get_them(env):
+    app, svc, _, _ = env
+    svc.search_hits = [f"s{i}" for i in range(20)]
+    svc.messages |= {f"s{i}": msg(f"s{i}", tid=f"t{i}") for i in range(20)}
+    data, tail = found(app, account="school", query="q", max_results=15)
+    assert len(data["results"]) == 15
+    assert tail == "\n[more results: pass next_page_token as page_token]"
+    data, tail = found(
+        app, account="school", query="q", max_results=15, page_token=data["next_page_token"]
+    )
+    assert len(data["results"]) == 5 and tail == ""
+
+
+def test_search_says_nothing_when_all_results_are_shown(env):
+    for account in ("school", "all"):
+        data, tail = found(env[0], account=account, query="q")
+        assert tail == "" and list(data) == ["results"]
+
+
+def test_search_all_names_the_accounts_with_more(env):
+    app, svc, base = env[0], env[1], env[3]
+    svc.search_hits = ["m1", "m1"]
+    _, tail = found(app, account="all", query="q", max_results=1)
+    assert tail == "\n[more results in school, personal: search that account alone to page]"
+
+    few = FakeService()
+    app = server.build(base, connect=lambda alias: svc if alias == "personal" else few)
+    _, tail = found(app, account="all", query="q", max_results=1)
+    assert tail == "\n[more results in personal: search that account alone to page]"
+
+
+@pytest.mark.parametrize("account", ["school", "all"])
+def test_rows_cut_for_size_are_not_lost_behind_the_page_token(env, account):
+    app, svc, _, _ = env
+    svc.search_hits = [f"s{i}" for i in range(120)]
+    for i in range(120):
+        svc.messages[f"s{i}"] = msg(f"s{i}", tid=f"t{i}", subject="s" * 2000, sender="f" * 2000)
+        svc.messages[f"s{i}"]["snippet"] = "n" * 2000
+    data, tail = found(app, account=account, query="q", max_results=50)
+    cut = data["not_shown"]
+    assert cut > 0 and f"[{cut} results cut for size: search again with a smaller" in tail
+    assert "pass next_page_token" not in tail  # it starts after the rows that were cut
+    assert ("; next_page_token skips them" in tail) is (account == "school")
+    if account == "school":
+        token = data["next_page_token"]
+        data, tail = found(app, account=account, query="q", max_results=50, page_token=token)
+        assert "search again with the same page_token and a smaller max_results" in tail
+    data, tail = found(app, account="school", query="q", max_results=10)
+    assert "not_shown" not in data and "pass next_page_token" in tail
+
+
+def draft_hit(svc, did="d1", **kw):
+    """Make a stored draft findable by search, as Gmail does: by its message id."""
+    draft_view(svc, did)
+    svc.messages[f"m-{did}"] = {**msg(f"m-{did}", **kw), "labelIds": ["DRAFT"]}
+    svc.search_hits = [f"m-{did}", *svc.search_hits]
+
+
+def test_a_draft_found_by_search_can_be_updated_with_what_search_returned(env):
+    app, svc, _, _ = env
+    drafted(app)
+    draft_hit(svc)
+    data, _ = found(app, account="school", query="in:drafts")
+    row, other = data["results"]
+    assert row["message"] == "school:m-d1" and "draft" not in other
+    call(app, "update_draft", **{**D1, "draft_id": row["draft"]}, body="edited")
+    assert stored(svc, "d1").get_body(("plain",)).get_content().startswith("edited")
+
+
+def test_search_looks_up_drafts_only_for_a_draft_and_on_every_page(env):
+    app, svc, _, _ = env
+    found(app, account="school", query="q")
+    assert "drafts.list" not in svc.calls
+    sendable(svc, "d0")
+    raw = svc.drafts["d0"]
+    svc.drafts = {f"d{i}": raw for i in range(1_200)}
+    draft_hit(svc, "d700")
+    data, _ = found(app, account="school", query="q")
+    assert data["results"][0]["draft"] == "school:d700"
+    assert svc.calls.count("drafts.list") == 2  # stops once every draft is found
+
+
+def test_a_draft_gone_since_the_search_has_no_draft_id(env):
+    app, svc, _, _ = env
+    drafted(app)
+    draft_hit(svc)
+    svc.drafts.clear()
+    data, _ = found(app, account="school", query="q")
+    assert "draft" not in data["results"][0]
+
+
+@pytest.mark.parametrize("account", ["school", "all"])
+def test_a_failed_draft_lookup_keeps_the_results(env, account):
+    app, svc, _, _ = env
+    drafted(app)
+    draft_hit(svc)
+    svc.fail["drafts.list"] = [http_error(403)]
+    data, _ = found(app, account=account, query="q")
+    assert [r["message"] for r in data["results"]][:2] == ["school:m-d1", "school:m1"]
+    assert "draft" not in data["results"][0]
+    # Not under `errors`: readers take that as an account that was not searched.
+    assert "errors" not in data
+    [missing] = data["draft_ids_missing"]
+    assert missing["account"] == "school"
+    assert missing["error"].startswith("Gmail API error 403")
+
+
+@pytest.mark.parametrize("tool", ["update_draft", "send_draft"])
+def test_a_message_id_in_place_of_a_draft_id_says_which_id_is_wanted(env, tool):
+    app, svc, _, _ = env
+    svc.fail["drafts.get"] = [http_error(404, "notFound")]
+    out = expect_error(
+        app, tool, "no draft 'school:m-d1'", body="x", **{**D1, "draft_id": "school:m-d1"}
+    )
+    assert "`draft` id" in out and "message or thread id" in out and "sent or deleted" in out
+
+
+@pytest.mark.parametrize("tool", ["update_draft", "send_draft"])
+@pytest.mark.parametrize(("status", "reason"), [(400, "failedPrecondition"), (403, "forbidden")])
+def test_another_failure_of_the_draft_lookup_keeps_its_own_message(env, tool, status, reason):
+    """Gmail gives any id that is no draft a 404 (seen live 2026-12-29), so a 400 is not one."""
+    app, svc, _, _ = env
+    svc.fail["drafts.get"] = [http_error(status, reason)]
+    out = expect_error(app, tool, f"Gmail API error {status}", body="x", **D1)
+    assert "no draft" not in out
