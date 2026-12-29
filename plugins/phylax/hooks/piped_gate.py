@@ -17,7 +17,15 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from command_shapes import Lexer, Op, Sub, command_start, peel, split_redirects
-from git_checks import READERS, SEPARATOR_RE, gh_words, parse_git, rough_tokenize, wrapper_name
+from git_checks import (
+    READERS,
+    SEPARATOR_RE,
+    VAR_RE,
+    gh_words,
+    parse_git,
+    rough_tokenize,
+    wrapper_name,
+)
 
 # Commands that only show or reshape text, besides git_checks.READERS: one that fails left of a
 # pipe is no failed check.
@@ -35,6 +43,8 @@ GIT_ACTS = {
 GIT_DIFF_CHECKS = {"--check", "--exit-code", "--quiet"}
 # gh commands whose exit status is a verdict; any other only shows.
 GH_CHECKS = {("pr", "checks"), ("run", "watch"), ("pr", "merge")}
+TESTS = {"[", "[[", "test", "((", "exit", "return"}
+NO_WRITE = {"--dry-run", "--help", "-h"}
 PIPES = {"|", "|&"}
 ENDS = {";", "\n", "&"}
 CLOSERS = {"then", "do", "done", "fi", "else", "elif", "esac", "}"}
@@ -61,12 +71,27 @@ class Simple(Node):
             cmd = parse_git(self.argv, Path("/"), {})
             args = set(cmd.args) if cmd else set()
             sub = cmd.sub if cmd else ""
-            self.gate = ("git", sub)
+            writes = not args & NO_WRITE and not (sub == "push" and "-n" in args)
+            self.gate = ("git", sub) if writes else None
             self.may_check = sub in GIT_ACTS or (sub == "diff" and bool(args & GIT_DIFF_CHECKS))
         elif Path(self.name).name == "gh":
             words = gh_words(self.argv)[0]
-            self.gate = ("gh", " ".join(words))
+            self.gate = None if NO_WRITE & set(self.argv) else ("gh", " ".join(words))
             self.may_check = tuple(words) in GH_CHECKS or "--exit-status" in self.argv
+
+    def reads(self, saved: dict[str, bool], last: bool) -> bool | None:
+        """The verdict of a test of `PIPESTATUS` (LAST: whether a member failed) or of a variable
+        that SAVED it; None for any other command, one that only prints it included."""
+        arithmetic = self.name.startswith("PIPESTATUS") or self.name in saved
+        if self.name not in TESTS and not arithmetic:
+            return None
+        text = " ".join(self.words)
+        failed = last if "PIPESTATUS" in text else None
+        for name in VAR_RE.findall(text) + ([("", self.name)] if arithmetic else []):
+            failed = saved.get(name[0] or name[1], failed)
+        if failed is None:
+            return None
+        return failed == any(w in {"-ne", "!=", "-gt"} for w in self.words)
 
     def pipefail(self) -> bool | None:
         """Whether this command turns pipefail on or off, None when it does neither."""
@@ -266,7 +291,8 @@ class World:
         self.member_failed = False  # in the pipeline before, what PIPESTATUS tells
         self.functions: dict[str, Block] = {}
         self.calls: list[str] = []
-        self.ran: list[tuple[str, str]] = []  # the git and gh commands run after it
+        self.saved: dict[str, bool] = {}  # variables that hold a PIPESTATUS: whether it failed
+        self.ran: list[Simple] = []  # the git and gh commands run after it
 
     def run_list(self, items: List) -> bool:
         """Run a list; whether its last command succeeded."""
@@ -307,20 +333,27 @@ class World:
         if simple is self.fails:
             self.failed = True
             return False
-        if simple.assigns:  # `x=$(...)` has the status of its last substitution
+        if simple.assigns:
+            for word in simple.words:
+                name, _, value = word.partition("=")
+                self.saved.pop(name, None)
+                if "PIPESTATUS" in value:
+                    self.saved[name] = self.member_failed
+            # `x=$(...)` has the status of its last substitution
             return inner[-1] if inner else True
         turns = simple.pipefail()
         if turns is not None:
             self.pipefail = turns
-        if any("PIPESTATUS" in w for w in simple.words):
-            return not self.member_failed
+        verdict = simple.reads(self.saved, self.member_failed)
+        if verdict is not None:
+            return verdict
         if simple.name in self.functions and simple.name not in self.calls:
             self.calls.append(simple.name)
             ok = self.node(self.functions[simple.name])
             self.calls.pop()
             return ok
         if simple.gate and self.failed:
-            self.ran.append(simple.gate)
+            self.ran.append(simple)
         return simple.name != "false"
 
 
@@ -347,6 +380,6 @@ def hidden(text: str) -> dict[tuple[str, str], str]:
         lost.run_list(whole)
         kept.run_list(whole)
         for gate in lost.ran:
-            if gate not in kept.ran:
-                found.setdefault(gate, " ".join(simple.words))
+            if gate.gate and gate not in kept.ran:
+                found.setdefault(gate.gate, " ".join(simple.words))
     return found

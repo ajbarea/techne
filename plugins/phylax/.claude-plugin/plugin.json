@@ -55,7 +55,7 @@
     "block_piped_gate": {
       "type": "boolean",
       "title": "Block a commit gated on a piped check",
-      "description": "Refuse git commit, git push or gh pr merge after && on a pipeline that hides a check's exit status (make test | tail -3 && git commit), unless pipefail is on. Fires for subagents too.",
+      "description": "Refuse git commit, git push or gh pr merge when a pipe hides the exit status of the check that gates it (make test | tail -3 && git commit), unless pipefail is on or the line tests PIPESTATUS. Fires for subagents too.",
       "default": false
     },
     "block_background_loops": {

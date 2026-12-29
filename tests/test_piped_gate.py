@@ -18,8 +18,9 @@ PIPED = "block_piped_gate"
 WRITES = ("git commit", "git push", "gh pr merge", "gh -R o/r pr merge")
 BIN = {
     "check": "#!/bin/sh\necho failed\nexit 1\n",
-    "git": '#!/bin/sh\necho "git $*" >>"$CALLS"\n',
-    "gh": '#!/bin/sh\necho "gh $*" >>"$CALLS"\n[ "$2" != checks ]\n',
+    "git": '#!/bin/sh\necho "git $*" >>"$CALLS"\n[ -z "$FAIL" ] || exit 1\n',
+    "gh": '#!/bin/sh\necho "gh $*" >>"$CALLS"\n[ "$2 $3" != "checks 3" ] && '
+    '[ "$2" != watch ] && [ "$4" != --exit-status ]\n',
     "make": "#!/bin/sh\necho made\n",
 }
 
@@ -75,6 +76,13 @@ HIDDEN = [
     "out=$(check | tail) && git commit -m x",
     "t() { check | tail; }; t && git commit -m x",
     "gh pr checks 3 | cat && gh pr merge 3",
+    "gh run watch 3 | cat && gh pr merge 3",
+    "gh run view 3 --exit-status | cat && gh pr merge 3",
+    "FAIL=1 git pull | tail && git push",
+    "FAIL=1 git commit -m x | tail && gh pr merge 3",
+    "FAIL=1 git diff --cached --check | tail && git commit -m x",
+    "check | tail && echo ${PIPESTATUS[0]} && git commit -m x",
+    "check | tail && git push; git push --tags",
     "check | while read -r l; do echo $l; done && git commit -m x",
     "! check | tail || git commit -m x",
     "echo a && check | tail && [[ -d . && -d .. ]] && git commit -m x",
@@ -93,6 +101,11 @@ SEEN = [
     "shopt -so pipefail; check | tail && git commit -m x",
     "(set -o pipefail; check | tail) && git commit -m x",
     "check | tail && [ ${PIPESTATUS[0]} -eq 0 ] && git commit -m x",
+    "check | tail && [[ ${PIPESTATUS[0]} == 0 ]] && git commit -m x",
+    "check | tail && rc=${PIPESTATUS[0]} && [ $rc -eq 0 ] && git commit -m x",
+    "check | tail && rc=${PIPESTATUS[0]} && (( rc == 0 )) && git commit -m x",
+    "check | tail; rc=${PIPESTATUS[0]}; [ $rc -ne 0 ] || git commit -m x",
+    "check | tail && false && git commit -m x",
     "check | tail && git status",
     "check | tail && gh pr view 3",
     "echo a | check && git commit -m x",
@@ -118,7 +131,7 @@ SEEN = [
 
 @pytest.mark.parametrize("line", HIDDEN)
 def test_a_write_that_a_failed_check_does_not_stop_is_refused(repo, line):
-    assert writes(repo, line) and not writes(repo, line, "-o", "pipefail")
+    assert len(writes(repo, line)) > len(writes(repo, line, "-o", "pipefail"))
     reason = denied(run_hook(line, repo, on=[PIPED]))
     assert reason and "exit status" in reason and "rc=$?" in reason
 
@@ -132,6 +145,16 @@ def test_a_line_whose_pipe_hides_no_failed_check_passes(repo, line):
 def test_pipefail_switched_off_again_is_refused(repo):
     line = "set -o pipefail; set +o pipefail; check | tail && git commit -m x"
     assert writes(repo, line)
+    assert denied(run_hook(line, repo, on=[PIPED]))
+
+
+@pytest.mark.parametrize("write", ["git push --dry-run", "git push -n o x", "git commit --help"])
+def test_a_command_that_writes_nothing_passes(repo, write):
+    assert run_hook(f"check | tail && {write}", repo, on=[PIPED]) is None
+
+
+def test_a_function_that_calls_itself_is_read_once(repo):
+    line = "f() { check | tail && f; }; f && git commit -m x"
     assert denied(run_hook(line, repo, on=[PIPED]))
 
 

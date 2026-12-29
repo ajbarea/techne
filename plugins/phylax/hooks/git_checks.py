@@ -345,6 +345,26 @@ REF_MOVERS = {
 }
 
 
+# The commands githooks(5) names a hook of the repo for: block_skipped_hooks checks these and
+# `git config`. Any other (`git status`, a clone, whose repo has no hooks yet) skips none.
+HOOKED = {
+    "commit",
+    "am",
+    "merge",
+    "pull",
+    "push",
+    "rebase",
+    "p4",
+    "cherry-pick",
+    "revert",
+    "checkout",
+    "switch",
+    "worktree",
+}
+# Commands that put nothing in the folder they name (`mkdir hooks` leaves it empty).
+FILLS_NOTHING = {"git", "gh", "mkdir", "rm", "rmdir", "cd", *READERS} - {"chmod"}
+
+
 def repo_key(key: str) -> str:
     head, *rest = key.split("_")
     return "phylax." + head + "".join(part.capitalize() for part in rest)
@@ -1133,6 +1153,8 @@ class Guards:
         self.sets: dict[str, str] = {}
         # piped_gate.hidden(): the commands a check's lost status lets run, and that check.
         self.hidden: dict[tuple[str, str], str] = {}
+        # The words that may name a file this line puts in place, in a hooks folder perhaps.
+        self.filled: set[str] = set()
         self.verdict = Verdict()
         self._repo_off: dict[tuple[str, tuple[str, ...]], set[str]] = {}
 
@@ -1453,14 +1475,14 @@ class Guards:
         self.verdict.deny(SECRETS, why)
 
     def check_skipped_hooks(self, cmd: Command, env: dict[str, str]) -> None:
-        if not option_on(SKIPPED):
+        if not option_on(SKIPPED) or (cmd.sub not in HOOKED and cmd.sub != "config"):
             return
         import hook_skips
 
         def top() -> Path:
             return (self.toplevel(cmd) if cmd.cwd.is_dir() else None) or cmd.cwd
 
-        why = hook_skips.reason(cmd, top, self.sets, env, self.written)
+        why = hook_skips.reason(cmd, top, self.sets, env, self.filled)
         if why and self.enabled(SKIPPED, cmd):
             self.verdict.deny(
                 SKIPPED,
@@ -1519,6 +1541,12 @@ class Guards:
                 if Path(tok).name in WRITERS:  # also inside `<(printf ...)`
                     self.writer_text += "\n" + "\n".join(groups[k][j + 1 :])
                     break
+            if name and name not in FILLS_NOTHING:
+                self.filled.update(argv[1:])
+            else:
+                words = groups[k]
+                into = [j + 1 for j in range(len(words) - 1) if words[j] in CREATE_REDIRECTS]
+                self.filled.update(words[j] for j in into)
         env = {**os.environ, "PWD": str(cwd)}
         # Each variable as written before its heredocs are filled in and its files read,
         # for the body check alone (`raw_value`); `env` holds what bash would.
@@ -1558,8 +1586,13 @@ class Guards:
             if not argv:
                 continue
             name = Path(argv[0]).name
-            if name == "export":  # `export NAME`, of a variable set before
-                exported.update({a: env[a] for a in argv[1:] if a in env})
+            if name == "export" or (name in DECLARERS and "-x" in argv):
+                for word in argv[1:]:  # `export NAME`, of a variable set before, or NAME=VALUE
+                    var, eq, value = word.partition("=")
+                    if eq:
+                        env[var] = expand(value, env)
+                    if var in env:
+                        exported[var] = env[var]
             elif name == "unset":
                 for a in argv[1:]:
                     exported.pop(a, None)

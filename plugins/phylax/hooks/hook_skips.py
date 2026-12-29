@@ -20,6 +20,7 @@ from git_checks import (
     COMMIT_LONG_VALUE,
     COMMIT_SHORT_ATTACHED,
     COMMIT_SHORT_VALUE,
+    HOOKED,
     PUSH_VALUE,
     VAR_RE,
     Command,
@@ -111,9 +112,6 @@ NO_VERIFY = {
     ),
     "p4": Options("--no-v"),
 }
-# The commands githooks(5) names a hook of the repo for. Any other (`git status`, a clone, whose
-# repo has no hooks yet) has none for a folder or a switch to skip.
-HOOKED = {*NO_VERIFY, "cherry-pick", "revert", "checkout", "switch", "worktree"}
 OFF = {"", "0"}
 # Each hook manager's own variable, and whether a value of it skips hooks:
 # https://typicode.github.io/husky/how-to.html, https://pre-commit.com/#temporarily-disabling-hooks,
@@ -128,9 +126,10 @@ SWITCHES = {
     "LEFTHOOK_EXCLUDE": bool,
     "SKIP_SIMPLE_GIT_HOOKS": lambda v: v not in OFF,
     "OVERCOMMIT_DISABLE": lambda v: v not in OFF,
-    "ONLY": bool,
 }
 HOOKS_PATH = "core.hookspath"
+# What `git config core.hooksPath` often names the repo's own folder with.
+TOP_CODE = ("$(git rev-parse --show-toplevel)", "$(pwd)")
 # `git config` options that take the next word as their value, and those that set nothing here:
 # they read, remove, or work on a file named in the command.
 CONFIG_VALUE = {"-t", "--type", "--default", "--comment", "--value", "--url"}
@@ -262,11 +261,14 @@ def moved(
     if what is None:
         return None
     root = top()
+    if not root.is_dir():  # made earlier in this line: git cannot be asked there yet
+        named_there = any(HOOKS_PATH in v.lower() for v in [*config, *git_env.values()])
+        return f"`{what}` names a hooks folder" if named_there else None
     plain = {k: v for k, v in git_env.items() if k not in overrides}
     own = hooks_folder(cmd, root, [], plain)
-    if own is None and root.is_dir():
-        return None  # no repo there, so no hooks to skip
-    if own is not None and hooks_folder(cmd, root, config, git_env) == own:
+    if own is None or not holds_hook(own):
+        return None  # no repo there, or one without hooks: nothing to skip
+    if hooks_folder(cmd, root, config, git_env) == own:
         return None
     return f"`{what}` gives git another hooks folder than this repo's, so its hooks do not run"
 
@@ -276,19 +278,30 @@ def reason(
     top: Callable[[], Path],
     sets: dict[str, str],
     env: dict[str, str],
-    written: dict[str, int | None],
+    filled: set[str],
 ) -> str | None:
     """Why CMD skips the hooks of the repo, whose folder TOP finds, or None. SETS holds the
-    variables this command line hands git, ENV every variable known here, WRITTEN the files the
-    line wrote before."""
+    variables this command line hands git, ENV every variable known here, FILLED the words that
+    may name a file this line puts in place."""
     if cmd.sub == "config":
         value = config_sets(cmd.args)
         if value is None:
             return None
         root = top()
+        for code in TOP_CODE:
+            value = value.replace(code, str(root))
         place = os.path.expanduser(expand(value, env, unknown=None))
-        folder = os.path.realpath(root / place)
-        fills = any(name.startswith(os.path.normpath(root / place) + "/") for name in written)
+        if "$" in place or "`" in place:
+            return (
+                "core.hooksPath would point at a folder this check cannot know, which may hold no "
+                "hook. Name the folder as it is"
+            )
+        folder = os.path.normpath(root / place)
+        if not root.is_dir() and not os.path.isabs(place) and place:
+            return None  # in a repo this line makes: what it holds cannot be seen yet
+        names = {os.path.normpath(root / os.path.expanduser(expand(w, env))) for w in filled}
+        fills = any(name == folder or name.startswith(folder + "/") for name in names)
+        folder = os.path.realpath(folder)
         if place and (fills or holds_hook(folder) or folder == hooks_folder(cmd, root, [], {})):
             return None
         return (

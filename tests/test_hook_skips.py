@@ -32,8 +32,7 @@ HOOKS = (
 SWITCH = (
     '[ "$HUSKY" = 0 ] || [ -n "$SKIP" ] || [ -n "$PRE_COMMIT_ALLOW_NO_CONFIG" ] || '
     '[ "$LEFTHOOK" = 0 ] || [ "$LEFTHOOK" = false ] || [ -n "$LEFTHOOK_EXCLUDE" ] || '
-    '[ "${SKIP_SIMPLE_GIT_HOOKS:-0}" != 0 ] || [ "${OVERCOMMIT_DISABLE:-0}" != 0 ] || '
-    '[ -n "$ONLY" ]'
+    '[ "${SKIP_SIMPLE_GIT_HOOKS:-0}" != 0 ] || [ "${OVERCOMMIT_DISABLE:-0}" != 0 ]'
 )
 
 
@@ -68,7 +67,7 @@ def world(tmp_path) -> World:
         "echo a >a; git add a; git commit -qm a; git push -q o main; git checkout -q -b side\n"
         "echo s >s; git add s; git commit -qm s; git format-patch -q -1 -o ..\n"
         "git checkout -q main; "
-        "echo b >b; git add b; git commit -qm b; mkdir ../empty ../good\n"
+        "echo b >b; git add b; git commit -qm b; mkdir ../empty ../good ../plain ../samples\n"
         "git config alias.ci commit\n"
         "git config alias.quick 'commit --no-verify'; git config alias.off "
         "'-c core.hooksPath=/dev/null commit'"
@@ -79,6 +78,10 @@ def world(tmp_path) -> World:
             hook = folder / name
             hook.write_text(f"#!/bin/sh\n{SWITCH} && exit 0\necho {name} >>'{ran}'\n")
             hook.chmod(0o755)
+    (tmp_path / "plain/pre-commit").write_text((tmp_path / "good/pre-commit").read_text())
+    sample = tmp_path / "samples/pre-commit.sample"
+    sample.write_text("#!/bin/sh\n")
+    sample.chmod(0o755)
     return w
 
 
@@ -129,7 +132,12 @@ SKIPS = [
     "LEFTHOOK_EXCLUDE=lint git commit -m x",
     "SKIP_SIMPLE_GIT_HOOKS=1 git commit -m x",
     "OVERCOMMIT_DISABLE=1 git commit -m x",
-    "ONLY=RuboCop git commit -m x",
+    "declare -x HUSKY=0; git commit -m x",
+    "export HUSKY=0 CI; git commit -m x",
+    "export HUSKY=1; HUSKY=0; git commit -m x",
+    "mkdir ../fresh && git config core.hooksPath ../fresh && git commit -m x",
+    "git config core.hooksPath ../samples && git commit -m x",
+    "D=$(mktemp -d); git -c core.hooksPath=$D commit -m x",
 ]
 RUNS = [
     "git commit -m '--no-verify is banned'",
@@ -153,6 +161,16 @@ RUNS = [
     "git config core.hooksPath .git/hooks && git commit -m x",
     "mkdir .new && cp ../good/* .new && cat ../good/pre-commit >.new/pre-commit && "
     "chmod +x .new/pre-commit && git config core.hooksPath .new && git commit -m x",
+    "chmod +x ../plain/* && git config core.hooksPath ../plain && git commit -m x",
+    "chmod -R +x ../plain; git config core.hooksPath ../plain; git commit -m x",
+    "git config core.hooksPath ../plain && chmod +x ../plain/pre-commit && git commit -m x",
+    "mkdir -p .new && cp ../good/pre-commit .new/ && git config core.hooksPath .new && "
+    "git commit -m x",
+    "cp -r ../good .new && git config core.hooksPath .new && git commit -m x",
+    "install -D -m 755 ../good/pre-commit .new/pre-commit; git config core.hooksPath .new; "
+    "git commit -m x",
+    'git config core.hooksPath "$(git rev-parse --show-toplevel)/../good" && git commit -m x',
+    'git config core.hooksPath "$(pwd)/../good" && git commit -m x',
     "HUSKY=1 git commit -m x",
     "HUSKY=0; git commit -m x",
     "export HUSKY=0; unset HUSKY; git commit -m x",
@@ -233,6 +251,35 @@ def test_a_folder_that_is_not_there_yet_is_refused(world):
     command = "git worktree add -q ../new && cd ../new && git -c core.hooksPath=../empty commit"
     reason = refused(world, command)
     assert reason and "is not an existing folder" in reason
+
+
+def test_a_folder_that_cannot_be_named_is_refused_as_unknown(world):
+    reason = refused(world, "git config core.hooksPath $(mktemp -d)")
+    assert reason and "cannot know" in reason and "Name the folder" in reason
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git clone -q ../o.git ../new && cd ../new && git config core.hooksPath scripts",
+        "git worktree add -q ../new -b w && git -C ../new config core.hooksPath scripts",
+        "export GIT_CONFIG_GLOBAL=/dev/null; git clone ../o.git ../new && cd ../new && "
+        "git checkout -q -b n",
+    ],
+)
+def test_a_folder_made_in_the_same_line_is_no_skip(world, command):
+    assert refused(world, command) is None
+
+
+def test_a_worktree_added_without_the_hooks_is_refused(world):
+    command = "git -c core.hooksPath=/dev/null worktree add ../new"
+    assert refused(world, command) and world.skipped(command)
+
+
+def test_a_repository_without_hooks_has_none_to_skip(world, tmp_path):
+    world.bash("git init -q ../bare-of-hooks")
+    command = "git -c core.hooksPath=/dev/null commit --allow-empty -m x"
+    assert run_hook(command, tmp_path / "bare-of-hooks", on=[SKIPPED]) is None
 
 
 def test_a_folder_without_a_repository_has_no_hooks_to_skip(world, tmp_path):
