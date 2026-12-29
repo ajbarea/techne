@@ -12,8 +12,8 @@ tests of a file are:
 - a hook module under mutation testing: the tests [tool.techne.mutation] in pyproject.toml gives
   it, the same selection CI's mutation shards use (scripts/mutation.py);
 - any file: the tests that name it, by themselves or through a name conftest.py defines, and for a
-  Python file those of the code that imports it. If there are none, those of the code that names it,
-  and then those that name a folder it is in;
+  Python file, but not __init__.py, those of the code that imports it. If no test names it, those of
+  the code that does, and then those that name a folder it is in;
 - and the tests [tool.techne.test-changed] lists for its folder: they read the folder whole, so no
   name in them points at the file.
 
@@ -219,13 +219,16 @@ class Selection:
         return found | self.users(shared)[0] if shared else found
 
     def importers(self, path: str) -> list[str]:
-        """The code that imports the Python file PATH."""
+        """The code that imports the Python file PATH. Where several files have its name, that is
+        the code of its own plugin, and what also names its folder."""
         at = pathlib.PurePosixPath(path)
         if at.suffix != ".py" or at.stem == "__init__":
             return []
-        names = self.namer(path)
-        return [code for code, got in self.imports.items()
-                if code != path and at.stem in got and names(self.texts[code])]  # fmt: skip
+        only = all(name == path for name in self.same_name[at.name])
+        names, own = self.namer(path), at.parts[:2]
+        return [code for code, got in self.imports.items() if code != path and at.stem in got
+                and (only or pathlib.PurePosixPath(code).parts[:2] == own
+                     or names(self.texts[code]))]  # fmt: skip
 
     def of_conftest(self, before: str) -> set[str]:
         """The tests that use what conftest.py defines in another way than its text BEFORE did, or
@@ -267,13 +270,13 @@ class Selection:
         if EVERY in walkers:
             return set(self.tests)
         found = set(self.mapped.get(path, ())) | self.naming(path)
-        for code in self.importers(path):
-            found |= set(self.mapped.get(code, ())) | self.naming(code)
         if not found:
             names = self.namer(path)
             for code, text in self.texts.items():
                 if code != path and not code.startswith("tests/") and names(text):
                     found |= {code} & self.tests.keys() or self.naming(code)
+        for code in self.importers(path):
+            found |= set(self.mapped.get(code, ())) | self.naming(code)
         at = path.rpartition("/")[0]
         while not found and at.count("/") >= 2:  # a plugin's own name is in half of the tests
             at, _, name = at.rpartition("/")

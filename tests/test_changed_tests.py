@@ -40,7 +40,13 @@ FILES = {
     "plugins/p/deep/engine.py": "",
     "plugins/p/front.py": "import engine\n",
     "plugins/p/used.py": "",
-    "plugins/p/caller.py": "from .used import (\n    thing,\n)\n",
+    "plugins/p/caller.py": "from . import (\n    used,\n)\n",
+    "plugins/p/twin.py": "",
+    "plugins/q/twin.py": "",
+    "plugins/p/pair.py": "try: import twin\nexcept ImportError: pass\n",
+    "plugins/p/started.py": "",
+    "plugins/p/start.sh": "python3 started.py\n",
+    "plugins/p/starter.py": "import started\n",
     "plugins/p/shapes/round.txt": "",
     "plugins/p/lib.py": "",
     "plugins/p/lost.py": "",
@@ -67,6 +73,10 @@ FILES = {
     "tests/test_front.py": "FRONT = 'front.py'\ndef test_a(): pass\n",
     "tests/test_used.py": "USED = 'used.py'\ndef test_a(): pass\n",
     "tests/test_caller.py": "CALLER = 'caller.py'\ndef test_a(): pass\n",
+    "tests/test_twins.py": "TWINS = 'plugins/p/twin.py', 'plugins/q/twin.py'\ndef test_a(): pass\n",
+    "tests/test_pair.py": "PAIR = 'pair.py'\ndef test_a(): pass\n",
+    "tests/test_start.py": "START = 'start.sh'\ndef test_a(): pass\n",
+    "tests/test_starter.py": "STARTER = 'starter.py'\ndef test_a(): pass\n",
     "tests/test_shapes.py": "SHAPES = 'shapes'\ndef test_a(): pass\n",
     "tests/test_lib.py": "def test_a(lib): pass\n",
     "tests/test_other.py": "def test_a(other): pass\n",
@@ -123,6 +133,12 @@ def picked(repo: pathlib.Path, capsys) -> set[str]:
         ("plugins/p/deep/engine.py", {"front"}),  # through the code that imports it
         ("plugins/p/used.py", {"used", "caller"}),  # what imports it can break too
         ("plugins/p/caller.py", {"caller"}),
+        ("plugins/p/twin.py", {"twins", "pair"}),  # its importer never says which twin
+        ("plugins/q/twin.py", {"twins"}),
+        (
+            "plugins/p/started.py",
+            {"start", "starter"},
+        ),  # no test names it: who starts or imports it
         ("plugins/p/shapes/round.txt", {"shapes"}),  # by its folder
         ("docs/page.md", {"docs"}),
         ("tests/test_q.py", {"q"}),
@@ -398,6 +414,7 @@ def test_the_table_names_files_that_exist(here):
         ("plugins/phylax/hooks/git_guards.py", "tests/test_phylax_reach.py"),
         ("plugins/graphe/skills/latex/scripts/latex.py", "tests/test_latex_gates.py"),
         ("plugins/epistole/epistole/mime.py", "tests/test_epistole_server.py"),  # server.py uses it
+        ("plugins/techne/_shared/doctor_lib.py", "tests/test_repo_meta.py"),  # one of several
         ("pyproject.toml", "tests/test_changed_tests.py"),
         ("Makefile", "tests/test_make_test_passes.py"),
     ],
