@@ -1,10 +1,10 @@
-# epistole says what its answers leave out
+# epistole shows a reply written below or between quotes
 
-Branch `headless-techne-epistole`, one PR to techne. Closes #366, #337 and #506.
+Branch `headless-techne-replies`, one PR to techne. Closes #733.
 
-- Done: `read_thread` counts the characters a cut leaves out and names the call that returns them; it prints To and Cc, keeps long bodies up to a cap, and takes `start`. `search` says when there are more results and gives a draft's draft id. `update_draft` and `send_draft` name the id they want.
+- Done: `read_thread` trims only quoted lines, notes any trimming that is not a quote at the end of a reply, and fetches a text part Gmail sends as an attachment id. A 400 names a step the tool has, and a cut row of `search` says where the rest is.
 - Next: CI green, a live check on a real account by the orchestrator, review, merge.
-- Verify: `uv run pytest -q tests/test_epistole_server.py tests/test_epistole_contract.py`, then `make lint` and `make guards`.
+- Verify: `uv run pytest -q tests/test_epistole_mime.py tests/test_epistole_server.py`, then `make lint` and `make guards`.
 
 ## Carried over from main, still open
 

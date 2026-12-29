@@ -4,6 +4,7 @@ import email
 import email.message
 import email.policy
 import json
+import random
 import re
 import time
 
@@ -2359,7 +2360,7 @@ def test_a_full_read_is_offered_only_when_it_shows_more_new_text(env, quoted, of
     thread_of(svc, "> old line 000\n" * quoted + words("a", 5_000))
     out, whole = read(app), read(app, full=True)
     assert ("full=true for more]" in out) is offered
-    assert ("read the rest in Gmail]" in out) is not offered
+    assert ("character cap; read the rest in Gmail]" in out) is not offered
     new = [len(re.findall(r"a\d{8} ", o)) for o in (out, whole)]
     assert (new[1] > new[0]) is offered
 
@@ -2556,3 +2557,153 @@ def test_another_failure_of_the_draft_lookup_keeps_its_own_message(env, tool, st
     svc.fail["drafts.get"] = [http_error(status, reason)]
     out = expect_error(app, tool, f"Gmail API error {status}", body="x", **D1)
     assert "no draft" not in out
+
+
+# What read_thread trims: quoted text, and text parts Gmail sends by id.
+
+QUOTE = "On Mon, 5 Jan 2026 at 10:00 Ann <ann@example.com> wrote:\n> Can you come?\n> Ann"
+
+
+def test_an_answer_below_a_quote_is_shown_and_the_trimming_is_said_once(env):
+    app, svc, _, _ = env
+    thread_of(svc, "first", f"{QUOTE}\n\nYes, I can.")
+    out = read(app)
+    assert "Yes, I can." in out and "Can you come?" not in out
+    note = f"[{len(QUOTE) + 1} characters of quoted text trimmed; full=true, start=2 shows them]"
+    assert out.count("trimmed") == 1 and f"Yes, I can.\n{note}\n</untrusted-email>" in out
+    whole = read(app, full=True, start=2)
+    assert "Can you come?" in whole and "trimmed" not in whole
+
+
+def test_a_mail_that_is_only_a_quote_says_so(env):
+    app, svc, _, _ = env
+    thread_of(svc, QUOTE)
+    assert "characters of quoted text trimmed; full=true shows them]" in read(app)
+
+
+def test_an_ordinary_reply_above_its_quote_costs_no_line(env):
+    app, svc, _, _ = env
+    thread_of(svc, f"Yes, I can.\n\n{QUOTE}")
+    assert read(app).endswith("Subject: Plan\nYes, I can.\n</untrusted-email>")
+
+
+def test_no_full_read_is_promised_for_a_quote_it_cannot_show(env):
+    app, svc, _, _ = env
+    thread_of(svc, "> old line 000\n" * 4_000 + "Yes")
+    out = read(app)
+    assert "Yes\n[60000 characters of quoted text trimmed; read the rest in Gmail]" in out
+
+
+def by_id(mid="m1", size=9, **kw):
+    m = msg(mid, **kw)
+    m["payload"]["body"] = {"attachmentId": "A1", "size": size}
+    return m
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_a_body_gmail_sends_by_id_is_fetched_once(env, full):
+    app, svc, _, _ = env
+    svc.threads["t1"]["messages"] = [by_id(), *[msg(f"x{i}", body="x" * 15_000) for i in range(5)]]
+    svc.attachment_data = b64("the text by id")
+    out = read(app, full=full)
+    assert "the text by id" in out and "not read" not in out
+    assert svc.calls.count("messages.attachments.get") == 1
+
+
+@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize("failure", [http_error(404), RefreshError("x"), None])
+def test_a_body_that_could_not_be_fetched_says_so_and_keeps_the_thread(env, full, failure):
+    app, svc, _, _ = env
+    svc.threads["t1"]["messages"] = [by_id(), msg("m2", body="the other message")]
+    if failure:
+        svc.fail["messages.attachments.get"] = [failure]
+    out = read(app, full=full)  # without a failure Gmail answers with no data
+    assert out.count("[text not read: ") == 1 and "the other message" in out
+    assert "try again, or read it in Gmail]" in out
+
+
+def test_every_answer_stays_within_the_limit_whatever_the_thread_holds(env):
+    app, svc, _, _ = env
+    rng = random.Random(733)
+    shapes = set()
+    for _ in range(150):
+        messages = []
+        for n in range(1, rng.choice([1, 2, 5, 25]) + 1):
+            pieces = []
+            for _ in range(rng.choice([0, 1, 2, 6])):
+                size = rng.choice([1, 60, 3_990, 9_990, 19_990, 48_000, 60_000])
+                line = rng.choice(["> old text\n", "new text\n", "<untrusted-email \n", "> \n"])
+                pieces += [rng.choice(["", QUOTE + "\n"]), line * (size // len(line) + 1)]
+            people = ", ".join(f"p{i}@example.com" for i in range(rng.choice([1, 40, 400])))
+            m = msg(f"m{n}", body="".join(pieces), extra=[{"name": "To", "value": people}])
+            if rng.random() < 0.2:
+                m["payload"]["body"] = {"attachmentId": "A1", "size": 9}
+            files = [
+                {"filename": f"f{i}", "body": {"attachmentId": "i" * 900, "size": 1}}
+                for i in range(rng.choice([0, 0, 3, 60]))
+            ]
+            m["payload"] = {
+                "mimeType": "multipart/mixed",
+                "headers": m["payload"].pop("headers"),
+                "parts": [m["payload"], *files],
+            }
+            messages.append(m)
+        svc.threads["t1"]["messages"] = messages
+        svc.fail["messages.attachments.get"] = [http_error(404)] * rng.choice([0, 3])
+        for full in (False, True):
+            start = rng.randint(1, len(messages))
+            out = read(app, full=full, start=start)
+            assert len(out) <= server.LIMIT
+            assert out.count("<untrusted-email") == out.count("</untrusted-email>") >= 1
+            shapes |= {
+                w
+                for w in ("trimmed;", "[truncated", "not read:", "more messages", "more attach")
+                if w in out
+            }
+            if len(out) > server.LIMIT - 1_200:
+                shapes.add("near the limit")
+    assert len(shapes) == 6
+
+
+@pytest.mark.parametrize(
+    "tool, method",
+    [
+        ("update_draft", "drafts.get"),
+        ("update_draft", "drafts.update"),
+        ("send_draft", "drafts.get"),
+        ("send_draft", "drafts.send"),
+    ],
+)
+def test_a_refused_argument_names_only_what_the_tool_takes(env, tool, method):
+    app, svc, _, _ = env
+    drafted(app)
+    draft_view(svc, "d1")
+    svc.fail[method] = [http_error(400, "invalidArgument")]
+    out = expect_error(app, tool, "Gmail API error 400", body=APPROVED, **D1)
+    assert "page_token" not in out and "recipients" in out
+
+
+def test_a_refused_argument_of_search_and_read_thread(env):
+    app, svc, _, _ = env
+    out = expect_error(app, "search", "400", account="school", query="x", page_token="nope")
+    assert "page_token" in out
+    svc.fail["threads.get"] = [http_error(400, "invalidArgument")]
+    out = expect_error(app, "read_thread", "400", thread_id="school:t1")
+    assert "page_token" not in out and "search again" in out
+    svc.fail["messages.list"] = [http_error(400, "invalidArgument")] * 2
+    data, _ = found(app, account="all", query="x")
+    assert "change the query" in data["errors"][0]["error"]
+
+
+def test_a_cut_from_or_subject_in_search_says_where_the_rest_is(env):
+    app, svc, _, _ = env
+    long = "a long line " * 50
+    svc.messages["m1"] = msg("m1", subject=long, sender=long)
+    svc.threads["t1"]["messages"] = [svc.messages["m1"]]
+    data, _ = found(app, account="school", query="q")
+    row = data["results"][0]
+    for key in ("from", "subject"):
+        assert len(row[key]) <= server.HEADER_CHARS
+        assert row[key].endswith("more characters; read_thread with full=true shows more]")
+    assert "truncated" not in row["date"]
+    assert read(app, full=True).count(long.strip()) == 2

@@ -310,11 +310,14 @@ class Mailbox:
                 raise
             raise SendOutcomeUnknown(SEND_UNKNOWN) from exc
 
-    def attachment(self, message_id: str, attachment_id: str) -> bytes:
+    def attachment(
+        self, message_id: str, attachment_id: str, budget: list[float] | None = None
+    ) -> bytes:
         res = self._run(
             self.users.messages()
             .attachments()
-            .get(userId="me", messageId=message_id, id=attachment_id)
+            .get(userId="me", messageId=message_id, id=attachment_id),
+            budget=budget,
         )
         data = res.get("data", "")
         return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))

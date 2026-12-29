@@ -6,7 +6,7 @@ import base64
 import mimetypes
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from email.message import EmailMessage
 from email.utils import getaddresses
 from html import escape
@@ -22,7 +22,13 @@ MAX_RECIPIENTS = 500
 MAX_PATH_CHARS = 4096
 MAX_MIME_DEPTH = 50
 
-QUOTE_START = re.compile(r"^On .+wrote:[ \t\r]*$", re.MULTILINE)
+# How far an attribution ("On <date>, <name> wrote:") runs when mail programs wrap it.
+ATTRIBUTION_LINES = 3
+_DATED = re.compile(r"\d{4}|\d:\d\d|\d[/.-]\d")
+# _Text marks where a blockquote starts and ends with these, each on a line of its own. CITE is
+# the start of one that mail programs write around a quote, not around an indented passage.
+_OPEN, _CITE, _CLOSE = "\x02", "\x03", "\x04"
+_MARKS = dict.fromkeys(map(ord, _OPEN + _CITE + _CLOSE))
 _REPLY_PREFIX = re.compile(r"(?i)re(\[\d+\])?:")
 _WRAP_TAG = re.compile(r"<(\s*+/?\s*+)untrusted-email", re.IGNORECASE)
 _CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -211,6 +217,12 @@ _BLOCKS = {"br", "p", "div", "li", "tr", "table", "blockquote", "h1", "h2", "h3"
 _SKIPPED = ("script", "style", "title")
 
 
+def _cites(attrs: list[tuple[str, str | None]]) -> bool:
+    """Whether a blockquote is one Gmail, Apple Mail or Thunderbird writes around a quote."""
+    found = {name: (value or "").lower() for name, value in attrs}
+    return found.get("type") == "cite" or "gmail_quote" in found.get("class", "").split()
+
+
 class _Text(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
@@ -221,19 +233,23 @@ class _Text(HTMLParser):
         if tag in _SKIPPED:
             self.skip += 1
         elif tag in _BLOCKS:
-            self.out.append(">\n" if tag == "blockquote" else "\n")
+            self.out.append("\n")
+            if tag == "blockquote":
+                self.out.append((_CITE if _cites(attrs) else _OPEN) + "\n")
 
     def handle_endtag(self, tag):
         if tag in _SKIPPED:
             self.skip = max(0, self.skip - 1)
         elif tag in _BLOCKS and tag != "br":
             self.out.append("\n")
+            if tag == "blockquote":
+                self.out.append(_CLOSE + "\n")
         elif tag in ("td", "th"):
             self.out.append(" ")
 
     def handle_data(self, data):
         if not self.skip:
-            self.out.append(data)
+            self.out.append(data.translate(_MARKS))
 
 
 def _drop_unclosed(html: str) -> str:
@@ -244,17 +260,50 @@ def _drop_unclosed(html: str) -> str:
     return html
 
 
-def _drop_indent_markers(text: str) -> str:
-    """Keep a lone ">" blockquote marker only right after an attribution line."""
+def _attribution_lines(lines: list[str]) -> int:
+    """How many of the last lines are an attribution ("On <date>, <name> wrote:"); 0 for none.
+    One that spans lines must start with a date and not end a sentence, so that a sentence the
+    sender wrote just above is never taken for its first line."""
+    if not lines or not lines[-1].rstrip().endswith("wrote:"):
+        return 0
+    for count in range(1, min(ATTRIBUTION_LINES, len(lines)) + 1):
+        first = lines[-count].strip()
+        if not first:
+            return 0
+        if first.startswith("On "):
+            if count == 1:
+                return int(bool(re.search(r"@|\d", first)))
+            return count if _DATED.search(first) and first[-1] not in ".!?:;" else 0
+    return 0
+
+
+def _mark_quotes(text: str) -> str:
+    """Start each line of an HTML quote with "> ", as plain text does. A blockquote is a quote
+    right after an attribution; any other is an indented passage, until a quote has been seen:
+    then one that a mail program wrote is the next piece of it, split around an answer. One that
+    is never closed stays unmarked, since its end is unknown."""
     kept: list[str] = []
-    after_attr = False
+    last = -1  # the last line with text outside a quote
+    depth = 0
+    quote: tuple[int, int] | None = None  # its depth, and its first line in kept
+    seen = False
     for line in text.split("\n"):
-        stripped = line.strip()
-        if stripped == ">" and not after_attr:
-            continue
-        kept.append(line)
-        if stripped:
-            after_attr = _is_attribution(stripped)
+        mark = line.strip()
+        if mark in (_OPEN, _CITE):
+            depth += 1
+            above = kept[max(0, last + 1 - ATTRIBUTION_LINES) : last + 1]
+            if quote is None and (_attribution_lines(above) or (seen and mark == _CITE)):
+                quote = (depth, len(kept))
+        elif mark == _CLOSE:
+            if quote and depth == quote[0]:
+                quoted = [ln.strip() for ln in kept[quote[1] :]]
+                kept[quote[1] :] = [f"> {ln}" for ln in quoted if ln]
+                quote, seen, last = None, True, -1
+            depth -= 1  # only compared, so a stray end tag does no harm
+        else:
+            kept.append(line)
+            if mark and quote is None:
+                last = len(kept) - 1
     return "\n".join(kept)
 
 
@@ -264,13 +313,16 @@ def _html_to_text(html: str) -> str:
     parser.close()
     text = "".join(parser.out).replace("\xa0", " ")
     text = re.sub(r"[ \t]+", " ", text)
-    text = _drop_indent_markers(text)
+    text = _mark_quotes(text)
     return re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", text).strip()
 
 
-def _decode(part: dict) -> str:
-    data = part["body"]["data"]
-    raw = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+def _decode(part: dict, fetch: Callable[[str], bytes]) -> str:
+    body = part["body"]
+    if data := body.get("data"):
+        raw = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+    else:
+        raw = fetch(body["attachmentId"])
     match = _CHARSET.search(headers(part).get("content-type", ""))
     charset = match.group(1) if match else "utf-8"
     try:
@@ -279,11 +331,13 @@ def _decode(part: dict) -> str:
         return raw.decode("utf-8", "replace")
 
 
-def _find(payload: dict, mime_type: str, depth: int = 0) -> str | None:
+def _find(payload: dict, mime_type: str, depth: int = 0) -> dict | None:
+    """The first unnamed part of this type that has text, or an id to fetch it with."""
     if payload.get("filename") or payload.get("mimeType") == "message/rfc822":
         return None
-    if payload.get("mimeType") == mime_type and payload.get("body", {}).get("data"):
-        return _decode(payload)
+    body = payload.get("body", {})
+    if payload.get("mimeType") == mime_type and (body.get("data") or body.get("attachmentId")):
+        return payload
     if depth >= MAX_MIME_DEPTH:
         return None
     for part in payload.get("parts", []):
@@ -314,35 +368,55 @@ def attachments(payload: dict, depth: int = 0) -> list[dict]:
     return found
 
 
-def body_text(payload: dict) -> str:
+def body_text(payload: dict, fetch: Callable[[str], bytes] = lambda _: b"") -> str:
+    """The message's text. Gmail may send a part as an attachment id in place of its data; fetch
+    gets the bytes for one, or b"" when it cannot."""
     plain = _find(payload, "text/plain")
-    if plain is not None and plain.strip():
-        return plain
+    if plain is not None and (text := _decode(plain, fetch)).strip():
+        return text
     html = _find(payload, "text/html")
-    return _html_to_text(html) if html is not None else ""
+    return _html_to_text(_decode(html, fetch)) if html is not None else ""
 
 
-_NEXT_CHAR = re.compile(r"\s*(\S)")
-
-
-def _is_attribution(line: str) -> bool:
-    return bool(QUOTE_START.match(line)) and bool(re.search(r"@|\d", line))
-
-
-def _cut_at_attribution(text: str) -> str:
-    for match in QUOTE_START.finditer(text):
-        if not re.search(r"@|\d", match.group(0)):
+def split_quoted(text: str) -> tuple[str, int]:
+    """text without its quoted lines (">") and the attributions above them, and how many
+    characters a reader should be told are missing. That is 0 for the usual reply, which has
+    the sender's text, an attribution, and the quote to the end."""
+    kept: list[str] = []
+    last = -1  # the last line with text
+    removed = 0
+    after = None  # where the text after the first quote starts in kept
+    usual = in_quote = False
+    for line in [*text.splitlines(), ">"]:  # the end closes a last attribution as a quote does
+        if not line.startswith(">"):
+            if line.strip():
+                last = len(kept)
+            elif in_quote:
+                continue  # the quote's own blank line stands in for these
+            in_quote = False
+            kept.append(line)
             continue
-        nxt = _NEXT_CHAR.match(text, match.end())
-        if nxt is None or nxt.group(1) == ">":
-            return text[: match.start()]
-    return text
+        if not in_quote:
+            count = _attribution_lines(kept[max(0, last + 1 - ATTRIBUTION_LINES) : last + 1])
+            if count:
+                removed += sum(len(ln) + 1 for ln in kept[last + 1 - count : last + 1])
+                del kept[last + 1 - count :]
+            if after is None:
+                usual = bool(count) and any(ln.strip() for ln in kept)
+                after = len(kept)
+            if kept and kept[-1].strip():
+                kept.append("")
+            in_quote = True
+        removed += len(line) + 1
+    removed -= 2  # the ">" added above
+    shown = "\n".join(kept).strip()
+    if usual and not any(ln.strip() for ln in kept[after:]):
+        removed = 0
+    return shown, removed
 
 
 def trim_quoted(text: str) -> str:
-    text = _cut_at_attribution(text)
-    lines = [ln for ln in text.splitlines() if not ln.startswith(">")]
-    return "\n".join(lines).strip()
+    return split_quoted(text)[0]
 
 
 def escape_untrusted(text: str) -> str:

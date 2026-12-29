@@ -3,6 +3,7 @@ import contextlib
 import email
 import email.policy
 import os
+import re
 import time
 from collections.abc import Callable
 from functools import partial
@@ -812,3 +813,168 @@ def test_html_part_keeps_spacing_and_lone_carriage_returns():
     html = decode(mime.encode(msg)).get_body(("html",)).get_content()
     assert "<br>&nbsp;&nbsp;&nbsp;&nbsp;1. indent<br>" in html
     assert "<br>&nbsp;&nbsp;&nbsp;&nbsp;col1 &nbsp;col2<br>a" in html
+
+
+# --- text a person wrote below or between quotes ---------------------------------------------
+
+ATTR = "On Mon, 5 Jan 2026 at 10:00 Ann Example <ann@example.com> wrote:"
+
+
+@pytest.mark.parametrize(
+    "text, shown, noted",
+    [
+        (f"New\n\n{ATTR}\n> old\n>\n> older\n", "New", False),
+        (f"New\n\n{ATTR}\n\n> old\n>> older\n> > oldest", "New", False),
+        (f"{ATTR}\n> old\n\nBelow", "Below", True),
+        (f"Hi\n\n{ATTR}\n> one\n\nYes\n\n> two\nNo", "Hi\n\nYes\n\nNo", True),
+        (f"{ATTR}\n> one\n>> deep\nYes\n>> deep\n> two\nNo", "Yes\n\nNo", True),
+        (f"{ATTR}\n> old", "", True),
+        ("> old", "", True),
+        (f"{ATTR}\n> old\n\n-- \nBo", "-- \nBo", True),
+        (f"New\n{ATTR}\n> old\n\n-- \nBo", "New\n\n-- \nBo", True),
+        ("New\n\n> old", "New", True),  # no attribution: a forward, or a client's own shape
+        # A quoted line the sender's program wrapped without a mark is kept, never lost.
+        (f"New\n{ATTR}\n> a long line\nwrapped\n> end", "New\n\nwrapped", True),
+        # An attribution over two or three lines.
+        ("New\n\n" + ATTR.replace(" Ann", "\nAnn") + "\n> old", "New", False),
+        ("New\n\n" + ATTR.replace("<", "<\n") + "\n> old", "New", False),
+        ("New\n\n" + ATTR.replace(" wrote", "\nwrote").replace(" Ann", "\nAnn"), "New", False),
+        # Another language: the quoted lines go, its attribution is kept, and a note is due.
+        (
+            "Neu\n\nAm Mo., 5. Jan. 2026 um 10:00 Uhr schrieb Ann <ann@example.com>:\n> alt",
+            "Neu\n\nAm Mo., 5. Jan. 2026 um 10:00 Uhr schrieb Ann <ann@example.com>:",
+            True,
+        ),
+        # A sentence of the sender's own above an attribution is not part of it.
+        ("On 5 Jan 2026 I can come.\nAnn wrote:\n> x", "On 5 Jan 2026 I can come.\nAnn wrote:", 1),
+        ("On it, thanks\nAnn <ann@example.com> wrote:\n> x", None, True),
+        ("On 5 Jan 2026 I left\n> x\nAnn wrote:\n> y", "On 5 Jan 2026 I left\n\nAnn wrote:", True),
+        # No marks: nothing says where the quote ends, so nothing is cut.
+        (f"New\n\n{ATTR}\nold line\nmore", None, False),
+        ("New\n\nFrom: Ann\nSent: Monday\nTo: Bo\nSubject: Plan\n\nold", None, False),
+        ("New", "New", False),
+        ("", "", False),
+    ],
+)
+@pytest.mark.parametrize("nl", ["\n", "\r\n"])
+def test_only_quoted_lines_are_trimmed(text, shown, noted, nl):
+    if shown is None:
+        shown = "\n".join(ln for ln in text.splitlines() if not ln.startswith(">"))
+    out, hidden = mime.split_quoted(text.replace("\n", nl))
+    assert out == shown
+    assert bool(hidden) is bool(noted)
+
+
+def test_the_trimmed_count_is_the_quoted_lines_and_their_attribution():
+    assert mime.split_quoted(f"{ATTR}\n> old\n\nBelow") == ("Below", len(f"{ATTR}\n> old\n"))
+
+
+_HTML_ATTR = ATTR.replace("<", "&lt;").replace(">", "&gt;")
+
+
+@pytest.mark.parametrize(
+    "html, shown, noted",
+    [
+        ("<p>New</p>{a}<blockquote>old<br><br>older</blockquote>", "New", False),
+        ("{a}<blockquote>old<p>older</p></blockquote><p>Below</p>", "Below", True),
+        (
+            "<p>New</p>{a}<blockquote>a<blockquote>b</blockquote>c</blockquote><p>Bo</p>",
+            "New\n\nBo",
+            True,
+        ),
+        # A program that splits the quote around an answer marks each piece as a quote.
+        (
+            "{a}<blockquote>q1</blockquote><p>Yes</p><blockquote class='x gmail_quote'>q2"
+            "</blockquote><p>No</p><blockquote type=cite>q3</blockquote>",
+            "Yes\n\nNo",
+            True,
+        ),
+        # An indented passage of the sender's own is not a quote.
+        (
+            "{a}<blockquote>old</blockquote><p>Do:</p><blockquote>this</blockquote>",
+            "Do:\n\nthis",
+            True,
+        ),
+        # Straight after a quote, or with no attribution above it, it is shown.
+        ("{a}<blockquote>old</blockquote><blockquote>this</blockquote>", "this", True),
+        ("Forwarded:<blockquote type='cite'>news</blockquote>", "Forwarded:\n\nnews", False),
+        # Never closed: nothing says where the quote ends, so its text is shown.
+        ("<p>New</p>{a}<blockquote>old<p>Below</p>", "New\n\n" + ATTR + "\n\nold\nBelow", False),
+        ("<blockquote>in{a}<blockquote>old</blockquote><p>Below</p>", "in\n\nBelow", True),
+        ("</blockquote>{a}<blockquote>old</blockquote><p>Below</p>", "Below", True),
+        ("New&#2;\x02{a}<blockquote>old\x03</blockquote>", "New", False),
+    ],
+)
+def test_html_shows_what_follows_a_quote(html, shown, noted):
+    text = mime.body_text(_html(html.replace("{a}", f"<div>{_HTML_ATTR}<br></div>")))
+    out, hidden = mime.split_quoted(text)
+    assert re.sub(r"\n+", "\n", out) == re.sub(r"\n+", "\n", shown)
+    assert bool(hidden) is noted
+    assert "\x02" not in text and "\x03" not in text
+
+
+def test_a_full_read_of_html_marks_the_quoted_lines():
+    html = f"<p>New</p><p>{_HTML_ATTR}</p><blockquote>a<br>b</blockquote><p>Below</p>"
+    text = mime.body_text(_html(html))
+    assert [ln for ln in text.splitlines() if ln.strip()] == ["New", ATTR, "> a", "> b", "Below"]
+
+
+_SWEEP.update(
+    {
+        "trim-blank-then-quotes": lambda _: partial(
+            mime.split_quoted, f"x{chr(10) * (MB // 4)}" + ">\n\n" * (MB // 4)
+        ),
+        "trim-attribution-runs": lambda _: partial(
+            mime.split_quoted, f"{_ATTR}\n> x\n\n\n" * 28_000
+        ),
+        "trim-long-wrapped-attribution": lambda _: partial(
+            mime.split_quoted, "On 1/1 " + "a" * (MB // 2) + "\n" + "b" * (MB // 2) + " wrote:\n> x"
+        ),
+        "html-blank-blockquotes": lambda _: partial(
+            mime.body_text, _html("x" + "<br><blockquote></blockquote>" * 30_000)
+        ),
+        "html-attributions-unclosed": lambda _: partial(
+            mime.body_text, _html(f"<p>{_ATTR}</p><blockquote>x" * 16_000)
+        ),
+    }
+)
+
+
+# --- a text part Gmail sends only as an attachment id ----------------------------------------
+
+
+def _by_id(mime_type: str, aid: str = "A1", **kw: Any) -> dict:
+    return {"mimeType": mime_type, "body": {"attachmentId": aid, "size": 9}, **kw}
+
+
+@pytest.mark.parametrize(
+    "parts, asked, shown",
+    [
+        ([_by_id("text/plain")], ["A1"], "by id A1"),
+        ([_by_id("text/plain"), _part("text/html", "<p>html</p>")], ["A1"], "by id A1"),
+        ([_by_id("text/html")], ["A1"], "by id A1"),
+        ([_part("text/plain", "plain"), _by_id("text/html")], [], "plain"),
+        ([_part("text/plain", " "), _by_id("text/html")], ["A1"], "by id A1"),
+        ([_by_id("text/plain", filename="notes.txt")], [], ""),  # a file the user can download
+        ([_by_id("image/png")], [], ""),
+        ([{"mimeType": "message/rfc822", "parts": [_by_id("text/plain")]}], [], ""),
+        ([{"mimeType": "text/plain", "body": {"size": 0}}], [], ""),
+    ],
+)
+def test_a_text_part_sent_as_an_attachment_id_is_fetched(parts, asked, shown):
+    seen = []
+
+    def fetch(aid):
+        seen.append(aid)
+        return f"by id {aid}".encode()
+
+    payload = {"mimeType": "multipart/mixed", "parts": parts}
+    assert mime.body_text(payload, fetch) == shown
+    assert seen == asked
+
+
+def test_a_fetched_part_is_read_in_its_own_charset_and_a_failed_one_falls_back_to_html():
+    headers = [{"name": "Content-Type", "value": "text/plain; charset=iso-8859-1"}]
+    assert mime.body_text(_by_id("text/plain", headers=headers), lambda _: b"caf\xe9") == "café"
+    parts = [_by_id("text/plain"), _part("text/html", "<p>html</p>")]
+    assert mime.body_text({"mimeType": "multipart/alternative", "parts": parts}) == "html"
