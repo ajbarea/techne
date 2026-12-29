@@ -2348,7 +2348,8 @@ def test_no_full_read_is_offered_when_attachments_leave_it_less_room(env):
     m["payload"]["parts"][0]["body"]["data"] = b64("x" * 30_000)
     svc.threads["t1"]["messages"] = [m]
     out = read(app)
-    assert "over the 20000-character cap; read the rest in Gmail]" in out and "full=true" not in out
+    assert "over the 20000-character cap; read the rest in Gmail]" in out
+    assert "call read_thread with full=true" not in out  # the long headers may still offer it
     assert out.count("x") > read(app, full=True).count("x")
 
 
@@ -2412,9 +2413,15 @@ def test_read_thread_shows_to_and_cc_and_nothing_for_an_empty_one(env):
 def test_a_long_recipient_list_says_it_is_cut_and_full_shows_it(env):
     app, svc, _, _ = env
     people = ", ".join(f"person{i}@example.com" for i in range(60))
-    svc.threads["t1"]["messages"] = [msg("m1", extra=[{"name": "To", "value": people}])]
-    assert re.search(r"To: .*\n\[truncated: \d+ more characters\]\nDate:", read(app))
+    to = [{"name": "To", "value": people}]
+    svc.threads["t1"]["messages"] = [msg("m1", extra=to), msg("m2", extra=to)]
+    cut = r"To: .*\n\[truncated: \d+ more characters; full=true{} shows more\]\nDate:"
+    first, second = read(app).split("\n\n<untrusted-email")
+    assert re.search(cut.format(""), first) and re.search(cut.format(", start=2"), second)
     assert people in read(app, full=True)
+
+    to[0]["value"] = people * 3  # past what a full read shows of a header
+    assert "more characters; read the rest in Gmail]\nDate:" in read(app, full=True)
 
 
 def found(app, **args):
@@ -2467,6 +2474,10 @@ def test_rows_cut_for_size_are_not_lost_behind_the_page_token(env, account):
     assert cut > 0 and f"[{cut} results cut for size: search again with a smaller" in tail
     assert "pass next_page_token" not in tail  # it starts after the rows that were cut
     assert ("; next_page_token skips them" in tail) is (account == "school")
+    if account == "school":
+        token = data["next_page_token"]
+        data, tail = found(app, account=account, query="q", max_results=50, page_token=token)
+        assert "search again with the same page_token and a smaller max_results" in tail
     data, tail = found(app, account="school", query="q", max_results=10)
     assert "not_shown" not in data and "pass next_page_token" in tail
 
@@ -2520,23 +2531,28 @@ def test_a_failed_draft_lookup_keeps_the_results(env, account):
     data, _ = found(app, account=account, query="q")
     assert [r["message"] for r in data["results"]][:2] == ["school:m-d1", "school:m1"]
     assert "draft" not in data["results"][0]
-    [error] = data["errors"]
-    assert error["account"] == "school"
-    assert error["error"].startswith("draft ids missing: Gmail API error 403")
+    # Not under `errors`: readers take that as an account that was not searched.
+    assert "errors" not in data
+    [missing] = data["draft_ids_missing"]
+    assert missing["account"] == "school"
+    assert missing["error"].startswith("Gmail API error 403")
 
 
-@pytest.mark.parametrize("status", [404, 400])
 @pytest.mark.parametrize("tool", ["update_draft", "send_draft"])
-def test_a_message_id_in_place_of_a_draft_id_says_which_id_is_wanted(env, tool, status):
+def test_a_message_id_in_place_of_a_draft_id_says_which_id_is_wanted(env, tool):
     app, svc, _, _ = env
-    svc.fail["drafts.get"] = [http_error(status)]
+    svc.fail["drafts.get"] = [http_error(404, "notFound")]
     out = expect_error(
         app, tool, "no draft 'school:m-d1'", body="x", **{**D1, "draft_id": "school:m-d1"}
     )
     assert "`draft` id" in out and "message or thread id" in out and "sent or deleted" in out
 
 
-def test_another_failure_of_the_draft_lookup_keeps_its_own_message(env):
+@pytest.mark.parametrize("tool", ["update_draft", "send_draft"])
+@pytest.mark.parametrize(("status", "reason"), [(400, "failedPrecondition"), (403, "forbidden")])
+def test_another_failure_of_the_draft_lookup_keeps_its_own_message(env, tool, status, reason):
+    """Gmail gives any id that is no draft a 404 (seen live 2026-12-29), so a 400 is not one."""
     app, svc, _, _ = env
-    svc.fail["drafts.get"] = [http_error(403)]
-    expect_error(app, "update_draft", "Gmail API error 403", body="x", **D1)
+    svc.fail["drafts.get"] = [http_error(status, reason)]
+    out = expect_error(app, tool, f"Gmail API error {status}", body="x", **D1)
+    assert "no draft" not in out

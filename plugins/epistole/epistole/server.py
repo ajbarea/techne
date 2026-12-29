@@ -65,9 +65,9 @@ def _clip(text: str, limit: int, hint: str = "") -> str:
     return text[:keep] + note.format(len(text) - keep)
 
 
-def _esc_clip(text: str, limit: int) -> str:
+def _esc_clip(text: str, limit: int, hint: str = "") -> str:
     """Escape wrapper tags first, so the clip bounds the final length."""
-    return _clip(mime.escape_untrusted(text), limit)
+    return _clip(mime.escape_untrusted(text), limit, hint)
 
 
 def _message_block(alias: str, m: dict, number: int, cap: int | None) -> str:
@@ -75,12 +75,14 @@ def _message_block(alias: str, m: dict, number: int, cap: int | None) -> str:
     the answer's own limit does. number is the message's place in the thread, from 1."""
     payload = m.get("payload", {})
     h = mime.headers(payload)
+    again = "full=true" + (f", start={number}" if number > 1 else "")
 
     def around(full: bool) -> tuple[str, str, int]:
         """The headers, the attachment lines, and the room a full read has left for the body."""
         clip = HEADER_CHARS_FULL if full else HEADER_CHARS
+        more = IN_GMAIL if full else f"; {again} shows more"
         head = "".join(
-            f"{key.title()}: {_esc_clip(h.get(key, ''), clip)}\n"
+            f"{key.title()}: {_esc_clip(h.get(key, ''), clip, more)}\n"
             for key in ("from", "to", "cc", "date", "subject")
             if key not in ("to", "cc") or h.get(key, "").strip()
         )
@@ -96,9 +98,8 @@ def _message_block(alias: str, m: dict, number: int, cap: int | None) -> str:
         hint, fits = IN_GMAIL, len(body) <= room
         # A full read spends room on quoted text, so it may show less of the new text.
         if fits or len(mime.trim_quoted(body[: room - 100])) > cap:
-            args = "full=true" + (f", start={number}" if number > 1 else "")
             rest = "the rest" if fits else "more"
-            hint = f"; call read_thread with {args} for {rest}"
+            hint = f"; call read_thread with {again} for {rest}"
         body = _clip(mime.trim_quoted(body), cap, f" over the {cap}-character cap{hint}")
     return mime.wrap_untrusted(head + body + files, ids.qualify(alias, m["id"]))
 
@@ -448,6 +449,7 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
         count = max(1, min(max_results, 50))
         rows: list[dict] = []
         errors: list[dict] = []
+        no_draft_ids: list[dict] = []  # not errors: these accounts were searched
         token = None
         more: list[str] = []
         for alias in targets:
@@ -464,8 +466,7 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
                 draft_ids = mb.draft_ids(drafts) if drafts else {}
             except Exception as exc:
                 draft_ids = {}
-                error = f"draft ids missing: {_message(exc, alias)}"
-                errors.append({"account": alias, "error": error})
+                no_draft_ids.append({"account": alias, "error": _message(exc, alias)})
             for m in hits:
                 h = mime.headers(m.get("payload", {}))
                 draft = draft_ids.get(m["id"])
@@ -491,13 +492,17 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
                 out["not_shown"] = len(rows) - n
             if errors:
                 out["errors"] = errors
+            if no_draft_ids:
+                out["draft_ids_missing"] = no_draft_ids
             if token:
                 out["next_page_token"] = token
             notes = ""
             if len(rows) > n:
+                same = "the same page_token and " if page_token else ""
+                skips = "; next_page_token skips them" if token else ""
                 notes += (
-                    f"\n[{len(rows) - n} results cut for size: search again with a smaller "
-                    f"max_results{'; next_page_token skips them' if token else ''}]"
+                    f"\n[{len(rows) - n} results cut for size: search again with {same}a "
+                    f"smaller max_results{skips}]"
                 )
             elif token:
                 notes += "\n[more results: pass next_page_token as page_token]"
@@ -590,7 +595,7 @@ def build(base: Path | None = None, connect: Callable[[str], Any] | None = None)
         try:
             return get(raw)
         except HttpError as exc:
-            if exc.resp.status not in (400, 404):
+            if exc.resp.status != 404:  # what Gmail gives a message, thread or unknown id
                 raise
             raise ValueError(
                 f"no draft {draft_id!r}: it was sent or deleted, or this is a message or thread "

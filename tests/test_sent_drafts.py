@@ -867,6 +867,12 @@ def test_an_account_that_failed_was_not_searched(refused):
     assert refused(ASK, user(), look, named) is None
 
 
+def test_missing_draft_ids_do_not_make_a_listing_partial(refused):
+    missing = [{"account": "work", "error": "Gmail API error 403"}]
+    look = call(SEARCH, account="all", query="in:drafts")
+    assert refused(ASK, user(), look, found("home:1", draft_ids_missing=missing)) is None
+
+
 def test_another_tools_failure_keeps_epistole_in_the_reason(refused):
     failed = result("no", is_error=True)
     assert SEARCH in refused(ASK, tools(SEARCH), user(), call(HOME), failed)
