@@ -382,7 +382,7 @@ def test_trim_quoted_keeps_prose_and_requires_quote_marker():
     chain = "New\n\nOn Mon, Oct 5, 2026 at 4:45 PM Some One <s@x.com> wrote:\n> old"
     assert mime.trim_quoted(chain) == "New"
     tail = "New\nOn Mon, 5 Oct 2026 s@x.com wrote:"
-    assert mime.trim_quoted(tail) == "New"
+    assert mime.trim_quoted(tail) == tail  # nothing is quoted, so nothing is trimmed
     no_quote = "On 5 Oct 2026 Bob wrote:\nNot a quote line\nmore"
     assert mime.trim_quoted(no_quote) == no_quote
 
@@ -818,6 +818,7 @@ def test_html_part_keeps_spacing_and_lone_carriage_returns():
 # --- text a person wrote below or between quotes ---------------------------------------------
 
 ATTR = "On Mon, 5 Jan 2026 at 10:00 Ann Example <ann@example.com> wrote:"
+LONG_ATTR = ATTR.replace("Ann Example", "Ann Example-Longname-Writer (Example Department)")
 
 
 @pytest.mark.parametrize(
@@ -836,9 +837,21 @@ ATTR = "On Mon, 5 Jan 2026 at 10:00 Ann Example <ann@example.com> wrote:"
         # A quoted line the sender's program wrapped without a mark is kept, never lost.
         (f"New\n{ATTR}\n> a long line\nwrapped\n> end", "New\n\nwrapped", True),
         # An attribution over two or three lines.
-        ("New\n\n" + ATTR.replace(" Ann", "\nAnn") + "\n> old", "New", False),
-        ("New\n\n" + ATTR.replace("<", "<\n") + "\n> old", "New", False),
-        ("New\n\n" + ATTR.replace(" wrote", "\nwrote").replace(" Ann", "\nAnn"), "New", False),
+        ("New\n\n" + LONG_ATTR.replace(" (Ex", "\n(Ex") + "\n> old", "New", False),
+        ("New\n\n" + LONG_ATTR.replace("<", "<\n") + "\n> old", "New", False),
+        (
+            "New\n\n" + LONG_ATTR.replace("<", "<\n").replace(" wrote", "\nwrote") + "\n> old",
+            "New",
+            False,
+        ),
+        # Apple Mail puts it inside the quote.
+        (f"New\n\n> {ATTR}\n> \n> old", "New", False),
+        ("New\n\n> " + LONG_ATTR.replace("<", "<\n> ") + "\n> old", "New", False),
+        (f"New\n\n> old\n> {ATTR}\n>> older", "New", True),
+        ("Begin forwarded message:\n\n> From: Ann\n> news", "Begin forwarded message:", True),
+        (f"New\n\n{ATTR}\n > old\n > older", "New", False),
+        # Only a line end starts a line: these characters are inside the quoted one.
+        (f"New\n\n{ATTR}\n> old\x85 and\u2028more\x0bof\x0cit\x1d", "New", False),
         # Another language: the quoted lines go, its attribution is kept, and a note is due.
         (
             "Neu\n\nAm Mo., 5. Jan. 2026 um 10:00 Uhr schrieb Ann <ann@example.com>:\n> alt",
@@ -847,6 +860,15 @@ ATTR = "On Mon, 5 Jan 2026 at 10:00 Ann Example <ann@example.com> wrote:"
         ),
         # A sentence of the sender's own above an attribution is not part of it.
         ("On 5 Jan 2026 I can come.\nAnn wrote:\n> x", "On 5 Jan 2026 I can come.\nAnn wrote:", 1),
+        ("Hi\nOn 5 Jan 2026 I can come\nBo wrote:\n> x", None, True),
+        ("Hi\nOn 12/3 I will bring it and answer\nwhat you wrote:\n> x", None, True),
+        ("On 5 Jan 2026 at 10:00 I can come\nAnn <ann@example.com> wrote:\n> x", None, True),
+        (f"On 5 Jan 2026 at 10:00 {'I can come ' * 5}there.\nAnn <a@b.c> wrote:\n> x", None, True),
+        (f"On 5 Jan 2026 {'I can come ' * 5}there\nAnn <a@b.c> wrote:\n> x", None, True),
+        (f"On 5 Jan 2026 at 10:00 {'I can come ' * 5}there\nand Ann wrote:\n> x", None, True),
+        ("Hi\nOn page 3 of it you wrote:\n> x", None, True),
+        ("Hi,\n\nOn page 3, see the picture of what Ann wrote:\n", None, False),
+        (f"New\n\n{ATTR}", None, False),
         ("On it, thanks\nAnn <ann@example.com> wrote:\n> x", None, True),
         ("On 5 Jan 2026 I left\n> x\nAnn wrote:\n> y", "On 5 Jan 2026 I left\n\nAnn wrote:", True),
         # No marks: nothing says where the quote ends, so nothing is cut.
@@ -859,7 +881,7 @@ ATTR = "On Mon, 5 Jan 2026 at 10:00 Ann Example <ann@example.com> wrote:"
 @pytest.mark.parametrize("nl", ["\n", "\r\n"])
 def test_only_quoted_lines_are_trimmed(text, shown, noted, nl):
     if shown is None:
-        shown = "\n".join(ln for ln in text.splitlines() if not ln.startswith(">"))
+        shown = "\n".join(ln for ln in text.strip().splitlines() if not ln.startswith(">"))
     out, hidden = mime.split_quoted(text.replace("\n", nl))
     assert out == shown
     assert bool(hidden) is bool(noted)
@@ -902,6 +924,7 @@ _HTML_ATTR = ATTR.replace("<", "&lt;").replace(">", "&gt;")
         ("<p>New</p>{a}<blockquote>old<p>Below</p>", "New\n\n" + ATTR + "\n\nold\nBelow", False),
         ("<blockquote>in{a}<blockquote>old</blockquote><p>Below</p>", "in\n\nBelow", True),
         ("</blockquote>{a}<blockquote>old</blockquote><p>Below</p>", "Below", True),
+        ("New{a}<blockquote>old\u2028and\x85more\rof it</blockquote>", "New", False),
         ("New&#2;\x02{a}<blockquote>old\x03</blockquote>", "New", False),
     ],
 )
@@ -933,6 +956,14 @@ _SWEEP.update(
         "html-blank-blockquotes": lambda _: partial(
             mime.body_text, _html("x" + "<br><blockquote></blockquote>" * 30_000)
         ),
+        "html-long-attribution-blockquotes": lambda _: partial(
+            mime.body_text,
+            _html(f"<p>On {'x' * (MB // 2)} wrote:</p>" + "<blockquote>" * 5_000),
+        ),
+        "html-long-wrapped-attribution-blockquotes": lambda _: partial(
+            mime.body_text,
+            _html(f"<p>On 1{'x' * (MB // 2)}<br>wrote:</p>" + "<blockquote>" * 1_000),
+        ),
         "html-attributions-unclosed": lambda _: partial(
             mime.body_text, _html(f"<p>{_ATTR}</p><blockquote>x" * 16_000)
         ),
@@ -947,6 +978,9 @@ def _by_id(mime_type: str, aid: str = "A1", **kw: Any) -> dict:
     return {"mimeType": mime_type, "body": {"attachmentId": aid, "size": 9}, **kw}
 
 
+_FILE = [{"name": "Content-Disposition", "value": " Attachment"}]
+
+
 @pytest.mark.parametrize(
     "parts, asked, shown",
     [
@@ -959,6 +993,9 @@ def _by_id(mime_type: str, aid: str = "A1", **kw: Any) -> dict:
         ([_by_id("image/png")], [], ""),
         ([{"mimeType": "message/rfc822", "parts": [_by_id("text/plain")]}], [], ""),
         ([{"mimeType": "text/plain", "body": {"size": 0}}], [], ""),
+        # An unnamed file is the message's text only when nothing else is.
+        ([_part("text/html", "<p>html</p>"), _by_id("text/plain", headers=_FILE)], [], "html"),
+        ([_by_id("text/plain", headers=_FILE)], ["A1"], "by id A1"),
     ],
 )
 def test_a_text_part_sent_as_an_attachment_id_is_fetched(parts, asked, shown):

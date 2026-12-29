@@ -91,7 +91,10 @@ def _read_body(mb: Mailbox, m: dict, budget: list[float]) -> tuple[str, str]:
     body = mime.escape_untrusted(mime.body_text(m.get("payload", {}), fetch))
     if not failed:
         return body, ""
-    return body, f"\n[text not read: {', '.join(failed)}; try again, or read it in Gmail]"
+    return (
+        body,
+        f"\n[a text part was not read: {', '.join(failed)}; try again, or read it in Gmail]",
+    )
 
 
 def _message_block(

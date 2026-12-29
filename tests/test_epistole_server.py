@@ -10,6 +10,7 @@ import time
 
 import pytest
 from epistole import auth, server
+from epistole.gmail import Mailbox
 from epistole_fake import FakeService, http_error
 from google.auth.exceptions import RefreshError
 from mcp.server.mcpserver.exceptions import ToolError
@@ -2618,8 +2619,18 @@ def test_a_body_that_could_not_be_fetched_says_so_and_keeps_the_thread(env, full
     if failure:
         svc.fail["messages.attachments.get"] = [failure]
     out = read(app, full=full)  # without a failure Gmail answers with no data
-    assert out.count("[text not read: ") == 1 and "the other message" in out
+    assert out.count("[a text part was not read: ") == 1 and "the other message" in out
     assert "try again, or read it in Gmail]" in out
+
+
+def test_the_retries_of_one_thread_share_their_waiting_time():
+    svc, slept = FakeService(), []
+    svc.fail["messages.attachments.get"] = [http_error(503, headers={"retry-after": "30"})] * 90
+    mb = Mailbox("school", "a@example.com", svc, sleep=slept.append)
+    budget = [0.0]
+    for n in range(20):
+        assert "not read: HttpError 503;" in server._read_body(mb, by_id(f"m{n}"), budget)[1]
+    assert sum(slept) == 60
 
 
 def test_every_answer_stays_within_the_limit_whatever_the_thread_holds(env):
