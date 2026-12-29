@@ -2736,6 +2736,7 @@ class Mails:
         "bob@example.com wrote:",
         "On 5 Jan 2026 I agree with {} and what Ann wrote:",
         "On 5 Jan 2026 at 10:00 we agreed on {}, as Ann <ann@example.com> wrote:",
+        "On 5 Jan 2026 at 10:00 maybe {} decided separately, as Ann wrote:",
         "On Friday at 10:30 {} wrote:",
         "  {} indented",
         "{} a long line with a soft break \nand its end",
@@ -2924,10 +2925,11 @@ def test_nothing_more_is_fetched_after_a_network_failure(env, monkeypatch):
     assert tool_lines(out).count("a text part was not read: ") == 8
 
 
-def test_a_missing_part_does_not_stop_the_next_fetch(env):
+@pytest.mark.parametrize("failure", [http_error(404), http_error(400), ValueError("bad data")])
+def test_a_missing_part_does_not_stop_the_next_fetch(env, failure):
     app, svc, _, _ = env
     by_id_thread(svc, 3, 10)
-    svc.fail["messages.attachments.get"] = [http_error(404)]
+    svc.fail["messages.attachments.get"] = [failure]
     out = read(app)
     assert out.count("not read") == 1 and out.count("y" * 10) == 2
 

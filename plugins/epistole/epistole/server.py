@@ -90,7 +90,7 @@ class _Parts:
         except Exception as exc:  # one part must not cost the caller the whole thread
             status = exc.resp.status if isinstance(exc, HttpError) else None
             problem = type(exc).__name__ + (f" {status}" if status else "")
-            if status not in (400, 404):
+            if status not in (400, 404) and not isinstance(exc, ValueError):
                 self.stopped = problem
             return b"", problem
         return data, "" if data else "Gmail sent no data"

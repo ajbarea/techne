@@ -27,18 +27,22 @@ MAX_FETCHES = 20  # text parts of one mail read by attachment id
 ATTRIBUTION_LINES = 3
 ATTRIBUTION_CHARS = 500  # a longer line is not one
 # The words of an attribution's date, and what the date must hold: a day, a month and a year.
+_MONTH = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+    r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?"
+)
 _WHEN = re.compile(
-    r"(?i)(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+    rf"(?i){_MONTH}|(?:mon|tue(?:s)?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\.?"
     r"|\d{1,4}(?:st|nd|rd|th|\.)?|\d+(?:[/.-]\d+){2}\.?|\d\d?[:.]\d\d(?:[:.]\d\d)?(?:am|pm)?"
     r"|at|[ap]\.?m\.?|(?:utc|gmt)?[+-]\d[\d:]*|utc|gmt|[ecmp][ds]t"
 )
 _DATE = re.compile(
-    r"(?i)\d[/.-]\d+[/.-]\d|\d(?:st|nd|rd|th|\.)? [a-z]{3,9}\.?,? \d{4}"
-    r"|[a-z]{3,9}\.? \d\d?(?:st|nd|rd|th)?,? \d{4}"
+    rf"(?i)\d[/.-]\d+[/.-]\d|\d(?:st|nd|rd|th|\.)? {_MONTH},? \d{{4}}"
+    rf"|\b{_MONTH} \d\d?(?:st|nd|rd|th)?,? \d{{4}}"
 )
-_NAME_PARTS = {  # words of a name that start with a small letter
-    *("al", "bin", "da", "de", "del", "den", "der", "di", "du", "el", "la", "le", "van"),
-    *("via", "von", "y"),
+_NAME_PARTS = {  # words of a name that are written small
+    *("al", "bin", "da", "das", "de", "del", "den", "der", "di", "do", "dos", "du", "el", "ibn"),
+    *("la", "le", "t", "ten", "ter", "van", "von", "y", "zu", "and", "of", "the", "und", "via"),
 }
 _PRONOUNS = re.compile(r"\(\w+(?:/\w+)+\)")
 _TYPED = re.compile(r">+[^\s>]")  # a quote mark with no space after it
@@ -250,6 +254,10 @@ class _Text(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if tag in _SKIPPED:
             self.skip += 1
+        elif tag == "img":  # an emoji sent as a picture
+            alt = dict(attrs).get("alt") or ""
+            if not alt.isascii() and len(alt) <= 16:
+                self.handle_data(alt)
         elif tag in _BLOCKS:
             self.out.append("\n")
             if tag == "blockquote":
@@ -289,7 +297,9 @@ def _is_attribution(text: str) -> bool:
     while _WHEN.fullmatch(words[at].rstrip(",")):  # stops at "wrote:"
         at += 1
     who = words[at:-1]
-    return bool(who and _DATE.search(" ".join(words[1:at])) and all(map(_in_a_name, who)))
+    if not who or not _DATE.search(" ".join(words[1:at])):
+        return False
+    return all(map(_in_a_name, who[1:] if "@" in who[-1] and len(who) == 2 else who))
 
 
 def _in_a_name(word: str) -> bool:
@@ -298,7 +308,7 @@ def _in_a_name(word: str) -> bool:
     word = word.strip("\"'()[]<>,")
     if word == "I" or word.endswith(("!", "?", ":", ";")):
         return False
-    return not word[:1].islower() or word in _NAME_PARTS
+    return not word.islower() or word in _NAME_PARTS
 
 
 def _attribution_lines(lines: list[str]) -> int:
@@ -437,26 +447,48 @@ class _Body:
             if self.fetches >= MAX_FETCHES:
                 return self.leave(part)
             self.fetches += 1
-        text = _decode(part, self.fetch)
+        try:
+            text = _decode(part, self.fetch)
+        except ValueError:  # not base64
+            return self.leave(part)
         if kind == "text/html":
             text = _html_to_text(text)
         return [(kind, text)] if text.strip() else []
+
+    def unlisted(self, part: dict, depth: int) -> bool:
+        """Whether this is a part that is neither shown nor listed as an attachment: a mail in
+        the mail, a file without a name or without an id, or one nested too deep."""
+        kind, body = part.get("mimeType", ""), part.get("body", {})
+        if depth > MAX_MIME_DEPTH or kind.startswith("message/"):
+            return True
+        if kind.startswith("text/"):
+            return bool(part.get("filename") and not body.get("attachmentId")) or _is_file(part)
+        if kind.startswith("image/") or part.get("parts"):
+            return False
+        listed = part.get("filename") and body.get("attachmentId")
+        return not listed and any(body.get(k) for k in ("size", "data", "attachmentId"))
+
+    def skip(self, part: dict, depth: int) -> None:
+        """Count what is unlisted in a form of the text that is not shown."""
+        if self.unlisted(part, depth):
+            self.leave(part)
+        else:
+            for p in part.get("parts", []):
+                self.skip(p, depth + 1)
 
     def read(self, part: dict, depth: int = 0) -> list[tuple[str, str]]:
         """The type and text of each text in this part. A part Gmail lists as an attachment is
         named in the answer, so it is no loss; any other text is shown or counted."""
         kind, body = part.get("mimeType", ""), part.get("body", {})
-        if depth > MAX_MIME_DEPTH or kind == "message/rfc822":
-            return self.leave(part)
-        if part.get("filename") and body.get("attachmentId"):
-            return []
-        if kind.startswith("text/"):
-            if part.get("filename") or kind not in ("text/plain", "text/html"):
-                return self.leave(part)
-            if _is_file(part) and body.get("attachmentId"):
+        if self.unlisted(part, depth):
+            if _is_file(part) and body.get("attachmentId") and kind in ("text/plain", "text/html"):
                 self.files.append(part)
                 return []
-            return self.leaf(part)
+            return self.leave(part)
+        if kind.startswith("text/"):
+            if part.get("filename"):
+                return []
+            return self.leaf(part) if kind in ("text/plain", "text/html") else self.leave(part)
         parts = part.get("parts", [])
         if kind != "multipart/alternative":
             return [text for p in parts for text in self.read(p, depth + 1)]
@@ -468,6 +500,8 @@ class _Body:
         extra = forms.pop("")  # not another form: an attached mail, a file
         found: list[tuple[str, str]] = []
         for form in forms.values():
+            for p in form if found else ():
+                self.skip(p, depth + 1)
             found = found or [text for p in form for text in self.read(p, depth + 1)]
         return found + [text for p in extra for text in self.read(p, depth + 1)]
 

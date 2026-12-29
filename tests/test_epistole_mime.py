@@ -1112,6 +1112,38 @@ _MAIL = {"mimeType": "message/rfc822", "filename": "x.eml", "body": {"size": 7}}
         (_multi("mixed", _plain("a"), _plain("b", filename="b.txt")), "a", 1),
         (_multi("mixed", _plain("a"), _by_id("text/plain", filename="b.txt"), _PNG), "a", 0),
         ({"mimeType": "text/plain", "body": {"size": 40}}, "", 1),
+        # In the form that is not used, what is not another form of the text still counts.
+        (
+            _multi("alternative", _plain("a"), _multi("mixed", _html("b"), _MAIL, _html("c"))),
+            "a",
+            1,
+        ),
+        (
+            _multi(
+                "alternative",
+                _plain("a"),
+                _multi("mixed", _html("b"), _plain("x", filename="b.txt"), _PNG, _LEAF),
+            ),
+            "a",
+            1,
+        ),
+        (
+            _multi(
+                "alternative",
+                _plain("a"),
+                _multi("mixed", _html("b"), _by_id("text/plain", headers=_FILE)),
+            ),
+            "a",
+            1,
+        ),
+        # A part nobody lists: no name, or no id to fetch it with. Images carry no written line.
+        (_multi("mixed", _plain("a"), _by_id("application/pdf")), "a", 1),
+        (_by_id("application/pdf"), "", 1),
+        (_multi("mixed", _plain("a"), _by_id("application/pdf", filename="b.pdf")), "a", 0),
+        (_multi("mixed", _plain("a"), _by_id("image/png")), "a", 0),
+        (_multi("mixed", _plain("a"), {"mimeType": "message/delivery-status"}), "a", 1),
+        (_multi("mixed", _plain("a"), {"mimeType": "text/plain", "body": {"data": "a"}}), "a", 1),
+        (_html("<img alt='\U0001f44d' src='x'><img alt='logo'>"), "\U0001f44d", 0),
         (_nested(mime.MAX_MIME_DEPTH + 1, _part("text/plain", "deep")), "", 1),
     ],
 )
@@ -1169,6 +1201,10 @@ def test_the_fetches_of_one_mail_are_bounded():
                 "On 5 Jan 2026 at 10:00 I will come, as Ann <ann@example.com> wrote:",
                 "On 5 Jan 2026 I wrote:",
                 "On 5 Jan 2026 we agreed with what Ann wrote:",
+                "On 5 Jan 2026 marketing decided separately, maybe Ann wrote:",
+                "On 5 Jan 2026 at 10:00 maybe Ann wrote:",
+                "On 5 marketing 2026 Ann wrote:",
+                "On 5 Jan 2026 as ann <ann@example.com> wrote:",
                 "On 5 Jan 2026 at 10:00 Ann <ann@example.com> called, as Bo wrote:",
                 "On 5 Jan 2026 Yes! Ann wrote:",
                 "On Friday at 10:30 Ann wrote:",
@@ -1189,6 +1225,10 @@ def test_the_fetches_of_one_mail_are_bounded():
                 'On 2026-01-05 10:00, "Example, Ann" <\nann@example.com> wrote:',
                 "On 5 Jan 2026 at 10:00, <ann@example.com> wrote:",
                 "On 5 Jan 2026, 李雷 wrote:",
+                "On Tues, Sept 5, 2026 at 10:00 AM Ana dos Santos <ana@example.com> wrote:",
+                "On Thurs, 5 February 2026 10:00, ann <ann@example.com> wrote:",
+                "On 5 Dec. 2026 at 10:00, Department of Physics and Astronomy <a@b.example> wrote:",
+                "On 5 May 2026 at 10:00, eBay <no-reply@example.com> wrote:",
             )
         ],
     ],
