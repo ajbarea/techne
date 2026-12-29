@@ -108,8 +108,8 @@ def section(heading: str) -> str:
 
 
 # The bullets of the loop section that hold these rules, whole, so a word or a sentence dropped,
-# added or turned round in one fails here. A change on purpose edits both. The limit: a contradiction
-# written elsewhere in the skill is not seen.
+# added or turned round in one fails here. A change on purpose edits both. The limit: a
+# contradiction written elsewhere in the skill is not seen.
 RULES = """
 - **Round 1 reads the whole change; a later round reads what changed since.** Its scope is `git
 diff <last reviewed head>..<head>`, the open findings, and whatever that change touches: callers,
