@@ -11,20 +11,24 @@ tests of a file are:
   in it;
 - a hook module under mutation testing: the tests [tool.techne.mutation] in pyproject.toml gives
   it, the same selection CI's mutation shards use (scripts/mutation.py);
-- any file: the tests that name it, by themselves or through a name conftest.py defines. If none
-  does, those of the code that names it, and then those that name a folder it is in;
+- any file: the tests that name it, by themselves or through a name conftest.py defines, and for a
+  Python file those of the code that imports it. If there are none, those of the code that names it,
+  and then those that name a folder it is in;
 - and the tests [tool.techne.test-changed] lists for its folder: they read the folder whole, so no
   name in them points at the file.
 
-The rest is left to CI, which runs every test, and is named. The run goes through `make test-unit`,
-so it has the same workers, wheels and serial pass. tests/durations.json says how long each file
-takes: a selection that would not fit runs nothing and prints the parts to run instead, and a file
-that would not fit by itself is named and not run. --record writes durations.json anew from the
-JUnit results of `make test-unit PYTEST_JUNIT_DIR=DIR`.
+The rest is left to CI, which runs every test, and is named: also the tests of code that uses a
+changed file in another way, such as a script that starts it, or through a second import. The run
+goes through `make test-unit`, so it has the same workers, wheels and serial pass.
+tests/durations.json says how long each file takes: a selection that would not fit runs nothing and
+prints the parts to run instead, and a file that would not fit by itself is named and not run.
+--record writes durations.json anew from the JUnit results of
+`make test-unit PYTEST_JUNIT_DIR=DIR`.
 
 Exit 0 when the tests passed, or no test belongs to the change; 1 when one failed; 2 when it could
 not tell what changed or which tests to run; 3 when some did not run because they do not fit in one
-command; 4 when they ran past the limit and were stopped.
+command; 4 when they ran past the limit and were stopped. `make test-changed` ends with 2 for each
+of 1 to 4, as make does: the last lines say which it was.
 """
 
 from __future__ import annotations
@@ -60,7 +64,7 @@ START = 10.0  # seconds before the first test, and for the serial pass
 UNKNOWN = 20.0  # seconds, for a test file that durations.json does not have
 SLOWER = 1.5  # a test takes this much longer when every CPU runs one
 CODE = (".py", ".sh", ".js", ".mjs", ".ts", ".toml", ".yml", ".json", "Makefile")
-TEST_FILE = re.compile(r"^tests/(.*/)?test_\w+\.py$")
+TEST_FILE = re.compile(r"^tests/(.*/)?test_[^/]*\.py$")
 EVERY = "tests/"  # in the table: every test
 
 
@@ -107,6 +111,18 @@ def used(node: ast.AST) -> set[str]:
     return names
 
 
+def imported(text: str) -> set[str]:
+    """The last part of every module and name a Python file imports. Every word of a file that
+    cannot be parsed: too many tests is better than too few."""
+    try:
+        nodes = list(ast.walk(ast.parse(text)))
+    except (SyntaxError, ValueError):
+        return set(re.findall(r"\w+", text))
+    names = {a.name for n in nodes if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names}
+    names |= {n.module for n in nodes if isinstance(n, ast.ImportFrom) and n.module}
+    return {name.rpartition(".")[2] for name in names}
+
+
 def defined(node: ast.stmt) -> set[str]:
     """The names a top-level statement gives its module."""
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -138,7 +154,7 @@ class Selection:
         folders = {str(at) for name in self.tracked for at in pathlib.PurePosixPath(name).parents}
         self.folder_names = collections.Counter(at.rpartition("/")[2] for at in folders)
         text = self.texts.get(CONFTEST, "")
-        self.shared = [(node, defined(node), used(node)) for node in ast.parse(text).body]
+        self.shared = [(node, defined(node), used(node)) for node in ast.parse(text, CONFTEST).body]
         lines = text.splitlines()
         self.shared_text = [
             ("\n".join(lines[n.lineno - 1 : n.end_lineno]), own) for n, own, _ in self.shared
@@ -146,7 +162,15 @@ class Selection:
 
     @functools.cached_property
     def words(self) -> dict[str, set[str]]:
-        return {name: used(ast.parse(text)) for name, text in self.tests.items()}
+        return {name: used(ast.parse(text, name)) for name, text in self.tests.items()}
+
+    @functools.cached_property
+    def imports(self) -> dict[str, set[str]]:
+        return {
+            name: imported(text)
+            for name, text in self.texts.items()
+            if name.endswith(".py") and not name.startswith("tests/")
+        }
 
     def namer(self, path: str, folder: bool = False):
         """A function that says whether a text names PATH. Where several files have its name, the
@@ -194,6 +218,15 @@ class Selection:
         shared = {name for text, own in self.shared_text if names(text) for name in own}
         return found | self.users(shared)[0] if shared else found
 
+    def importers(self, path: str) -> list[str]:
+        """The code that imports the Python file PATH."""
+        at = pathlib.PurePosixPath(path)
+        if at.suffix != ".py" or at.stem == "__init__":
+            return []
+        names = self.namer(path)
+        return [code for code, got in self.imports.items()
+                if code != path and at.stem in got and names(self.texts[code])]  # fmt: skip
+
     def of_conftest(self, before: str) -> set[str]:
         """The tests that use what conftest.py defines in another way than its text BEFORE did, or
         no longer: all of them for a fixture that every test gets, a pytest hook, or a statement
@@ -234,6 +267,8 @@ class Selection:
         if EVERY in walkers:
             return set(self.tests)
         found = set(self.mapped.get(path, ())) | self.naming(path)
+        for code in self.importers(path):
+            found |= set(self.mapped.get(code, ())) | self.naming(code)
         if not found:
             names = self.namer(path)
             for code, text in self.texts.items():
@@ -324,7 +359,7 @@ def run(tests: list[str], root: pathlib.Path, limit: float) -> int:
             proc.wait(timeout=GRACE)
         print(
             f"\nSTOPPED after {limit:.0f} s: not all of these tests ran. The PC may be busy: run"
-            " the command again, or in parts with PART=1/2 and PART=2/2",
+            " the command again, or in more parts, such as PART=1/4 to PART=4/4",
             file=sys.stderr,
         )
         return 4

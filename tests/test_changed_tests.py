@@ -39,6 +39,8 @@ FILES = {
     "plugins/q/run.py": "",
     "plugins/p/deep/engine.py": "",
     "plugins/p/front.py": "import engine\n",
+    "plugins/p/used.py": "",
+    "plugins/p/caller.py": "from .used import (\n    thing,\n)\n",
     "plugins/p/shapes/round.txt": "",
     "plugins/p/lib.py": "",
     "plugins/p/lost.py": "",
@@ -63,6 +65,8 @@ FILES = {
     "tests/test_run.py": "RUN = 'plugins/p/run.py'\ndef test_a(): pass\n",
     "tests/test_q.py": "RUN = 'plugins/q/run.py'\ndef test_a(): pass\n",
     "tests/test_front.py": "FRONT = 'front.py'\ndef test_a(): pass\n",
+    "tests/test_used.py": "USED = 'used.py'\ndef test_a(): pass\n",
+    "tests/test_caller.py": "CALLER = 'caller.py'\ndef test_a(): pass\n",
     "tests/test_shapes.py": "SHAPES = 'shapes'\ndef test_a(): pass\n",
     "tests/test_lib.py": "def test_a(lib): pass\n",
     "tests/test_other.py": "def test_a(other): pass\n",
@@ -102,7 +106,9 @@ def touch(repo: pathlib.Path, name: str) -> None:
 
 
 def picked(repo: pathlib.Path, capsys) -> set[str]:
-    assert ct.main(["--list"], repo) == 0
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("PYTEST_WORKERS", "8")  # with few CPUs, all the tests do not fit
+        assert ct.main(["--list"], repo) == 0
     out = capsys.readouterr().out
     return {stem(line.split()[0]) for line in out.splitlines() if line.startswith("  ")}
 
@@ -115,10 +121,13 @@ def picked(repo: pathlib.Path, capsys) -> set[str]:
         ("plugins/q/run.py", {"q"}),
         ("plugins/p/lib.py", {"lib"}),  # named by a fixture only
         ("plugins/p/deep/engine.py", {"front"}),  # through the code that imports it
+        ("plugins/p/used.py", {"used", "caller"}),  # what imports it can break too
+        ("plugins/p/caller.py", {"caller"}),
         ("plugins/p/shapes/round.txt", {"shapes"}),  # by its folder
         ("docs/page.md", {"docs"}),
         ("tests/test_q.py", {"q"}),
         ("tests/test_new.py", {"new"}),  # not in git yet
+        ("tests/test_dash-name.py", {"dash-name"}),  # pytest collects it
         ("NOTES.md", set()),
         ("all.lock", EVERY),
     ],
@@ -206,6 +215,20 @@ def test_a_change_in_conftest_reaches_the_tests_that_use_it(repo, capsys, old, n
     assert path.read_text().count(old) == 1
     path.write_text(path.read_text().replace(old, new))
     assert picked(repo, capsys) == tests
+
+
+def test_a_conftest_that_cannot_be_parsed_is_named(repo, capsys):
+    (repo / "tests/conftest.py").write_text("def broken(:\n")
+    assert ct.main([], repo) == 2
+    assert "conftest.py, line 1" in capsys.readouterr().err
+
+
+def test_code_that_cannot_be_parsed_still_brings_its_tests(repo, capsys):
+    (repo / "plugins/p/caller.py").write_text("from .used import thing\ndef broken(:\n")
+    git(repo, "commit", "-qam", "y")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    touch(repo, "plugins/p/used.py")
+    assert picked(repo, capsys) == {"used", "caller"}
 
 
 def test_a_file_nothing_names_is_said_and_fails(repo, capsys):
@@ -353,7 +376,8 @@ def here():
 
 
 def test_every_file_of_the_repo_has_an_answer(here):
-    """A new file that no test names needs a line in [tool.techne.test-changed], or a test."""
+    """A new file that no test names needs a line in [tool.techne.test-changed], or a test. In a
+    folder that has a line, such as plugins/, it gets the tests of that line and no more."""
     listed = tuple(at for at in here.folders if at.endswith("/"))
     for path in here.tracked:
         if not path.startswith((*listed, "tests/test_")) and path not in here.folders:
@@ -373,6 +397,8 @@ def test_the_table_names_files_that_exist(here):
         ("plugins/techne/skills/sisters/scripts/hygiene.py", "tests/test_sisters_hygiene.py"),
         ("plugins/phylax/hooks/git_guards.py", "tests/test_phylax_reach.py"),
         ("plugins/graphe/skills/latex/scripts/latex.py", "tests/test_latex_gates.py"),
+        ("plugins/epistole/epistole/mime.py", "tests/test_epistole_server.py"),  # server.py uses it
+        ("pyproject.toml", "tests/test_changed_tests.py"),
         ("Makefile", "tests/test_make_test_passes.py"),
     ],
 )
