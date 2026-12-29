@@ -112,7 +112,8 @@ RULES = {
     "narrow": "a later round reads what changed since.** Its scope is `git diff <last",
     "untouched rest": "It does not go through the untouched rest again",
     "empty range": "an empty range reviews nothing",
-    "last whole read": "One exception: work reviewed until clean (see **Pause when it runs long**) stops only",
+    "last whole read": "One exception: work reviewed until clean (see **Pause when it"
+    " runs long**) stops only after a round that read the whole change",
     "sweep": "looks for the same class across the whole PR, fixes every instance and lists",
     "sweep checked": "The next reader checks that list",
     "no repeats": "**No finding is reported twice.**",
