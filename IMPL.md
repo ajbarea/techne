@@ -4,7 +4,8 @@ Branch `headless-techne-hooks`. Closes #236.
 
 - Done: `block_skipped_hooks` (`hooks/hook_skips.py`) and `block_piped_gate` (`hooks/piped_gate.py`), both off by default and called from `git_checks.py`. Every option list, the doctor's test calls and the docs carry both.
 - Rule: git decides which hooks folder is read, and the tests compare each verdict with real git and real bash.
-- Next: review rounds until one is clean, CI green, merge. The orchestrator switches the options on after the merge.
+- Reviews: three rounds. The fixes of round 3 (the last commit) still need a fresh reader.
+- Next: that verify pass, CI green, merge. The orchestrator switches the options on after the merge.
 - Verify: `uv run pytest -q tests/test_hook_skips.py tests/test_piped_gate.py`, then `make lint` and `make guards`.
 
 ## Carried over from main, still open

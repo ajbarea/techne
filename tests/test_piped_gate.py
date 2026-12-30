@@ -16,7 +16,8 @@ from test_git_guards import _git, denied, run_hook
 
 PIPED = "block_piped_gate"
 WRITES = ("git commit", "git push", "gh pr merge", "gh -R o/r pr merge")
-ACTS = "commit push pull merge rebase am cherry-pick revert apply fsck".split()
+ACTS = "commit push pull merge rebase am cherry-pick revert apply fsck bisect verify-tag"
+ACTS = f"{ACTS} verify-commit".split()
 BIN = {
     "check": "#!/bin/sh\necho failed\nexit 1\n",
     "git": '#!/bin/sh\necho "git $*" >>"$CALLS"\n[ -z "$FAIL" ] || exit 1\n',
@@ -89,6 +90,7 @@ HIDDEN = [
     "check | tail; (( $? == 0 )) && git commit -m x",
     "check | tail; rc=$?; (( $rc == 0 )) && git commit -m x",
     "check | tail; [ $? -ne 0 ] || git push",
+    "! check | tail; [ $? -ne 0 ] && git push",
     "check | while read -r l; do echo $l; done && git commit -m x",
     "! check | tail || git commit -m x",
     "echo a && check | tail && [[ -d . && -d .. ]] && git commit -m x",

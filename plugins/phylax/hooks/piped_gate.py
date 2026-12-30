@@ -38,6 +38,7 @@ SHOWS = READERS | {
 # git commands that write or check; any other only shows (`git log | head`).
 GIT_ACTS = {
     "commit", "push", "pull", "merge", "rebase", "am", "cherry-pick", "revert", "apply", "fsck",
+    "verify-commit", "verify-tag", "bisect",
 }  # fmt: skip
 GIT_DIFF_CHECKS = {"--check", "--exit-code", "--quiet"}
 # gh commands whose exit status is a verdict; any other only shows.

@@ -67,7 +67,7 @@ def world(tmp_path) -> World:
         "echo a >a; git add a; git commit -qm a; git push -q o main; git checkout -q -b side\n"
         "echo s >s; git add s; git commit -qm s; git format-patch -q -1 -o ..\n"
         "git checkout -q main; "
-        "echo b >b; git add b; git commit -qm b; mkdir ../empty ../good ../plain ../samples\n"
+        "echo b >b; git add b; git commit -qm b; mkdir sub ../empty ../good ../plain ../samples\n"
         "git config alias.ci commit\n"
         "git config alias.quick 'commit --no-verify'; git config alias.off "
         "'-c core.hooksPath=/dev/null commit'"
@@ -165,8 +165,9 @@ RUNS = [
     "chmod +x ../plain/* && git config core.hooksPath ../plain && git commit -m x",
     "chmod -R +x ../plain; git config core.hooksPath ../plain; git commit -m x",
     "git config core.hooksPath ../plain && chmod +x ../plain/pre-commit && git commit -m x",
-    'mkdir sub && cp -r ../good sub/hk && cd sub && git config core.hooksPath "$(pwd)/../../good"'
-    " && git commit -m x",
+    'cd sub && git config core.hooksPath "$(pwd)/../../good" && git commit -m x',
+    "find ../plain -type f -exec chmod +x {} + && git config core.hooksPath ../plain && "
+    "git commit -m x",
     'git config core.hooksPath "$(git rev-parse --show-toplevel)/../good" && git commit -m x',
     'git config core.hooksPath "$(pwd)/../good" && git commit -m x',
     "HUSKY=1 git commit -m x",
@@ -278,6 +279,17 @@ def test_a_folder_the_line_still_has_to_fill_is_refused_with_the_way_out(world):
 def test_a_worktree_added_without_the_hooks_is_refused(world):
     command = "git -c core.hooksPath=/dev/null worktree add ../new"
     assert refused(world, command) and world.skipped(command)
+
+
+def test_the_top_of_another_repository_is_not_guessed(world):
+    command = 'git -C ../plain config core.hooksPath "$(git rev-parse --show-toplevel)/x"'
+    assert "cannot know" in (refused(world, command) or "")
+
+
+def test_setting_the_folder_git_reads_already_changes_nothing(world, tmp_path):
+    world.bash("git init -q --template= ../fresh")
+    command = "git config core.hooksPath .git/hooks"
+    assert run_hook(command, tmp_path / "fresh", on=[SKIPPED]) is None
 
 
 def test_a_repository_without_hooks_has_none_to_skip(world, tmp_path):

@@ -290,7 +290,10 @@ def reason(
         if value is None:
             return None
         root = top()
-        value = value.replace(TOP_CODE, str(root)).replace("$(pwd)", env.get("PWD", "$(pwd)"))
+        here = env.get("PWD", "$(pwd)")
+        value = value.replace("$(pwd)", here)
+        if str(cmd.cwd) == here:  # not for `git -C`, whose top is another
+            value = value.replace(TOP_CODE, str(root))
         place = os.path.expanduser(expand(value, env, unknown=None))
         if "$" in place or "`" in place:
             return (

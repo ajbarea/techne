@@ -1539,7 +1539,7 @@ class Guards:
                 if Path(tok).name in WRITERS:  # also inside `<(printf ...)`
                     self.writer_text += "\n" + "\n".join(groups[k][j + 1 :])
                     break
-            self.chmods = self.chmods or name == "chmod"
+            self.chmods = self.chmods or any(Path(w).name == "chmod" for w in argv)
         env = {**os.environ, "PWD": str(cwd)}
         # Each variable as written before its heredocs are filled in and its files read,
         # for the body check alone (`raw_value`); `env` holds what bash would.
