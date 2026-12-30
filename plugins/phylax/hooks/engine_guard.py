@@ -224,22 +224,32 @@ EDITS = {"old_str", "old_string", "new_str", "new_string", "insert_text", "input
 WRITES = {"file_text", "content"}
 
 
-def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
-    raw = text(data, "tool_name", "toolName")
-    tool = COPILOT_TOOLS.get(raw, raw)
-    given = decoded(data.get("tool_input", data.get("toolArgs")))
-    if isinstance(given, Mapping):  # a field set to null is one left out
-        given = {key: value for key, value in given.items() if value is not None}
+def copilot_tools(raw: str, given: object) -> set[str]:
+    """What Claude Code calls the tool RAW, asked with GIVEN: two names when it cannot be told."""
     if raw in ("str_replace_editor", "Edit") and isinstance(given, Mapping):
         # One tool with a `command` of its own: view, create, insert or str_replace.
         if given.get("command") == "view" and not (EDITS | WRITES) & given.keys():
-            tool = "Read"
+            return {"Read"}
         if given.get("command") == "create":
-            if EDITS & given.keys():
-                raise core.Broken("the call both creates a file and edits one")
-            tool = "Write"
-    if not covers(tool):
+            return {"Write", "Edit"} if EDITS & given.keys() else {"Write"}
+    return {COPILOT_TOOLS.get(raw, raw)}
+
+
+def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
+    raw = text(data, "tool_name", "toolName")
+    names = [name for name in ("tool_input", "toolArgs") if data.get(name) is not None]
+    held = [decoded(data[name]) for name in names] or [None]
+    for n, value in enumerate(held):
+        if isinstance(value, Mapping):  # a field set to null is one left out
+            held[n] = {key: found for key, found in value.items() if found is not None}
+    tools = sorted(set().union(*(copilot_tools(raw, value) for value in held)))
+    if not any([covers(tool) for tool in tools]):  # each is asked: a refusal names its file
         return
+    if len({json.dumps(value, sort_keys=True) for value in held}) > 1:
+        raise core.Broken(f"the call gives {' and '.join(names)} different values")
+    if len(tools) > 1:
+        raise core.Broken("the call both creates a file and edits one")
+    given, tool = held[0], tools[0]
     base = {
         "hook_event_name": "PreToolUse",
         "engine": "copilot",

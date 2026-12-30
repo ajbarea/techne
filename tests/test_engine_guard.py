@@ -811,6 +811,46 @@ def test_a_copilot_call_that_creates_and_edits_cannot_be_read(engine, extra):
             list(engine.ENGINES["copilot"].calls(data, lambda tool: tool == "Edit"))
 
 
+def test_a_copilot_call_that_creates_and_edits_passes_unless_a_guard_reads_either(world, tmp_path):
+    """Its refusal names the file whose hook reads writes or edits, not phylax's options."""
+    args = {"command": "create", "path": "a", "file_text": "t", "old_str": ""}
+    data = {"toolName": "str_replace_editor", "toolArgs": args}
+    settings(world.home, SKIP)
+    assert world.hook("copilot", data) == ("allow", "")
+    for matcher in ("Write", "Edit"):
+        command = hooks_file(tmp_path, matcher, command="exit 0").replace(" agy ", " copilot ")
+        refused(world.hook("copilot", data, command), f"set up in {tmp_path / 'more.json'}.")
+
+
+def test_copilots_two_fields_for_the_arguments_hide_nothing_from_a_guard(engine):
+    bash, other = {"command": "ls", "detach": 1}, {"command": "ls", "detach": True}
+
+    def read(data):
+        call = {"toolName": "bash", **data}
+        return list(engine.ENGINES["copilot"].calls(call, lambda tool: tool == "Bash"))
+
+    with pytest.raises(
+        engine.core.Broken, match=r"^the call gives tool_input and toolArgs different values$"
+    ):
+        read({"tool_input": bash, "toolArgs": other})
+    alone = read({"toolArgs": bash})
+    assert alone[0]["tool_input"]["command"] == "ls"
+    for given in (
+        {"tool_input": None, "toolArgs": bash},
+        {"tool_input": bash, "toolArgs": None},
+        {"tool_input": bash, "toolArgs": json.dumps(bash)},  # one of them as JSON text
+    ):
+        assert read(given) == alone
+    # Whether a guard reads the call is asked of what either field makes it.
+    view, create = {"command": "view", "path": "a"}, {"command": "create", "path": "a"}
+    for first, second in ((view, create), (create, view)):
+        data = {"toolName": "str_replace_editor", "tool_input": first, "toolArgs": second}
+        calls = engine.ENGINES["copilot"].calls
+        assert list(calls(data, lambda tool: tool == "Edit")) == []
+        with pytest.raises(engine.core.Broken, match="different values"):
+            list(calls(data, lambda tool: tool == "Write"))
+
+
 def test_a_refusal_names_every_file_that_checks_the_call(core, world, tmp_path):
     files = []
     for name, matcher in (("b", "Write"), ("a", "Write|Bash"), ("c", "Edit")):
