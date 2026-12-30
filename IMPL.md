@@ -7,8 +7,8 @@ Branch `feat/guard-core-377`. For #377 and #359.
 - Tests: `tests/test_engine_guard.py` sends the setup doctor's calls (one bad, one near miss for each option) through Claude Code's hooks and both adapters, and compares verdict and reason. A guard without calls there fails.
 - Agy's payloads in `tests/fixtures/engines` were recorded live on 1.6.5. Copilot's follow its reference only: test them live before calling that adapter done.
 - Another settings file's hooks (`engine_guard.sh ENGINE FILE`) all judge the call, and one that gives no verdict refuses. klepsydra adds its fleet guard this way.
-- Reviewed: nine rounds by fresh readers; the last says mergeable. The mutation check is clean on `guard_core.py` and `engine_guard.py`.
-- Next: 1 the mutation check on the other changed hook files; 2 `make test-changed` on the final commit; 3 open the PR, then klepsydra's (`feat/guard-core-adapters`). The PR texts and the working notes are in `~/.local/state/fleet-orchestrator/guard-core/STATE.md`: read it first.
+- Reviewed: eleven rounds by fresh readers; the last two say mergeable.
+- Next: the PR's CI, then klepsydra's half (`feat/guard-core-adapters`). The working notes are in `~/.local/state/fleet-orchestrator/guard-core/STATE.md`: read it first.
 - Last: Copilot's adapter needs one live session (a refused call and a harmless one). After the merge, update the installed phylax plugin before klepsydra's half is installed.
 - Verify: `uv run pytest tests/test_engine_guard.py tests/test_phylax_conformance.py tests/test_phylax_probes.py`, then `make lint` and `make guards`. Before a push that changes a guard, run `scripts/mutation.py --changed-since origin/main` in shards: CI fails on one survivor.
 

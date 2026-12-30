@@ -225,7 +225,7 @@ WRITES = {"file_text", "content"}
 
 
 def copilot_tools(raw: str, given: object) -> set[str]:
-    """What Claude Code calls the tool RAW, asked with GIVEN: two names when it cannot be told."""
+    """What Claude Code calls the tool RAW, asked with GIVEN: two names when it writes and edits."""
     if raw in ("str_replace_editor", "Edit") and isinstance(given, Mapping):
         # One tool with a `command` of its own: view, create, insert or str_replace.
         if given.get("command") == "view" and not (EDITS | WRITES) & given.keys():

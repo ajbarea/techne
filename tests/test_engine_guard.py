@@ -820,6 +820,14 @@ def test_a_copilot_call_that_creates_and_edits_passes_unless_a_guard_reads_eithe
     for matcher in ("Write", "Edit"):
         command = hooks_file(tmp_path, matcher, command="exit 0").replace(" agy ", " copilot ")
         refused(world.hook("copilot", data, command), f"set up in {tmp_path / 'more.json'}.")
+    files = []
+    for name in ("Edit", "Write"):
+        (tmp_path / name).mkdir()
+        hooks_file(tmp_path / name, name, command="exit 0")
+        files.append(str(tmp_path / name / "more.json"))
+    command = f'sh "{PHYLAX}/hooks/engine_guard.sh" copilot "{files[0]}" "{files[1]}"'
+    settings(world.home)
+    refused(world.hook("copilot", data, command), f"set up in {files[0]}, {files[1]}.")
 
 
 def test_copilots_two_fields_for_the_arguments_hide_nothing_from_a_guard(engine):
