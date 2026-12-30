@@ -128,7 +128,9 @@ FORGETS = {"read", "unset", "mapfile", "readarray"}  # what they set is not know
 MAY_END = ANSWERS | TESTS | FORGETS  # a loop on one of these comes to an end
 REF_RE = re.compile(r"\$\{?[#!]?(\w+|\?)")
 NAME_RE = re.compile(r"[A-Za-z_]\w*")
-SETS_RE = re.compile(r"\+\+|--|<<=|>>=|(?<![=!<>])=(?!=)")  # in `((n += 1))`, read as `((n+=1))`
+# The names that arithmetic without spaces gives a value: `n+=1`, `n++`, `++n`, `r[0]=1`.
+SETS_RE = re.compile(r"(\w+)(?:\[[^]]*\])?(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?!=))|(?:\+\+|--)(\w+)")
+ELEMENT_RE = re.compile(r"(\w+)\[[^]]*\]\+?=")  # `r[0]=1`, which here adds to `r`
 COMMANDS_RE = re.compile(r"[;\n]|[\w}] [\w$/.~]")  # in `((`: what no arithmetic holds
 # A test of one variable or status against 0, and the operators that hold for 0 and for a failure.
 TEST_RE = re.compile(
@@ -206,6 +208,9 @@ class Simple(Node):
 
     def __init__(self, words: list[str], subs: list[Block]) -> None:
         self.subs = subs
+        element = ELEMENT_RE.match(words[0]) if words else None
+        if element:
+            words = [f"{element[1]}+={words[0][element.end() :]}", *words[1:]]
         self.words = words[command_start(words) :]
         self.argv, _, code, _ = peel(list(self.words))
         self.assigns = bool(self.words) and not self.argv and code is None
@@ -213,7 +218,7 @@ class Simple(Node):
         self.name = wrapper_name(first) or first
         text = " ".join(self.words)
         if self.name == "let":
-            text = f"(({''.join(self.argv[1:])}))"
+            text = f"(({','.join(self.argv[1:])}))"
         self.math = text.startswith("((")
         shows = self.name in SHOWS and not in_place(self.name, self.argv[1:])
         self.may_check = code is not None or bool(first and not self.math and not shows)
@@ -221,7 +226,7 @@ class Simple(Node):
         self.asks = refs(text) if reads else [first]
         self.gives = [(str(k), word) for k, word in enumerate(self.argv[1:], 1)]  # a function's
         if self.math:
-            self.gives = [(n, f"${text}") for n in NAME_RE.findall(text) if SETS_RE.search(text)]
+            self.gives = [(n, f"${text}") for pair in SETS_RE.findall(text) for n in pair]
         elif self.name in FORGETS:
             self.gives = [(name, self.name) for name in NAME_RE.findall(text)]
         elif self.assigns or self.name in DECLARERS:
@@ -550,7 +555,7 @@ class State(NamedTuple):
         if held is not None:
             return held
         known = [str(v) for v in map(self.held, refs(text)) if v is not None]
-        return max(known, default=text)
+        return max(known, key=lambda v: (v != str(OK), v), default=text)  # a failure stays one
 
 
 @dataclass(frozen=True)
@@ -769,8 +774,13 @@ class Runs:
         if simple.name in self.functions and simple.name not in self.calls:
             self.calls.append(simple.name)
             body = partial(self.items, self.functions[simple.name].lists[0])
-            called = pair.each(lambda s: s._replace(saved=s.saved - self.arguments(s)))
-            done = self.inside((), body, self.given(simple, called))
+            own = dict(simple.gives)
+            called = self.given(simple, pair).each(
+                lambda s: s._replace(
+                    saved=s.saved - {a for a in self.arguments(s) if a[0] not in own}
+                )
+            )
+            done = self.inside((), body, called)
             self.calls.pop()
             return {p.now(*map(self.back, pair.both, p.resumed("return").both)) for p in done}
         if simple.gate and pair.lost and not pair.kept:
