@@ -58,7 +58,8 @@ READS = [
       "|git reflog -5|git reflog --date=iso -n 3|git symbolic-ref HEAD|git clean -nd"
       "|git symbolic-ref --short HEAD"
       "|git clean -f -n|git clean -e -f -n|git clean -nd -- a|git add . -n|git add . --dry-run"
-      "|git reflog HEAD|git config a.b --local|git show --quiet x|git stash list --all"
+      "|git reflog HEAD|git reflog main|git reflog show drop|git reflog x@{1}"
+      "|git clean -n -q|git config a.b --local|git show --quiet x|git stash list --all"
       "|git clean -nfdx|git clean --dry-run|git add -n .|git add -An|git tag --no-merged x"
       "|git add --help|git commit -h|git -C . log|git ls-files x|git rev-parse HEAD").split("|"),
     *("gh pr list|gh pr ls|gh pr view 3|gh pr diff 3|gh pr status|gh run list|gh run view 3"
@@ -230,6 +231,76 @@ HIDDEN = [
     "args=()\ncheck | tail && git commit -m x",
     "check | tail; export rc=$?; [ $rc -eq 0 ] && git commit -m x",
     "check | tail; rc=$?; export rc; [ $rc -eq 0 ] && git commit -m x",
+    "need() { command -v $1 >/dev/null && return 0; echo no $1; exit 1; }\nneed bash\n"
+    "check | tail -3 && git commit -m x",
+    "lock() { for i in 1 2; do mkdir -p lk && return 0; done; exit 1; }\nlock\n"
+    "check | tail -3 || exit 1\ngit commit -m x",
+    "need() { case $1 in a) return 0 ;; esac; echo unknown; exit 2; }\nneed a\n"
+    "check | tail && git commit -m x",
+    "FAIL=1 git diff --quiet; [ $? -eq 0 ] && { echo none; exit 0; }\ncheck | tail && git push",
+    "FAIL=1 git diff --quiet; rc=$?; [ $rc -eq 0 ] && exit 0; check | tail && git push",
+    "grep -q TODO a; test $? -ne 0 || exit 0; check | tail && git commit -m x",
+    "check | tail || { if [ -z a ]; then echo flake; else exit 1; fi; }; git commit -m x",
+    "check | tail || { case $? in 0) ;; *) echo bad; exit 1 ;; esac; }; git commit -m x",
+    "run() { local rc=0; check | tail || rc=$?; return $rc; }; run && git commit -m x",
+    "run() { rc=0; for t in a b; do check $t | tail || rc=1; done; return $rc; }; run "
+    "&& git commit -m x",
+    "f() { check | tail; return; }; f && git commit -m x",
+    "(check | tail; exit) && git commit -m x",
+    "retry() { for i in 1 2 3; do if check | tail -3; then return 0; fi; done; return 1; }\n"
+    "retry && git commit -m x",
+    "run() { if check | tail; then return 0; fi; return 1; }; run && git commit -m x",
+    "for t in a b; do check $t | tail || continue; git add $t; git commit -m $t; done",
+    "for t in a b; do check $t | tail || { echo skip; continue; }; git commit -m $t; done",
+    "for t in a b; do check $t | tail || break; git commit -m $t; done",
+    "check | tail -3 && { FAIL=1 git diff --cached --quiet || git commit -m x; }",
+    "check | tail -3 && ! FAIL=1 git diff --cached --quiet && git commit -m x",
+    "[ -d nosuch ] || check | tail -3 && git commit -m x",
+    "! grep -rq TODO a && check | tail -3 && git commit -m x",
+    'check | tail || [ -n "$NOPE" ] || exit 1; git commit -m x',
+    "if check | tail; then git commit -m x; fi",
+    "if [ -z a ]; then :; elif check | tail; then git commit -m x; fi",
+    "while check | tail; do git commit -m x; break; done",
+    "ok=true; check | tail || ok=false; $ok && git commit -m x",
+    "ok=yes; check | tail || ok=no; [ $ok = yes ] && git commit -m x",
+    "fail=0; check | tail || fail=1; [ $fail -eq 0 ] && git commit -m x",
+    "fail=0; for t in a b; do check $t | tail || fail=$((fail+1)); done; [ $fail -eq 0 ] "
+    "&& git commit -m x",
+    "bad=(); for t in a b; do check $t | tail || bad+=($t); done; [ ${#bad[@]} -eq 0 ] "
+    "&& git commit -m x",
+    'bad=; check | tail || bad="$bad a"; [ -z "$bad" ] && git commit -m x',
+    "check | tail || (( bad++ )); (( bad == 0 )) && git commit -m x",
+    "check | tail || (( bad += 1 )); (( bad )) || git commit -m x",
+    "out=$(check | tail) || exit 1; git commit -m x",
+    "! check | tail && exit 1; git commit -m x",
+    "check | tail || check | tail && git commit -m x",
+    "{ check || exit 1; } | tail && git commit -m x",
+    "{ check | tee log || exit 1; } | tail && git commit -m x",
+    "check | tail; rc=$?; ((rc==0)) && git commit -m x",
+    "check | tail; rc=$?; (( 0 == rc )) && git commit -m x",
+    "check | tail; rc=$?; [ ! $rc -eq 0 ] || git commit -m x",
+    "check | tail && { [[ ${PIPESTATUS[0]} -ne 0 && $NOPE = a ]] || git commit -m x; }",
+    "check | tail; if (( $? )); then exit 1; fi; git commit -m x",
+    "echo b | while read -r f; do check $f | tail; done && git commit -m x",
+    "while read -r f; do check $f | tail; done <<< b && git commit -m x",
+    "for i in 1 2; do [ $i = 2 ] && git commit -m x; check | tail || break; done",
+    "for i in 1 2; do (break; check | tail && git commit -m x); done",
+    "f() { break; check | tail && git commit -m x; }; for i in 1 2; do f; done",
+    "for i in 1 2; do (true); break; done; break; check | tail && git commit -m x",
+    "check | tail; for i in 1 2; do [ $? -eq 0 ] && git commit -m x; false; done",
+    "check | tail; while [ $? -ne 0 ]; do exit 1; done; git commit -m x",
+    'n=; until [ -n "$n" ]; do n=1; check | tail; done && git commit -m x',
+    "for i in 1 2; do [ $i = 2 ] && exit 1; check | tail && break; done; git commit -m x",
+    "bad=; check | tail || bad+=x; [ -z $bad ] && git commit -m x",
+    "x=a; check | tail || x=b; case $x in a) git commit -m x ;; esac",
+    "check | tail; case $? in 1) exit 1 ;; esac; git commit -m x",
+    "f() { check | tail; return $?; }; f && git commit -m x",
+    "(n=0; check | tail || n=$((n+1)); exit $n) && git commit -m x",
+    "(n=1; check | tail && n=$((n-1)); exit $n) && git commit -m x",
+    "check | tail; case $? in 1) exit 1 ;; *) git commit -m x ;; esac",
+    "check | tail; case $? in 0) git commit -m x ;; esac",
+    "check | tail; rc=$?; (( rc || NOPE )) && exit 1; git commit -m x",
+    "if check | tail; then ok=yes; else ok=no; fi; [ $ok = yes ] && git commit -m x",
 ]
 SEEN = [
     "check && git commit -m x",
@@ -301,6 +372,35 @@ SEEN = [
     "set -o pipefail; (true); check | tail && git commit -m x",
     "check | tail; rc=$?; rc=0; [ $rc -eq 0 ] && git commit -m x",
     "check | tail; rc=$?; rc=a=b; [ $rc = a=b ] && git commit -m x",
+    "fail=0; for t in a b; do check $t | tail; [ ${PIPESTATUS[0]} -eq 0 ] || fail=1; done; "
+    "[ $fail -eq 0 ] && git commit -m x",
+    "for i in 1 2 3; do check | tail && break; done; git commit -m x",
+    "check | tee log; rc=${PIPESTATUS[0]}; if [ $rc -ne 0 ]; then echo bad; exit $rc; fi; "
+    "git commit -m x",
+    "check | tail; case ${PIPESTATUS[0]} in 0) git commit -m x ;; *) exit 1 ;; esac",
+    "check > log 2>&1; rc=$?; tail log; [ $rc -eq 0 ] || exit $rc; git commit -m x",
+    "check | tail; if [ ${PIPESTATUS[0]} -eq 0 ]; then git commit -m x; fi",
+    "msg=ok; check | tail || msg=bad; echo $msg; git commit -m x",
+    "git diff --cached --quiet && exit 0; git log | head; git commit -m x",
+    "git status --short | head; git add -A; git commit -m x && git push",
+    'check | tail; st=("${PIPESTATUS[@]}"); [ ${st[0]} -eq 0 ] && git commit -m x',
+    "while read -r f; do check $f | tail; done < a; git commit -m x",
+    "check | tail; x=1 && git commit -m x",
+    "check | tail; while false; do git add a; done && git push",
+    "for i in 1 2; do (true); break; check | tail && git commit -m x; done",
+    "for i in 1 2; do for j in 1; do true; done; break; check | tail && git push; done",
+    "check | tail && while read -r f; do echo $f; done < a; git push",
+    "for t in a b; do check $t | tail || continue; echo $t; done; git push",
+    "check | tail && case ${PIPESTATUS[0]} in 0) git commit -m x ;; esac",
+    "n=0; while [ $n -lt 3 ]; do check | tail && break; n=$((n+1)); done; git push",
+    "d=.; check | tail || d=$PWD; ls $d && git push",
+    "check | tail && { X=${PIPESTATUS[0]}; (exit $X) && git commit -m x; }",
+    "check | tail && { false; [ ${PIPESTATUS[0]} -eq 0 ] && git commit -m x; }",
+    "check | tail && X=${PIPESTATUS[0]} && [ $X -eq 0 ] && git commit -m x",
+    "check | tail && X=${PIPESTATUS[0]} && ((X==0)) && git commit -m x",
+    "case $NOPE in a) git commit -m x ;; *) true ;; esac",
+    "> log | cat && git commit -m x",
+    "x=1; check | tail && x=${PIPESTATUS[0]}; [ $x -eq 0 ] && git commit -m x",
 ]
 
 
@@ -416,6 +516,9 @@ TREES = {
     "[[ a && ( b || c ) ]] && d": "[[ a b c ]] && d",
     "x=(a b $(c)) d": "x= d <c>",
     "x=()\ny+=()\na": "x=; y+=; a",
+    "((n++)); (( n += 1 )); (( n == 0 )); ( (a) ); (x=1); (x=1; b)": (
+        "n++; n += 1; ((n == 0)); ((a)); (x=1); (x=1; b)"
+    ),
     'a $(b | c) "$(d; e)" `f $(g)`; h $(i)': (
         "a $(b | c) $(d; e) `f $(g)` <b | c> <d; e> <f $(g) <g>>; h $(i) <i>"
     ),
@@ -427,7 +530,8 @@ TREES = {
     "$(a); for x in $(b); do c; done": "$(a) <a>; {(b) / c}",
     "$(a); case $(b) in c) d;; esac": "$(a) <a>; {(b) / d}",
     "a; case b in esac; c": "a; {}; c",
-    'function "f" { a; }': "{{a}}",
+    'function "f" { a; }': "f{{a}}",
+    "((x=1; b)); function": "((x=1; b)); {}",
     "a &&": "a &&",
     "": "",
 }
@@ -459,6 +563,18 @@ def test_a_line_may_take_its_whole_time_and_no_more(monkeypatch):
         tick()
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "while true; do check | tail && break; ls; sleep 5; done; git push",
+        "until check | tail; do sleep 5; done; git push",
+    ],
+)
+def test_a_wait_that_would_go_on_is_refused(repo, line):
+    """With the failure kept, bash would still be waiting, so its writes are not compared."""
+    assert denied(run_hook(line, repo, on=[PIPED]))
+
+
 def test_a_function_that_calls_itself_is_read_once(repo):
     line = "f() { check | tail && f; }; f && git commit -m x"
     assert denied(run_hook(line, repo, on=[PIPED]))
@@ -469,7 +585,7 @@ def test_an_alias_of_commit_is_a_commit(repo):
     assert denied(run_hook("check | tail && git ci -m x", repo, on=[PIPED]))
 
 
-@pytest.mark.parametrize("write", ["git push", "flock lock git push"])
+@pytest.mark.parametrize("write", ["git push", "flock lock git push", "{ git add a; git push; }"])
 def test_the_message_names_the_check_and_the_write_once(repo, write):
     reason = denied(run_hook(f"make test | tail -3 && {write}", repo, on=[PIPED]))
     assert reason and reason.count("`git push` would run even when `make test` fails") == 1
@@ -488,6 +604,10 @@ def test_the_option_and_the_repo_switch_turn_it_off(repo):
     _git(repo, "init", "-q", "other")
     assert denied(run_hook(line, repo / "other", on=[PIPED]))
     assert run_hook(f"cd {repo} && {line}", repo / "other", on=[PIPED]) is None
+    locked = f"cd {repo} && check | tail && flock lock git push"
+    assert run_hook(locked, repo / "other", on=[PIPED]) is None
+    named = f"check | tail && git -C {repo} commit -m x"
+    assert run_hook(named, repo / "other", on=[PIPED]) is None
 
 
 PIECE = "make a | tail; "
@@ -511,8 +631,9 @@ def test_a_long_line_is_judged_in_time(repo, line):
 
 
 def test_a_line_that_cannot_be_judged_in_time_is_refused(repo):
-    """Every pipe here can change what a later one sees, so each needs its own run."""
-    line = "".join(f"make a | tail; r{k}=$?; " for k in range(4000)) + "git commit -m x"
+    """Each of these variables may or may not be set, which doubles the states."""
+    line = "".join(f"make a | tail || r{k}=1; " for k in range(30))
+    line += "".join(f"[ $r{k} = 1 ] || " for k in range(30)) + "git commit -m x"
     start = time.monotonic()
     done = judged(line, repo)
     assert done.returncode == 2 and "split it" in done.stderr

@@ -1556,8 +1556,9 @@ class Guards:
                 "commit. Prefer a worktree per session."
             )
 
-    def run(self, groups: list[list[str]], cwd: Path) -> None:
-        """Check each subcommand; `groups` keep their redirections for the side text."""
+    def run(self, groups: list[list[str]], cwd: Path) -> Path:
+        """Check each subcommand; `groups` keep their redirections for the side text. The folder
+        the last one leaves the line in."""
         unwrapped = [unwrap(drop_redirections(g)) for g in groups]
         for k, (argv, _) in enumerate(unwrapped):
             name = Path(argv[0]).name if argv else ""
@@ -1640,6 +1641,7 @@ class Guards:
             self.note_written(group, argv, run_cwd, env)
             if name not in {"git", "gh"}:
                 self.note_touched(argv, run_cwd, env)
+        return cwd
 
     def note_written(
         self, group: list[str], argv: list[str], cwd: Path, env: dict[str, str]
@@ -2156,10 +2158,10 @@ def check(data: dict, raw: str) -> int:
             import piped_gate
 
             guards.hidden = piped_gate.hidden(stripped)
-        guards.run(split_subcommands(tokens), cwd)
+        end = guards.run(split_subcommands(tokens), cwd)
         for kind, sub in [("git", "commit"), ("git", "push"), ("gh", "pr merge")]:
             if (kind, sub) not in guards.gated:
-                guards.check_piped_gate((kind, sub), f"{kind} {sub}", Command(cwd))
+                guards.check_piped_gate((kind, sub), f"{kind} {sub}", Command(end))
         # The tokens above end a quote at the next one, also at one inside its own `$(...)`, so
         # this guard reads the line again. It need not when no git command can skip a hook. The
         # words tell of one the loop above does not see (in a function, after `flock FILE`).

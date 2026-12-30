@@ -3,9 +3,10 @@ because a pipe took the check's exit status (`make test | tail -3 && git commit`
 
 bash gives a pipeline the status of its last command unless `pipefail` is on
 (https://www.gnu.org/software/bash/manual/bash.html#Pipelines). hidden() reads the line with
-command_shapes.py's lexer, groups it into lists and pipelines, and for each command that may be a
-check asks: with this one failing and the rest succeeding, which git and gh commands run that would
-not run if the pipe kept its status? git_checks.py refuses a commit, a push or a merge among them.
+command_shapes.py's lexer, groups it into lists and pipelines, and runs it twice in step, once as
+bash does and once with pipes that keep the failure of a check. It follows every way the commands
+of the line may end: a git or gh command that only the first run gets to is one that a pipe let
+through. git_checks.py refuses a commit, a push or a merge among them.
 tests/test_piped_gate.py holds the answers equal to what bash does. hook_skips.py walks the same
 parsed line.
 
@@ -14,10 +15,14 @@ Runs on the system python3, so it stays compatible with 3.9 (macOS's).
 
 from __future__ import annotations
 
-import copy
+import re
 import time
-from collections.abc import Callable, Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from dataclasses import dataclass, field
+from functools import partial
+from itertools import product
 from pathlib import Path
+from typing import NamedTuple
 
 from command_shapes import Lexer, Op, Word, command_start, peel
 from git_checks import (
@@ -25,7 +30,6 @@ from git_checks import (
     DECLARERS,
     READERS,
     SEPARATOR_RE,
-    VAR_RE,
     gh_words,
     in_place,
     parse_git,
@@ -54,7 +58,7 @@ GIT_READS: dict[str, Collection[str]] = {
         (
             "", "status", "log", "show", "diff", "diff-tree", "diff-index", "diff-files", "blame",
             "annotate", "grep", "shortlog", "describe", "rev-parse", "rev-list", "name-rev",
-            "merge-base", "ls-files", "ls-tree", "ls-remote", "cat-file", "for-each-ref",
+            "merge-base", "reflog", "ls-files", "ls-tree", "ls-remote", "cat-file", "for-each-ref",
             "show-ref", "show-branch", "whatchanged", "range-diff", "cherry", "count-objects",
             "check-ignore", "check-attr", "var", "version", "help",
         ),
@@ -74,7 +78,6 @@ GIT_READS: dict[str, Collection[str]] = {
     "worktree": {"list"},
     "submodule": {"", "status", "summary"},
     "notes": {"", "list", "show"},
-    "reflog": {"", "show", "list", "exists", "HEAD"},
     "bisect": {"log", "view", "visualize"},
     "config": {"get", "list", "-l", "--list", "--get", "--get-all", "--get-regexp"},
     "symbolic-ref": {""},
@@ -92,8 +95,7 @@ GIT_BESIDE: dict[str, set[str]] = {
         "--name-only", "--includes", "--no-includes",
     },
     "symbolic-ref": {"--short", "-q", "--quiet"},
-    "reflog": {"-n", "--max-count", "--date", "--all", "--oneline", "--format", "--pretty"},
-    "clean": {"-d", "-f", "-x", "-X", "-e"},
+    "clean": {"-d", "-f", "-x", "-X", "-e", "-q", "--quiet"},
     "add": {"-A", "-u", "-v", "-f", "--all", "--update"},
 }  # fmt: skip
 # Of all these, the ones whose value may be the next word.
@@ -102,10 +104,10 @@ GIT_VALUE = {
     "tag": {"--sort", "--format"},
     "config": {"-f", "--file", "--blob", "--type", "--default"},
     "clean": {"-e"},
-    "reflog": {"-n", "--max-count", "--date", "--format"},
 }
 # With one word (`git config user.name`) these read it, with two they write.
 GIT_ONE_WORD = {"config", "symbolic-ref"}
+REFLOG_WRITES = {"expire", "delete", "drop", "write"}
 # With one of these `git diff` and its kin are a check; --check makes one of log and show too.
 GIT_DIFF_CHECKS = {"--check", "--exit-code", "--quiet", "--no-index"}
 # The gh commands that only read, by their first or their second word; `gh api` reads unless one
@@ -115,8 +117,22 @@ GH_READS = {
     "token", "item-list", "field-list",
 }  # fmt: skip
 GH_API_SENDS = ("-X", "--method", "-f", "--raw-field", "-F", "--field", "--input")
-STOPS = {"exit", "return"}
-TESTS = {"[", "[[", "test", "(("} | STOPS
+TESTS = {"[", "[[", "test"}
+# Of the commands that only show something, those whose status is an answer. The rest are taken to
+# succeed, and so are a bare redirection and a few more. How any other command ends is not known.
+ANSWERS = {"grep", "egrep", "fgrep", "rg", "ls", "cd", "which", "type", "find", "fd", "jq", "yq"}
+LEAVES = {"break", "continue"}
+SURE = (SHOWS - ANSWERS - TESTS) | LEAVES | {"", "true", "printf", "shopt"}
+FORGETS = {"read", "let", "unset", "mapfile", "readarray"}  # what they set is not known
+MAY_END = ANSWERS | TESTS | FORGETS  # a loop on one of these comes to an end
+REF_RE = re.compile(r"\$\{?[#!]?(\w+|\?)")
+NAME_RE = re.compile(r"[A-Za-z_]\w*")
+# A test of one variable or status against 0, and the operators that hold for 0 and for a failure.
+TEST_RE = re.compile(
+    r"(?:(?:\[\[?|test) )?(?:\$\{?)?(\?|\w+)(?:\[\d*\])?\}? ?(-\w\w|[=!<>]=?) ?0(?: \]\]?)?"
+)
+IF_FINE = {"-eq", "=", "==", "-le", "<=", "-ge", ">="}
+IF_FAILED = {"-ne", "!=", "-gt", ">", "-ge", ">="}
 HELP = {"--help", "-h"}
 PIPES = {"|", "|&"}
 ENDS = {";", "\n", "&"}
@@ -133,7 +149,7 @@ def git_reads(sub: str, args: list[str]) -> bool:
         return False
     reads = GIT_READS[sub]
     if not reads:
-        return True
+        return sub != "reflog" or not REFLOG_WRITES & set(args[:1])
     options: list[str] = []
     words = 0
     rest = iter(args)
@@ -170,24 +186,32 @@ def gh_reads(words: list[str], argv: list[str]) -> bool:
 class Node:
     """What a pipeline is made of: a Simple or a Block."""
 
+    asks: Sequence[str] = ()  # the variables that decide how it ends
+
 
 class Simple(Node):
     """One simple command: its words, and the code of the substitutions in them."""
 
-    piped = False  # left of a pipe, at any depth
-    called = False  # in a function, so it runs where that is called
     gate: tuple[str, str] | None = None  # the git or gh subcommand, as written
 
     def __init__(self, words: list[str], subs: list[Block]) -> None:
         self.subs = subs
         self.words = words[command_start(words) :]
         self.argv, _, code, _ = peel(list(self.words))
+        if self.words and "==" in self.words[0]:
+            self.argv = self.words  # `((n==0))`
         self.assigns = bool(self.words) and not self.argv and code is None
         first = self.argv[0] if self.argv else ""
         self.name = wrapper_name(first) or first
         self.may_check = code is not None or (
             bool(first) and (self.name not in SHOWS or in_place(self.name, self.argv[1:]))
         )
+        text = " ".join(self.words)
+        reads = self.name in TESTS | {"exit", "return"} or first[:1] == "$"
+        self.asks = REF_RE.findall(text) if reads else [first]
+        # And those it gives a value that is not known: `read x`, `((n++))`, `((n += 1))`.
+        counts = first.strip("+-") != first or self.words[1:2] == ["+="]
+        self.sets = NAME_RE.findall(text) if self.name in FORGETS or counts else []
         tool = Path(first).name
         if tool == "git":
             cmd = parse_git(self.argv, ANYWHERE, {})
@@ -202,24 +226,6 @@ class Simple(Node):
             if self.may_check:
                 self.gate = ("gh", " ".join(subs_of))
 
-    def reads(self, saved: dict[str, bool], pipe: bool, last: bool) -> bool | None:
-        """The verdict of a test of `PIPESTATUS` (PIPE: whether a member failed), of `$?` (LAST:
-        whether the pipeline did) or of a variable that SAVED one; None for any other command,
-        one that only prints it included."""
-        bare = self.name.strip("${}")  # the first word in `(( rc == 0 ))`
-        if self.name not in TESTS and not (
-            bare == "?" or bare in saved or bare.startswith("PIPESTATUS")
-        ):
-            return None
-        text = " ".join(self.words)
-        failed = [
-            saved[n] for m in VAR_RE.findall(f"${bare} {text}") if (n := m[0] or m[1]) in saved
-        ]
-        failed += [pipe] if "PIPESTATUS" in text else [last] if "$?" in text else []
-        if not failed:
-            return None
-        return failed[0] == any(w in {"-ne", "!=", "-gt"} for w in self.words)
-
     def pipefail(self) -> bool | None:
         """Whether this command turns pipefail on or off, None when it does neither."""
         if self.name not in {"set", "shopt"} or "pipefail" not in self.argv:
@@ -229,11 +235,15 @@ class Simple(Node):
 
 
 class Block(Node):
-    """A `( )` (SUBSHELL), a `{ }` or a loop, `if` or `case`: the lists in it, run in order."""
+    """The lists in a `(`, a `{`, a loop, an `if` or a `case`, as KIND says. In the last three the
+    first list holds the substitutions of the head."""
 
-    def __init__(self, lists: list[List], subshell: bool = False, name: str = "") -> None:
+    patterns: Sequence[list[str]] = ()  # of each arm of a `case`
+
+    def __init__(self, lists: list[List], kind: str, name: str = "") -> None:
         self.lists = lists
-        self.subshell = subshell
+        self.kind = kind
+        self.subshell = kind == "("
         self.name = name  # of the function this defines, which runs where it is called
 
 
@@ -252,16 +262,38 @@ def alone(node: Node) -> AndOr:
     return [("", Pipeline([node], False))]
 
 
-def commands(items: List) -> Iterator[Simple]:
-    """Each simple command in ITEMS, those in substitutions included."""
-    nodes = [n for and_or in items for _, pipeline in and_or for n in pipeline.members]
-    for node in nodes:
+def nodes(items: List) -> Iterator[Node]:
+    """Each command and block in ITEMS, those in substitutions included, the inner ones first."""
+    for node in [n for and_or in items for _, pipeline in and_or for n in pipeline.members]:
         if isinstance(node, Simple):
-            yield from commands([alone(b) for b in node.subs])
-            yield node
+            yield from nodes([alone(b) for b in node.subs])
         elif isinstance(node, Block):
             for inner in node.lists:
-                yield from commands(inner)
+                yield from nodes(inner)
+        yield node
+
+
+def commands(items: List) -> Iterator[Simple]:
+    return (n for n in nodes(items) if isinstance(n, Simple))
+
+
+def only(node: Node | None) -> Node | None:
+    """The one command in the subshell NODE."""
+    if not isinstance(node, Block) or not node.subshell:
+        return None
+    members = [m for and_or in node.lists[0] for _, p in and_or for m in p.members]
+    return members[0] if len(members) == 1 else None
+
+
+def arithmetic(block: Block) -> Simple | None:
+    """The one command in `((n++))`, which the lexer reads as two subshells but which runs in
+    none."""
+    node = only(only(block))
+    if isinstance(node, Simple):
+        node.asks = [*node.asks, *NAME_RE.findall(" ".join(node.words))]
+        if node.sets or node.assigns:
+            return node
+    return None
 
 
 class Parser:
@@ -329,8 +361,6 @@ class Parser:
             self.i += 1
         members = [self.command()]
         while self.op() in PIPES:
-            for simple in commands([alone(members[-1])]):
-                simple.piped = True
             self.i += 1
             self.lines()
             members.append(self.command())
@@ -340,7 +370,8 @@ class Parser:
         word = self.word()
         if self.op() == "(" or word == "{":
             self.i += 1
-            return self.close([self.read_list()], subshell=word != "{")
+            block = self.close([self.read_list()], word or "(")
+            return arithmetic(block) or block
         if word in {"if", "while", "until", "for", "select"}:
             start = self.i
             if word in {"for", "select"}:
@@ -349,7 +380,7 @@ class Parser:
             while self.more() and self.word() not in {"fi", "done"}:
                 self.i += 1  # `if`, `then`, `do` and the like
                 lists.append(self.read_list())
-            return self.close(lists)
+            return self.close(lists, word)
         if word == "case":
             return self.case()
         if word == "function":
@@ -357,12 +388,12 @@ class Parser:
             return self.function()
         return self.simple()
 
-    def close(self, lists: list[List], subshell: bool = False) -> Block:
+    def close(self, lists: list[List], kind: str) -> Block:
         """Step over the closing word or `)` and the redirections after it."""
         self.i += 1
         while "<" in self.op() or ">" in self.op():
             self.i += 2
-        return Block(lists, subshell)
+        return Block(lists, kind)
 
     def run_in(self, start: int) -> list[List]:
         """The substitutions in the tokens from START to here, as lists."""
@@ -372,27 +403,30 @@ class Parser:
         start = self.i
         self.skip("in")
         lists = self.run_in(start)
+        asks = [n for w in self.tokens[start : self.i] for n in REF_RE.findall(w)]
+        patterns: list[list[str]] = []
         self.i += 1
         while True:
             while self.op():
                 self.i += 1
             if not self.more() or self.word() == "esac":
-                return self.close(lists)
-            self.skip(")")  # the pattern
+                block = self.close(lists, "case")
+                block.asks, block.patterns = asks, patterns
+                return block
+            start = self.i
+            self.skip(")")
+            patterns.append([w for w in self.tokens[start : self.i] if isinstance(w, Word)])
             self.i += 1
             lists.append(self.read_list())
 
     def function(self) -> Block:
         """`NAME () BODY`, from its name."""
-        name = self.word()
+        name = str(self.tokens[self.i]) if self.more() else ""
         self.i += 1
         if self.op() == "(":
             self.i += 2
         self.lines()
-        body = [alone(self.command())]
-        for simple in commands(body):
-            simple.called = True
-        return Block([body], name=name)
+        return Block([[alone(self.command())]], "function", name)
 
     def simple(self) -> Node:
         start = self.i
@@ -423,8 +457,7 @@ def substitutions(tokens: Sequence[str]) -> list[Block]:
     """The code of each `$(...)` and backtick string in TOKENS."""
     subs = [s for w in tokens if isinstance(w, Word) for s in w.subs]
     return [
-        Block([parse(s.code) if s.tokens is None else Parser(s.tokens).line()], subshell=True)
-        for s in subs
+        Block([parse(s.code) if s.tokens is None else Parser(s.tokens).line()], "(") for s in subs
     ]
 
 
@@ -449,163 +482,325 @@ def clock() -> Callable[[], None]:
     return tick
 
 
-class World:
-    """One run of the line in which FAILS exits 1 and any other command 0. KEPT: each pipe keeps
-    the status of a failed member, as under pipefail."""
+OK, FAIL, BAD = 0, 1, 2  # a status; BAD is the failure of what may be a check
 
-    fails: Simple | None = None
-    kept = False
-    pipefail = False
-    member_failed = False  # in the pipeline before, what PIPESTATUS tells
-    last_failed = False  # and what `$?` tells
-    failed = False  # whether FAILS ran
-    stopped = ""  # the `exit` or `return` that ended the line, subshell or function at hand
-    # Whether the command at hand surely runs, and whether the and-or list at hand has met FAILS or
-    # a test that reads() can judge. Any other command is only taken to succeed, so an `exit` that
-    # hangs on one (`[ -z "$1" ] && exit 1`), or in an arm of an `if` or `case`, ends nothing.
-    sure = True
-    known = False
-    ran: set[tuple[tuple[str, str], Simple]]  # the gates run after it, in a world of when()'s
 
-    def __init__(self, tick: Callable[[], None]) -> None:
+CHANGED = "$"  # what a variable holds after an assignment whose value is not known
+
+
+class State(NamedTuple):
+    """What the commands still to come can see of those before, in one run of the line."""
+
+    ok: int = OK  # `$?`
+    pipe: int = OK  # the worst status in PIPESTATUS
+    pipefail: bool = False
+    stop: str | None = (
+        None  # the `exit`, `return`, `break` or `continue` that ended what is at hand
+    )
+    # The variables that a test reads and that the two runs do not hold alike: a status, or text.
+    saved: frozenset[tuple[str, int | str]] = frozenset()
+
+    def held(self, name: str) -> int | str | None:
+        """What `$name` holds, None when that is the same in both runs."""
+        if name.startswith("PIPESTATUS"):
+            return self.pipe
+        return self.ok if name == "?" else dict(self.saved).get(name)
+
+    def value(self, text: str) -> int | str | None:
+        """What the word TEXT holds."""
+        if text.isdigit():
+            return BAD if int(text) else OK
+        return self.held(text.strip("${}")) if "$" in text else text
+
+
+@dataclass(frozen=True)
+class Pair:
+    """The line run twice, in step: LOST as bash runs it, KEPT with pipes that keep the failure of
+    a check. None for a run that is not at the command at hand."""
+
+    lost: State | None
+    kept: State | None
+    check: str = field(default="", compare=False)  # the one whose failure set the two apart
+
+    @property
+    def both(self) -> tuple[State | None, State | None]:
+        return self.lost, self.kept
+
+    def now(self, lost: State | None, kept: State | None) -> Pair:
+        return Pair(lost, kept, self.check)
+
+    def each(self, change: Callable[[State], State]) -> Pair:
+        """This pair with CHANGE made to each run that is not over."""
+        return self.now(*(change(s) if s and not s.stop else s for s in self.both))
+
+    def resumed(self, stop: str) -> Pair:
+        """This pair past the end of what a STOP ends."""
+        return self.now(*(s._replace(stop=None) if s and s.stop == stop else s for s in self.both))
+
+
+Run = Callable[[Pair], "set[Pair]"]
+
+
+def flat(sets: Iterable[set[Pair]]) -> set[Pair]:
+    return set().union(*sets)
+
+
+def fine(pair: Pair) -> set[Pair]:
+    return {pair.each(lambda s: s._replace(ok=OK))}
+
+
+def step(pair: Pair, a: Run | None, b: Run | None) -> set[Pair]:
+    """Let the lost run of PAIR do A and the kept one B: in step when that is the same."""
+    lost, kept = pair.both
+    a = a if lost and not lost.stop else None
+    b = b if kept and not kept.stop else None
+    if a is b:
+        return a(pair) if a else {pair}
+    left = {p.lost for p in a(pair.now(lost, None))} if a else {lost}
+    right = {p.kept for p in b(pair.now(None, kept))} if b else {kept}
+    return {pair.now(x, y) for x in left for y in right}
+
+
+class Runs:
+    """The line run as a Pair. How a command ends is not known, so a Pair becomes one for each of
+    its outcomes, the same in both runs while they are in step."""
+
+    def __init__(self, tick: Callable[[], None], tracked: set[str]) -> None:
         self.tick = tick
+        self.tracked = tracked
         self.functions: dict[str, Block] = {}
         self.calls: list[str] = []
-        self.saved: dict[str, bool] = {}  # variables that hold such a status
+        # LEAVES in a loop, but not in a subshell or function there.
+        self.stops: Collection[str] = ()
+        self.found: dict[tuple[str, str], str] = {}  # gates that only the lost run gets to
 
-    def when(self, fails: Simple, kept: bool) -> World:
-        """This world so far, with FAILS failing from here on."""
-        new = copy.copy(self)
-        new.fails, new.kept, new.ran = fails, kept, set()
-        new.functions, new.saved = dict(self.functions), dict(self.saved)
-        return new
-
-    def state(self) -> tuple[object, ...]:
-        """What the commands still to come can see of those before."""
-        status = (self.pipefail, self.member_failed, self.last_failed, self.stopped)
-        return *status, self.functions, self.saved
-
-    def run_list(self, items: List, arm: bool = False) -> bool:
-        """Run a list; whether its last command succeeded. ARM: it may not run at all."""
-        ok = True
-        outer = self.sure
-        sure = outer and not arm
+    def items(self, items: List, pair: Pair) -> set[Pair]:
+        pairs = {pair}
         for and_or in items:
-            before, self.known = self.known, False
             for join, pipeline in and_or:
-                if not self.stopped and (not join or ok == (join == "&&")):
-                    self.sure = self.known if join else sure
-                    ok = self.pipeline(pipeline)
-            self.known |= before
-        self.sure = outer
-        return ok
+                pairs = self.then(join, partial(self.pipeline, pipeline), pairs)
+        return pairs
 
-    def pipeline(self, pipeline: Pipeline) -> bool:
-        on = self.pipefail
-        oks = []
-        for member in pipeline.members:
-            oks.append(self.node(member))
-            if len(pipeline.members) > 1:
-                self.pipefail, self.stopped = on, ""  # each member runs in a subshell
-        self.member_failed = not all(oks)
-        ok = all(oks) if on or self.kept else oks[-1]
-        self.last_failed = ok == pipeline.negated
-        return not self.last_failed
+    def then(self, join: str, run: Run, pairs: set[Pair]) -> set[Pair]:
+        """RUN after the operator JOIN."""
 
-    def node(self, node: Node) -> bool:
+        def pick(s: State | None) -> Run | None:
+            return run if s and (not join or (s.ok == OK) == (join == "&&")) else None
+
+        return flat(step(p, pick(p.lost), pick(p.kept)) for p in pairs)
+
+    def pipeline(self, pipeline: Pipeline, pair: Pair) -> set[Pair]:
+        def ends(s: State, status: int) -> State:
+            return s._replace(ok=status if not pipeline.negated else OK if status else FAIL)
+
+        if len(pipeline.members) == 1:
+            done = self.node(pipeline.members[0], pair)
+            return {p.each(lambda s: ends(s._replace(pipe=s.ok), s.ok)) for p in done}
+        out = {pair.each(lambda s: s._replace(pipe=OK))}
+        for member in pipeline.members:  # each in a subshell
+            done = self.node(member, pair)
+            out = {p.now(*map(self.after, p.both, end.both)) for p in out for end in done}
+        pairs = set()
+        for p in out:
+            lost, kept = p.both
+            lost = lost and ends(lost, lost.pipe if lost.pipefail else lost.ok)
+            kept = kept and ends(kept, kept.pipe if kept.pipefail or kept.pipe == BAD else kept.ok)
+            check = pair.check
+            if pair.lost == pair.kept and lost != kept:
+                inner = commands([alone(m) for m in pipeline.members])
+                check = next(" ".join(c.words) for c in inner if c.may_check)
+            pairs.add(Pair(lost, kept, check))
+        return pairs
+
+    @staticmethod
+    def after(s: State | None, end: State | None) -> State | None:
+        """S after a member of its pipeline came to END."""
+        return s and end and s._replace(ok=end.ok, pipe=max(s.pipe, end.ok))
+
+    def node(self, node: Node, pair: Pair) -> set[Pair]:
         if isinstance(node, Simple):
-            return self.simple(node)
+            return self.simple(node, pair)
         assert isinstance(node, Block)
-        if node.name:
+        if node.kind == "function":
             self.functions[node.name] = node
-            return True
-        return self.block(node)
+            return fine(pair)
+        return self.block(node, pair)
 
-    def block(self, block: Block) -> bool:
-        on = self.pipefail
-        arms = len(block.lists) > 1  # of an `if` or `case`, or the body of a loop
-        oks, stops = [], [""]
-        for items in block.lists:
-            oks.append(self.run_list(items, arms))
-            stops.append(self.stopped)
-            self.stopped = ""
-        if block.subshell:
-            self.pipefail = on
-        else:
-            self.stopped = max(stops)
-        return all(oks)
+    def block(self, block: Block, pair: Pair) -> set[Pair]:
+        if block.kind == "(":
+            done = self.inside((), partial(self.items, block.lists[0]), pair)
+            return {p.now(*map(self.left, pair.both, p.both)) for p in done}
+        if block.kind == "{":
+            return self.items(block.lists[0], pair)
+        run = {"if": self.arms, "case": self.case}.get(block.kind, self.loop)
+        return flat(run(block, p) for p in self.items(block.lists[0], pair))
 
-    def save(self, words: list[str]) -> None:
-        """Run the assignments in WORDS."""
-        for word in words:
-            name, eq, value = word.partition("=")
-            if eq:
-                self.saved.pop(name, None)
-            if "PIPESTATUS" in value:
-                self.saved[name] = self.member_failed
-            elif "$?" in value:
-                self.saved[name] = self.last_failed
+    @staticmethod
+    def left(s: State | None, end: State | None) -> State | None:
+        """S after a subshell came to END."""
+        return s and end and s._replace(ok=end.ok)
 
-    def stop(self, simple: Simple) -> bool:
-        """Run an `exit` or `return` that names no status of a pipe."""
-        if not self.sure or (simple.name == "return" and not self.calls):
-            return True
-        self.stopped = simple.name
-        return simple.argv[1:] == ["0"]
+    def arms(self, block: Block, pair: Pair, k: int = 1) -> set[Pair]:
+        """An `if` from its K-th list on: a condition and its arm, or the `else`."""
+        if k >= len(block.lists):
+            return fine(pair)
+        tested = self.items(block.lists[k], pair)
+        if k + 1 == len(block.lists):
+            return tested
+        arm, other = partial(self.items, block.lists[k + 1]), partial(self.arms, block, k=k + 2)
+        return flat(step(p, *(arm if s and s.ok == OK else other for s in p.both)) for p in tested)
 
-    def simple(self, simple: Simple) -> bool:
+    def case(self, block: Block, pair: Pair) -> set[Pair]:
+        """An arm of a `case`, or none. `case $rc in 0) ... ;; *)` takes the one for the status."""
+        runs: list[Run] = [*(partial(self.items, arm) for arm in block.lists[1:]), fine]
+        held = [[s.held(n) for n in block.asks] if s else [] for s in pair.both]
+        zero = [any(p in {"0", "*"} for p in arm) for arm in block.patterns]
+        other = [any(p != "0" for p in arm) for arm in block.patterns]
+        a, b = (
+            [runs[[*(other if v[0] else zero), True].index(True)]]
+            if v and isinstance(v[0], int)
+            else runs
+            for v in held
+        )
+        if held[0] == held[1]:
+            return flat(step(pair, run, run) for run in a)
+        return flat(step(pair, x, y) for x, y in product(a, b))
+
+    def loop(self, block: Block, pair: Pair) -> set[Pair]:
+        return {p.resumed("break") for p in self.inside(LEAVES, partial(self.turns, block), pair)}
+
+    def inside(self, stops: Collection[str], run: Run, pair: Pair) -> set[Pair]:
+        """RUN where STOPS are what leaves a loop."""
+        outer, self.stops = self.stops, stops
+        done = run(pair)
+        self.stops = outer
+        return done
+
+    def turns(self, block: Block, start: Pair) -> set[Pair]:
+        """The ends of a loop at the top of a turn. A run that has left it holds a `break`."""
+        waits = block.kind in {"while", "until"}
+        # `while true` or `until make a` may go on for ever.
+        endless = waits and not any(c.name in MAY_END for c in commands(block.lists[1]))
+
+        def tested(s: State | None, ok: int) -> State | None:
+            """S after the condition; a loop ends with the status of its body, OK."""
+            if not s or s.stop or (s.ok == OK) == (block.kind == "while"):
+                return s
+            return s._replace(stop="break", ok=ok)
+
+        out: set[Pair] = set()
+        met: set[Pair] = set()
+        todo = [(start, [OK, OK])]  # with the status that the loop ends with there
+        while todo:
+            pair, oks = todo.pop()
+            pairs = {pair}
+            if waits:
+                pairs = {p.now(*map(tested, p.both, oks)) for p in self.items(block.lists[1], pair)}
+            pairs = flat(self.items(block.lists[-1], p) for p in pairs)
+            pairs = {p.resumed("continue") for p in pairs}
+            if not waits:  # its words may have run out
+                pairs |= {p.each(lambda s: s._replace(stop="break")) for p in pairs}
+            for p in pairs - met:
+                live = [s for s in p.both if s and not s.stop]
+                if not live:
+                    out.add(p)
+                    continue
+                if endless and len(live) == 1:
+                    out.add(p.now(*(None if s in live else s for s in p.both)))
+                met.add(p)
+                todo.append((p, [s.ok if s else OK for s in p.both]))
+        return out
+
+    def simple(self, simple: Simple, pair: Pair) -> set[Pair]:
         self.tick()
-        inner = [self.block(b) for b in simple.subs]
-        if simple is self.fails:
-            self.failed = self.known = True
-            return False
-        if simple.assigns:
-            self.save(simple.words)
-            return all(inner[-1:])  # `x=$(...)` has the status of its last substitution
-        if simple.name in DECLARERS:
-            self.save(simple.argv[1:])
-        turns = simple.pipefail()
-        if turns is not None:
-            self.pipefail = turns
-        verdict = simple.reads(self.saved, self.member_failed, self.last_failed)
-        if simple.name in STOPS:
-            stopped = self.stop(simple)
-            return stopped if verdict is None else verdict
-        if verdict is not None:
-            self.known = True
-            return verdict
+        pairs = {pair}
+        for sub in simple.subs:
+            pairs = flat(self.block(sub, p) for p in pairs)
+        return flat(self.command(simple, p) for p in pairs)
+
+    def command(self, simple: Simple, pair: Pair) -> set[Pair]:
+        """Run SIMPLE, whose substitutions have run."""
         if simple.name in self.functions and simple.name not in self.calls:
             self.calls.append(simple.name)
-            ok = self.block(self.functions[simple.name])
+            body = partial(self.items, self.functions[simple.name].lists[0])
+            done = self.inside((), body, pair)
             self.calls.pop()
-            self.stopped = self.stopped.replace("return", "")
-            return ok
-        if simple.gate and self.failed:
-            self.ran.add((simple.gate, simple))
-        return simple.name != "false"
+            return {p.resumed("return") for p in done}
+        if simple.gate and pair.lost and not pair.kept:
+            self.found.setdefault(simple.gate, pair.check)
+        failed = BAD if simple.may_check else FAIL
+
+        def ran(s: State | None) -> list[tuple[State | None, object]]:
+            """Each end of SIMPLE in a run, with what decides which."""
+            if not s:
+                return [(None, None)]
+            after, status = self.outcome(simple, s)
+            if status is not None:
+                return [(after._replace(ok=status and failed), None)]
+            why = [s.held(name) for name in simple.asks]
+            return [(after._replace(ok=OK), (OK, why)), (after._replace(ok=failed), (FAIL, why))]
+
+        # An outcome that is not known is the same in both runs, unless what they ask differs.
+        lost, kept = map(ran, pair.both)
+        same = [(x, y) for (x, a), (y, b) in product(lost, kept) if a == b]
+        ends = same or [(x, y) for (x, _), (y, _) in product(lost, kept)]
+        return {pair.now(*self.apart(x, y)) for x, y in ends}
+
+    @staticmethod
+    def apart(lost: State | None, kept: State | None) -> tuple[State | None, State | None]:
+        """Both runs without what they hold alike: a test of it ends alike in both."""
+        if not lost or not kept:
+            return lost, kept
+        same = lost.saved & kept.saved
+        return lost._replace(saved=lost.saved - same), kept._replace(saved=kept.saved - same)
+
+    def outcome(self, simple: Simple, s: State) -> tuple[State, int | None]:
+        """S after SIMPLE, and its status, None when that is not known."""
+        name = simple.name
+        if simple.assigns:
+            return self.save(simple.words, s), s.ok if simple.subs else OK
+        if name in DECLARERS:
+            return self.save(simple.argv[1:], s), OK
+        if simple.sets:
+            return self.save([f"{n}=$" for n in simple.sets], s), None
+        turns = simple.pipefail()
+        if turns is not None:
+            return s._replace(pipefail=turns), OK
+        if name in self.stops:
+            return s._replace(stop=name), OK
+        if name == "return" and not self.calls:
+            return s, FAIL
+        if name in {"exit", "return"}:
+            value = s.value(simple.argv[1]) if simple.argv[1:] else s.ok
+            return s._replace(stop=name), value if isinstance(value, int) else None
+        if name == "false":
+            return s, FAIL
+        if name in SURE and not simple.may_check:  # `sed -i` and the like may fail
+            return s, OK
+        test = TEST_RE.fullmatch(" ".join(simple.words))
+        value = s.held(test[1]) if test else None
+        if not test or not isinstance(value, int):
+            return s, None
+        return s, OK if test[2] in (IF_FAILED if value else IF_FINE) else FAIL
+
+    def save(self, words: list[str], s: State) -> State:
+        """S after the assignments in WORDS, for the variables that a test reads."""
+        saved = dict(s.saved)
+        for word in words:
+            name, eq, text = word.partition("=")
+            name = name.removesuffix("+")
+            if eq and name in self.tracked:
+                value = s.value(text)
+                saved[name] = CHANGED if value is None else value
+        return s._replace(saved=frozenset(saved.items()))
 
 
 def hidden(text: str) -> dict[tuple[str, str], str]:
     """Each git and gh command of TEXT (strip_heredocs's output) that runs although a check left
     of a pipe failed, as ("git", its subcommand) or ("gh", its words), and that check."""
     whole = parse(text)
-    gates = {s.gate for s in commands(whole) if s.gate}
-    found: dict[tuple[str, str], str] = {}
-    before = World(clock())  # the line up to the item at hand, with nothing failing
-    for k, item in enumerate(whole):
-        for check in commands([item]):
-            if len(found) == len(gates):
-                return found
-            if not (check.piped and check.may_check):
-                continue
-            lost, kept = (before.when(check, keeps) for keeps in (False, True))
-            for later in whole[k:]:
-                lost.run_list([later])
-                kept.run_list([later])
-                # Alike from here on, unless a function runs the check again.
-                if lost.state() == kept.state() and not check.called:
-                    break
-            for gate, _ in lost.ran - kept.ran:
-                found.setdefault(gate, " ".join(check.words))
-        before.run_list([item])
-    return found
+    # The variables that a test, an `exit` or a `case` reads.
+    tracked = {n for node in nodes(whole) for n in node.asks}
+    runs = Runs(clock(), tracked)
+    runs.items(whole, Pair(State(), State()))
+    return runs.found
