@@ -350,6 +350,7 @@ SEEN = [
     "check > out.log 2>&1; rc=$?; tail -3 out.log; [ $rc -eq 0 ] && git commit -m x",
     "check | tail; git commit -m x",
     "check | tail; echo $?; git commit -m x",
+    "n=0; check | tail; : n=$?; [ $n -eq 0 ] && git push",
     "check | tail; true; [ $? -eq 0 ] && git commit -m x",
     "check; rc=$?; ls | tail; [ $rc -eq 0 ] && git commit -m x",
     "check | tail\ngit commit -m x",
@@ -718,7 +719,7 @@ LONG = {
 
 @pytest.mark.parametrize("line", LONG.values(), ids=LONG)
 def test_a_long_line_is_judged_in_time(repo, line):
-    """The bound is ten times what each takes; before, the first took over 45 s."""
+    """The bound is several times what each takes; before, the first took over 45 s."""
     start = os.times().children_user
     done = judged(line, repo)
     took = os.times().children_user - start  # its own time, on a busy machine too

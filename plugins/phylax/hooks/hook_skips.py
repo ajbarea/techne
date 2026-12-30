@@ -451,7 +451,8 @@ class Walk:
                 shell.exported.pop(var, None)
                 shell.env.pop(var, None)
         elif name in {"cd", "pushd", "popd"}:
-            shell.stray = strays(argv[-1], shell.env, shell.stray)
+            back = argv[-1] in {"cd", "-", "popd"}  # home, or where the line came from
+            shell.stray = not back and strays(argv[-1], shell.env, shell.stray)
             shell.cwd = change_dir(argv, shell.cwd, shell.env, shell.dirstack)
         elif name == "git":
             cwd, stray = shell.cwd, shell.stray

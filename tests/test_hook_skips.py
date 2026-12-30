@@ -410,6 +410,7 @@ def test_a_folder_made_in_the_same_line_is_no_skip(world, command):
     [
         ("for r in ../new; do git -C $r SET; done", False),
         ("for r in ../new; do (cd $r && git SET); done", False),
+        ("for r in ../new; do cd -- $r; git SET; done", False),
         ("for r in ../new; do env -C $r git SET; done", False),
         ("for r in ../new; do cd $r; cd scripts; cd ..; git SET; done", False),
         ("for r in ../new; do cd $r; git -C . SET; done", False),
@@ -419,6 +420,9 @@ def test_a_folder_made_in_the_same_line_is_no_skip(world, command):
         ("git -c a.b=$NOPE SET", True),
         ("for r in ../new; do cd $r; cd $OLDPWD; git SET; done", True),
         ("cd ../new; cd - >/dev/null; git SET", True),
+        ("for r in ../new; do cd $r; cd - >/dev/null; done; git SET", True),
+        ("for r in ../new; do pushd $r; popd; done >/dev/null; git SET", True),
+        ("HOME=$PWD; for r in ../new; do cd $r; cd; done; git SET", True),
         ("git -C . SET", True),
     ],
 )
