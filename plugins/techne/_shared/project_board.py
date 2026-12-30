@@ -51,6 +51,10 @@ class TomlError(BoardError):
     """techne.toml is there but cannot be read or is not valid TOML, so no [board] is known."""
 
 
+class Unreachable(BoardError):
+    """GitHub could not be reached, or its servers were down: the same call may work soon."""
+
+
 class RateLimited(BoardError):
     """GitHub refuses this account's calls for now, so a caller asks for nothing more."""
 
@@ -83,8 +87,11 @@ class Budget:
     def __init__(self, seconds: float) -> None:
         self.deadline = time.monotonic() + seconds
 
+    def left(self) -> float:
+        return self.deadline - time.monotonic()
+
     def timeout(self, cap: float = GH_TIMEOUT) -> float:
-        left = self.deadline - time.monotonic()
+        left = self.left()
         if left <= 0:
             raise BoardError("ran out of time")
         return min(cap, left)
@@ -226,7 +233,7 @@ def _run_gh(
     except FileNotFoundError as exc:
         raise BoardError("gh is not on PATH") from exc
     except subprocess.TimeoutExpired as exc:
-        raise BoardError(f"`gh {' '.join(args[:2])}` timed out") from exc
+        raise Unreachable(f"`gh {' '.join(args[:2])}` timed out") from exc
     except OSError as exc:
         raise BoardError(f"gh could not run ({exc})") from exc
 
@@ -243,6 +250,14 @@ def gh(args: list[str], budget: Budget, stdin: str | None = None, cap: float = G
 # say to look for its message (https://github.com/cli/cli/issues/4801).
 _SECONDARY = ("secondary rate limit", "submitted too quickly")
 _TOO_MANY = re.compile(r"(?:HTTP|status code:) 429\b")  # as gh prints the status of an answer
+# How gh's first line reads when no answer came (Go names the call and its URL, gh the host, a
+# body cut short neither), or when GitHub's own servers were down. Bound to its ends: a title may
+# hold any words. A bad certificate or token will not mend by itself.
+_UNREACHABLE = re.compile(
+    r'^[A-Z][a-z]+ "https://[^"]*": (?!tls: |net/http: invalid )|^error connecting to '
+    r"|^read tcp |^stream error: |^unexpected EOF$"
+    r"|^(?:(?:gh: )?HTTP|non-200 OK status code:) 50[234]\b|\(HTTP 50[234]\)$"
+)
 
 
 def refusal(message: str, headers: dict[str, str], budget: Budget) -> BoardError:
@@ -264,7 +279,8 @@ def refusal(message: str, headers: dict[str, str], budget: Budget) -> BoardError
         return RateLimited(f"{why} ({limit_reset(budget)})")
     if secondary or headers.get(":status") == "429" or _TOO_MANY.search(message):
         return RateLimited(f"{why} (GitHub gave no time: wait up to an hour)")
-    return BoardError(why)
+    down = headers.get(":status") in ("502", "503", "504")
+    return Unreachable(why) if down or _UNREACHABLE.search(why) else BoardError(why)
 
 
 def limit_reset(budget: Budget) -> str:
