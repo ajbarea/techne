@@ -22,7 +22,7 @@ The skill runs a doctor script, then follows the [setup runbook](https://github.
 
 ## What it checks
 
-For each option that is on, the doctor starts the hook as `hooks.json` does and sends it made-up calls: at least one it must act on, and one it must leave alone. The option is `ok` only when every answer is right. Otherwise the line says what was sent, what was expected and what came back, or why it could not be tested. `n/a` is off, by `/config` or by your git config for every repo.
+For each option that is on, the doctor starts the hook as Claude Code does and sends it made-up calls: at least one it must act on, and one it must leave alone. The option is `ok` only when every answer is right. Otherwise the line says what was sent, what was expected and what came back, or why it could not be tested. `n/a` is off, by `/config` or by your git config for every repo.
 
 The hooks run in the environment that Claude Code gives them: that of the session's own process, with the `env` of your settings files. A Bash command gets more, from `.bashrc` for example, so the doctor does not test in its own. The other lines below are about that environment too.
 
@@ -85,7 +85,7 @@ The doctor does not work out which setting wins, except for `env`. It asks Claud
 
 ## What it cannot see
 
-The doctor starts the hooks itself. So `ready` does not prove that Claude Code obeys them in your session. It also does not run the guard mod, or see what a folder added with `/add-dir` switches on. It reads the files as they are now, so it misses what the session still holds from before: a variable taken out of a settings file or set by a folder you have left with `/cd`, or hooks loaded before an update without `/reload-plugins`. It tests in the current folder only, and gives the hooks folders of its own for state, configuration and temporary files. It does not compare variables that have no `CLAUDE` in their name with a list: it shows what they do to the hooks, not what they do to Claude Code. The hook for the restart itself and the one for Antigravity are compared with the shipped ones, not run. A few calls also do not prove that a guard catches every form of a command; the plugin's own tests cover more. The `not-seen` line says so each time.
+The doctor starts the hooks itself. So `ready` does not prove that Claude Code obeys them in your session. It also does not run the guard mod, or see what a folder added with `/add-dir` switches on. It reads the files as they are now, so it misses what the session still holds from before: a variable taken out of a settings file or set by a folder you have left with `/cd`, or hooks loaded before an update without `/reload-plugins`. It tests in the current folder only, and gives the hooks folders of its own for state, configuration and temporary files. It does not compare variables that have no `CLAUDE` in their name with a list: it shows what they do to the hooks, not what they do to Claude Code. The hook for the restart itself and the ones for Antigravity and Copilot CLI are compared with the shipped ones, not run. A few calls also do not prove that a guard catches every form of a command; the plugin's own tests cover more. The `not-seen` line says so each time.
 
 ## Output
 

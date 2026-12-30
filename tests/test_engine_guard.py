@@ -1,0 +1,586 @@
+"""One set of guards for every engine: the calls the doctor probes each phylax guard with, sent
+through Claude Code's hooks and through each other engine's hook entry, must get one verdict with
+one reason. The options come from the settings file Claude Code saves.
+
+Antigravity's payloads follow the ones recorded in fixtures/engines from agy 1.6.5. Copilot CLI's
+follow its hooks reference only: https://docs.github.com/en/copilot/reference/hooks-reference
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import time
+from collections.abc import Iterable
+
+import pytest
+from conftest import HOOK_PYTHON, _load, hook_events, load_phylax_hooks, stub_dir
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+PHYLAX = ROOT / "plugins" / "phylax"
+FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures" / "engines"
+ENTRY = {"agy": "run_command", "copilot": "bash"}  # a tool name in each engine's own matcher
+SKIP, SKIP_WHY = "block_skipped_hooks", "git hooks"
+BAD, GOOD = "git commit --no-verify -m x", "git commit -m 'no --no-verify'"
+
+
+@pytest.fixture
+def probes(monkeypatch, python_path):
+    """The setup doctor's calls and its way of asking Claude Code's hooks."""
+    monkeypatch.setenv("PATH", python_path)
+    return _load("phylax_setup_doctor", PHYLAX / "skills/setup/scripts/doctor.py").probes
+
+
+@pytest.fixture
+def core(monkeypatch):
+    return load_phylax_hooks(monkeypatch, "guard_core")[0]
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    return load_phylax_hooks(monkeypatch, "engine_guard")[0]
+
+
+# --- a call as each engine sends it ------------------------------------------------------
+
+
+def recorded(name: str) -> dict:
+    return json.loads((FIXTURES / f"agy-{name}.json").read_text())
+
+
+def agy(tool: str, given: dict, cwd: pathlib.Path) -> dict:
+    """A Claude Code call to TOOL as Antigravity sends it."""
+    if tool == "Bash":
+        data, args = recorded("run_command"), {"CommandLine": given["command"]}
+    elif tool == "Agent":
+        data = recorded("invoke_subagent")
+        args = {"Prompt": given["prompt"], "Role": given["description"]}
+        args |= {"TypeName": given["subagent_type"], "Model": given.get("model", "inherit")}
+    else:
+        data, args = recorded("run_command"), {"ServerName": "epistole", "Arguments": given}
+        args["ToolName"] = tool.rsplit("__", 1)[1]
+        data["toolCall"]["name"] = "call_mcp_tool"
+    data["toolCall"]["args"] = args
+    data |= {"cwd": str(cwd), "workspacePaths": [str(cwd)]}
+    return data
+
+
+def copilot(tool: str, given: dict, cwd: pathlib.Path) -> dict:
+    names = {"Bash": "bash", "Agent": "task"}
+    args = dict(given)
+    if args.pop("run_in_background", False):
+        args["mode"] = "async"
+    if "subagent_type" in args:
+        args["agent_type"] = args.pop("subagent_type")
+    data = {"sessionId": "s", "timestamp": 1767000000000, "cwd": str(cwd)}
+    return data | {"toolName": names.get(tool, tool), "toolArgs": json.dumps(args)}
+
+
+SEND = {"agy": agy, "copilot": copilot}
+
+
+def settings(
+    home: pathlib.Path, *on: str, off: Iterable[str] = (), folder: str = ".claude"
+) -> pathlib.Path:
+    path = home / folder / "settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    options = {**dict.fromkeys(off, False), **dict.fromkeys(on, True)}
+    path.write_text(json.dumps({"pluginConfigs": {"phylax@techne": {"options": options}}}))
+    return path
+
+
+def command_of(name: str, plugin: pathlib.Path = PHYLAX) -> str:
+    """The command hooks.json registers for engine NAME, with its plugin folder filled in."""
+    (hook,) = [
+        hook
+        for group in hook_events("phylax")["PreToolUse"]
+        if ENTRY[name] in group["matcher"].split("|")
+        for hook in group["hooks"]
+    ]
+    return hook["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(plugin))
+
+
+@pytest.fixture
+def python_path(tmp_path):
+    """A PATH whose python3 is the one the hooks are tested on."""
+    folder = tmp_path / "python-bin"
+    folder.mkdir()
+    (folder / "python3").write_text(f'#!/bin/sh\nexec "{HOOK_PYTHON}" "$@"\n')
+    (folder / "python3").chmod(0o755)
+    return f"{folder}:{os.environ['PATH']}"
+
+
+@pytest.fixture
+def world(tmp_path, python_path):
+    """Runs an engine's own hook command on a payload, with a home of its own."""
+
+    class World:
+        def __init__(self) -> None:
+            self.home, self.repo = tmp_path / "home", tmp_path / "repo"
+            self.home.mkdir()
+            subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+            drop = ("CLAUDE_", "PHYLAX_")
+            self.env = {k: v for k, v in os.environ.items() if not k.startswith(drop)}
+            self.env.update(HOME=str(self.home), PATH=python_path)
+            self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+        def hook(self, name, payload, command=None, cwd=None, **env):
+            text = payload if isinstance(payload, str) else json.dumps(payload)
+            done = subprocess.run(
+                ["sh", "-c", command or command_of(name)],
+                input=text,
+                capture_output=True,
+                text=True,
+                env={**self.env, **env},
+                cwd=cwd,
+                timeout=60,
+            )
+            assert done.returncode == 0, done.stderr
+            return said(name, json.loads(done.stdout))
+
+        def bash(self, name, command, **env):
+            return self.hook(name, SEND[name]("Bash", {"command": command}, self.repo), **env)
+
+    return World()
+
+
+def said(name: str, out: dict) -> tuple[str, str]:
+    """An engine's reading of OUT, which must hold exactly the fields of one of its answers."""
+    if out == {}:
+        return "allow", ""
+    if name == "agy":
+        assert out.keys() == {"decision", "reason"} and out["decision"] in ("allow", "deny")
+        return ("warn" if out["decision"] == "allow" else "deny"), out["reason"]
+    if "additionalContext" in out:
+        assert out.keys() == {"additionalContext"}
+        return "warn", out["additionalContext"]
+    assert out.keys() == {"permissionDecision", "permissionDecisionReason"}
+    assert out["permissionDecision"] == "deny"
+    return "deny", out["permissionDecisionReason"]
+
+
+# --- the case table ----------------------------------------------------------------------
+
+
+def guard_options() -> list[str]:
+    """Each option that a refusing PreToolUse hook reads, from guards.json itself: a new guard
+    without a case in the doctor's PROBES fails the test below."""
+    manifest = json.loads((PHYLAX / ".claude-plugin" / "plugin.json").read_text())
+    groups = json.loads((PHYLAX / "hooks" / "guards.json").read_text())["hooks"]["PreToolUse"]
+    text = " ".join(h["command"] for g in groups for h in g["hooks"] if "onFailure" in h)
+    return [key for key in manifest["userConfig"] if f"PLUGIN_OPTION_{key.upper()}" in text]
+
+
+@pytest.mark.parametrize("name", ENTRY)
+@pytest.mark.parametrize("option", guard_options())
+def test_every_engine_gets_claude_codes_verdict_and_reason(tmp_path, world, probes, option, name):
+    settings(world.home, option)
+    kinds = {probes.PASS: "allow", probes.DENY: "deny", probes.WARN: "warn"}
+    cases = [c for c in probes.PROBES[option](tmp_path / "calls", {}) if c.event == "PreToolUse"]
+    assert {c.want for c in cases} in ({"pass", "deny"}, {"pass", "warn"}), "a case each way"
+    for n, case in enumerate(cases):
+        claude = probes.ask(case, option, {}, PHYLAX, probes.load_hooks(PHYLAX), tmp_path / str(n))
+        assert claude.kind == case.want, claude
+        got = world.hook(name, SEND[name](case.tool, dict(case.tool_input), case.cwd))
+        assert got == (kinds[claude.kind], claude.text), case.what
+        assert case.says in got[1]
+
+
+@pytest.fixture(autouse=True)
+def _calls_folder(tmp_path):
+    (tmp_path / "calls").mkdir()
+
+
+@pytest.mark.parametrize("name", ENTRY)
+def test_with_every_option_off_nothing_is_said(world, name):
+    assert world.bash(name, BAD) == ("allow", "")  # no settings file at all
+    settings(world.home, off=guard_options())
+    assert world.bash(name, BAD) == ("allow", "")
+
+
+def test_two_refusals_are_both_said_and_beat_a_warning(core):
+    verdict = core.Verdict
+    said = [verdict("warn", "w"), verdict("deny", "a"), verdict("deny", "b"), verdict("deny", "a")]
+    assert core.combine(said) == ("deny", "a\nb")
+    assert core.combine([*said[:1], verdict("allow")]) == ("warn", "w")
+    assert core.combine([]) == ("allow", "")
+
+
+# --- the options -------------------------------------------------------------------------
+
+
+def test_an_inherited_environment_neither_turns_a_guard_on_nor_off(world):
+    settings(world.home, SKIP)
+    off = {"CLAUDE_PLUGIN_OPTION_BLOCK_SKIPPED_HOOKS": "false", "PHYLAX_GUARD_CHECKED": "call_1"}
+    kind, why = world.bash("agy", BAD, **off)
+    assert kind == "deny" and SKIP_WHY in why
+    on = {"CLAUDE_PLUGIN_OPTION_BLOCK_COMMITS_MD": "true"}
+    assert world.bash("agy", "git add COMMITS.md", **on) == ("allow", "")
+
+
+def test_an_option_on_in_either_settings_file_is_on(world):
+    other = {"CLAUDE_CONFIG_DIR": str(world.home / "other")}
+    settings(world.home, SKIP)
+    settings(world.home, off=[SKIP], folder="other")
+    assert world.bash("agy", BAD, **other)[0] == "deny"
+    settings(world.home, off=[SKIP])
+    settings(world.home, SKIP, folder="other")
+    assert world.bash("agy", BAD, **other)[0] == "deny"
+    assert world.bash("agy", BAD) == ("allow", "")
+
+
+@pytest.mark.parametrize(
+    ("config", "want"),
+    [
+        ({"pluginConfigs": {"phylax@fork": {"options": {SKIP: True}}}}, "true"),
+        ({"pluginConfigs": {"phylax@techne": {"options": {SKIP: "true"}}}}, "true"),
+        ({"pluginConfigs": {"phylax2@techne": {"options": {SKIP: True}}}}, "false"),
+        ({"pluginConfigs": {"phylax@techne": {}}}, "false"),
+        ({"pluginConfigs": None}, "false"),
+        ({}, "false"),
+        (
+            {
+                "pluginConfigs": {"phylax@techne": {"options": {SKIP: True}}},
+                "enabledPlugins": {"phylax@techne": False},
+            },
+            "false",
+        ),
+    ],
+)
+def test_saved_options_read_claude_codes_settings(core, monkeypatch, tmp_path, config, want):
+    path = tmp_path / ".claude" / "settings.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(config))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    options = core.saved_options()
+    assert options[SKIP] == want
+    manifest = json.loads((PHYLAX / ".claude-plugin" / "plugin.json").read_text())
+    assert options.keys() == manifest["userConfig"].keys()
+    # an option nobody saved has the manifest's default, as Claude Code gives it
+    assert options["budget_mode"] == core.exported(manifest["userConfig"]["budget_mode"]["default"])
+
+
+@pytest.mark.parametrize(
+    "text", ["{", "[]", '{"pluginConfigs": [1]}', '{"pluginConfigs": {"phylax@x": 1}}']
+)
+@pytest.mark.parametrize("name", ENTRY)
+def test_settings_that_cannot_be_read_refuse_and_name_the_file(world, text, name):
+    path = settings(world.home)
+    path.write_text(text)
+    kind, why = world.bash(name, GOOD)
+    assert kind == "deny" and str(path) in why and "it was not run" in why
+
+
+# --- what an engine sends ----------------------------------------------------------------
+
+
+def calls(engine, name: str, data: dict) -> list[dict]:
+    return list(engine.ENGINES[name].calls(data, lambda tool: True))
+
+
+def test_the_recorded_antigravity_calls_in_phylaxs_form(engine):
+    base = {
+        "hook_event_name": "PreToolUse",
+        "engine": "agy",
+        "session_id": "00000000-0000-4000-8000-000000000001",
+        "tool_use_id": "call_1",
+        "cwd": "/work/repo",
+    }
+    want = {
+        "run_command": (
+            "Bash",
+            {"command": "cd /work/repo && echo one", "run_in_background": True},
+        ),
+        "write_file": ("Write", {"file_path": "/work/repo/new.txt", "content": "hi"}),
+        "edit_file": (
+            "Edit",
+            {"file_path": "/work/repo/new.txt", "old_string": "hi", "new_string": "ho"},
+        ),
+        "invoke_subagent": (
+            "Agent",
+            {"description": "Greeter", "prompt": "say hi", "subagent_type": "Explore"},
+        ),
+    }
+    assert {p.name for p in FIXTURES.glob("*")} == {f"agy-{tool}.json" for tool in want}
+    for name, (tool, given) in want.items():
+        (call,) = calls(engine, "agy", recorded(name))
+        assert call == {**base, "tool_name": tool, "tool_input": given}
+
+
+def test_antigravitys_folder_subagent_and_list_of_agents(engine):
+    data = recorded("run_command")
+    data["toolCall"]["args"]["Cwd"] = "sub"
+    data["conversationId"] = "child"
+    (call,) = calls(engine, "agy", data)
+    assert call["cwd"] == "/work/repo/sub" and call["agent_id"] == "child"
+    data["toolCall"]["args"]["Cwd"] = "/other"
+    assert calls(engine, "agy", data)[0]["cwd"] == "/other"
+    del data["cwd"], data["toolCall"]["args"]["Cwd"]
+    data["workspacePaths"] = ["/first", "/second"]
+    assert calls(engine, "agy", data)[0]["cwd"] == "/first"
+    data = recorded("invoke_subagent")
+    one = data["toolCall"]["args"]
+    data["toolCall"]["args"] = {
+        "Subagents": [{**one, "Model": "flash"}, {**one, "TypeName": "self"}]
+    }
+    first, second = (call["tool_input"] for call in calls(engine, "agy", data))
+    assert first["model"] == "flash" and "model" not in second
+    assert second["subagent_type"] == "fork"
+
+
+def test_one_agent_of_several_without_a_model_refuses_the_call(world):
+    settings(world.home, "require_subagent_model")
+    data = recorded("invoke_subagent")
+    one = {**data["toolCall"]["args"], "Model": "flash"}
+    data["toolCall"]["args"] = {"Subagents": [one, one]}
+    assert world.hook("agy", data) == ("allow", "")
+    data["toolCall"]["args"]["Subagents"][1] = {**one, "Model": "inherit"}
+    assert world.hook("agy", data)[0] == "deny"
+
+
+PATCH = "*** Begin Patch\n*** Update File: a.py\n*** Move to: b.py\n@@\n-old\n+new\n*** End Patch"
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "want"),
+    [
+        ("bash", {"command": "ls"}, {"command": "ls", "run_in_background": False}),
+        ("bash", {"command": "ls", "mode": "async"}, {"command": "ls", "run_in_background": True}),
+        ("bash", {"command": "ls", "detach": True}, {"command": "ls", "run_in_background": True}),
+        ("create", {"path": "a", "file_text": "t"}, {"file_path": "a", "content": "t"}),
+        (
+            "edit",
+            {"path": "a", "old_str": "x", "new_str": "y"},
+            {"file_path": "a", "old_string": "x", "new_string": "y"},
+        ),
+        ("task", {"agent_type": "a"}, {"agent_type": "a", "subagent_type": "a"}),
+    ],
+)
+def test_copilots_two_payload_forms_read_the_same(engine, tool, args, want):
+    camel = {"sessionId": "s", "cwd": "/w", "agentId": "a", "toolName": tool}
+    pascal = {"session_id": "s", "cwd": "/w", "agent_id": "a", "tool_name": tool}
+    forms = [
+        {**camel, "toolArgs": json.dumps(args)},
+        {**camel, "toolArgs": args},
+        {**pascal, "tool_input": args},
+        {**pascal, "tool_name": engine.COPILOT_TOOLS[tool], "tool_input": args},
+    ]
+    for data in forms:
+        (call,) = calls(engine, "copilot", data)
+        assert call["tool_input"] == want
+        assert (call["session_id"], call["agent_id"], call["cwd"]) == ("s", "a", "/w")
+        assert call["tool_name"] == engine.COPILOT_TOOLS[tool] and call["engine"] == "copilot"
+
+
+@pytest.mark.parametrize("given", [PATCH, {"input": PATCH}, {"patch": PATCH}])
+def test_a_copilot_patch_is_an_edit_of_each_file_it_names(engine, given):
+    data = {"toolName": "apply_patch", "toolArgs": given, "cwd": "/w"}
+    found = [call["tool_input"] for call in calls(engine, "copilot", data)]
+    assert [edit["file_path"] for edit in found] == ["a.py", "b.py"]
+    assert {edit["new_string"] for edit in found} == {"new"}
+
+
+@pytest.mark.parametrize("name", ENTRY)
+def test_a_tool_no_guard_reads_passes_whatever_it_holds(engine, name):
+    data = {"agy": {"toolCall": {"name": "read_file"}}, "copilot": {"toolName": "view"}}[name]
+    assert list(engine.ENGINES[name].calls(data, lambda tool: False)) == []
+
+
+# --- a check that gives no answer --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "payload"),
+    [
+        ("agy", ""),
+        ("agy", "{"),
+        ("agy", "[]"),
+        ("agy", "{}"),
+        ("agy", '{"toolCall": "x"}'),
+        ("agy", '{"toolCall": {"name": 3}}'),
+        ("agy", '{"toolCall": {"name": "run_command", "args": {}}}'),
+        ("agy", '{"toolCall": {"name": "run_command", "args": {"CommandLine": ["ls"]}}}'),
+        ("copilot", "{}"),
+        ("copilot", '{"toolName": "bash"}'),
+        ("copilot", '{"toolName": "bash", "toolArgs": "not json"}'),
+        ("copilot", '{"toolName": "bash", "toolArgs": {"cmd": "ls"}}'),
+    ],
+)
+def test_a_call_that_cannot_be_read_is_refused_only_while_a_guard_is_on(world, name, payload):
+    assert world.hook(name, payload) == ("allow", "")
+    settings(world.home, SKIP)
+    kind, why = world.hook(name, payload)
+    assert kind == "deny" and "could not be checked" in why
+
+
+def edited(tmp_path, change) -> pathlib.Path:
+    """A copy of the plugin whose one guard hook CHANGE edits."""
+    plugin = tmp_path / "plugin"
+    shutil.copytree(PHYLAX, plugin, ignore=shutil.ignore_patterns("__pycache__", "tests"))
+    path = plugin / "hooks" / "guards.json"
+    data = json.loads(path.read_text())
+    group = data["hooks"]["PreToolUse"][0]
+    data["hooks"]["PreToolUse"] = [group]
+    change(group["hooks"][0])
+    path.write_text(json.dumps(data))
+    return plugin
+
+
+@pytest.mark.parametrize(
+    ("hook", "says"),
+    [
+        ({"command": "echo broken >&2; exit 1"}, "exit 1: broken"),
+        ({"command": "exit 7"}, "exit 7: no message"),
+        ({"command": "echo no >&2; exit 2"}, "no"),
+        ({"command": "exit 2"}, "gave no reason"),
+        ({"command": "echo not json"}, "could not be read"),
+        ({"command": "echo '[]'"}, "could not be read"),
+        ({"command": 'echo \'{"decision": "deny"}\''}, "could not be read"),
+        ({"command": "sleep 30", "timeout": 0.3}, "no answer"),
+        ({"command": "sleep 30 & wait", "timeout": 0.3}, "no answer"),
+        ({"command": "/no/such/program", "args": []}, "FileNotFoundError"),
+        ({"type": "prompt"}, "not a command"),
+        (
+            {"command": 'echo \'{"hookSpecificOutput": {"permissionDecision": "ask"}}\''},
+            "'ask'",
+        ),
+    ],
+)
+def test_a_guard_that_gives_no_verdict_refuses_and_says_why(tmp_path, world, hook, says):
+    plugin = edited(tmp_path, lambda h: h.update(hook))
+    settings(world.home, SKIP)
+    start = time.monotonic()
+    kind, why = world.hook(
+        "agy", agy("Bash", {"command": "ls"}, world.repo), command_of("agy", plugin)
+    )
+    assert kind == "deny" and says in why
+    assert time.monotonic() - start < 10
+
+
+def test_a_guard_that_runs_a_program_directly_gets_its_arguments(tmp_path, world):
+    script = "import json, sys; d = json.load(sys.stdin); sys.exit(sys.argv[1] + d['tool_name'])"
+    hook = {"command": HOOK_PYTHON, "args": ["-c", script, "got "]}
+    plugin = edited(tmp_path, lambda h: h.update(hook))
+    settings(world.home, SKIP)
+    payload = agy("Bash", {"command": "ls"}, world.repo)
+    assert "got Bash" in world.hook("agy", payload, command_of("agy", plugin))[1]
+
+
+def test_the_whole_check_ends_at_its_deadline(core, monkeypatch, tmp_path):
+    more = tmp_path / "more.json"
+    slow = {"type": "command", "command": "sleep 30", "onFailure": "block"}
+    more.write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": [slow, slow]}]}}))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    start = time.monotonic()
+    verdict = core.Guards([str(more)], deadline=0.5).decide([{"tool_name": "Bash"}])
+    assert verdict.kind == "deny" and "no answer" in verdict.reason
+    assert time.monotonic() - start < 5
+
+
+def test_an_engine_that_never_closes_the_input_still_gets_an_answer(world, tmp_path, monkeypatch):
+    plugin = edited(tmp_path, lambda h: None)
+    script = plugin / "hooks" / "guard_core.py"
+    script.write_text(script.read_text().replace("DEADLINE = 80.0", "DEADLINE = -1.5"))
+    settings(world.home, SKIP)
+    proc = subprocess.Popen(
+        ["sh", "-c", command_of("agy", plugin)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        env=world.env,
+    )
+    assert proc.stdout and proc.stdin
+    out = json.loads(proc.stdout.readline())
+    proc.stdin.close()
+    assert proc.wait(5) == 0
+    assert out["decision"] == "deny" and "ran past 0.5 s" in out["reason"]
+
+
+def test_the_time_limits_nest(core, monkeypatch):
+    (options,) = load_phylax_hooks(monkeypatch, "git_options")
+    guards = [t for _, hook in core.load_guards([core.GUARDS]) for t in [hook["timeout"]]]
+    entries = [
+        h["timeout"]
+        for g in json.loads((PHYLAX / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
+        for h in g["hooks"]
+    ]
+    assert options.BUDGET < max(guards) < core.DEADLINE < min(entries) - 5
+    assert len(entries) == len(ENTRY)
+
+
+@pytest.mark.parametrize("name", ENTRY)
+def test_without_python3_the_call_is_refused_only_while_a_guard_may_be_on(world, tmp_path, name):
+    bare = stub_dir(tmp_path, links=("sh", "grep"))
+    assert world.bash(name, GOOD, PATH=bare) == ("allow", "")
+    settings(world.home, "budget_mode", off=[SKIP])
+    assert world.bash(name, GOOD, PATH=bare) == ("allow", "")
+    settings(world.home, SKIP)
+    kind, why = world.bash(name, GOOD, PATH=bare)
+    assert kind == "deny" and "python3 is not on PATH" in why
+    (tmp_path / "broken").mkdir()
+    broken = stub_dir(tmp_path / "broken", {"python3": "exit 9"}, links=("sh", "grep"))
+    kind, why = world.bash(name, GOOD, PATH=broken)
+    assert kind == "deny" and "exit 9" in why
+    # another hooks file has no option to turn it off
+    settings(world.home)
+    more = command_of(name).replace(f" {name} ", f" {name} /more.json ", 1)
+    assert more != command_of(name)
+    payload = SEND[name]("Bash", {"command": "ls"}, world.repo)
+    assert world.hook(name, payload, more, PATH=bare)[0] == "deny"
+
+
+@pytest.mark.parametrize("name", ENTRY)
+def test_a_missing_script_refuses_in_the_engines_own_shape(world, tmp_path, name):
+    kind, why = world.hook(name, "{}", command_of(name, tmp_path / "gone"))
+    assert kind == "deny" and "Reinstall phylax" in why
+
+
+# --- where it is wired -------------------------------------------------------------------
+
+
+def test_another_hooks_file_judges_the_call_too(world, tmp_path):
+    """As the fleet's own guard is added: its file is Claude Code's managed settings."""
+    more = tmp_path / "more.json"
+    script = (
+        "import json,sys; d=json.load(sys.stdin); sys.exit(2 if 'x' in str(d['tool_input']) else 0)"
+    )
+    hook = {"type": "command", "command": HOOK_PYTHON, "args": ["-c", script], "onFailure": "block"}
+    more.write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash|Write|Edit", "hooks": [hook]}]}})
+    )
+    command = f'sh "{PHYLAX}/hooks/engine_guard.sh" agy "{more}"'
+    data = agy("Bash", {"command": "ls x"}, world.repo)
+    assert world.hook("agy", data, command)[0] == "deny"
+    assert world.hook("agy", recorded("edit_file"), command)[0] == "deny"  # new.txt
+    data = agy("Bash", {"command": "ls"}, world.repo)
+    assert world.hook("agy", data, command) == ("allow", "")
+    more.unlink()
+    kind, why = world.hook("agy", data, command)
+    assert kind == "deny" and str(more) in why
+
+
+def test_the_copy_agy_plugin_install_makes_still_refuses(world, tmp_path):
+    """agy 1.6.5 moves hooks/hooks.json into a file of its own form, keeps every other file, and
+    runs the commands from the plugin folder with `./` for the plugin root (seen 2026-12)."""
+    plugin = tmp_path / "converted"
+    shutil.copytree(PHYLAX, plugin, ignore=shutil.ignore_patterns("__pycache__", "tests"))
+    (plugin / "hooks" / "hooks.json").unlink()
+    settings(world.home, SKIP)
+    command = command_of("agy", pathlib.Path("."))
+    kind, why = world.hook("agy", agy("Bash", {"command": BAD}, world.repo), command, cwd=plugin)
+    assert kind == "deny" and SKIP_WHY in why
+
+
+def test_the_engines_groups_match_no_tool_of_claude_codes(probes):
+    ours = json.loads((PHYLAX / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
+    tools = ("Bash", "Monitor", "Agent", "Task", "Write", "Edit", "mcp__x__y")
+    assert not [t for g in ours for t in tools if probes.matches(g["matcher"], t)]
+    guards = json.loads((PHYLAX / "hooks" / "guards.json").read_text())["hooks"]
+    assert guards.keys() == {"PreToolUse"}
+    manifest = json.loads((PHYLAX / ".claude-plugin" / "plugin.json").read_text())
+    assert manifest["hooks"] == "./hooks/guards.json"

@@ -44,7 +44,7 @@ ATTRIBUTION_RE = re.compile(
 # Exact case: a tracked docs/commits.md page is not the scratchpad.
 SCRATCH_NAME = "COMMITS.md"
 MAX_MESSAGE_FILE = 1 << 20
-# Per git call. A commit runs at most six, inside register.ts's 40 s and hooks.json's 60 s.
+# Per git call. A commit runs at most six, inside register.ts's 40 s and guards.json's 60 s.
 GIT_TIMEOUT = 5
 FALSE_VALUES = {"false", "no", "off", "0"}
 # Never run a repo's fsmonitor, and print paths raw so a basename check sees them.
@@ -1127,12 +1127,11 @@ def in_place(prog: str, args: list[str]) -> bool:
 
 
 class Verdict:
-    def __init__(self, agy: bool = False) -> None:
+    def __init__(self) -> None:
         self.denies: list[str] = []
         # The guard option each refusal in denies came from, in the same order.
         self.guards: list[str] = []
         self.warnings: list[str] = []
-        self.agy = agy
 
     def deny(self, guard: str, why: str) -> None:
         self.denies.append(why)
@@ -1144,9 +1143,9 @@ class Verdict:
 
     def emit(self) -> None:
         if self.denies:
-            out = hook_output.deny(self.reason(), self.agy)
+            out = hook_output.deny(self.reason())
         elif self.warnings:
-            out = hook_output.warn("\n".join(self.warnings), self.agy)
+            out = hook_output.warn("\n".join(self.warnings))
         else:
             return
         json.dump(out, sys.stdout)
@@ -2136,13 +2135,12 @@ def check(data: dict, raw: str) -> int:
         why = "the hook input names no folder"
         print(f"phylax git guard error: {why}", file=sys.stderr)
         if not blocking_on():
-            json.dump(hook_output.warn(unchecked(why), hook_output.from_agy(data)), sys.stdout)
+            json.dump(hook_output.warn(unchecked(why)), sys.stdout)
         return failed()
     cwd = Path(data["cwd"])
     stripped, bodies = strip_heredocs(raw)
     tokens = tokenize(stripped)
     guards = Guards(bodies, str(data.get("agent_type") or data.get("agent_id") or ""))
-    guards.verdict.agy = hook_output.from_agy(data)
     errored = False
     try:
         if tokens is None:

@@ -30,7 +30,7 @@ SHAPES = (BACKGROUND_LOOPS, PKILL_FULL)
 SHAPE_WORDS = ("pkill", "pgrep", "while", "until", "((")
 FAIL_CLOSED = "phylax: the git guard could not finish its check, so this command was not run."
 # Seconds all of one call's git runs and secret scans may take together: under register.ts's
-# 55 s and hooks.json's 75 s, so a slow repo fails the check with this guard's own text
+# 55 s and guards.json's 75 s, so a slow repo fails the check with this guard's own text
 # rather than at the hook's timeout, which names no guard.
 BUDGET = 50.0
 _START = time.monotonic()
@@ -70,7 +70,7 @@ def unchecked(why: str) -> str:
 def failed() -> int:
     """The exit for a check that could not finish: 2 refuses while a blocking guard is on. With
     only the warning guard on it is 0 (the caller emits `unchecked` as a warning), since
-    hooks.json's onFailure "block" refuses on any exit but 0 and 2."""
+    guards.json's onFailure "block" refuses on any exit but 0 and 2."""
     if blocking_on():
         print(FAIL_CLOSED, off_switch(BLOCKING), file=sys.stderr)
         return 2

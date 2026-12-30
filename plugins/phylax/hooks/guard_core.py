@@ -1,0 +1,291 @@
+"""One entry point for every agent engine: a tool call in, allow, deny or warn with the reason out.
+
+The call is in phylax's own form, which is Claude Code's PreToolUse hook input (tool_name,
+tool_input, cwd, session_id), since every guard already reads that. Claude Code runs the hooks in
+guards.json itself. For any other engine `decide` does what Claude Code does: it runs each hook
+there whose matcher takes the call, with the user's saved options, and reads the answer. So
+guards.json is the one list of guards, and a guard added or fixed there holds in every engine.
+
+Only a hook that sets onFailure "block" is a guard. The others (budget.py) advise Claude Code and
+are not run here. A guard that crashes, cannot start, answers in a form this file does not know or
+runs out of time refuses the call and names the error, whatever the engine does with a failed hook.
+
+The options come from Claude Code's own settings file, where /config saves them, so there is no
+second copy to fall behind: https://code.claude.com/docs/en/settings-reference#pluginconfigs
+
+Runs on the system python3, so it stays compatible with 3.9 (macOS's).
+"""
+
+# research(2026-12): hook results, matchers and onFailure as https://code.claude.com/docs/en/hooks
+# describes them. The decision apart from its enforcement:
+# https://www.openpolicyagent.org/docs/philosophy
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Iterable, Mapping
+from typing import NamedTuple
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GUARDS = os.path.join(ROOT, "hooks", "guards.json")
+MANIFEST = os.path.join(ROOT, ".claude-plugin", "plugin.json")
+# Seconds a whole decision may take: over the longest timeout in guards.json (75 s), and under the
+# timeout of the engines' entries in hooks.json (90 s), at which they would let the call through.
+DEADLINE = 80.0
+# What a session of Claude Code that started this engine leaves in its environment: options and
+# model settings that are not this engine's.
+DROP = (
+    "CLAUDE_PLUGIN_",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+    "CLAUDE_CODE_COORDINATOR",
+    "PHYLAX_GUARD_CHECKED",
+)
+ALLOW, DENY, WARN = "allow", "deny", "warn"
+
+
+class Verdict(NamedTuple):
+    kind: str
+    reason: str = ""
+
+
+class Broken(Exception):
+    """A guard gave no verdict; the text says why."""
+
+
+# --- the options -------------------------------------------------------------------------
+
+
+def settings_files() -> list[str]:
+    """Claude Code's user settings: in CLAUDE_CONFIG_DIR when that is set, and in ~/.claude."""
+    folders = [os.environ.get("CLAUDE_CONFIG_DIR") or "", os.path.expanduser("~/.claude")]
+    found = [os.path.join(f, "settings.json") for f in folders if os.path.isabs(f)]
+    return list(dict.fromkeys(found))
+
+
+def exported(value: object) -> str:
+    """An option's VALUE as Claude Code exports it."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return "" if value is None else str(value)
+
+
+def saved_options() -> dict[str, str]:
+    """Each option of the manifest with the value the user saved, else its default.
+
+    A switch is on when either settings file has it on: an engine started from a session with
+    another config folder must not lose its guards. A file that is there and cannot be read
+    raises, since nothing then says which guards are off."""
+    with open(MANIFEST, encoding="utf-8") as f:
+        manifest = json.load(f)
+    declared, saved = manifest["userConfig"], {}
+    for path in settings_files():
+        try:
+            with open(path, encoding="utf-8-sig") as f:
+                settings = json.load(f)
+            enabled = settings.get("enabledPlugins") or {}
+            for plugin, config in (settings.get("pluginConfigs") or {}).items():
+                if plugin.split("@")[0] != manifest["name"] or enabled.get(plugin) is False:
+                    continue
+                for key, value in (config.get("options") or {}).items():
+                    if key in declared and saved.get(key, "") in ("", "false"):
+                        saved[key] = exported(value)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            raise Broken(f"the options in {path} could not be read ({exc})") from exc
+    return {key: saved.get(key, exported(f.get("default"))) for key, f in declared.items()}
+
+
+def environment(options: Mapping[str, str], cwd: str) -> dict[str, str]:
+    """A guard's environment, with OPTIONS as Claude Code exports them."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(DROP)}
+    env.update({f"CLAUDE_PLUGIN_OPTION_{key.upper()}": v for key, v in options.items()})
+    env["CLAUDE_PLUGIN_ROOT"] = ROOT
+    if cwd:
+        env["CLAUDE_PROJECT_DIR"] = cwd
+    return env
+
+
+# --- the guards --------------------------------------------------------------------------
+
+
+def matches(matcher: str | None, tool: str) -> bool:
+    """Whether Claude Code runs a group with MATCHER for TOOL: a list of names, or a regular
+    expression when it holds any other character."""
+    if not matcher or matcher == "*":
+        return True
+    if re.fullmatch(r"[A-Za-z0-9_\-,| ]+", matcher):
+        return tool in (name.strip() for name in re.split(r"[|,]", matcher))
+    return re.search(matcher, tool) is not None
+
+
+def load_guards(files: Iterable[str]) -> list[tuple[str | None, dict]]:
+    """(matcher, hook) for each PreToolUse hook in FILES that refuses when it fails."""
+    found = []
+    for path in files:
+        try:
+            with open(path, encoding="utf-8") as f:
+                groups = json.load(f)["hooks"]["PreToolUse"]
+            found += [
+                (group.get("matcher"), hook)
+                for group in groups
+                for hook in group["hooks"]
+                if hook.get("onFailure") == "block"
+            ]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise Broken(f"the guards in {path} could not be read ({exc!r})") from exc
+    return found
+
+
+def argv_of(hook: Mapping) -> list[str]:
+    """How Claude Code starts HOOK: its command in sh, or the program itself when it has args.
+    https://code.claude.com/docs/en/hooks#exec-form-and-shell-form"""
+    if hook.get("type") != "command" or not isinstance(hook.get("command"), str):
+        raise Broken("a guard is not a command, which only Claude Code can run")
+    words = [hook["command"], *(hook.get("args") or [])]
+    words = [str(word).replace("${CLAUDE_PLUGIN_ROOT}", ROOT) for word in words]
+    return words if "args" in hook else ["/bin/sh", "-c", words[0]]
+
+
+def first_lines(text: str) -> str:
+    """The lines of an error that say something: not a traceback's frames."""
+    lines = [line for line in text.splitlines() if line.strip() and not line[0].isspace()]
+    return " ".join(line for line in lines if not line.startswith("Traceback "))[:600]
+
+
+def stop(proc: subprocess.Popen) -> None:
+    """End PROC and all it started: a guard's own git or scanner would hold its pipes open."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (OSError, AttributeError):  # Windows has no process groups
+        proc.kill()
+
+
+def ask(hook: Mapping, call: bytes, env: Mapping[str, str], until: float) -> Verdict:
+    """HOOK's answer to CALL, or Broken when it gives none by UNTIL or by its own timeout."""
+    limit = until - time.monotonic()
+    if isinstance(hook.get("timeout"), (int, float)):
+        limit = min(limit, hook["timeout"])
+    proc = subprocess.Popen(
+        argv_of(hook),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=dict(env),
+        start_new_session=True,
+    )
+    try:
+        out, err = proc.communicate(call, timeout=max(limit, 0.0))
+    except subprocess.TimeoutExpired:
+        stop(proc)
+        raise Broken(f"a guard gave no answer in {max(limit, 0.0):.0f} s") from None
+    except BaseException:
+        stop(proc)
+        raise
+    return read(proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))
+
+
+def read(code: int, out: str, err: str) -> Verdict:
+    """What Claude Code takes from a guard's exit code and output."""
+    if code == 2:
+        return Verdict(DENY, err.strip() or "a guard refused this call and gave no reason")
+    if code != 0:
+        why = first_lines(err) or first_lines(out) or "no message"
+        raise Broken(f"a guard failed (exit {code}: {why})")
+    if not out.strip():
+        return Verdict(ALLOW)
+    try:
+        spec = json.loads(out)["hookSpecificOutput"]
+        decision, context = spec.get("permissionDecision"), spec.get("additionalContext")
+        if decision == "deny":
+            return Verdict(DENY, spec["permissionDecisionReason"])
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise Broken(f"a guard's answer could not be read ({exc!r})") from exc
+    if decision not in (None, "allow"):
+        raise Broken(f"a guard answered {decision!r}, which only Claude Code can act on")
+    return Verdict(WARN, context) if context else Verdict(ALLOW)
+
+
+def combine(verdicts: Iterable[Verdict]) -> Verdict:
+    """Any refusal refuses, with every reason; else every warning; else allow."""
+    said = list(verdicts)
+    for kind in (DENY, WARN):
+        reasons = [v.reason for v in said if v.kind == kind]
+        if reasons:
+            return Verdict(kind, "\n".join(dict.fromkeys(reasons)))
+    return Verdict(ALLOW)
+
+
+def failure(error: BaseException) -> Verdict:
+    """The refusal for a call the guards could not check."""
+    why = str(error) if isinstance(error, Broken) else f"{type(error).__name__}: {error}"
+    return Verdict(
+        DENY,
+        f"phylax: {why}, so this call could not be checked; it was not run. To switch a guard "
+        "off, turn its phylax option off in Claude Code's /config, or run /phylax:setup there.",
+    )
+
+
+def run_all(jobs: list[tuple[Mapping, bytes, Mapping[str, str]]], until: float) -> list[Verdict]:
+    """Each job's verdict, all asked at once as Claude Code does."""
+    said: list[Verdict] = [Verdict(ALLOW)] * len(jobs)
+
+    def one(n: int) -> None:
+        try:
+            said[n] = ask(*jobs[n], until)
+        except Exception as exc:
+            said[n] = failure(exc)
+
+    others = [threading.Thread(target=one, args=(n,), daemon=True) for n in range(1, len(jobs))]
+    for thread in others:
+        thread.start()
+    if jobs:
+        one(0)
+    for thread in others:
+        thread.join()
+    return said
+
+
+class Guards:
+    """The guards that hold here now, read once for each hook call."""
+
+    def __init__(self, more: Iterable[str] = (), deadline: float = DEADLINE) -> None:
+        """MORE: other settings files whose PreToolUse hooks judge the call too."""
+        self.until = time.monotonic() + deadline
+        self.options = saved_options()
+        extra = list(more)
+        # A user who switched nothing on pays for no process.
+        on = "true" in self.options.values()
+        self.guards = load_guards(([GUARDS] if on else []) + extra)
+
+    def cover(self, tool: str) -> bool:
+        """Whether any guard reads calls to TOOL, by its name in Claude Code."""
+        return any(matches(matcher, tool) for matcher, _ in self.guards)
+
+    def decide(self, calls: Iterable[Mapping]) -> Verdict:
+        """The verdict on CALLS, the parts of one tool call in Claude Code's form."""
+        jobs = []
+        for call in calls:
+            env = environment(self.options, str(call.get("cwd") or ""))
+            text = json.dumps(call).encode()
+            jobs += [(h, text, env) for m, h in self.guards if matches(m, call["tool_name"])]
+        return combine(run_all(jobs, self.until))
+
+
+def give_up_after(seconds: float) -> None:
+    """Raise Broken in this process after SECONDS, for a wait `ask` does not bound (an engine
+    that never closes the hook's input)."""
+
+    def late(signum: int, frame: object) -> None:
+        raise Broken(f"the check ran past {seconds:g} s")
+
+    if sys.platform != "win32":
+        signal.signal(signal.SIGALRM, late)
+        signal.setitimer(signal.ITIMER_REAL, seconds)

@@ -89,10 +89,22 @@ def hook_env(
     return env
 
 
+def hook_events(plugin: str, root: pathlib.Path = ROOT) -> dict[str, list[dict]]:
+    """Every hook group PLUGIN registers, by event: those of hooks/hooks.json and of the file its
+    manifest names, which Claude Code merges."""
+    folder = root / "plugins" / plugin
+    manifest = json.loads((folder / ".claude-plugin" / "plugin.json").read_text())
+    files = ["hooks/hooks.json", *([manifest["hooks"]] if "hooks" in manifest else [])]
+    events: dict[str, list[dict]] = {}
+    for file in files:
+        for event, groups in json.loads((folder / file).read_text())["hooks"].items():
+            events.setdefault(event, []).extend(groups)
+    return events
+
+
 def hook_handlers(plugin: str, event: str, matcher: str | None = None) -> list[dict]:
-    """The handlers PLUGIN's hooks/hooks.json registers for EVENT, in groups matching MATCHER."""
-    config = json.loads((ROOT / "plugins" / plugin / "hooks" / "hooks.json").read_text())
-    groups = config["hooks"].get(event, [])
+    """The handlers PLUGIN registers for EVENT, in groups matching MATCHER."""
+    groups = hook_events(plugin).get(event, [])
     return [
         h
         for g in groups

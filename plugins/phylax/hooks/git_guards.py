@@ -5,7 +5,7 @@ for the command shapes command_shapes.py refuses.
 register.ts runs this from its tool.call hook on each main-thread Bash command
 that names git or gh, passing the PreToolUse JSON on stdin and each userConfig
 option as CLAUDE_PLUGIN_OPTION_<KEY>, and reads the decision from stdout. The
-hooks.json PreToolUse hook runs it too, for subagents' commands, for a command that
+guards.json PreToolUse hook runs it too, for subagents' commands, for a command that
 names a Claude Code settings file (which Claude Code lets no mod hand to a process) and
 for every command when the module did not load; mod_checks() stands it down for a command
 the module already checked. A repo turns an enabled guard off for itself with
@@ -13,7 +13,7 @@ the module already checked. A repo turns an enabled guard off for itself with
 
 This file only decides whether a command needs checking; git_checks.py and command_shapes.py
 hold the checks. The shape checks run before the mod's stand-down (the mod runs only the git
-guards), and only when hooks.json passes `--shapes`, which it does while a shape option is
+guards), and only when guards.json passes `--shapes`, which it does while a shape option is
 on. The fallback runs on every Bash call, so a command that cannot name git or gh exits before
 git_checks.py loads. Python recompiles the script it runs on every
 start but caches the bytecode of a module it imports, so the checks live in an
@@ -37,12 +37,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # Whether the shape check passed this call: a crash after it is a git check's, which refuses
 # only while a blocking git guard is on.
 shapes_checked = False
-# The hook input main read, for the crash handler's warning shape.
-last_input = ""
 
 
 def mod_checks(data: dict) -> bool:
-    """Whether register.ts already checked this call: the hooks.json fallback then stands down.
+    """Whether register.ts already checked this call: the guards.json fallback then stands down.
 
     The mod names the one call its check passed in PHYLAX_GUARD_CHECKED while that call runs,
     and clears it after. Any other call (a subagent's, which the mod leaves here because only
@@ -84,11 +82,7 @@ def check_shapes(payload: str, shapes: set[str]) -> tuple[dict, int | None]:
         data = json.loads(payload)  # not empty: it holds a shape word or a `\\u` escape
         import command_shapes
 
-        # Antigravity backgrounds every run_command after at most 10 s.
-        background = (
-            hook_output.from_agy(data)
-            or (data.get("tool_input") or {}).get("run_in_background") is True
-        )
+        background = (data.get("tool_input") or {}).get("run_in_background") is True
         monitor = data.get("tool_name") == "Monitor"
         denies = command_shapes.check(command_of(data), background, shapes, deadline=monitor)
     except Exception as exc:
@@ -107,25 +101,20 @@ def check_shapes(payload: str, shapes: set[str]) -> tuple[dict, int | None]:
             denial_log.shapes_denied(data, denies)
         except Exception:
             pass
-        json.dump(hook_output.deny("\n".join(denies), hook_output.from_agy(data)), sys.stdout)
+        json.dump(hook_output.deny("\n".join(denies)), sys.stdout)
         return data, 0
     return data, None
 
 
 def command_of(data: dict) -> str:
-    """The command of Claude Code's Bash input or Antigravity's run_command."""
-    tool_input = data.get("tool_input") or {}
-    tool_args = (data.get("toolCall") or {}).get("args") or {}
-    return (
-        tool_input.get("command") or tool_args.get("CommandLine") or tool_args.get("command") or ""
-    )
+    return (data.get("tool_input") or {}).get("command") or ""
 
 
 def main() -> int:
-    global shapes_checked, last_input
+    global shapes_checked
     from git_options import OPTIONS, option_on, pending_record
 
-    payload = last_input = sys.stdin.read()
+    payload = sys.stdin.read()
     data = None
     if pending_record(payload):  # only while this actor's denial waits; never blocks
         try:
@@ -135,7 +124,7 @@ def main() -> int:
         except Exception:
             pass
 
-    # hooks.json passes --shapes last while a shape option is on, so with them off this costs
+    # guards.json passes --shapes last while a shape option is on, so with them off this costs
     # one look at argv and no environment read.
     if sys.argv[-1] == "--shapes" and may_hold_shape(payload):
         from git_options import SHAPES
@@ -159,16 +148,7 @@ def main() -> int:
     if not re.search(r"\b(git|gh)\b", raw):
         return 0
     import git_checks
-    import hook_output
 
-    tool_args = (data.get("toolCall") or {}).get("args") or {}
-
-    # agy names the folder a command runs in with run_command's Cwd, else the workspace.
-    paths = data.get("workspacePaths")
-    if hook_output.from_agy(data) and isinstance(tool_args.get("Cwd"), str) and tool_args["Cwd"]:
-        data["cwd"] = tool_args["Cwd"]
-    elif not data.get("cwd") and isinstance(paths, list) and paths:
-        data["cwd"] = paths[0]
     return git_checks.check(data, raw)
 
 
@@ -192,14 +172,10 @@ if __name__ == "__main__":
                 import hook_output
                 from git_options import unchecked
 
-                try:
-                    agy = hook_output.from_agy(json.loads(last_input))
-                except Exception:  # the input that crashed the guard may not parse either
-                    agy = False
                 why = unchecked(f"{type(exc).__name__}: {exc}")
-                json.dump(hook_output.warn(why, agy), sys.stdout)
+                json.dump(hook_output.warn(why), sys.stdout)
         except Exception:
             blocking = True  # which guards are on cannot be read, so the check fails closed
-        # hooks.json sets onFailure "block", which refuses on any exit but 0 and 2: with only
+        # guards.json sets onFailure "block", which refuses on any exit but 0 and 2: with only
         # the warning guard on, a crash must exit 0 so it cannot stop a command.
         sys.exit(2 if blocking else 0)

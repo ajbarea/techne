@@ -15,7 +15,7 @@ import re
 import subprocess
 
 import pytest
-from conftest import HOOK_PYTHON, ROOT, _load, hook_env, hook_handlers, hook_shell
+from conftest import HOOK_PYTHON, ROOT, _load, hook_env, hook_events, hook_handlers, hook_shell
 
 PLUGIN = ROOT / "plugins" / "phylax"
 GUARDS = PLUGIN / "hooks" / "git_guards.py"
@@ -39,10 +39,11 @@ def handlers() -> list[tuple[str, str, dict]]:
     """(plugin, event, handler) for each handler that reads an option; phylax's all do."""
     found = []
     for plugin in GATED:
-        config = json.loads((ROOT / "plugins" / plugin / "hooks" / "hooks.json").read_text())
-        for event in config["hooks"]:
+        for event in hook_events(plugin):
             for h in hook_handlers(plugin, event):
-                assert plugin != "phylax" or OPTION_VAR.search(h["command"]), event
+                # engine_guard.sh reads the options itself, from Claude Code's settings
+                engines = "engine_guard.sh" in h["command"]
+                assert plugin != "phylax" or engines or OPTION_VAR.search(h["command"]), event
                 if OPTION_VAR.search(h["command"]):
                     found.append((plugin, event, h))
     return found

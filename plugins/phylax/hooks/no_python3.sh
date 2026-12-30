@@ -1,5 +1,5 @@
 #!/bin/sh
-# Sourced by the Bash and run_command hooks (hooks.json) when python3 cannot check the call:
+# Sourced by the Bash hook (guards.json) when python3 cannot check the call:
 # it is not on PATH, or it exited with a code git_guards.py never gives (not 0 or 2: a stub
 # python3, a crash before the guard's own handler, a kill), named in $phylax_rc. Sourced, it
 # runs in the hook's own shell and its exit ends the hook.
@@ -9,14 +9,13 @@
 # Any other command runs (exit 0), and the warning guard alone never refuses.
 #
 # Only the commands' text is checked, never the folder or transcript path beside it. A JSON
-# string is a regular language, so the grep below finds every "command" (Claude Code) or
-# "CommandLine" (Antigravity) value exactly; the key names hold none of the words. When it
-# finds none (or grep is missing), the whole input is checked. A `\u` escape may spell any
-# letter, so it refuses. A python3 that read the input before it failed leaves none: then
-# every call is refused while a refusing guard is on.
+# string is a regular language, so the grep below finds every "command" value exactly; the key
+# name holds none of the words. When it finds none (or grep is missing), the whole input is
+# checked. A `\u` escape may spell any letter, so it refuses. A python3 that read the input
+# before it failed leaves none: then every call is refused while a refusing guard is on.
 
 p=$(cat)
-c=$(printf '%s\n' "$p" | grep -o -E '"(command|CommandLine)"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"' 2>/dev/null)
+c=$(printf '%s\n' "$p" | grep -o -E '"command"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"' 2>/dev/null)
 [ -n "$c" ] || c=$p
 if [ -n "${phylax_rc:-}" ]; then
 	why="python3 failed (exit $phylax_rc)"

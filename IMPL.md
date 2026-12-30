@@ -1,15 +1,13 @@
-# phylax: two guards, for skipped hooks and for a commit gated on a piped check
+# phylax: one set of guards, an adapter per engine
 
-Branch `headless-techne-hooks`. Closes #236.
+Branch `feat/guard-core-377`. For #377 and #359.
 
-- Done: `block_skipped_hooks` (`hooks/hook_skips.py`) and `block_piped_gate` (`hooks/piped_gate.py`), both off by default and called from `git_checks.py`. Every option list, the doctor's test calls and the docs carry both.
-- Rule: git decides which hooks folder is read, and the tests compare each verdict with real git and real bash.
-- Mutants: none of the two new files survives, and none on the changed lines of `git_checks.py`. Lines no input could reach are deleted. One test per file judges the whole case table in one process, so that most mutants end at once.
-- The mutation runner (`scripts/mutation.py`) judged wrongly and slowly, seen when five of six shards of `caaf24b` ran out of their hour. A test compares the hooks with their recorded checksums and so killed every mutant of a hook mapped to `test_phylax_probes.py`; the checksum now follows the mutant (64 such kills in `git_checks.py`, each now a real case or a deleted line). It runs the first case of every test before any second, and rechecks a kill with the tests that ran only: 6,900 s of tests for `git_checks.py` instead of 29,900 s. The weekly run may now show survivors on main that the checksum hid, once a mapped test that needs a git repository no longer stops it (an issue).
-- The pipe guard's engine (`Runs` in `piped_gate.py`) runs the line twice in step, with and without pipes that keep a check's failure, and follows every outcome of every command. It replaced the guess that an unknown command succeeds, which rounds 5 to 7 kept finding holes in. A value made from a status (`fail=$((fail + $?))`) counts as that status. 21,000 random scripts were compared with bash, and 34,000 real commands were judged with the old and the new engine.
-- Reviews: thirteen rounds and four reads of the whole PR; the fourth was clean, at `ea8f2d2`. Round 13 read the runner and the lines of `git_checks.py` that came after it: one Should-fix (a test that needed a shell without `OLDPWD`), fixed. The next reader takes `ea8f2d2..HEAD`.
-- Next: CI green, a clean last read, merge. The orchestrator switches the options on after the merge.
-- Verify: `uv run pytest -q tests/test_hook_skips.py tests/test_piped_gate.py`, then `make lint` and `make guards`.
+- Done: every PreToolUse guard is in `hooks/guards.json`, which the plugin manifest names and Claude Code merges with `hooks.json`. `guard_core.py` runs those that can refuse for another engine, with the options saved in Claude Code's `settings.json`; `engine_guard.py` holds the Antigravity and Copilot adapters; `engine_guard.sh` refuses when python3 gives no answer. No guard knows an engine any more.
+- Why two files: `agy plugin install` (1.6.5) moves `hooks/hooks.json` into a file of its own and leaves `guards.json` alone, so the copy it makes runs the adapter alone, on the whole list.
+- Tests: `tests/test_engine_guard.py` sends the setup doctor's calls (one bad, one near miss for each option) through Claude Code's hooks and both adapters, and compares verdict and reason. A guard without calls there fails.
+- Agy's payloads in `tests/fixtures/engines` were recorded live on 1.6.5. Copilot's follow its reference only: test them live before calling that adapter done.
+- Next: review rounds until clean, then one read of the whole; then klepsydra (its fleet guard through `engine_guard.sh ENGINE FILE`, the wiring, and a live refusal check in `fleet doctor`).
+- Verify: `uv run pytest tests/test_engine_guard.py tests/test_phylax_conformance.py tests/test_phylax_probes.py`, then `make lint` and `make guards`.
 
 ## Carried over from main, still open
 

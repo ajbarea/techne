@@ -358,12 +358,17 @@ PROBES: dict[str, Probe] = {
 
 
 def load_hooks(plugin: Path) -> dict:
-    """PLUGIN's own hooks, by event. Raises OSError or ValueError when hooks.json is unusable."""
-    data = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-    hooks = data.get("hooks") if isinstance(data, dict) else None
-    if not isinstance(hooks, dict):
-        raise ValueError('no "hooks" object')
-    return hooks
+    """PLUGIN's own hooks, by event: hooks.json's, then guards.json's, which the manifest names and
+    Claude Code merges with them. Raises OSError or ValueError when either is unusable."""
+    merged: dict = {}
+    for name in ("hooks.json", "guards.json"):
+        data = json.loads((plugin / "hooks" / name).read_text(encoding="utf-8"))
+        hooks = data.get("hooks") if isinstance(data, dict) else None
+        if not isinstance(hooks, dict):
+            raise ValueError(f'no "hooks" object in {name}')
+        for event, groups in hooks.items():
+            merged.setdefault(event, []).extend(groups)
+    return merged
 
 
 def matches(matcher: str | None, tool: str) -> bool:
@@ -700,7 +705,7 @@ def run(
     try:
         hooks = load_hooks(plugin)
     except (OSError, ValueError) as exc:
-        why = f"{plugin / 'hooks' / 'hooks.json'} cannot be used ({exc}), so no hook starts"
+        why = f"{plugin / 'hooks'} cannot be used ({exc}), so no hook starts"
         return dict.fromkeys(options, Result(False, f"not working: {why}"))
     try:
         box = Path(tempfile.mkdtemp(prefix="phylax-check-"))

@@ -13,7 +13,7 @@ from conftest import HOOK_PYTHON, _load, hook_env, hook_handlers, hook_shell, ru
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "plugins" / "phylax"
 GUARD = PLUGIN / "hooks" / "model_guard.py"
-HOOKS_JSON = PLUGIN / "hooks" / "hooks.json"
+HOOKS_JSON = PLUGIN / "hooks" / "guards.json"
 MANIFEST = PLUGIN / ".claude-plugin" / "plugin.json"
 OPTION = "require_subagent_model"
 
@@ -738,18 +738,3 @@ def test_a_multi_line_value_is_unknown(mg, tmp_path):
     path = tmp_path / "d.md"
     path.write_text("---\nname: Explore\nmodel:\n  haiku\n---\n")
     assert mg.frontmatter(str(path))["model"] is mg.UNKNOWN
-
-
-def test_an_agy_subagent_call_is_not_guarded():
-    # agy hides a subagent's model from the model that dispatches it, so no call of its
-    # could ever name one: the guard reads Claude Code's Agent and Task alone.
-    stdin = json.dumps(
-        {
-            "hookEventName": "PreToolUse",
-            "workspacePaths": [str(PLACES["repo"])],
-            "toolCall": {"name": "invoke_subagent", "args": {"Subagents": [{"Prompt": "do it"}]}},
-        }
-    )
-    proc = run_guard(stdin)
-    assert proc.returncode == 0, proc.stderr
-    assert not proc.stdout.strip()

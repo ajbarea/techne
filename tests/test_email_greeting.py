@@ -149,7 +149,7 @@ def decision(proc: subprocess.CompletedProcess) -> str | None:
 
 
 def handler() -> tuple[str, dict]:
-    groups = json.loads((ROOT / "plugins" / "phylax" / "hooks" / "hooks.json").read_text())
+    groups = json.loads((ROOT / "plugins" / "phylax" / "hooks" / "guards.json").read_text())
     for group in groups["hooks"]["PreToolUse"]:
         for h in group["hooks"]:
             if "email_greeting.py" in h["command"]:

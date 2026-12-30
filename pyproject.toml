@@ -61,6 +61,8 @@ extra-paths = ["scripts", "tests", "plugins/epistole", "plugins/heuresis", "plug
 # scripts/mutation.py: each module under mutation testing and the test files that exercise it.
 # The latency and bench tests time the hooks rather than check them, so they are left out.
 [tool.techne.mutation]
+"plugins/phylax/hooks/guard_core.py" = ["tests/test_engine_guard.py"]
+"plugins/phylax/hooks/engine_guard.py" = ["tests/test_engine_guard.py"]
 "plugins/phylax/hooks/git_guards.py" = [
     "tests/test_git_guards.py",
     "tests/test_secret_guard.py",

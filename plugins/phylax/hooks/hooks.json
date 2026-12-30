@@ -1,55 +1,28 @@
 {
-  "description": "Opt-in guards on git commit, git add, git push and gh pr (skipped hooks and a commit gated on a piped check among them), opt-in refusals of an untimed wait loop and of pkill -f or pgrep -f, an opt-in refusal of a subagent call that would silently inherit the session's model, an opt-in check that an email draft opens with the greeting for the time of day, an opt-in Stop check that a message calling an email unsent followed a look at the drafts, an opt-in restart of idle sessions onto an updated Claude Code, and an opt-in budget mode that routes work to cheaper models while the usage allowance burns too fast. The hooks module checks the main thread's git commands; the Bash PreToolUse hook checks subagents' commands, commands that name a Claude Code settings file, and every call when the module did not load. Each is off until switched on in /config; a hook whose options are all off does not start python3.",
+  "description": "Opt-in guards on git commit, git add, git push and gh pr (skipped hooks and a commit gated on a piped check among them), opt-in refusals of an untimed wait loop and of pkill -f or pgrep -f, an opt-in refusal of a subagent call that would silently inherit the session's model, an opt-in check that an email draft opens with the greeting for the time of day, an opt-in Stop check that a message calling an email unsent followed a look at the drafts, an opt-in restart of idle sessions onto an updated Claude Code, and an opt-in budget mode that routes work to cheaper models while the usage allowance burns too fast. The hooks module checks the main thread's git commands; the Bash PreToolUse hook checks subagents' commands, commands that name a Claude Code settings file, and every call when the module did not load. Each is off until switched on in /config; a hook whose options are all off does not start python3. The PreToolUse guards themselves are in guards.json, which the plugin manifest names; the PreToolUse groups here match only Antigravity's and Copilot CLI's tool names, and run those guards on their calls.",
   "modules": [
     "./register.ts"
   ],
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Monitor",
+        "matcher": "run_command|invoke_subagent|call_mcp_tool",
         "hooks": [
           {
             "type": "command",
-            "command": "s=; for on in \"$CLAUDE_PLUGIN_OPTION_BLOCK_BACKGROUND_LOOPS\" \"$CLAUDE_PLUGIN_OPTION_BLOCK_PKILL_FULL\"; do case \"$on\" in true) s=--shapes ;; esac; done; for on in \"$CLAUDE_PLUGIN_OPTION_BLOCK_ATTRIBUTION_TRAILERS\" \"$CLAUDE_PLUGIN_OPTION_BLOCK_COMMITS_MD\" \"$CLAUDE_PLUGIN_OPTION_WARN_MAIN_CHECKOUT_COMMIT\" \"$CLAUDE_PLUGIN_OPTION_BLOCK_SECRETS\" \"$CLAUDE_PLUGIN_OPTION_BLOCK_LONG_BODIES\" \"$CLAUDE_PLUGIN_OPTION_BLOCK_SKIPPED_HOOKS\" \"$CLAUDE_PLUGIN_OPTION_BLOCK_PIPED_GATE\" \"$CLAUDE_PLUGIN_OPTION_BLOCK_BACKGROUND_LOOPS\" \"$CLAUDE_PLUGIN_OPTION_BLOCK_PKILL_FULL\"; do case \"$on\" in true) phylax_rc=; if command -v python3 >/dev/null 2>&1; then python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/git_guards.py\" $s; phylax_rc=$?; case $phylax_rc in 0|2) exit $phylax_rc ;; esac; fi; . \"${CLAUDE_PLUGIN_ROOT}/hooks/no_python3.sh\" || { echo 'phylax: hooks/no_python3.sh is missing, so this phylax install is broken and cannot check this command; it was not run. Reinstall phylax, or turn off its options in /config, or run /phylax:setup.' >&2; exit 2; } ;; esac; done",
-            "timeout": 75,
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/engine_guard.sh\" agy || echo '{\"decision\": \"deny\", \"reason\": \"phylax: hooks/engine_guard.sh did not run, so this phylax install is broken and cannot check this call; it was not run. Reinstall phylax.\"}'",
+            "timeout": 90,
             "onFailure": "block"
           }
         ]
       },
       {
-        "matcher": "run_command",
+        "matcher": "bash|powershell|task",
         "hooks": [
           {
             "type": "command",
-            "command": "s=; for on in \"$CLAUDE_PLUGIN_OPTION_BLOCK_BACKGROUND_LOOPS\" \"$CLAUDE_PLUGIN_OPTION_BLOCK_PKILL_FULL\"; do case \"$on\" in true) s=--shapes ;; esac; done; for on in \"$CLAUDE_PLUGIN_OPTION_BLOCK_ATTRIBUTION_TRAILERS\" \"$CLAUDE_PLUGIN_OPTION_BLOCK_COMMITS_MD\" \"$CLAUDE_PLUGIN_OPTION_WARN_MAIN_CHECKOUT_COMMIT\" \"$CLAUDE_PLUGIN_OPTION_BLOCK_SECRETS\" \"$CLAUDE_PLUGIN_OPTION_BLOCK_LONG_BODIES\" \"$CLAUDE_PLUGIN_OPTION_BLOCK_SKIPPED_HOOKS\" \"$CLAUDE_PLUGIN_OPTION_BLOCK_PIPED_GATE\" \"$CLAUDE_PLUGIN_OPTION_BLOCK_BACKGROUND_LOOPS\" \"$CLAUDE_PLUGIN_OPTION_BLOCK_PKILL_FULL\"; do case \"$on\" in true) phylax_rc=; if command -v python3 >/dev/null 2>&1; then python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/git_guards.py\" $s; phylax_rc=$?; case $phylax_rc in 0|2) exit $phylax_rc ;; esac; fi; . \"${CLAUDE_PLUGIN_ROOT}/hooks/no_python3.sh\" || { echo 'phylax: hooks/no_python3.sh is missing, so this phylax install is broken and cannot check this command; it was not run. Reinstall phylax, or turn off its options in /config, or run /phylax:setup.' >&2; exit 2; } ;; esac; done",
-            "timeout": 75,
-            "onFailure": "block"
-          }
-        ]
-      },
-      {
-        "matcher": "Agent|Task",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "case \"$CLAUDE_PLUGIN_OPTION_REQUIRE_SUBAGENT_MODEL\" in true) command -v python3 >/dev/null 2>&1 || { echo 'phylax: python3 is not on PATH, so the require_subagent_model guard cannot check this call; it was not run. Fix python3, or turn off the phylax option require_subagent_model in /config, or run /phylax:setup.' >&2; exit 2; }; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/model_guard.py\"; r=$?; case $r in 0|2) exit $r ;; esac; echo \"phylax: python3 failed (exit $r), so the require_subagent_model guard cannot check this call; it was not run. Fix python3, or turn off the phylax option require_subagent_model in /config, or run /phylax:setup.\" >&2; exit 2 ;; esac",
-            "timeout": 10,
-            "onFailure": "block"
-          },
-          {
-            "type": "command",
-            "command": "case \"$CLAUDE_PLUGIN_OPTION_BUDGET_MODE\" in true) exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/budget.py\" agent ;; esac",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "^(mcp__plugin_epistole_epistole__(create|update)_draft|mcp__claude_ai_Gmail(_[A-Za-z0-9]+)?__(create_draft|update_draft|send_message|reply))$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "case \"$CLAUDE_PLUGIN_OPTION_EMAIL_GREETING\" in true) command -v python3 >/dev/null 2>&1 || { echo 'phylax: python3 is not on PATH, so the email_greeting guard cannot check this call; it was not run. Fix python3, or turn off the phylax option email_greeting in /config, or run /phylax:setup.' >&2; exit 2; }; python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/email_greeting.py\"; r=$?; case $r in 0|2) exit $r ;; esac; echo \"phylax: python3 failed (exit $r), so the email_greeting guard cannot check this call; it was not run. Fix python3, or turn off the phylax option email_greeting in /config, or run /phylax:setup.\" >&2; exit 2 ;; esac",
-            "timeout": 10,
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/engine_guard.sh\" copilot || echo '{\"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"phylax: hooks/engine_guard.sh did not run, so this phylax install is broken and cannot check this call; it was not run. Reinstall phylax.\"}'",
+            "timeout": 90,
             "onFailure": "block"
           }
         ]

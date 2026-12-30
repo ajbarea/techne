@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guard on the Agent tool: refuse a call that leaves its model to the session's.
 
-The hooks.json PreToolUse hook (matcher Agent|Task) runs this when the
+The guards.json PreToolUse hook (matcher Agent|Task) runs this when the
 require_subagent_model option is on, passing the PreToolUse JSON on stdin. Claude Code
 picks a subagent's model from the call's `model`, then the agent definition's, then
 CLAUDE_CODE_SUBAGENT_MODEL, then the session's. The built-in types in INHERITING run on

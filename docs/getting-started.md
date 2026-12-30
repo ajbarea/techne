@@ -8,7 +8,7 @@ Install the plugins you need, check each one's requirements, and run a first ski
 
 ## Prerequisites
 
-[Claude Code](https://code.claude.com/docs) (the CLI, the desktop app, or an IDE extension) runs every plugin. Antigravity CLI, Codex and Copilot CLI run techne, graphe and dokimasia; see [Antigravity CLI](#antigravity-cli) and [Codex and Copilot CLI](#codex-and-copilot-cli). Each plugin's setup skill checks the rest and prints the install command for each tool that is missing.
+[Claude Code](https://code.claude.com/docs) (the CLI, the desktop app, or an IDE extension) runs every plugin. Antigravity CLI, Codex and Copilot CLI run techne, graphe and dokimasia, and phylax's guards also work in Antigravity; see [Antigravity CLI](#antigravity-cli) and [Codex and Copilot CLI](#codex-and-copilot-cli). Each plugin's setup skill checks the rest and prints the install command for each tool that is missing.
 
 ## 1. Add the marketplace
 
@@ -57,6 +57,8 @@ agy plugin import claude
 ```
 
 Run `agy plugin list` to verify. Skills are discovered automatically and loaded on demand by Antigravity: call a skill by name (e.g. `audit`, `auto-commit`, `dokimasia:check`) or describe the task. Run `python3 ~/.gemini/config/plugins/techne/skills/setup/scripts/doctor.py` to confirm your local tools (`gh`, `uv`, `tmux`) are ready.
+
+phylax's guards then check Antigravity's calls with the options you saved in Claude Code; see [Other engines](configuration.md#other-engines).
 
 ## Codex and Copilot CLI
 

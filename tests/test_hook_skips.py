@@ -8,7 +8,6 @@ manager's own script, which these repositories lack: there a hook that reads the
 from __future__ import annotations
 
 import json
-import os
 import pathlib
 import re
 import subprocess
@@ -561,15 +560,3 @@ def test_the_repo_switch_and_the_option_turn_it_off(world):
     assert run_hook("git commit -nm x", world.repo, on=[]) is None
     world.bash("git config phylax.blockSkippedHooks false")
     assert refused(world, "git commit -nm x") is None
-
-
-def test_antigravity_gets_the_refusal_in_its_own_shape(world):
-    call = {"toolCall": {"args": {"CommandLine": "git commit -nm x", "Cwd": str(world.repo)}}}
-    done = subprocess.run(
-        [HOOK_PYTHON, str(GUARDS)],
-        input=json.dumps(call),
-        capture_output=True,
-        text=True,
-        env={**os.environ, **hook_env([SKIPPED])},
-    )
-    assert json.loads(done.stdout)["decision"] == "deny"

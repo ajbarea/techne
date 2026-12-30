@@ -1051,28 +1051,11 @@ def test_the_guard_refuses_only_an_enabled_shape(stdin, on, want):
     assert (got is None) if want is None else (got is not None and want in got), got
 
 
-def test_antigravity_commands_count_as_background():
-    """agy backgrounds every run_command after at most 10 s, so an untimed loop is refused."""
-    loop = "until gh pr checks 3; do sleep 30; done"
-    stdin = json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": loop}}})
-    assert "no `timeout`" in (reason(run_guard(stdin, [LOOPS])) or "")
-
-
 def test_nesting_too_deep_to_read_is_refused_with_its_reason():
     command = "echo " + "$(" * 60 + "pkill -x a" + ")" * 60  # the word passes the prefilter
     proc = run_guard(bash_payload(command), [FULL])
     assert proc.returncode == 2 and proc.stdout == ""
     assert "nests $(...) more than 50 deep" in proc.stderr
-
-
-def test_a_shape_refusal_reaches_antigravity_in_its_own_shape():
-    stdin = json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "pkill -f x"}}})
-    proc = run_guard(stdin, [FULL])
-    assert json.loads(proc.stdout) == {"decision": "deny", "reason": proc_reason(proc)}
-
-
-def proc_reason(proc: subprocess.CompletedProcess) -> str:
-    return json.loads(proc.stdout)["reason"]
 
 
 def test_a_mod_checked_call_still_gets_the_shape_checks(monkeypatch):
@@ -1202,16 +1185,13 @@ def test_a_missing_python3_refuses_while_a_shape_option_is_on(tmp_path, handler)
     ("data", "want"),
     [
         ({"tool_input": {"command": "a"}}, "a"),
-        ({"toolCall": {"args": {"CommandLine": "b"}}}, "b"),
-        ({"toolCall": {"args": {"command": "c"}}}, "c"),
-        ({"tool_input": {"command": "a"}, "toolCall": {"args": {"CommandLine": "b"}}}, "a"),
-        ({"toolCall": {"args": {"CommandLine": "b", "command": "c"}}}, "b"),
-        ({"toolCall": {"args": {"COMMAND": "d"}}}, ""),
-        ({"tool_input": {}, "toolCall": {"args": {}}}, ""),
+        ({"tool_input": {"COMMAND": "d"}}, ""),
+        ({"tool_input": {}}, ""),
+        ({"tool_input": None}, ""),
         ({}, ""),
     ],
 )
-def test_command_of_reads_each_runtimes_field(monkeypatch, data, want):
+def test_command_of_reads_the_command_alone(monkeypatch, data, want):
     (gg,) = load_phylax_hooks(monkeypatch, "git_guards")
     assert gg.command_of(data) == want
 

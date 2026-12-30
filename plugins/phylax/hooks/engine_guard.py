@@ -1,0 +1,245 @@
+"""The adapters: Antigravity's and Copilot CLI's tool calls to guard_core's form, and its verdict
+back in theirs. Nothing here decides anything.
+
+    engine_guard.py ENGINE [HOOKS_FILE...]    the engine's hook input on stdin
+
+hooks.json starts this through engine_guard.sh for both engines. Each HOOKS_FILE is another
+settings file whose PreToolUse hooks judge the call as well.
+
+An engine is its two functions in ENGINES. `calls` yields the call in Claude Code's form, or
+nothing for a tool no guard reads. A call it cannot read raises, which refuses it. `say` writes
+the verdict; both engines take it on stdout with exit 0.
+
+Runs on the system python3, so it stays compatible with 3.9 (macOS's).
+"""
+
+# research(2026-12): Antigravity 1.6.5's payloads were recorded live (tests/fixtures/engines), and
+# differ from https://antigravity.google/docs/hooks: a subagent call holds one agent's fields, not
+# a `Subagents` list, so both are read. Copilot's come from its reference alone
+# (https://docs.github.com/en/copilot/reference/hooks-reference), and its tools' argument names
+# from no published page: not yet seen live.
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from collections.abc import Callable, Iterator, Mapping
+from typing import NamedTuple
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import guard_core as core
+
+Covers = Callable[[str], bool]
+
+
+def text(args: Mapping, *names: str) -> str:
+    """The first of ARGS' fields NAMES that is there. Raises Broken unless it is text."""
+    for name in names:
+        if name in args:
+            if isinstance(args[name], str):
+                return args[name]
+            raise core.Broken(f"the call's {name} is not text")
+    raise core.Broken(f"the call has no {names[0]}")
+
+
+def fields(value: object, what: str) -> Mapping:
+    """VALUE as an object; an engine may hand it over as JSON text."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+    if isinstance(value, Mapping):
+        return value
+    raise core.Broken(f"the hook input's {what} is not an object")
+
+
+# --- Antigravity -------------------------------------------------------------------------
+
+# Its built-in agent types, by the Claude Code type that runs on the same model: `research` takes
+# the caller's unless the call names one, as Explore does, and `self` is a copy of the caller.
+# https://antigravity.google/docs/subagents#built-in-subagents
+AGY_TYPES = {"research": "Explore", "self": "fork"}
+# epistole's tools that write a draft, the mail Claude Code's hook reads.
+MAIL = ("create_draft", "update_draft")
+
+
+def agy_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
+    call = fields(data.get("toolCall"), "toolCall")
+    name, args = text(call, "name"), call.get("args") or {}
+    root, own = data.get("rootConversationId"), data.get("conversationId")
+    paths = data.get("workspacePaths")
+    cwd = data.get("cwd") or (paths[0] if isinstance(paths, list) and paths else "")
+    base = {
+        "hook_event_name": "PreToolUse",
+        "engine": "agy",
+        "session_id": root or own,
+        "tool_use_id": call.get("id"),
+        "cwd": cwd,
+    }
+    if root and own and root != own:
+        base["agent_id"] = own  # a subagent's conversation
+
+    if name == "run_command" and covers("Bash"):
+        args = fields(args, "args")
+        if args.get("Cwd"):
+            base["cwd"] = os.path.join(cwd, text(args, "Cwd"))
+        # Antigravity moves every command to the background after at most 10 s.
+        bash = {"command": text(args, "CommandLine", "command"), "run_in_background": True}
+        yield {**base, "tool_name": "Bash", "tool_input": bash}
+    elif name == "write_file" and covers("Write"):
+        args = fields(args, "args")
+        write = {"file_path": text(args, "Path"), "content": text(args, "Content")}
+        yield {**base, "tool_name": "Write", "tool_input": write}
+    elif name == "edit_file" and covers("Edit"):
+        args = fields(args, "args")
+        edit = {
+            "file_path": text(args, "Path"),
+            "old_string": text(args, "Target"),
+            "new_string": text(args, "Replacement"),
+        }
+        yield {**base, "tool_name": "Edit", "tool_input": edit}
+    elif name == "invoke_subagent" and covers("Agent"):
+        args = fields(args, "args")
+        agents = args.get("Subagents", [args])
+        if not isinstance(agents, list):
+            raise core.Broken("the call's Subagents is not a list")
+        for agent in agents:
+            agent = fields(agent, "subagent")
+            kind, model = agent.get("TypeName"), agent.get("Model")
+            spawn = {
+                "description": agent.get("Role") or "",
+                "prompt": agent.get("Prompt") or "",
+                "subagent_type": AGY_TYPES.get(kind, kind) if isinstance(kind, str) else None,
+            }
+            if model and model != "inherit":
+                spawn["model"] = model
+            yield {**base, "tool_name": "Agent", "tool_input": spawn}
+    elif name == "call_mcp_tool":
+        args = fields(args, "args")
+        server, tool = text(args, "ServerName"), text(args, "ToolName")
+        full = f"mcp__plugin_epistole_epistole__{tool}"
+        if "epistole" in server and tool in MAIL and covers(full):
+            given = fields(args.get("Arguments") or {}, "Arguments")
+            yield {**base, "tool_name": full, "tool_input": dict(given)}
+
+
+def agy_say(verdict: core.Verdict) -> dict:
+    """`allow` hands the call on to Antigravity's own permission checks; its reason is shown.
+    https://antigravity.google/docs/hooks#pretooluse"""
+    if verdict.kind == core.DENY:
+        return {"decision": "deny", "reason": verdict.reason}
+    if verdict.kind == core.WARN:
+        return {"decision": "allow", "reason": verdict.reason}
+    return {}
+
+
+# --- Copilot CLI -------------------------------------------------------------------------
+
+# Its tools by their name in Claude Code, which an event named `PreToolUse` sends already.
+COPILOT_TOOLS = {
+    "bash": "Bash",
+    "powershell": "Bash",
+    "create": "Write",
+    "edit": "Edit",
+    "str_replace_editor": "Edit",
+    "apply_patch": "Edit",
+    "task": "Agent",
+    "Task": "Agent",
+}
+
+
+def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
+    raw = text(data, "tool_name", "toolName")
+    tool = COPILOT_TOOLS.get(raw, raw)
+    if not covers(tool):
+        return
+    given = data.get("tool_input", data.get("toolArgs"))
+    base = {
+        "hook_event_name": "PreToolUse",
+        "engine": "copilot",
+        "session_id": data.get("session_id") or data.get("sessionId"),
+        "tool_name": tool,
+        "cwd": data.get("cwd") or "",
+    }
+    agent = data.get("agent_id") or data.get("agentId")
+    if agent:
+        base["agent_id"] = agent
+    if tool == "Edit" and isinstance(given, str) and "*** Begin Patch" in given:
+        given = {"input": given}
+    args = fields(given, "tool input")
+    if tool == "Bash":
+        later = args.get("mode") == "async" or args.get("detach") is True
+        bash = {"command": text(args, "command"), "run_in_background": later}
+        yield {**base, "tool_input": bash}
+    elif tool == "Write":
+        path = text(args, "file_path", "path")
+        write = {"file_path": path, "content": text(args, "content", "file_text")}
+        yield {**base, "tool_input": write}
+    elif tool == "Edit" and ("input" in args or "patch" in args):
+        patch = text(args, "input", "patch")
+        named = re.findall(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$", patch, re.M)
+        if not named:
+            raise core.Broken("the patch names no file")
+        new = "\n".join(re.findall(r"^\+(.*)$", patch, re.M))
+        for path in named:
+            edit = {"file_path": path.strip(), "old_string": "", "new_string": new}
+            yield {**base, "tool_input": edit}
+    elif tool == "Edit":
+        edit = {
+            "file_path": text(args, "file_path", "path"),
+            "old_string": text(args, "old_string", "old_str"),
+            "new_string": text(args, "new_string", "new_str"),
+        }
+        yield {**base, "tool_input": edit}
+    elif tool == "Agent":
+        spawn = dict(args)
+        spawn.setdefault("subagent_type", args.get("agent_type"))
+        yield {**base, "tool_input": spawn}
+    else:
+        yield {**base, "tool_input": dict(args)}
+
+
+def copilot_say(verdict: core.Verdict) -> dict:
+    """A warning goes in Claude Code's field: the reference names none of Copilot's for it."""
+    if verdict.kind == core.DENY:
+        return {"permissionDecision": "deny", "permissionDecisionReason": verdict.reason}
+    if verdict.kind == core.WARN:
+        return {"additionalContext": verdict.reason}
+    return {}
+
+
+class Engine(NamedTuple):
+    calls: Callable[[Mapping, Covers], Iterator[dict]]
+    say: Callable[[core.Verdict], dict]
+
+
+ENGINES = {
+    "agy": Engine(agy_calls, agy_say),
+    "copilot": Engine(copilot_calls, copilot_say),
+}
+
+
+def judge(engine: Engine, more: list[str]) -> core.Verdict:
+    """The verdict on the call on stdin; an error is a refusal that names it."""
+    try:
+        core.give_up_after(core.DEADLINE + 2)
+        guards = core.Guards(more)
+        payload = sys.stdin.buffer.read()
+        if not guards.guards:
+            return core.Verdict(core.ALLOW)
+        try:
+            data = json.loads(payload)
+        except ValueError as exc:
+            raise core.Broken(f"the hook input is not JSON ({exc})") from exc
+        return guards.decide(engine.calls(fields(data, "content"), guards.cover))
+    except Exception as exc:
+        return core.failure(exc)
+
+
+if __name__ == "__main__":
+    chosen = ENGINES[sys.argv[1]]
+    print(json.dumps(chosen.say(judge(chosen, sys.argv[2:]))))
