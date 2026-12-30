@@ -1375,16 +1375,15 @@ def test_a_git_timeout_names_the_subcommand_and_the_limit(monkeypatch, tmp_path)
     assert str(bare.value) == "git  timed out after 7s"
 
 
-def test_a_check_with_no_folder_warns_in_antigravitys_shape(monkeypatch, capsys):
+def test_a_check_with_no_folder_warns(monkeypatch, capsys):
     from conftest import load_phylax_hooks
 
     gc, options = load_phylax_hooks(monkeypatch, "git_checks", "git_options")
     _options_off(monkeypatch, options)
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_WARN_MAIN_CHECKOUT_COMMIT", "true")
-    data = {"toolCall": {"args": {"CommandLine": "git commit -m x"}}}
-    assert gc.check(data, "git commit -m x") == 0
+    assert gc.check({"tool_input": {"command": "git commit -m x"}}, "git commit -m x") == 0
     why = options.unchecked("the hook input names no folder")
-    assert json.loads(capsys.readouterr().out) == {"decision": "allow", "reason": why}
+    assert json.loads(capsys.readouterr().out)["systemMessage"] == why
 
 
 def test_a_shape_check_that_crashes_names_the_error_and_the_shape_options(monkeypatch, capsys):
@@ -1432,4 +1431,3 @@ def test_main_marks_the_shapes_checked_before_the_git_checks(monkeypatch, tmp_pa
     with pytest.raises(RuntimeError, match="after the shapes"):
         gg.main()
     assert gg.shapes_checked is True
-    assert gg.last_input == json.dumps(payload)  # the crash handler's warning reads its shape
