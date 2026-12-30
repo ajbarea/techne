@@ -104,7 +104,12 @@ def eager_names(name: str) -> list[str]:
     return list(dict.fromkeys(found for cut in cuts for found in mcp_names(*cut))) or [name]
 
 
-AGY_TOOLS = ("run_command", "write_file", "edit_file", "invoke_subagent")
+AGY_TOOLS = {
+    "run_command": "Bash",
+    "write_file": "Write",
+    "edit_file": "Edit",
+    "invoke_subagent": "Agent",
+}
 
 
 def agy_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
@@ -124,27 +129,39 @@ def agy_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
     if root and own and root != own:
         base["agent_id"] = own  # a subagent's conversation
 
-    if name == "run_command" and covers("Bash"):
+    if name in AGY_TOOLS:
+        named = [AGY_TOOLS[name]]
+    elif name == "call_mcp_tool":
         args = fields(args, "args")
+        named = mcp_names(text(args, "ServerName"), text(args, "ToolName"))
+        args = args.get("Arguments") or {}
+    else:
+        # An MCP server set to "eager": true has its tools under names of their own. `agy plugin
+        # install` (1.6.6) drops a matcher for these, so only a hook written in Antigravity's own
+        # hooks.json brings them here.
+        named = eager_names(name) if name.startswith("mcp_") else [name]
+    named = list(filter(covers, named))
+    if not named:
+        return
+    args = fields(args, "args")
+
+    if name == "run_command":
         if args.get("Cwd"):
             base["cwd"] = os.path.join(cwd, text(args, "Cwd"))
         # Antigravity moves every command to the background after at most 10 s.
         bash = {"command": text(args, "CommandLine", "command"), "run_in_background": True}
         yield {**base, "tool_name": "Bash", "tool_input": bash}
-    elif name == "write_file" and covers("Write"):
-        args = fields(args, "args")
+    elif name == "write_file":
         write = {"file_path": text(args, "Path"), "content": text(args, "Content")}
         yield {**base, "tool_name": "Write", "tool_input": write}
-    elif name == "edit_file" and covers("Edit"):
-        args = fields(args, "args")
+    elif name == "edit_file":
         edit = {
             "file_path": text(args, "Path"),
             "old_string": text(args, "Target"),
             "new_string": text(args, "Replacement"),
         }
         yield {**base, "tool_name": "Edit", "tool_input": edit}
-    elif name == "invoke_subagent" and covers("Agent"):
-        args = fields(args, "args")
+    elif name == "invoke_subagent":
         agents = decoded(args.get("Subagents", []))
         if not isinstance(agents, list):
             raise core.Broken("the call's Subagents is not a list")
@@ -160,17 +177,9 @@ def agy_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
             if model and str(model).strip().lower() not in ("", "inherit"):
                 spawn["model"] = model
             yield {**base, "tool_name": "Agent", "tool_input": spawn}
-    elif name not in AGY_TOOLS:
-        # An MCP server set to "eager": true has its tools under names of their own. `agy plugin
-        # install` (1.6.6) drops a matcher for these, so only a hook written in Antigravity's own
-        # hooks.json brings them here.
-        named = eager_names(name) if name.startswith("mcp_") else [name]
-        if name == "call_mcp_tool":
-            args = fields(args, "args")
-            named = mcp_names(text(args, "ServerName"), text(args, "ToolName"))
-            args = args.get("Arguments") or {}
-        for tool in filter(covers, named):
-            yield {**base, "tool_name": tool, "tool_input": dict(fields(args, "arguments"))}
+    else:
+        for tool in named:
+            yield {**base, "tool_name": tool, "tool_input": dict(args)}
 
 
 def agy_say(verdict: core.Verdict) -> dict:

@@ -12,6 +12,7 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import time
 from collections.abc import Iterable
@@ -48,6 +49,7 @@ def engine(monkeypatch):
 
 
 EVENT = {"hookEventName": "PreToolUse"}  # what a hook's own output has to name
+NO_ARGS = "the hook input's args is not an object"
 ASKS = json.dumps({"hookSpecificOutput": {**EVENT, "permissionDecision": "ask"}})
 
 
@@ -353,6 +355,70 @@ def test_one_agent_of_several_without_a_model_refuses_the_call(world):
     for no_model in ("inherit", " Inherit ", " "):
         data["toolCall"]["args"]["Subagents"][1] = {**one, "Model": no_model}
         refused(world.hook("agy", data), "names no model")
+
+
+def test_any_field_of_an_agent_beside_a_list_is_one_more_agent(engine):
+    data = recorded("invoke_subagent")
+    one = {"Model": "flash", "Prompt": "p", "Role": "r"}
+    for field in ("TypeName", "Prompt", "Role", "Model"):
+        data["toolCall"]["args"] = {"Subagents": [one], field: "x"}
+        assert len(calls(engine, "agy", data)) == 2, field
+    data["toolCall"]["args"] = {"Subagents": [one], "toolSummary": "x"}
+    (call,) = calls(engine, "agy", data)
+    assert call["tool_input"] == {"description": "r", "prompt": "p", "model": "flash"}
+    for model in ("", " ", "Inherit"):
+        data["toolCall"]["args"] = {"Model": model}
+        assert calls(engine, "agy", data)[0]["tool_input"] == {"description": "", "prompt": ""}
+
+
+def test_the_first_of_several_agents_is_checked_too(world):
+    settings(world.home, "require_subagent_model")
+    data = recorded("invoke_subagent")
+    data["toolCall"]["args"] = {"Subagents": [{"Prompt": "p"}, {"Prompt": "p", "Model": "flash"}]}
+    refused(world.hook("agy", data), "names no model")
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "says"),
+    [
+        ("run_command", 3, NO_ARGS),
+        ("call_mcp_tool", 3, NO_ARGS),
+        ("call_mcp_tool", {"ServerName": "s", "ToolName": "t", "Arguments": 3}, NO_ARGS),
+        ("other", [1], NO_ARGS),
+        ("invoke_subagent", {"Subagents": 3}, "the call's Subagents is not a list"),
+        ("invoke_subagent", {"Subagents": [3]}, "the hook input's subagent is not an object"),
+        (
+            "run_command",
+            {"CommandLine": "a", "command": "b"},
+            "the call gives CommandLine and command different values",
+        ),
+    ],
+)
+def test_an_antigravity_call_that_cannot_be_read_says_what(engine, name, args, says):
+    with pytest.raises(engine.core.Broken) as broken:
+        named(engine, name, args)
+    assert str(broken.value) == says
+
+
+def test_an_antigravity_call_keeps_its_folder_and_session(engine):
+    data = recorded("run_command")
+    data["toolCall"]["args"] = {"command": "ls"}  # the name Claude Code uses
+    data |= {"cwd": "/one", "workspacePaths": ["/two"]}
+    del data["rootConversationId"]
+    (call,) = calls(engine, "agy", data)
+    assert call["tool_input"]["command"] == "ls" and "agent_id" not in call
+    assert (call["cwd"], call["session_id"]) == ("/one", data["conversationId"])
+    del data["cwd"]
+    assert calls(engine, "agy", data)[0]["cwd"] == "/two"
+    assert named(engine, "a_tool_of_tomorrow", {"x": 1}) == [("a_tool_of_tomorrow", {"x": 1})]
+
+
+def test_a_copilot_write_by_claude_codes_names_reads_the_same(engine):
+    args = {"file_path": "a", "content": "t"}
+    (call,) = calls(engine, "copilot", {"tool_name": "Write", "tool_input": args})
+    assert call["tool_input"] == args
+    with pytest.raises(engine.core.Broken, match=r"^the hook input's tool input is not an object$"):
+        calls(engine, "copilot", {"tool_name": "Write", "tool_input": 3})
 
 
 def test_a_built_in_agent_is_known_however_it_is_written(engine):
@@ -902,10 +968,178 @@ def test_the_plugins_folder_is_filled_in_for_a_program_started_directly(core):
 def test_a_guard_that_runs_out_of_time_takes_its_children_with_it(core, tmp_path):
     late = tmp_path / "late"
     hook = {"type": "command", "command": f"(sleep 1; touch '{late}') & wait", "timeout": 0.2}
-    with pytest.raises(core.Broken, match="no answer"):
+    with pytest.raises(core.Broken, match=r"^a guard gave no answer in 0\.2 s$"):
         core.ask(hook, b"", os.environ, "", time.monotonic() + 9)
     time.sleep(1.2)
     assert not late.exists()
+
+
+def spec(**fields) -> dict:
+    return {"hookSpecificOutput": EVENT | fields}
+
+
+def unread(error: Exception) -> str:
+    return f"a guard's answer could not be read ({error!r})"
+
+
+SHAPE = "hookSpecificOutput is not an object, or continue is not true or false"
+NO_EVENT = "hookSpecificOutput does not name PreToolUse"
+ONLY = "a guard answered {}, which only Claude Code can {}"
+TRACEBACK = "Traceback (most recent call last):\n  File x\n\nKeyError: 1\nend"
+
+
+@pytest.mark.parametrize(
+    ("code", "out", "err", "says"),
+    [
+        (0, {"decision": "no"}, "", unread(ValueError("unknown decision 'no'"))),
+        (0, {"continue": "x"}, "", unread(TypeError(SHAPE))),
+        (0, spec(hookEventName="Stop"), "", unread(ValueError(NO_EVENT))),
+        (0, spec(permissionDecision="no"), "", unread(ValueError("unknown decision 'no'"))),
+        (0, {"reason": 3}, "", unread(TypeError("3 is not text"))),
+        (0, spec(permissionDecision="ask"), "", ONLY.format("'ask'", "act on")),
+        (0, spec(permissionDecision="defer"), "", ONLY.format("'defer'", "act on")),
+        (0, spec(updatedInput={}), "", ONLY.format("with another call", "run")),
+        (3, "", "", "a guard failed (exit 3: no message)"),
+        (3, "said", "", "a guard failed (exit 3: said)"),
+        (3, "said", TRACEBACK, "a guard failed (exit 3: KeyError: 1 end)"),
+        (3, "", "x" * 700, f"a guard failed (exit 3: {'x' * 600})"),
+    ],
+)
+def test_what_went_wrong_is_said_in_these_words(core, code, out, err, says):
+    with pytest.raises(core.Broken) as broken:
+        core.read(code, out if isinstance(out, str) else json.dumps(out), err)
+    assert str(broken.value) == says
+
+
+def test_the_refusal_for_an_error_reads_so(core):
+    start, end = "phylax: ", ", so this call could not be checked; it was not run. "
+    off = "To switch a guard off, turn its phylax option off in Claude Code's /config, "
+    off += "or run /phylax:setup there."
+    for error, path, want in (
+        (core.Broken("why"), None, f"{start}why{end}{off}"),
+        (KeyError("k"), None, f"{start}KeyError: 'k'{end}{off}"),
+        (core.Broken("why", "/f"), None, f"{start}why{end}That check is set up in /f."),
+        (core.Broken("why"), "/g", f"{start}why{end}That check is set up in /g."),
+    ):
+        assert core.failure(error, *([path] if path else [])) == ("deny", want)
+    assert core.read(2, "", "") == ("deny", "a guard refused this call and gave no reason")
+
+
+def test_a_hook_that_is_no_command_says_so(core):
+    with pytest.raises(
+        core.Broken, match=r"^a guard is not a command, which only Claude Code can run$"
+    ):
+        core.argv_of({"type": "prompt"}, "")
+
+
+def test_a_leftover_process_is_said_so(core):
+    hook = {"type": "command", "command": "sleep 5 & exit 0", "timeout": 0.5}
+    says = "^a guard ended and left a process running that holds its output$"
+    with pytest.raises(core.Broken, match=says):
+        core.ask(hook, b"", os.environ, "", time.monotonic() + 9)
+
+
+def test_an_answer_after_the_hooks_own_timeout_is_too_late(core):
+    hook = {"type": "command", "command": "sleep 0.6", "timeout": 0.1}
+    with pytest.raises(core.Broken, match=r"no answer in 0\.1 s"):
+        core.ask(hook, b"", os.environ, "", time.monotonic() + 9)
+    with pytest.raises(core.Broken, match=r"no answer in 0\.0 s"):
+        core.ask(hook, b"", os.environ, "", time.monotonic() - 9)
+
+
+def test_the_overall_limit_ends_a_guard_and_its_children(core, tmp_path):
+    late = tmp_path / "late"
+    hook = {"type": "command", "command": f"(sleep 1; touch '{late}') & wait"}
+    core.give_up_after(0.3)
+    try:
+        with pytest.raises(core.Broken, match=r"^the check ran past 0\.3 s$"):
+            core.ask(hook, b"", os.environ, "", time.monotonic() + 9)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+    time.sleep(1.2)
+    assert not late.exists()
+
+
+def test_the_overall_limit_does_not_wait_for_a_slow_guard(core, tmp_path):
+    more = tmp_path / "more.json"
+    hooks = [{"type": "command", "command": c} for c in ("exit 0", "sleep 6")]
+    more.write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": hooks}]}}))
+    script = (
+        f"import sys; sys.path.insert(0, {str(PHYLAX / 'hooks')!r})\n"
+        "import guard_core as core\n"
+        "core.give_up_after(0.7)\n"
+        "core.Guards([sys.argv[1]]).decide([{'tool_name': 'Bash'}])\n"
+    )
+    start = time.monotonic()
+    done = subprocess.run(
+        [HOOK_PYTHON, "-c", script, str(more)], capture_output=True, text=True, timeout=30
+    )
+    assert "ran past 0.7 s" in done.stderr and time.monotonic() - start < 4
+
+
+def test_each_hook_is_asked_once_and_only_about_its_own_tools(world, tmp_path):
+    log = tmp_path / "log"
+    more = tmp_path / "more.json"
+    groups = [
+        {"matcher": m, "hooks": [{"type": "command", "command": f"echo {n} >>'{log}'; exit {c}"}]}
+        for n, m, c in (("one", "Bash", 0), ("two", "*", 0), ("three", "Write", 2))
+    ]
+    more.write_text(json.dumps({"hooks": {"PreToolUse": groups}}))
+    command = f'sh "{PHYLAX}/hooks/engine_guard.sh" agy "{more}"'
+    data = agy("Bash", {"command": "ls"}, world.repo)
+    assert world.hook("agy", data, command) == ("allow", "")
+    assert sorted(log.read_text().split()) == ["one", "two"]
+
+
+def test_a_call_without_a_folder_names_none(world, tmp_path):
+    """The placeholder is empty then, and the hook runs where the engine started it."""
+    args = ["-c", 'echo "[${CLAUDE_PROJECT_DIR}] $(pwd -P)" >&2; exit 2']
+    command = hooks_file(tmp_path, command="sh", args=args)
+    for paths in (None, [], "abc", {"0": "x"}):
+        data = recorded("run_command")
+        del data["cwd"]
+        data["workspacePaths"] = paths
+        said = world.hook("agy", data, command, cwd=tmp_path)
+        assert said == ("deny", f"[] {os.path.realpath(tmp_path)}"), paths
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_job_without_a_verdict_is_an_error(core, monkeypatch):
+    def ask(hook, *_):
+        if hook:
+            raise SystemExit  # ends its thread without a word
+        return core.Verdict("allow")
+
+    monkeypatch.setattr(core, "ask", ask)
+    fine, dies = (core.Job(hook, "", b"", {}, "") for hook in ({}, {"dies": 1}))
+    assert core.run_all([fine, fine], 0.0) == [("allow", "")] * 2
+    with pytest.raises(KeyError):
+        core.run_all([fine, dies], 0.0)
+
+
+def test_options_are_found_past_other_plugins_and_a_missing_file(world):
+    path = settings(world.home, SKIP)
+    ours = json.loads(path.read_text())["pluginConfigs"]
+    off = {"options": {SKIP: False}}
+    configs = {"other@techne": off, "phylax@off": off, **ours}
+    path.write_text(json.dumps({"enabledPlugins": {"phylax@off": False}, "pluginConfigs": configs}))
+    for env in ({}, {"CLAUDE_CONFIG_DIR": str(world.home / "no such folder")}):
+        refused(world.bash("agy", BAD, **env), SKIP_WHY)
+
+
+def test_an_option_as_claude_code_exports_it(core):
+    values = {True: "true", False: "false", None: "", 0.5: "0.5", "x": "x"}
+    assert {value: core.exported(value) for value in values} == values
+
+
+def test_a_broken_list_of_guards_stops_nobody_who_switched_none_on(world, tmp_path):
+    plugin = edited(tmp_path, lambda h: None)
+    (plugin / "hooks" / "guards.json").write_text("{")
+    assert world.bash("agy", BAD) == ("allow", "")
+    data = agy("Bash", {"command": BAD}, world.repo)
+    assert world.hook("agy", data, command_of("agy", plugin)) == ("allow", "")
+    settings(world.home, SKIP)
+    refused(world.hook("agy", data, command_of("agy", plugin)), "guards.json could not be read")
 
 
 def test_a_reason_that_is_not_utf_8_still_refuses(core):
@@ -1107,6 +1341,8 @@ ANSWERS = [
     # https://code.claude.com/docs/en/hooks#exit-code-output
     ("", "allow deny deny"),
     ("all good", "allow deny deny"),
+    ("{half open", "allow deny deny"),
+    ("half open}", "allow deny deny"),
     ('["a list"]', "allow deny deny"),
     ("{}", "allow deny deny"),
     ("{no json}", "deny deny deny"),
@@ -1118,6 +1354,9 @@ ANSWERS = [
     ({"continue": "no"}, "deny deny deny"),
     ({"systemMessage": "note"}, "warn deny deny"),
     ({"systemMessage": 3}, "deny deny deny"),
+    ({"reason": 3}, "deny deny deny"),
+    ({"stopReason": 3}, "deny deny deny"),
+    ({"hookSpecificOutput": {**EVENT, "additionalContext": "note"}}, "warn deny deny"),
     ({"hookSpecificOutput": 3}, "deny deny deny"),
     ({"hookSpecificOutput": []}, "deny deny deny"),
     ({"hookSpecificOutput": {}}, "allow deny deny"),

@@ -32,7 +32,6 @@ import os
 import re
 import signal
 import subprocess
-import sys
 import threading
 import time
 from collections.abc import Iterable, Mapping
@@ -78,6 +77,12 @@ def settings_files() -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def read_json(path: str) -> dict:
+    """The JSON in PATH, as UTF-8 with or without a byte-order mark, whatever the locale."""
+    with open(path, "rb") as f:
+        return json.load(f)
+
+
 def exported(value: object) -> str:
     """An option's VALUE as Claude Code exports it."""
     if isinstance(value, bool):
@@ -91,13 +96,11 @@ def saved_options() -> dict[str, str]:
     A switch is on when either settings file has it on: an engine started from a session with
     another config folder must not lose its guards. A file that is there and cannot be read
     raises, since nothing then says which guards are off."""
-    with open(MANIFEST, encoding="utf-8") as f:
-        manifest = json.load(f)
+    manifest = read_json(MANIFEST)
     declared, saved = manifest["userConfig"], {}
     for path in settings_files():
         try:
-            with open(path, encoding="utf-8-sig") as f:
-                settings = json.load(f)
+            settings = read_json(path)
             enabled = settings.get("enabledPlugins") or {}
             for plugin, config in (settings.get("pluginConfigs") or {}).items():
                 if plugin.split("@")[0] != manifest["name"] or enabled.get(plugin) is False:
@@ -144,8 +147,7 @@ def load_guards(files: Iterable[str]) -> list[tuple[str | None, dict, str]]:
     found = []
     for path in files:
         try:
-            with open(path, encoding="utf-8-sig") as f:
-                groups = json.load(f)["hooks"]["PreToolUse"]
+            groups = read_json(path)["hooks"]["PreToolUse"]
             for group in groups:
                 matches(group.get("matcher"), "")  # raises now, whatever tool is called
             found += [
@@ -167,7 +169,7 @@ def background(hook: Mapping) -> bool:
 
 def switched_on(hook: Mapping, options: Mapping[str, str]) -> bool:
     """Whether an option that HOOK's own command tests is on. One that tests none is always on."""
-    keys = re.findall(r"CLAUDE_PLUGIN_OPTION_([A-Z_]+)", hook.get("command", ""))
+    keys = re.findall(r"CLAUDE_PLUGIN_OPTION_([A-Z_]+)", str(hook.get("command")))
     return not keys or any(options.get(key.lower()) == "true" for key in keys)
 
 
@@ -204,7 +206,7 @@ def stop(proc: subprocess.Popen) -> None:
 def ask(hook: Mapping, call: bytes, env: Mapping[str, str], cwd: str, until: float) -> Verdict:
     """HOOK's answer to CALL, asked in the folder CWD, or Broken when it gives none by UNTIL or by
     its own timeout."""
-    limit = until - time.monotonic()
+    limit = max(until - time.monotonic(), 0.0)
     if isinstance(hook.get("timeout"), (int, float)):
         limit = min(limit, hook["timeout"])
     proc = subprocess.Popen(
@@ -217,17 +219,17 @@ def ask(hook: Mapping, call: bytes, env: Mapping[str, str], cwd: str, until: flo
         start_new_session=True,
     )
     try:
-        out, err = proc.communicate(call, timeout=max(limit, 0.0))
+        out, err = proc.communicate(call, timeout=limit)
     except subprocess.TimeoutExpired:
         ended = proc.poll() is not None
         stop(proc)
         if ended:
             raise Broken("a guard ended and left a process running that holds its output") from None
-        raise Broken(f"a guard gave no answer in {max(limit, 0.0):.0f} s") from None
+        raise Broken(f"a guard gave no answer in {limit:.1f} s") from None
     except BaseException:
         stop(proc)
         raise
-    return read(proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))
+    return read(proc.returncode, out.decode(errors="replace"), err.decode(errors="replace"))
 
 
 def read(code: int, out: str, err: str) -> Verdict:
@@ -240,9 +242,9 @@ def read(code: int, out: str, err: str) -> Verdict:
             said = answer(json.loads(out))
         except (Broken, ValueError, TypeError, AttributeError) as exc:
             if code == 0:  # any other code decides by itself
-                known = isinstance(exc, Broken)
-                why = str(exc) if known else f"a guard's answer could not be read ({exc!r})"
-                raise Broken(why) from exc
+                if isinstance(exc, Broken):
+                    raise
+                raise Broken(f"a guard's answer could not be read ({exc!r})") from exc
     refused = said.kind == DENY
     if refused or code == 2:
         return Verdict(DENY, (said.reason if refused else "") or err.strip() or silent)
@@ -314,8 +316,8 @@ class Job(NamedTuple):
 
 
 def run_all(jobs: list[Job], until: float) -> list[Verdict]:
-    """Each job's verdict, all asked at once as Claude Code does."""
-    said: list[Verdict] = [Verdict(ALLOW)] * len(jobs)
+    """Each job's verdict, all asked at once as Claude Code does. A job without one is an error."""
+    said: dict[int, Verdict] = {}
 
     def one(n: int) -> None:
         job = jobs[n]
@@ -331,7 +333,7 @@ def run_all(jobs: list[Job], until: float) -> list[Verdict]:
         one(0)
     for thread in others:
         thread.join()
-    return said
+    return [said[n] for n in range(len(jobs))]
 
 
 class Guards:
@@ -386,6 +388,6 @@ def give_up_after(seconds: float) -> None:
     def late(signum: int, frame: object) -> None:
         raise Broken(f"the check ran past {seconds:g} s")
 
-    if sys.platform != "win32":
+    if hasattr(signal, "SIGALRM"):  # not on Windows
         signal.signal(signal.SIGALRM, late)
         signal.setitimer(signal.ITIMER_REAL, seconds)
