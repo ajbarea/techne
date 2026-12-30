@@ -123,7 +123,7 @@ TESTS = {"[", "[[", "test"}
 ANSWERS = {"grep", "egrep", "fgrep", "rg", "ls", "cd", "which", "type", "find", "fd", "jq", "yq"}
 LEAVES = {"break", "continue"}
 SURE = (SHOWS - ANSWERS - TESTS) | LEAVES | {"", "true", "printf", "shopt"}
-FORGETS = {"read", "let", "unset", "mapfile", "readarray"}  # what they set is not known
+FORGETS = {"read", "unset", "mapfile", "readarray"}  # what they set is not known
 MAY_END = ANSWERS | TESTS | FORGETS  # a loop on one of these comes to an end
 REF_RE = re.compile(r"\$\{?[#!]?(\w+|\?)")
 NAME_RE = re.compile(r"[A-Za-z_]\w*")
@@ -183,6 +183,11 @@ def gh_reads(words: list[str], argv: list[str]) -> bool:
     return bool(HELP & set(argv) or (GH_READS & {*(words or [""])} and "--exit-status" not in argv))
 
 
+def refs(text: str) -> list[str]:
+    """The variables that TEXT names, in arithmetic also without a `$`."""
+    return [*REF_RE.findall(text), *(NAME_RE.findall(text) if "((" in text else ())]
+
+
 class Node:
     """What a pipeline is made of: a Simple or a Block."""
 
@@ -208,10 +213,22 @@ class Simple(Node):
         )
         text = " ".join(self.words)
         reads = self.name in TESTS | {"exit", "return"} or first[:1] == "$"
-        self.asks = REF_RE.findall(text) if reads else [first]
-        # And those it gives a value that is not known: `read x`, `((n++))`, `((n += 1))`.
-        counts = first.strip("+-") != first or self.words[1:2] == ["+="]
+        self.asks = refs(text) if reads else [first]
+        # `let n+=1`, `((n++))`, `((n += 1))`: what it gives each of its names follows from them.
+        counts = self.name == "let" or first.strip("+-") != first or self.words[1:2] == ["+="]
         self.sets = NAME_RE.findall(text) if self.name in FORGETS or counts else []
+        # The variables it gives a value, each with the text of it. A function gets `$1`, `$2`.
+        self.gives = [(str(k), word) for k, word in enumerate(self.argv[1:], 1)]
+        if self.sets:
+            self.gives = [(name, f"$(({text}))" if counts else self.name) for name in self.sets]
+        elif self.assigns or self.name in DECLARERS:
+            given = [w.partition("=") for w in self.words if "=" in w]
+            self.gives = [
+                (name[:-1], f"${{{name[:-1]}}}{value}") if name[-1:] == "+" else (name, value)
+                for name, _, value in given
+            ]
+        # Whether it may be what ends a loop that waits: a test, or a count of its turns.
+        self.bounds = self.name in TESTS or bool(self.sets) or "((" in text
         tool = Path(first).name
         if tool == "git":
             cmd = parse_git(self.argv, ANYWHERE, {})
@@ -485,9 +502,6 @@ def clock() -> Callable[[], None]:
 OK, FAIL, BAD = 0, 1, 2  # a status; BAD is the failure of what may be a check
 
 
-CHANGED = "$"  # what a variable holds after an assignment whose value is not known
-
-
 class State(NamedTuple):
     """What the commands still to come can see of those before, in one run of the line."""
 
@@ -506,11 +520,18 @@ class State(NamedTuple):
             return self.pipe
         return self.ok if name == "?" else dict(self.saved).get(name)
 
-    def value(self, text: str) -> int | str | None:
-        """What the word TEXT holds."""
-        if text.isdigit():
+    def value(self, text: str) -> int | str:
+        """What the word TEXT holds. When that is not known, it is one word for all that is made
+        from variables that hold the same."""
+        if text.isdecimal():
             return BAD if int(text) else OK
-        return self.held(text.strip("${}")) if "$" in text else text
+        if "$" not in text:
+            return text
+        held = self.held(text.strip("${}"))
+        if held is not None:
+            return held
+        known = [str(v) for v in map(self.held, refs(text)) if v is not None]
+        return max(known, default=text)
 
 
 @dataclass(frozen=True)
@@ -594,7 +615,10 @@ class Runs:
             return s._replace(ok=status if not pipeline.negated else OK if status else FAIL)
 
         if len(pipeline.members) == 1:
-            done = self.node(pipeline.members[0], pair)
+            member = pipeline.members[0]
+            done = self.node(member, pair)
+            if isinstance(member, Block) and member.kind != "(":
+                return {p.each(lambda s: ends(s, s.ok)) for p in done}  # PIPESTATUS stays
             return {p.each(lambda s: ends(s._replace(pipe=s.ok), s.ok)) for p in done}
         out = {pair.each(lambda s: s._replace(pipe=OK))}
         for member in pipeline.members:  # each in a subshell
@@ -608,7 +632,7 @@ class Runs:
             check = pair.check
             if pair.lost == pair.kept and lost != kept:
                 inner = commands([alone(m) for m in pipeline.members])
-                check = next(" ".join(c.words) for c in inner if c.may_check)
+                check = " ".join(max(inner, key=lambda c: c.may_check).words)
             pairs.add(Pair(lost, kept, check))
         return pairs
 
@@ -654,14 +678,18 @@ class Runs:
         """An arm of a `case`, or none. `case $rc in 0) ... ;; *)` takes the one for the status."""
         runs: list[Run] = [*(partial(self.items, arm) for arm in block.lists[1:]), fine]
         held = [[s.held(n) for n in block.asks] if s else [] for s in pair.both]
-        zero = [any(p in {"0", "*"} for p in arm) for arm in block.patterns]
-        other = [any(p != "0" for p in arm) for arm in block.patterns]
-        a, b = (
-            [runs[[*(other if v[0] else zero), True].index(True)]]
-            if v and isinstance(v[0], int)
-            else runs
-            for v in held
-        )
+
+        def taken(status: int) -> list[Run]:
+            """The arms that STATUS may take: a failure has another number than 0."""
+            found = []
+            for run, arm in zip(runs, block.patterns):  # noqa: B905 (3.9; the last run has none)
+                if any(p != "0" if status else p in {"0", "*"} for p in arm):
+                    found.append(run)
+                    if not status or "*" in arm:
+                        return found
+            return [*found, fine]
+
+        a, b = (taken(v[0]) if v and isinstance(v[0], int) else runs for v in held)
         if held[0] == held[1]:
             return flat(step(pair, run, run) for run in a)
         return flat(step(pair, x, y) for x, y in product(a, b))
@@ -680,7 +708,10 @@ class Runs:
         """The ends of a loop at the top of a turn. A run that has left it holds a `break`."""
         waits = block.kind in {"while", "until"}
         # `while true` or `until make a` may go on for ever.
-        endless = waits and not any(c.name in MAY_END for c in commands(block.lists[1]))
+        endless = waits and not (
+            any(c.name in MAY_END for c in commands(block.lists[1]))
+            or any(c.bounds for c in commands(block.lists[2]))
+        )
 
         def tested(s: State | None, ok: int) -> State | None:
             """S after the condition; a loop ends with the status of its body, OK."""
@@ -722,6 +753,7 @@ class Runs:
         """Run SIMPLE, whose substitutions have run."""
         if simple.name in self.functions and simple.name not in self.calls:
             self.calls.append(simple.name)
+            pair = pair.now(*self.apart(*(s and self.save(simple, s) for s in pair.both)))
             body = partial(self.items, self.functions[simple.name].lists[0])
             done = self.inside((), body, pair)
             self.calls.pop()
@@ -758,11 +790,11 @@ class Runs:
         """S after SIMPLE, and its status, None when that is not known."""
         name = simple.name
         if simple.assigns:
-            return self.save(simple.words, s), s.ok if simple.subs else OK
+            return self.save(simple, s), s.ok if simple.subs else OK
         if name in DECLARERS:
-            return self.save(simple.argv[1:], s), OK
+            return self.save(simple, s), OK
         if simple.sets:
-            return self.save([f"{n}=$" for n in simple.sets], s), None
+            return self.save(simple, s), None
         turns = simple.pipefail()
         if turns is not None:
             return s._replace(pipefail=turns), OK
@@ -783,24 +815,32 @@ class Runs:
             return s, None
         return s, OK if test[2] in (IF_FAILED if value else IF_FINE) else FAIL
 
-    def save(self, words: list[str], s: State) -> State:
-        """S after the assignments in WORDS, for the variables that a test reads."""
-        saved = dict(s.saved)
-        for word in words:
-            name, eq, text = word.partition("=")
-            name = name.removesuffix("+")
-            if eq and name in self.tracked:
-                value = s.value(text)
-                saved[name] = CHANGED if value is None else value
-        return s._replace(saved=frozenset(saved.items()))
+    def save(self, simple: Simple, s: State) -> State:
+        """S with what SIMPLE gives the variables that a test reads."""
+        given = {name: s.value(text) for name, text in simple.gives if name in self.tracked}
+        return s._replace(saved=frozenset({**dict(s.saved), **given}.items()))
+
+
+def read_by_tests(items: List) -> set[str]:
+    """The variables that a test, an `exit` or a `case` reads, and those their values are from."""
+    sources: dict[str, list[str]] = {}
+    for command in commands(items):
+        for name, text in command.gives:
+            sources.setdefault(name, []).extend(refs(text))
+    todo = [name for node in nodes(items) for name in node.asks]
+    found: set[str] = set()
+    while todo:
+        name = todo.pop()
+        if name not in found:
+            found.add(name)
+            todo += sources.get(name, ())
+    return found
 
 
 def hidden(text: str) -> dict[tuple[str, str], str]:
     """Each git and gh command of TEXT (strip_heredocs's output) that runs although a check left
     of a pipe failed, as ("git", its subcommand) or ("gh", its words), and that check."""
     whole = parse(text)
-    # The variables that a test, an `exit` or a `case` reads.
-    tracked = {n for node in nodes(whole) for n in node.asks}
-    runs = Runs(clock(), tracked)
+    runs = Runs(clock(), read_by_tests(whole))
     runs.items(whole, Pair(State(), State()))
     return runs.found

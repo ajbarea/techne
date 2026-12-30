@@ -285,6 +285,24 @@ HIDDEN = [
     "while read -r f; do check $f | tail; done <<< b && git commit -m x",
     "for i in 1 2; do [ $i = 2 ] && git commit -m x; check | tail || break; done",
     "for i in 1 2; do (break; check | tail && git commit -m x); done",
+    "(check | tail); [ ${PIPESTATUS[0]} -eq 0 ] && git commit -m x",
+    'A=a; B=b; x=$A; check | tail || x=$B; [ "$x" = "$A" ] && git commit -m x',
+    # A status passed on through another value.
+    "for t in a b; do check $t | tail; n=$((n + $?)); done; [ $n -eq 0 ] && git push",
+    "for t in a b; do check $t | tail; n=$((n | $?)); done; [ $n = 0 ] || exit 1; git push",
+    'for t in a b; do check $t | tail; a="$a $?"; done; [ "$a" = \' 0 0\' ] && git push',
+    'codes=; check | tail; codes+=$?; [ "$codes" = 0 ] && git push',
+    "bad=; check | tail || bad=x; bad+=y; [ $bad = y ] && git push",
+    "check | tail; rc=$?; fail=$rc; if [ $fail -ne 0 ]; then exit 1; fi; git commit -m x",
+    "check | tail; r1=$?; true; r2=$?; [ $((r1 + r2)) -eq 0 ] && git commit -m x",
+    "f() { check | tail; r1=$?; return $((r1 + 0)); }; f && git commit -m x",
+    "fail=0; check | tail; (( fail += $? )); [ $fail -eq 0 ] && git commit -m x",
+    "fail=0; check | tail; let fail+=$?; [ $fail -eq 0 ] && git commit -m x",
+    'ck() { [ "$1" -eq 0 ] || exit 1; }; check | tail; ck $? test; git commit -m x',
+    "ck() { [ $2 = 0 ] || exit 1; }; check | tail; rc=$?; ck test $rc; git commit -m x",
+    "check | tail; rc=$?; case $rc in 0|5) git commit -m x ;; *) exit 1 ;; esac",
+    "check | tail; case $? in 0|5) git commit -m x ;; esac",
+    "ls() { check; }; ls | tail && git push",
     "f() { break; check | tail && git commit -m x; }; for i in 1 2; do f; done",
     "for i in 1 2; do (true); break; done; break; check | tail && git commit -m x",
     "check | tail; for i in 1 2; do [ $? -eq 0 ] && git commit -m x; false; done",
@@ -386,6 +404,20 @@ SEEN = [
     'check | tail; st=("${PIPESTATUS[@]}"); [ ${st[0]} -eq 0 ] && git commit -m x',
     "while read -r f; do check $f | tail; done < a; git commit -m x",
     "check | tail; x=1 && git commit -m x",
+    'for i in 1 2; do check | tail; n="$n$?"; done; [ -n "$n" ] && echo $n; git push',
+    'check | tail; rc=$?; echo $rc; d="rc $HOME"; [ -n "$d" ] && git push',
+    'check | tail; x=$?; read -r x < a; [ "$x" != 1 ] && git push',
+    "check | tail; case $? in 0) echo a ;; 1) echo b ;; *) git push ;; esac",
+    "n=1; check | tail; case $? in 0) n=2 ;; *) n=2 ;; esac; [ $n = 2 ] && git push",
+    "check | tail; f() { true; }; [ ${PIPESTATUS[0]} -eq 0 ] && git push",
+    # PIPESTATUS after a group is that of the last pipe in it.
+    "if true; then check | tail; fi; rc=${PIPESTATUS[0]}; [ $rc -eq 0 ] && git commit -m x",
+    "{ echo a; check | tail; }; rc=${PIPESTATUS[0]}; [ $rc -eq 0 ] || exit $rc; git commit -m x",
+    "for i in 1; do check | tail; done; [ ${PIPESTATUS[0]} -eq 0 ] && git commit -m x",
+    # A wait that counts its turns ends.
+    "n=0; until check | tail; do n=$((n+1)); [ $n -ge 3 ] && break; done; git push",
+    "n=0; while true; do check | tail && break; ((n++)); ((n>=3)) && break; done; git push",
+    "while true; do check | tail && break; n=$((n+1)); case $n in 3) break ;; esac; done; git push",
     "check | tail; while false; do git add a; done && git push",
     "for i in 1 2; do (true); break; check | tail && git commit -m x; done",
     "for i in 1 2; do for j in 1; do true; done; break; check | tail && git push; done",
@@ -585,7 +617,15 @@ def test_an_alias_of_commit_is_a_commit(repo):
     assert denied(run_hook("check | tail && git ci -m x", repo, on=[PIPED]))
 
 
-@pytest.mark.parametrize("write", ["git push", "flock lock git push", "{ git add a; git push; }"])
+@pytest.mark.parametrize(
+    "write",
+    [
+        "git push",
+        "flock lock git push",
+        "{ git add a; git push; }",
+        'n=1; ls | cat; [ "$n" = 1 ] && git push',
+    ],
+)
 def test_the_message_names_the_check_and_the_write_once(repo, write):
     reason = denied(run_hook(f"make test | tail -3 && {write}", repo, on=[PIPED]))
     assert reason and reason.count("`git push` would run even when `make test` fails") == 1
