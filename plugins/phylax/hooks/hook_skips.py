@@ -1,9 +1,11 @@
 """block_skipped_hooks: whether a git command would skip the repo's git hooks.
 
-git_checks.py calls reason() on each git command it parsed while the option is on. Three ways
-count: an option of the command itself (`--no-verify`, `-n` of commit and am), a hooks folder
-other than the repo's own named for this one command (`-c core.hooksPath=`, `GIT_CONFIG_*`) or
-written with `git config` where no hook is, and a hook manager's own switch (`HUSKY=0`).
+git_checks.py calls check() on a line with a git command that may skip hooks while the option is
+on. It reads the line with command_shapes.py's lexer, as piped_gate.py does, so the words inside a
+quoted `$(...)` stay part of that one word, as in bash. Three ways count: an option of the command
+itself (`--no-verify`, `-n` of commit and am), a hooks folder other than the repo's own named for
+this one command (`-c core.hooksPath=`, `GIT_CONFIG_*`) or written with `git config` where no hook
+is, and a hook manager's own switch (`HUSKY=0`).
 tests/test_hook_skips.py holds each verdict equal to what git does in a real repository.
 
 Runs on the system python3, so it stays compatible with 3.9 (macOS's).
@@ -12,21 +14,31 @@ Runs on the system python3, so it stays compatible with 3.9 (macOS's).
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
 from git_checks import (
+    ASSIGNMENT_RE,
     COMMIT_LONG_VALUE,
     COMMIT_SHORT_ATTACHED,
     COMMIT_SHORT_VALUE,
+    DECLARERS,
     HOOKED,
     PUSH_VALUE,
     VAR_RE,
+    WRAPPERS,
     Command,
+    Guards,
+    change_dir,
     expand,
+    parse_git,
+    resolve_alias,
+    resolve_dir,
     run_git,
+    unwrap,
+    wrapper_name,
 )
+from piped_gate import Block, List, Node, Simple, commands, parse
 
 
 class Options(NamedTuple):
@@ -128,6 +140,14 @@ SWITCHES = {
     "OVERCOMMIT_DISABLE": lambda v: v not in OFF,
 }
 HOOKS_PATH = "core.hookspath"
+# The variables that tell git which repo it is in, besides GIT_CONFIG*.
+GIT_FOLDERS = {
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+}
 # What `git config core.hooksPath` often names the repo's own folder with.
 TOP_CODE = "$(git rev-parse --show-toplevel)"
 # `git config` options that take the next word as their value, and those that set nothing here:
@@ -240,9 +260,7 @@ def hooks_folder(cmd: Command, top: Path, config: list[str], env: dict[str, str]
     return os.path.realpath(out.rstrip("\n")) if out else None
 
 
-def moved(
-    cmd: Command, top: Callable[[], Path], sets: dict[str, str], env: dict[str, str]
-) -> str | None:
+def moved(cmd: Command, root: Path, sets: dict[str, str], env: dict[str, str]) -> str | None:
     """What in this one command gives git another hooks folder than the repo's own, or None."""
     config: list[str] = []
     named: set[str] = set()
@@ -257,16 +275,17 @@ def moved(
         else:
             named.add(value)
         config += [flag, setting]
-    git_env = {k: v for k, v in sets.items() if k.startswith("GIT_") or k in named}
-    overrides = [k for k in git_env if k.startswith("GIT_CONFIG")]
-    what = what or (overrides[0] if overrides else None)
+    overrides = {k: v for k, v in sets.items() if k.startswith("GIT_CONFIG")}
+    what = what or next(iter(overrides), None)
     if what is None:
         return None
-    root = top()
+    # Only what names a folder or a setting: a GIT_TRACE would make this check write its file.
+    named = {n for n in named if not n.startswith("GIT_TRACE")}
+    plain = {k: v for k, v in sets.items() if k in GIT_FOLDERS}
+    git_env = {**plain, **overrides, **{k: v for k, v in sets.items() if k in named}}
     if not root.is_dir():  # made earlier in this line: git cannot be asked there yet
         named_there = any(HOOKS_PATH in v.lower() for v in [*config, *git_env.values()])
         return f"`{what}` names a hooks folder" if named_there else None
-    plain = {k: v for k, v in git_env.items() if k not in overrides}
     own = hooks_folder(cmd, root, [], plain)
     if own is None or not holds_hook(own):
         return None  # no repo there, or one without hooks: nothing to skip
@@ -275,46 +294,171 @@ def moved(
     return f"`{what}` gives git another hooks folder than this repo's, so its hooks do not run"
 
 
-def reason(
-    cmd: Command,
-    top: Callable[[], Path],
-    sets: dict[str, str],
-    env: dict[str, str],
-    chmods: bool,
+def points_away(
+    value: str, cmd: Command, root: Path, env: dict[str, str], chmods: bool
 ) -> str | None:
-    """Why CMD skips the hooks of the repo, whose folder TOP finds, or None. SETS holds the
-    variables this command line hands git, ENV every variable known here, CHMODS whether the
-    line runs a chmod."""
-    if cmd.sub == "config":
-        value = config_sets(cmd.args)
-        if value is None:
-            return None
-        root = top()
-        here = env.get("PWD", "$(pwd)")
-        value = value.replace("$(pwd)", here)
-        if str(cmd.cwd) == here:  # not for `git -C`, whose top is another
-            value = value.replace(TOP_CODE, str(root))
-        place = os.path.expanduser(expand(value, env, unknown=None))
-        if "$" in place or "`" in place:
-            return (
-                "core.hooksPath would point at a folder this check cannot know, which may hold no "
-                "hook. Name the folder as it is"
-            )
-        if not root.is_dir() and not os.path.isabs(place) and place:
-            return None  # in a repo this line makes: what it holds cannot be seen yet
-        folder = os.path.realpath(root / place)
-        if place and (holds_hook(folder, chmods) or folder == hooks_folder(cmd, root, [], {})):
-            return None
+    """Why core.hooksPath set to VALUE in the repo at ROOT would leave it without hooks, or None.
+    CHMODS: the line runs a chmod."""
+    place = os.path.expanduser(expand(value, env, unknown=None))
+    if "$" in place or "`" in place:
         return (
-            f"core.hooksPath would point at {place!r}, which holds no hook, so git would run none; "
-            "put the hooks there in a call of its own first"
+            "core.hooksPath would point at a folder this check cannot know, which may hold no "
+            "hook. Name the folder as it is"
         )
-    word = no_verify(cmd.sub, option_words(cmd.args, env))
-    if word:
-        return f"`git {cmd.sub} {word}` skips this repo's git hooks"
-    if cmd.sub not in HOOKED:
+    if not root.is_dir() and not os.path.isabs(place) and place:
+        return None  # in a repo this line makes: what it holds cannot be seen yet
+    folder = os.path.realpath(root / place)
+    if place and (holds_hook(folder, chmods) or folder == hooks_folder(cmd, root, [], {})):
         return None
-    for name, skips in SWITCHES.items():
-        if name in sets and skips(sets[name]):
-            return f"`{name}={sets[name]}` makes the hook manager skip hooks"
-    return moved(cmd, top, sets, env)
+    return (
+        f"core.hooksPath would point at {place!r}, which holds no hook, so git would run none; "
+        "put the hooks there in a call of its own first"
+    )
+
+
+class Shell:
+    """What a line has set by the time a command runs: the folder, the variables and, of these,
+    the ones it exports, so that git gets them."""
+
+    def __init__(self, cwd: Path) -> None:
+        self.cwd = cwd
+        self.env = {**os.environ, "PWD": str(cwd)}
+        self.exported: dict[str, str] = {}
+        self.dirstack: list[Path] = []
+
+    def copy(self) -> Shell:
+        """A subshell's own, whose changes end with it."""
+        new = Shell(self.cwd)
+        new.env, new.exported = dict(self.env), dict(self.exported)
+        new.dirstack = list(self.dirstack)
+        return new
+
+    def known(self, word: str) -> str:
+        """WORD with the two substitutions that name a folder here run."""
+        word = word.replace("$(pwd)", self.env["PWD"])
+        if TOP_CODE in word:
+            top = run_git(self.cwd, [], "rev-parse", "--show-toplevel")
+            word = word.replace(TOP_CODE, top.strip()) if top else word
+        return word
+
+    def assign(self, word: str) -> str:
+        """Run the assignment WORD; the variable's name."""
+        name, _, value = word.partition("=")
+        value = expand(self.known(value), self.env)
+        if name.endswith("+"):
+            name = name[:-1]
+            value = self.env.get(name, "") + value
+        self.env[name] = value
+        if name in self.exported or name in os.environ:
+            self.exported[name] = value
+        return name
+
+    def declare(self, argv: list[str]) -> None:
+        """Run ARGV, an `export`, `declare` or the like."""
+        flags = "".join(a for a in argv[1:] if a[:1] in ("-", "+"))
+        ends = "n" in flags if argv[0] == "export" else "+x" in flags
+        for word in argv[1:]:
+            name = self.assign(word) if ASSIGNMENT_RE.match(word) else word
+            if ends:
+                self.exported.pop(name, None)
+            elif name in self.env and (argv[0] == "export" or "x" in flags):
+                self.exported[name] = self.env[name]
+
+    def handed(self, ahead: list[str]) -> dict[str, str]:
+        """The variables of this line that a command gets with the words AHEAD of it: its own
+        assignments, and an `env` that drops some."""
+        out = dict(self.exported)
+        tool = ""
+        for k, word in enumerate(ahead):
+            if ASSIGNMENT_RE.match(word):
+                name, _, value = word.partition("=")
+                out[name] = expand(self.known(value), self.env)
+            elif wrapper_name(word) in WRAPPERS:
+                tool = wrapper_name(word)
+            elif tool != "env":
+                continue
+            elif word in {"-i", "--ignore-environment"}:
+                out.clear()
+            elif word in {"-u", "--unset"}:
+                out.pop(ahead[k + 1], None)
+            elif word.startswith(("-u", "--unset=")):
+                out.pop(word[2:] if word[1] == "u" else word.partition("=")[2], None)
+        return out
+
+
+class Walk:
+    """Read a parsed line in the order bash runs it, and check each git command."""
+
+    def __init__(self, guards: Guards, chmods: bool) -> None:
+        self.guards = guards
+        self.chmods = chmods
+
+    def run(self, items: List, shell: Shell) -> None:
+        for and_or in items:
+            for _, pipeline in and_or:
+                alone = len(pipeline.members) == 1
+                for node in pipeline.members:  # each member of a pipe is a subshell
+                    self.node(node, shell if alone else shell.copy())
+
+    def node(self, node: Node, shell: Shell) -> None:
+        if isinstance(node, Block):
+            shell = shell.copy() if node.subshell else shell
+            for items in node.lists:
+                self.run(items, shell)
+        elif isinstance(node, Simple):
+            for block in node.subs:
+                self.node(block, shell)
+            try:
+                self.simple(node, shell)
+            except Exception as exc:  # one broken check must not skip the next command
+                self.guards.errors.append(f"{' '.join(node.words)[:80]}: {exc}")
+
+    def simple(self, simple: Simple, shell: Shell) -> None:
+        if simple.assigns:
+            for word in simple.words:
+                shell.assign(word)
+        argv = [shell.known(w) for w in simple.argv]
+        name = Path(argv[0]).name if argv else ""
+        if name in DECLARERS:
+            shell.declare(argv)
+        elif name == "unset":
+            for var in argv[1:]:
+                shell.exported.pop(var, None)
+        elif name in {"cd", "pushd", "popd"}:
+            shell.cwd = change_dir(argv, shell.cwd, shell.env, shell.dirstack)
+        elif name == "git":
+            cwd = shell.cwd
+            for target in unwrap(simple.words)[1]:  # `env -C DIR`
+                cwd = resolve_dir(cwd, target, shell.env)
+            cmd = parse_git(argv, cwd, shell.env)
+            if cmd is not None:
+                ahead = simple.words[: len(simple.words) - len(argv)]
+                self.git(cmd, shell.handed(ahead), shell.env)
+
+    def git(self, cmd: Command, sets: dict[str, str], env: dict[str, str]) -> None:
+        resolve_alias(cmd)
+        if cmd.sub in HOOKED:
+            self.guards.deny_skipped_hooks(self.reason(cmd, sets, env), cmd)
+
+    def reason(self, cmd: Command, sets: dict[str, str], env: dict[str, str]) -> str | None:
+        """Why CMD skips the hooks of its repo, or None. SETS holds the variables this line hands
+        git, ENV every variable known here."""
+        root = (self.guards.toplevel(cmd) if cmd.cwd.is_dir() else None) or cmd.cwd
+        if cmd.sub == "config":
+            value = config_sets(cmd.args)
+            return None if value is None else points_away(value, cmd, root, env, self.chmods)
+        word = no_verify(cmd.sub, option_words(cmd.args, env))
+        if word:
+            return f"`git {cmd.sub} {word}` skips this repo's git hooks"
+        for name, skips in SWITCHES.items():
+            if name in sets and skips(sets[name]):
+                return f"`{name}={sets[name]}` makes the hook manager skip hooks"
+        return moved(cmd, root, sets, env)
+
+
+def check(guards: Guards, text: str, cwd: Path) -> None:
+    """Refuse, through GUARDS, each git command of TEXT (strip_heredocs's output), run in CWD,
+    that skips the hooks."""
+    items = parse(text)
+    chmods = any(Path(w).name == "chmod" for s in commands(items) for w in s.argv)
+    Walk(guards, chmods).run(items, Shell(cwd))

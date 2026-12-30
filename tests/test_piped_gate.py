@@ -7,21 +7,47 @@ pipe hid the failure when the write happened in the first run and not in the sec
 
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 import subprocess
+import time
 
 import pytest
-from test_git_guards import _git, denied, run_hook
+from conftest import HOOK_PYTHON, hook_env
+from test_git_guards import GUARDS, _git, denied, run_hook
 
 PIPED = "block_piped_gate"
 WRITES = ("git commit", "git push", "gh pr merge", "gh -R o/r pr merge")
-ACTS = "commit push pull merge rebase am cherry-pick revert apply fsck bisect verify-tag"
-ACTS = f"{ACTS} verify-commit".split()
+# Git and gh commands whose failure matters, and those that only read.
+ACTS = [
+    *("git commit|git push|git pull|git merge x|git rebase|git am x|git cherry-pick x|git revert x"
+      "|git apply x|git fsck|git bisect run x|git verify-tag x|git verify-commit x|git add -A"
+      "|git checkout x|git switch x|git restore x|git reset --hard|git stash|git stash pop"
+      "|git submodule update|git fetch|git clone x|git rm x|git mv a b|git tag x|git branch x"
+      "|git branch -r -d x|git worktree add x|git remote add x y|git clean -f|git config a.b c"
+      "|git notes add|git reflog expire|git made-up|git diff --check|git diff --exit-code"
+      "|git -C . add x|git branch -D x").split("|"),
+    *("gh pr create|gh pr ready 3|gh pr merge 3|gh pr checks 3|gh pr edit 3|gh run watch 3"
+      "|gh run view 3 --exit-status|gh run rerun 3|gh issue close 3|gh made up|gh pr"
+      "|gh api -X POST a/b|gh api a/b -f c=d|gh api a/b --input f|gh api -XDELETE a/b"
+      "|gh api graphql -f query=mutation{x}|gh repo clone x|gh -R o/r pr create").split("|"),
+]  # fmt: skip
+READS = [
+    *("git status|git log --oneline|git show x|git diff|git diff --stat|git blame a|git --version"
+      "|git branch|git branch -a|git branch -r --sort=x|git branch --contains x|git tag|git tag -l"
+      "|git tag --list v1|git remote|git remote -v|git remote show x|git stash list -n 3"
+      "|git stash show -p|git worktree list|git submodule|git submodule status|git notes show"
+      "|git reflog|git reflog show|git bisect log|git config --get a.b|git config get a.b"
+      "|git add --help|git commit -h|git -C . log|git ls-files x|git rev-parse HEAD").split("|"),
+    *("gh pr list|gh pr view 3|gh pr diff 3|gh pr status|gh run list|gh run view 3|gh search prs x"
+      "|gh api a/b|gh api a/b --jq .x|gh api -X GET a/b -f c=d|gh auth status|gh --version|gh"
+      "|gh api graphql -f query={x}|gh pr create --help|gh config get x").split("|"),
+]  # fmt: skip
 BIN = {
     "check": "#!/bin/sh\necho failed\nexit 1\n",
     "git": '#!/bin/sh\necho "git $*" >>"$CALLS"\n[ -z "$FAIL" ] || exit 1\n',
-    "gh": '#!/bin/sh\necho "gh $*" >>"$CALLS"\n[ "$2 $3" != "checks 3" ] && '
+    "gh": '#!/bin/sh\necho "gh $*" >>"$CALLS"\n[ -z "$FAIL" ] && [ "$2 $3" != "checks 3" ] && '
     '[ "$2" != watch ] && [ "$4" != --exit-status ]\n',
     "make": "#!/bin/sh\necho made\n",
 }
@@ -51,6 +77,18 @@ def writes(repo: pathlib.Path, line: str, *options: str) -> list[str]:
     )
     ran = calls.read_text().splitlines() if calls.exists() else []
     return [c for c in ran if c.startswith(WRITES)]
+
+
+def judged(line: str, repo: pathlib.Path) -> subprocess.CompletedProcess:
+    """The guard's run on LINE, whatever its exit code."""
+    return subprocess.run(
+        [HOOK_PYTHON, str(GUARDS)],
+        input=json.dumps({"cwd": str(repo), "tool_input": {"command": line}}),
+        capture_output=True,
+        text=True,
+        env=hook_env([PIPED]),
+        check=False,
+    )
 
 
 HIDDEN = [
@@ -97,6 +135,16 @@ HIDDEN = [
     "x=(a b) && check | tail && git commit -m x",
     "(set -o pipefail; true); check | tail && git commit -m x",
     "check | tail && git commit -F - <<'EOF'\nm && n\nEOF",
+    "FAIL=1 git checkout nosuch 2>&1 | tail -1 && git commit -m x",
+    "FAIL=1 git add -A | cat && git commit -m x",
+    "FAIL=1 gh pr create --fill | tail -1 && gh pr merge 3",
+    "x=`check | tail` && git commit -m x",
+    "for t in $(echo a); do out=$(check | tail) && git commit -m x; done",
+    "f() ( check | tail ); f && git commit -m x",
+    "function f { check | tail; }; f && git commit -m x",
+    "f() { check | tail; }; f; f && git commit -m x",
+    "check | tail && x=(a b); [ $? -eq 0 ] && git commit -m x",
+    "time -p check | tail && git commit -m x",
 ]
 SEEN = [
     "check && git commit -m x",
@@ -137,6 +185,11 @@ SEEN = [
     "t() { check | tail && git commit -m x; }",
     "[[ a == a || b == c ]] && git commit -m x",
     "x=$(( 1 | 2 )) && git commit -m x",
+    "x=(check) | cat; git commit -m x",
+    "shopt -so pipefail; shopt -uo errexit; check | tail && git commit -m x",
+    "check | tail; rc=${PIPESTATUS[0]}; [ $rc -gt 0 ] || git commit -m x",
+    "case a in b) check | tail ;; a) true ;; esac; git commit -m x",
+    "check | tail > >(cat) & git commit -m x",
 ]
 
 
@@ -159,9 +212,21 @@ def test_pipefail_switched_off_again_is_refused(repo):
     assert denied(run_hook(line, repo, on=[PIPED]))
 
 
-@pytest.mark.parametrize("sub", sorted(ACTS))
-def test_a_git_command_that_writes_counts_as_a_check(repo, sub):
-    assert denied(run_hook(f"git {sub} x | tail && git push", repo, on=[PIPED]))
+@pytest.mark.parametrize("command", ACTS)
+def test_a_git_or_gh_command_that_changes_or_checks_something_counts(repo, command):
+    line = f"FAIL=1 {command} 2>&1 | tail -1 && git push"
+    assert len(writes(repo, line)) > len(writes(repo, line, "-o", "pipefail"))
+    assert denied(run_hook(line, repo, on=[PIPED]))
+
+
+@pytest.mark.parametrize("command", READS)
+def test_a_git_or_gh_command_that_only_reads_is_no_check(repo, command):
+    assert run_hook(f"{command} | tail -1 && git push", repo, on=[PIPED]) is None
+
+
+@pytest.mark.parametrize("command", ["sed -i s/a/b/ f", "sort -uo f f", "awk -i inplace 1 f"])
+def test_a_text_command_that_writes_its_file_counts(repo, command):
+    assert denied(run_hook(f"{command} | tail -1 && git push", repo, on=[PIPED]))
 
 
 @pytest.mark.parametrize("write", ["git push --dry-run", "git push -n o x", "git commit --help"])
@@ -195,10 +260,30 @@ def test_the_option_and_the_repo_switch_turn_it_off(repo):
     assert run_hook(line, repo, on=[PIPED]) is None
 
 
-def test_a_long_script_is_read_in_time(repo):
-    import time
+PIECE = "make a | tail; "
+LONG = {
+    "a pipe a line": PIECE * 4000 + "git commit -m x",
+    "a gate a line": "make a | tail && git add a\n" * 4000 + "git commit -m x",
+    "a variable a pipe": "make a | tail; rc=$?; " * 2000 + "git commit -m x",
+    "an open quote": 'git commit -m "' + "a word (of $(many; " * 10000,
+    "an open quote and a pipe": "make a | tail; git commit -m '" + "a (b) [[ | c\n" * 15000,
+    "a long message": 'make a | tail; git commit -m "' + "a word | " * 22000 + '"',
+    "many substitutions": 'make a | tail; git commit -m "' + "$(date) " * 5000 + '"',
+}
 
-    line = "check | tail && git add a\n" * 400 + "git commit -m x"
+
+@pytest.mark.parametrize("line", LONG.values(), ids=LONG)
+def test_a_long_line_is_judged_in_time(repo, line):
+    """The bound is many times what each takes; before, the first took over 45 s."""
     start = time.monotonic()
-    assert run_hook(line, repo, on=[PIPED]) is None
-    assert time.monotonic() - start < 20
+    judged(line, repo)
+    assert time.monotonic() - start < 10
+
+
+def test_a_line_that_cannot_be_judged_in_time_is_refused(repo):
+    """Every pipe here can change what a later one sees, so each needs its own run."""
+    line = "".join(f"make a | tail; r{k}=$?; " for k in range(4000)) + "git commit -m x"
+    start = time.monotonic()
+    done = judged(line, repo)
+    assert done.returncode == 2 and "split it" in done.stderr
+    assert time.monotonic() - start < 25

@@ -141,6 +141,24 @@ SKIPS = [
     "git config core.hooksPath ../plain && git commit -m x",
     "git config core.hooksPath /dev/null && git commit -m x >/dev/null 2>&1",
     "mkdir ../fresh && chmod 755 ../fresh && git config core.hooksPath ../fresh && git commit -m x",
+    'git commit -m "$(echo "a -m b")" -n',
+    'git commit -m "$(echo "it\'s")" --no-verify -m "it\'s"',
+    'git commit -m ";" -n',
+    'git commit -m ">" -n',
+    'git commit -m "`echo "a b"`" --no-verify',
+    'echo "$(git commit -nm x)"',
+    "echo `git commit -nm x`",
+    'git config core.hooksPath "$(echo "/dev/null")" && git commit -m x',
+    "export HUSKY=0; export -n HUSKY; export HUSKY; git commit -m x",
+    "env -u CI HUSKY=0 git commit -m x",
+    "env -u HUSKY HUSKY=0 git commit -m x",
+    "export HUSKY=0; env -u CI git commit -m x",
+    "declare -gx HUSKY=0; git commit -m x",
+    'git -c core.hooksPath="$(git rev-parse --show-toplevel)/../empty" commit -m x',
+    'git -c core.hooksPath="$(pwd)/../empty" commit -m x',
+    "H=/dev/null; H+=/x; git -c core.hooksPath=$H commit -m x",
+    "cd sub && cd - >/dev/null && git -c core.hooksPath=../empty commit -m x",
+    "HUSKY=0; { export HUSKY; }; if true; then git commit -m x; fi",
 ]
 RUNS = [
     "git commit -m '--no-verify is banned'",
@@ -177,6 +195,29 @@ RUNS = [
     "HUSKY=0 true && git commit -m x",
     "SKIP= git commit -m x",
     "LEFTHOOK=1 git commit -m x",
+    'git commit -m "$(printf "fix: use find -name here")"',
+    'git commit -m "$(echo "docs: say why --no-verify is banned")"',
+    'git commit -m "$(echo "a $(echo "b --no-verify c") -n d")"',
+    'git commit -m "`echo "a --no-verify b"`"',
+    'git commit -m "${NOTHING:-"a --no-verify b"}"',
+    'git commit -m "$(echo "x; git commit -n ")"',
+    'git commit -m x -m "$(echo "a -c core.hooksPath=/dev/null b")"',
+    'git -c user.name="$(echo "a --no-verify b")" commit -m x',
+    'M="$(echo "HUSKY=0 -n")" git commit -m x',
+    'M="$(echo "a -n b")"; git commit -m "$M"',
+    'git commit -m "-n" -- c',
+    'git -c core.hooksPath="$(git rev-parse --show-toplevel)/.git/hooks" commit -m x',
+    'git -c core.hooksPath="$(pwd)/.git/hooks" commit -m x',
+    "export HUSKY=0; export -n HUSKY; git commit -m x",
+    "declare -x HUSKY=0; declare +x HUSKY; git commit -m x",
+    "export HUSKY=0; env -u HUSKY git commit -m x",
+    "export HUSKY=0; env -uHUSKY git commit -m x",
+    "export HUSKY=0; env --unset=HUSKY git commit -m x",
+    "HUSKY=0 env --unset HUSKY git commit -m x",
+    'export HUSKY=0; env -i PATH="$PATH" HOME="$HOME" GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a '
+    "GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a git commit -m x",
+    "true | export HUSKY=0; git commit -m x",
+    "echo $(export HUSKY=0); git commit -m x",
 ]
 
 
@@ -240,9 +281,27 @@ def test_every_spelling_on_every_command_is_judged_as_git_does(world, sub, optio
         "git merge -m --no-verify side",
         "git rebase -x 'make -n' side",
         "git push -o --no-verify o main",
+        'git push -o "ci.variable=$(echo "a --no-verify b")" o main',
+        'git merge -m "$(echo "a --no-verify b")" side',
+        'git tag -m "$(echo "a --no-verify b")" v1 && git push o v1',
     ],
 )
 def test_an_ordinary_command_passes(world, command):
+    assert refused(world, command) is None
+
+
+def test_the_guard_hands_git_only_the_variables_that_name_a_folder(world, tmp_path):
+    trace = tmp_path / "trace"
+    command = f"GIT_TRACE={trace} GIT_TRACE2_EVENT={trace} git -c core.hooksPath=../empty commit"
+    assert refused(world, command)
+    named = f"GIT_TRACE={trace} git --config-env=core.hooksPath=GIT_TRACE commit -m x"
+    assert refused(world, named)
+    assert not trace.exists()
+
+
+def test_the_repository_a_variable_names_is_the_one_looked_at(world):
+    world.bash("git init -q --template= ../fresh")
+    command = "GIT_DIR=../fresh/.git git -c core.hooksPath=/dev/null commit --allow-empty -m x"
     assert refused(world, command) is None
 
 
@@ -281,9 +340,12 @@ def test_a_worktree_added_without_the_hooks_is_refused(world):
     assert refused(world, command) and world.skipped(command)
 
 
-def test_the_top_of_another_repository_is_not_guessed(world):
-    command = 'git -C ../plain config core.hooksPath "$(git rev-parse --show-toplevel)/x"'
-    assert "cannot know" in (refused(world, command) or "")
+def test_the_top_is_the_one_of_the_folder_the_line_is_in(world):
+    world.bash("git init -q ../fresh")
+    top = '"$(git rev-parse --show-toplevel)/../good"'
+    assert refused(world, f"git -C ../fresh config core.hooksPath {top}") is None
+    reason = refused(world, f"cd ../empty; git -C ../fresh config core.hooksPath {top}")
+    assert reason and "cannot know" in reason
 
 
 def test_setting_the_folder_git_reads_already_changes_nothing(world, tmp_path):

@@ -345,8 +345,9 @@ REF_MOVERS = {
 }
 
 
-# The commands githooks(5) names a hook of the repo for: block_skipped_hooks checks these and
-# `git config`. Any other (`git status`, a clone, whose repo has no hooks yet) skips none.
+# The commands githooks(5) names a hook of the repo for, and `git config`, which can name another
+# hooks folder: block_skipped_hooks checks these. Any other (`git status`, a clone, whose repo has
+# no hooks yet) skips none.
 HOOKED = {
     "commit",
     "am",
@@ -360,6 +361,7 @@ HOOKED = {
     "checkout",
     "switch",
     "worktree",
+    "config",
 }
 
 
@@ -773,6 +775,26 @@ def resolve_dir(cwd: Path, target: str, env: dict[str, str]) -> Path:
     return Path(os.path.normpath(cwd / expanded))
 
 
+def change_dir(argv: list[str], cwd: Path, env: dict[str, str], dirstack: list[Path]) -> Path:
+    """The folder after ARGV, a `cd`, `pushd` or `popd` run in CWD; ENV and DIRSTACK follow."""
+    name = Path(argv[0]).name
+    args = [a for a in argv[1:] if a not in CD_FLAGS]
+    args = args[1:] if args[:1] == ["--"] else args
+    old = cwd
+    if name == "popd":
+        cwd = dirstack.pop() if dirstack else cwd
+    elif args[:1] == ["-"]:
+        cwd = Path(env.get("OLDPWD", str(cwd)))
+    elif name == "pushd" and not args:
+        return cwd
+    else:
+        cwd = resolve_dir(cwd, args[0] if args else "~", env)
+    if name == "pushd":
+        dirstack.append(old)
+    env["OLDPWD"], env["PWD"] = str(old), str(cwd)
+    return cwd
+
+
 def read_message_file(path: str, cwd: Path) -> str | None:
     target = Path(os.path.expanduser(path))
     if not target.is_absolute():
@@ -1093,6 +1115,14 @@ def gh_words(argv: list[str]) -> tuple[list[str], list[int], str | None]:
     return words, at, unknown
 
 
+def in_place(prog: str, args: list[str]) -> bool:
+    """Whether ARGS make the reader PROG write the files it names (`sed -i`, `sort -o`)."""
+    short, long = IN_PLACE.get(prog, ("", ""))
+    return bool(short) and any(
+        a.startswith(long) or (a[:1] == "-" and a[1:2] != "-" and short in a[1:]) for a in args
+    )
+
+
 class Verdict:
     def __init__(self, agy: bool = False) -> None:
         self.denies: list[str] = []
@@ -1147,12 +1177,10 @@ class Guards:
         self.created_scratch: list[str] = []
         self.writer_text = ""
         self.errors: list[str] = []
-        # The variables this command line gives the git command being checked.
-        self.sets: dict[str, str] = {}
+        # Whether a git command seen so far runs hooks or may move their folder.
+        self.hooked = False
         # piped_gate.hidden(): the commands a check's lost status lets run, and that check.
         self.hidden: dict[tuple[str, str], str] = {}
-        # Whether some command of this line is a chmod, which may make a hook executable.
-        self.chmods = False
         self.verdict = Verdict()
         self._repo_off: dict[tuple[str, tuple[str, ...]], set[str]] = {}
 
@@ -1472,15 +1500,7 @@ class Guards:
         )
         self.verdict.deny(SECRETS, why)
 
-    def check_skipped_hooks(self, cmd: Command, env: dict[str, str]) -> None:
-        if not option_on(SKIPPED) or (cmd.sub not in HOOKED and cmd.sub != "config"):
-            return
-        import hook_skips
-
-        def top() -> Path:
-            return (self.toplevel(cmd) if cmd.cwd.is_dir() else None) or cmd.cwd
-
-        why = hook_skips.reason(cmd, top, self.sets, env, self.chmods)
+    def deny_skipped_hooks(self, why: str | None, cmd: Command) -> None:
         if why and self.enabled(SKIPPED, cmd):
             self.verdict.deny(
                 SKIPPED,
@@ -1539,23 +1559,20 @@ class Guards:
                 if Path(tok).name in WRITERS:  # also inside `<(printf ...)`
                     self.writer_text += "\n" + "\n".join(groups[k][j + 1 :])
                     break
-            self.chmods = self.chmods or any(Path(w).name == "chmod" for w in argv)
         env = {**os.environ, "PWD": str(cwd)}
         # Each variable as written before its heredocs are filled in and its files read,
         # for the body check alone (`raw_value`); `env` holds what bash would.
         raw: dict[str, str] = {}
-        stack: list[tuple[Path, dict[str, str], dict[str, str], dict[str, str]]] = []
-        # What this command line exports, so its later commands get it.
-        exported: dict[str, str] = {}
+        stack: list[tuple[Path, dict[str, str], dict[str, str]]] = []
         dirstack: list[Path] = []
         for k, (argv, chdirs) in enumerate(unwrapped):
             group = groups[k]
             if group == [PUSH]:
-                stack.append((cwd, dict(env), dict(raw), dict(exported)))
+                stack.append((cwd, dict(env), dict(raw)))
                 continue
             if group == [POP]:
                 if stack:
-                    cwd, env, raw, exported = stack.pop()
+                    cwd, env, raw = stack.pop()
                 continue
             words = group[group[0] in DECLARERS :] if group else []
             if words and all(ASSIGNMENT_RE.match(t) for t in words):
@@ -1573,42 +1590,17 @@ class Guards:
                     written = held + written
                     raw[name] = written
                     env[name] = self.fill(written)
-                    if group[0] == "export" or name in exported or name in os.environ:
-                        exported[name] = env[name]
                 continue
             if not argv:
                 continue
             name = Path(argv[0]).name
-            if name == "export" or (name in DECLARERS and "-x" in argv):
-                for word in argv[1:]:  # `export NAME`, of a variable set before, or NAME=VALUE
-                    var, eq, value = word.partition("=")
-                    if eq:
-                        env[var] = expand(value, env)
-                    if var in env:
-                        exported[var] = env[var]
-            elif name == "unset":
-                for a in argv[1:]:
-                    exported.pop(a, None)
             if name not in {"git", "gh"}:
                 self.note_created(group, argv, cwd)
             run_cwd = cwd
             for target in chdirs:
                 run_cwd = resolve_dir(run_cwd, target, env)
             if name in {"cd", "pushd", "popd"}:
-                args = [a for a in argv[1:] if a not in CD_FLAGS]
-                args = args[1:] if args[:1] == ["--"] else args
-                old = cwd
-                if name == "popd":
-                    cwd = dirstack.pop() if dirstack else cwd
-                elif args[:1] == ["-"]:
-                    cwd = Path(env.get("OLDPWD", str(cwd)))
-                elif name == "pushd" and not args:
-                    continue
-                else:
-                    cwd = resolve_dir(cwd, args[0] if args else "~", env)
-                if name == "pushd":
-                    dirstack.append(old)
-                env["OLDPWD"], env["PWD"] = str(old), str(cwd)
+                cwd = change_dir(argv, cwd, env, dirstack)
                 continue
             self.stdin_heredoc = stdin_heredoc(group)
             self.stdin_other = stdin_redirect(group)
@@ -1630,10 +1622,6 @@ class Guards:
                 and self.stdin_other[1][:1] in {"<", "&", "("}
             )
             self.raw = raw
-            plain = drop_redirections(group)
-            ahead = [t.partition("=") for t in plain[: len(plain) - len(argv)]]
-            here = {n: expand(v, env) for n, eq, v in ahead if ASSIGNMENT_RE.match(n + eq)}
-            self.sets = {**exported, **here}
             try:
                 if name == "git":
                     self.check_git(argv, run_cwd, env)
@@ -1677,12 +1665,7 @@ class Guards:
         than a plain reader or a writer `note_written` follows: each of those files'
         text is unknown from here on."""
         prog = Path(argv[0]).name if argv else ""
-        short, long = IN_PLACE.get(prog, ("", ""))
-        in_place = bool(short) and any(
-            a.startswith(long) or (a[:1] == "-" and a[1:2] != "-" and short in a[1:])
-            for a in argv[1:]
-        )
-        if (prog in READERS or prog in IN_PLACE) and not in_place:
+        if (prog in READERS or prog in IN_PLACE) and not in_place(prog, argv[1:]):
             return
         if prog in CREATORS or prog in {"cd", "pushd", "popd"}:
             return
@@ -1710,7 +1693,7 @@ class Guards:
             return
         typed = cmd.sub
         resolve_alias(cmd)
-        self.check_skipped_hooks(cmd, env)
+        self.hooked = self.hooked or cmd.sub in HOOKED
         if cmd.sub in {"commit", "push"}:
             self.check_piped_gate(("git", typed), f"git {cmd.sub}", cmd)
         if cmd.sub in ADD_SUBCOMMANDS:
@@ -2166,6 +2149,13 @@ def check(data: dict, raw: str) -> int:
 
             guards.hidden = piped_gate.hidden(stripped)
         guards.run(split_subcommands(tokens), cwd)
+        # The tokens above end a quote at the next one, also at one inside its own `$(...)`, so
+        # this guard reads the line again. It need not when no git command can skip a hook.
+        nested = "git" in stripped and ("$(" in stripped or "`" in stripped)
+        if option_on(SKIPPED) and (guards.hooked or nested):
+            import hook_skips
+
+            hook_skips.check(guards, stripped, cwd)
     except Exception as exc:
         guards.errors.append(str(exc))
     for error in guards.errors:

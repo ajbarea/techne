@@ -6,27 +6,34 @@ bash gives a pipeline the status of its last command unless `pipefail` is on
 command_shapes.py's lexer, groups it into lists and pipelines, and for each command that may be a
 check asks: with this one failing and the rest succeeding, which git and gh commands run that would
 not run if the pipe kept its status? git_checks.py refuses a commit, a push or a merge among them.
-tests/test_piped_gate.py holds the answers equal to what bash does.
+tests/test_piped_gate.py holds the answers equal to what bash does. hook_skips.py walks the same
+parsed line.
 
 Runs on the system python3, so it stays compatible with 3.9 (macOS's).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import copy
+import time
+from collections.abc import Callable, Collection, Iterator, Sequence
 from pathlib import Path
 
-from command_shapes import Lexer, Op, Sub, command_start, peel, split_redirects
+from command_shapes import Lexer, Op, Word, command_start, peel
 from git_checks import (
     READERS,
     SEPARATOR_RE,
     VAR_RE,
     gh_words,
+    in_place,
     parse_git,
     rough_tokenize,
     wrapper_name,
 )
+from git_options import time_left
 
+# Seconds one line may take: a real one takes milliseconds.
+READ_LIMIT = 10.0
 # Commands that only show or reshape text, besides git_checks.READERS: one that fails left of a
 # pipe is no failed check.
 SHOWS = READERS | {
@@ -35,19 +42,73 @@ SHOWS = READERS | {
     "uname", "hostname", "which", "type", "history", "tee", "xxd", "od", "strings", "base64", "yq",
     ":", "cd", "set", "sleep", "export", "bat",
 }  # fmt: skip
-# git commands that write or check; any other only shows (`git log | head`).
-GIT_ACTS = {
-    "commit", "push", "pull", "merge", "rebase", "am", "cherry-pick", "revert", "apply", "fsck",
-    "verify-commit", "verify-tag", "bisect",
+# The git commands that only read, and for one that also writes, the first words after it that
+# read ("" for none; of several options, all must be here). Any other changes something or is a
+# check, and so its failure matters: an unknown one too.
+GIT_READS: dict[str, Collection[str]] = {
+    **dict.fromkeys(
+        (
+            "", "status", "log", "show", "diff", "diff-tree", "diff-index", "diff-files", "blame",
+            "annotate", "grep", "shortlog", "describe", "rev-parse", "rev-list", "name-rev",
+            "merge-base", "ls-files", "ls-tree", "ls-remote", "cat-file", "for-each-ref",
+            "show-ref", "show-branch", "whatchanged", "range-diff", "cherry", "count-objects",
+            "check-ignore", "check-attr", "var", "version", "help",
+        ),
+        (),
+    ),
+    "branch": {
+        "", "-a", "-r", "-v", "-vv", "-l", "--all", "--remotes", "--verbose", "--list",
+        "--show-current", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
+        "--sort", "--format",
+    },
+    "tag": {
+        "", "-l", "-n", "--list", "--contains", "--merged", "--points-at", "--sort", "--format",
+    },
+    "remote": {"", "-v", "--verbose", "show", "get-url"},
+    "stash": {"list", "show"},
+    "worktree": {"list"},
+    "submodule": {"", "status", "summary"},
+    "notes": {"", "list", "show"},
+    "reflog": {"", "show", "list", "exists"},
+    "bisect": {"log", "view", "visualize"},
+    "config": {"get", "list", "-l", "--list", "--get", "--get-all", "--get-regexp"},
 }  # fmt: skip
+# With one of these `git diff` is a check.
 GIT_DIFF_CHECKS = {"--check", "--exit-code", "--quiet"}
-# gh commands whose exit status is a verdict; any other only shows.
-GH_CHECKS = {("pr", "checks"), ("run", "watch"), ("pr", "merge")}
+# The gh commands that only read, by their first or their second word; `gh api` reads unless one
+# of the options after it sends something.
+GH_READS = {
+    "", "search", "status", "help", "version", "completion", "list", "view", "diff", "get",
+    "token", "item-list", "field-list",
+}  # fmt: skip
+GH_API_SENDS = ("-X", "--method", "-f", "--raw-field", "-F", "--field", "--input")
 TESTS = {"[", "[[", "test", "((", "exit", "return"}
-NO_WRITE = {"--dry-run", "--help", "-h"}
+HELP = {"--help", "-h"}
 PIPES = {"|", "|&"}
 ENDS = {";", "\n", "&"}
+ARM_ENDS = {")", ";;", ";&"}
 CLOSERS = {"then", "do", "done", "fi", "else", "elif", "esac", "}"}
+
+
+def git_reads(sub: str, args: list[str]) -> bool:
+    """Whether `git SUB ARGS` only reads, so its failure stops nothing."""
+    if HELP & set(args):
+        return True
+    if sub not in GIT_READS or (sub == "diff" and GIT_DIFF_CHECKS & set(args)):
+        return False
+    reads = GIT_READS[sub]
+    words = [a.partition("=")[0] for a in args] or [""]
+    options = [w for w in words if w[:1] == "-"] if words[0][:1] == "-" else words[:1]
+    return not reads or all(o in reads for o in options)
+
+
+def gh_reads(words: list[str], argv: list[str]) -> bool:
+    """Whether the gh command ARGV, whose subcommand is WORDS, only reads."""
+    if words[:1] == ["api"]:
+        if "graphql" in words:
+            return not any("mutation" in a for a in argv)
+        return "GET" in argv or not any(a.startswith(GH_API_SENDS) for a in argv)
+    return bool(HELP & set(argv) or (GH_READS & {*(words or [""])} and "--exit-status" not in argv))
 
 
 class Node:
@@ -60,24 +121,27 @@ class Simple(Node):
     def __init__(self, words: list[str], subs: list[Block]) -> None:
         self.subs = subs
         self.piped = False  # left of a pipe, at any depth
+        self.called = False  # in a function, so it runs where that is called
         self.words = words[command_start(words) :]
         self.argv, _, code, _ = peel(list(self.words))
         self.assigns = bool(self.words) and not self.argv and code is None
-        name = wrapper_name(self.argv[0]) if self.argv else ""
-        self.name = name or (self.argv[0] if self.argv else "")
+        first = self.argv[0] if self.argv else ""
+        self.name = wrapper_name(first) or first
         self.gate: tuple[str, str] | None = None  # the git or gh subcommand, as written
-        self.may_check = code is not None or (bool(self.argv) and name not in SHOWS)
-        if Path(self.name).name == "git":
+        self.may_check = code is not None or (
+            bool(first) and (self.name not in SHOWS or in_place(self.name, self.argv[1:]))
+        )
+        tool = Path(first).name
+        if tool == "git":
             cmd = parse_git(self.argv, Path("/"), {})
-            args = set(cmd.args) if cmd else set()
-            sub = cmd.sub if cmd else ""
-            writes = not args & NO_WRITE and not (sub == "push" and "-n" in args)
-            self.gate = ("git", sub) if writes else None
-            self.may_check = sub in GIT_ACTS or (sub == "diff" and bool(args & GIT_DIFF_CHECKS))
-        elif Path(self.name).name == "gh":
-            words = gh_words(self.argv)[0]
-            self.gate = None if NO_WRITE & set(self.argv) else ("gh", " ".join(words))
-            self.may_check = tuple(words) in GH_CHECKS or "--exit-status" in self.argv
+            sub, args = (cmd.sub, cmd.args) if cmd else ("", [])
+            self.may_check = not git_reads(sub, args)
+            dry = "--dry-run" in args or (sub == "push" and "-n" in args)
+            self.gate = ("git", sub) if self.may_check and not dry else None
+        elif tool == "gh":
+            subs_of = gh_words(self.argv)[0]
+            self.may_check = not gh_reads(subs_of, self.argv)
+            self.gate = ("gh", " ".join(subs_of)) if self.may_check else None
 
     def reads(self, saved: dict[str, bool], pipe: bool, last: bool) -> bool | None:
         """The verdict of a test of `PIPESTATUS` (PIPE: whether a member failed), of `$?` (LAST:
@@ -108,7 +172,7 @@ class Simple(Node):
 class Block(Node):
     """A `( )` (SUBSHELL), a `{ }` or a loop, `if` or `case`: the lists in it, run in order."""
 
-    def __init__(self, lists: list[List], subshell: bool = False, name: str = "") -> None:
+    def __init__(self, lists: list[List], subshell: bool, name: str = "") -> None:
         self.lists = lists
         self.subshell = subshell
         self.name = name  # of the function this defines, which runs where it is called
@@ -125,39 +189,67 @@ AndOr = list[tuple[str, Pipeline]]
 List = list[AndOr]
 
 
+def alone(node: Node) -> AndOr:
+    return [("", Pipeline([node], False))]
+
+
+def commands(items: List) -> Iterator[Simple]:
+    """Each simple command in ITEMS, those in substitutions included."""
+    nodes = [n for and_or in items for _, pipeline in and_or for n in pipeline.members]
+    for node in nodes:
+        if isinstance(node, Simple):
+            yield from commands([alone(b) for b in node.subs])
+            yield node
+        elif isinstance(node, Block):
+            for inner in node.lists:
+                yield from commands(inner)
+
+
 class Parser:
     """Group lexed tokens into lists, pipelines and commands."""
 
-    def __init__(self, tokens: list[str], subs: list[Sub]) -> None:
+    def __init__(self, tokens: Sequence[str]) -> None:
         self.tokens = tokens
-        self.subs = subs
-        self.next_sub = 0
         self.i = 0
-        self.simples: list[Simple] = []
+
+    def more(self) -> bool:
+        return self.i < len(self.tokens)
 
     def op(self) -> str:
-        tok = self.tokens[self.i] if self.i < len(self.tokens) else ""
+        """The operator here, or ""."""
+        tok = self.tokens[self.i] if self.more() else ""
         return str(tok) if isinstance(tok, Op) else ""
 
     def word(self) -> str:
-        """The unquoted word here, which may be a keyword."""
-        tok = self.tokens[self.i] if self.i < len(self.tokens) else ""
-        return "" if isinstance(tok, Op) or getattr(tok, "quoted", False) else str(tok)
+        """The unquoted word here, which may be a keyword, or ""."""
+        tok = self.tokens[self.i] if self.more() else ""
+        return str(tok) if isinstance(tok, Word) and not tok.quoted else ""
+
+    def skip(self, until: str) -> None:
+        """Move to the operator or keyword UNTIL, or to the end."""
+        while self.more() and until not in (self.op(), self.word()):
+            self.i += 1
 
     def lines(self) -> None:
         while self.op() == "\n":
             self.i += 1
 
+    def line(self) -> List:
+        """All of it, past a closer that closes nothing."""
+        out: List = []
+        while self.more():
+            out += self.read_list()
+            self.i += 1
+        return out
+
     def read_list(self) -> List:
         """The list up to what closes it: a `)`, a `;;` or a closing keyword."""
         out: List = []
-        while self.i < len(self.tokens):
+        while self.more() and self.op() not in ARM_ENDS and self.word() not in CLOSERS:
             if self.op() in ENDS:
                 self.i += 1
-                continue
-            if self.op() in {")", ";;", ";&"} or self.word() in CLOSERS:
-                break
-            out.append(self.and_or())
+            else:
+                out.append(self.and_or())
         return out
 
     def and_or(self) -> AndOr:
@@ -171,15 +263,12 @@ class Parser:
 
     def pipeline(self) -> Pipeline:
         negated = False
-        while self.word() in {"!", "time"}:
+        while self.word() in {"!", "time", "-p"}:  # `time -p`
             negated ^= self.word() == "!"
             self.i += 1
-            if self.word() == "-p":
-                self.i += 1
-        first = len(self.simples)
         members = [self.command()]
         while self.op() in PIPES:
-            for simple in self.simples[first:]:
+            for simple in commands([alone(members[-1])]):
                 simple.piped = True
             self.i += 1
             self.lines()
@@ -188,25 +277,18 @@ class Parser:
 
     def command(self) -> Node:
         word = self.word()
-        if self.op() == "(":
+        if self.op() == "(" or word == "{":
             self.i += 1
-            return self.close(Block([self.read_list()], subshell=True))
-        if word == "{":
-            self.i += 1
-            return self.close(Block([self.read_list()]))
+            return self.close([self.read_list()], subshell=word != "{")
         if word in {"if", "while", "until", "for", "select"}:
-            if word in {"for", "select"}:  # its header runs nothing
-                while self.i < len(self.tokens) and self.word() != "do":
-                    self.i += 1
-            lists = []
-            while self.i < len(self.tokens) and self.word() not in {"fi", "done"}:
-                before = self.i
+            start = self.i
+            if word in {"for", "select"}:
+                self.skip("do")
+            lists = self.run_in(start)
+            while self.more() and self.word() not in {"fi", "done"}:
                 self.i += 1  # `if`, `then`, `do` and the like
                 lists.append(self.read_list())
-                if self.op() in {")", ";;", ";&"}:  # closes something outside: broken syntax
-                    self.i = max(self.i, before + 1)
-                    return Block(lists)
-            return self.close(Block(lists))
+            return self.close(lists)
         if word == "case":
             return self.case()
         if word == "function":
@@ -214,96 +296,129 @@ class Parser:
             return self.function()
         return self.simple()
 
-    def close(self, block: Block) -> Block:
+    def close(self, lists: list[List], subshell: bool = False) -> Block:
         """Step over the closing word or `)` and the redirections after it."""
         self.i += 1
         while "<" in self.op() or ">" in self.op():
             self.i += 2
-        return block
+        return Block(lists, subshell)
+
+    def run_in(self, start: int) -> list[List]:
+        """The substitutions in the tokens from START to here, as lists."""
+        return [[alone(b) for b in substitutions(self.tokens[start : self.i])]]
 
     def case(self) -> Block:
-        while self.i < len(self.tokens) and self.word() != "in":
-            self.i += 1
+        start = self.i
+        self.skip("in")
+        lists = self.run_in(start)
         self.i += 1
-        lists = []
-        while self.i < len(self.tokens):
-            if self.op() in {"\n", ";;", ";&", "("}:
+        while True:
+            while self.op():
                 self.i += 1
-            elif self.word() == "esac":
-                break
-            else:
-                while self.i < len(self.tokens) and self.op() != ")":  # the pattern
-                    self.i += 1
-                self.i += 1
-                lists.append(self.read_list())
-        return self.close(Block(lists))
+            if not self.more() or self.word() == "esac":
+                return self.close(lists)
+            self.skip(")")  # the pattern
+            self.i += 1
+            lists.append(self.read_list())
 
     def function(self) -> Block:
         """`NAME () BODY`, from its name."""
         name = self.word()
         self.i += 1
-        while self.op() in {"(", ")", "\n"}:
-            self.i += 1
-        body = self.command()
-        return Block([[[("", Pipeline([body], False))]]], name=name)
+        if self.op() == "(":
+            self.i += 2
+        self.lines()
+        body = [alone(self.command())]
+        for simple in commands(body):
+            simple.called = True
+        return Block([body], False, name)
 
     def simple(self) -> Node:
         start = self.i
+        words: list[str] = []
         if self.word() == "[[":  # `&&` and `(` in it are the test's own
-            while self.i < len(self.tokens) and self.word() != "]]":
-                self.i += 1
-        while self.i < len(self.tokens):
+            self.skip("]]")
+            words = [w for w in self.tokens[start : self.i] if isinstance(w, Word)]
+        while self.more():
             op = self.op()
             if op == "(":
                 if self.i == start + 1 and self.tokens[self.i + 1 : self.i + 2] == [")"]:
                     self.i = start
                     return self.function()
-                while self.i < len(self.tokens) and self.op() != ")":  # an array, `x=(a b)`
-                    self.i += 1
-            elif op and "<" not in op and ">" not in op:
+                self.skip(")")  # an array, `x=(a b)`
+            elif "<" in op or ">" in op:
+                self.i += 1  # and its target
+            elif op:
                 break
+            else:
+                words.append(self.tokens[self.i])
             self.i += 1
         self.i = max(self.i, start + 1)  # a stray operator is stepped over
-        found = self.tokens[start : self.i]
-        words = [w for w in split_redirects(found)[0] if not isinstance(w, Op)]
-        simple = Simple(words, [b for w in found for b in self.substitutions(w)])
-        self.simples.append(simple)
-        return simple
+        return Simple(words, substitutions(self.tokens[start : self.i]))
 
-    def substitutions(self, word: str) -> Iterator[Block]:
-        """The code of each `$(...)` in WORD. The lexer lists them in the order of the text."""
-        while self.next_sub < len(self.subs):
-            sub = self.subs[self.next_sub]
-            if sub.tokens is not None and f"({sub.code})" not in word:
-                return
-            self.next_sub += 1
-            if sub.tokens is not None:
-                inner = Parser(sub.tokens, sub.subs)
-                yield Block([inner.read_list()], subshell=True)
-                self.simples.extend(inner.simples)
+
+def substitutions(tokens: Sequence[str]) -> list[Block]:
+    """The code of each `$(...)` and backtick string in TOKENS."""
+    subs = [s for w in tokens if isinstance(w, Word) for s in w.subs]
+    return [
+        Block([parse(s.code) if s.tokens is None else Parser(s.tokens).line()], subshell=True)
+        for s in subs
+    ]
+
+
+def parse(text: str) -> List:
+    """TEXT, strip_heredocs's output or the code of a backtick string, as a list."""
+    lexer = Lexer(text)
+    tokens = lexer.tokens()
+    if lexer.unclosed:  # read on a rough split, as the other git guards do
+        tokens = [Op(t) if SEPARATOR_RE.match(t) else Word(t) for t in rough_tokenize(text)]
+    return Parser(tokens).line()
+
+
+def clock() -> Callable[[], None]:
+    """What raises TimeoutError once this line has had its time."""
+    limit = time_left(READ_LIMIT)
+    end = time.monotonic() + limit
+
+    def tick() -> None:
+        if time.monotonic() > end:
+            raise TimeoutError(f"the line was not read in {limit:.0f} s; split it")
+
+    return tick
 
 
 class World:
     """One run of the line in which FAILS exits 1 and any other command 0. KEPT: each pipe keeps
     the status of a failed member, as under pipefail."""
 
-    def __init__(self, fails: Simple, kept: bool) -> None:
-        self.fails = fails
-        self.kept = kept
+    def __init__(self, tick: Callable[[], None]) -> None:
+        self.tick = tick
+        self.fails: Simple | None = None
+        self.kept = False
         self.pipefail = False
-        self.failed = False  # whether FAILS ran
         self.member_failed = False  # in the pipeline before, what PIPESTATUS tells
         self.last_failed = False  # and what `$?` tells
         self.functions: dict[str, Block] = {}
         self.calls: list[str] = []
         self.saved: dict[str, bool] = {}  # variables that hold such a status
-        self.ran: list[Simple] = []  # the git and gh commands run after it
+        self.failed = False  # whether FAILS ran
+        self.ran: set[Simple] = set()  # the git and gh commands run after it
+
+    def when(self, fails: Simple, kept: bool) -> World:
+        """This world so far, with FAILS failing from here on."""
+        new = copy.copy(self)
+        new.fails, new.kept, new.ran = fails, kept, set()
+        new.functions, new.saved = dict(self.functions), dict(self.saved)
+        return new
+
+    def state(self) -> tuple[object, ...]:
+        """What the commands still to come can see of those before."""
+        return self.pipefail, self.member_failed, self.last_failed, self.functions, self.saved
 
     def run_list(self, items: List) -> bool:
         """Run a list; whether its last command succeeded."""
         ok = True
         for and_or in items:
-            ok = True
             for join, pipeline in and_or:
                 if not join or ok == (join == "&&"):
                     ok = self.pipeline(pipeline)
@@ -326,16 +441,20 @@ class World:
             return self.simple(node)
         assert isinstance(node, Block)
         if node.name:
-            self.functions[node.name] = Block(node.lists)
+            self.functions[node.name] = node
             return True
+        return self.block(node)
+
+    def block(self, block: Block) -> bool:
         on = self.pipefail
-        oks = [self.run_list(items) for items in node.lists]
-        if node.subshell:
+        oks = [self.run_list(items) for items in block.lists]
+        if block.subshell:
             self.pipefail = on
         return all(oks)
 
     def simple(self, simple: Simple) -> bool:
-        inner = [self.node(block) for block in simple.subs]
+        self.tick()
+        inner = [self.block(b) for b in simple.subs]
         if simple is self.fails:
             self.failed = True
             return False
@@ -347,8 +466,7 @@ class World:
                     self.saved[name] = self.member_failed
                 elif "$?" in value:
                     self.saved[name] = self.last_failed
-            # `x=$(...)` has the status of its last substitution
-            return inner[-1] if inner else True
+            return all(inner[-1:])  # `x=$(...)` has the status of its last substitution
         turns = simple.pipefail()
         if turns is not None:
             self.pipefail = turns
@@ -357,37 +475,36 @@ class World:
             return verdict
         if simple.name in self.functions and simple.name not in self.calls:
             self.calls.append(simple.name)
-            ok = self.node(self.functions[simple.name])
+            ok = self.block(self.functions[simple.name])
             self.calls.pop()
             return ok
         if simple.gate and self.failed:
-            self.ran.append(simple)
+            self.ran.add(simple)
         return simple.name != "false"
 
 
 def hidden(text: str) -> dict[tuple[str, str], str]:
     """Each git and gh command of TEXT (strip_heredocs's output) that runs although a check left
     of a pipe failed, as ("git", its subcommand) or ("gh", its words), and that check."""
-    lexer = Lexer(text)
-    tokens = lexer.tokens()
-    if lexer.unclosed:  # read on a rough split, as the other git guards do
-        lexer.subs = []
-        tokens = [Op(t) if SEPARATOR_RE.match(t) else t for t in rough_tokenize(text)]
-    parser = Parser(tokens, lexer.subs)
-    whole: List = []
-    while parser.i < len(tokens):
-        whole += parser.read_list()
-        parser.i += 1  # past a closer that closes nothing
+    whole = parse(text)
+    gates = {s.gate for s in commands(whole) if s.gate}
     found: dict[tuple[str, str], str] = {}
-    if not any(s.gate for s in parser.simples):
-        return found
-    for simple in parser.simples:
-        if not (simple.piped and simple.may_check):
-            continue
-        lost, kept = World(simple, kept=False), World(simple, kept=True)
-        lost.run_list(whole)
-        kept.run_list(whole)
-        for gate in lost.ran:
-            if gate.gate and gate not in kept.ran:
-                found.setdefault(gate.gate, " ".join(simple.words))
+    before = World(clock())  # the line up to the item at hand, with nothing failing
+    for k, item in enumerate(whole):
+        for check in commands([item]):
+            if len(found) == len(gates):
+                return found
+            if not (check.piped and check.may_check):
+                continue
+            lost, kept = before.when(check, kept=False), before.when(check, kept=True)
+            for later in whole[k:]:
+                lost.run_list([later])
+                kept.run_list([later])
+                # Alike from here on, unless a function runs the check again.
+                if lost.state() == kept.state() and not check.called:
+                    break
+            for gate in lost.ran - kept.ran:
+                if gate.gate:
+                    found.setdefault(gate.gate, " ".join(check.words))
+        before.run_list([item])
     return found
