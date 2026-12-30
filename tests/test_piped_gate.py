@@ -58,6 +58,7 @@ READS = [
       "|git reflog -5|git reflog --date=iso -n 3|git symbolic-ref HEAD|git clean -nd"
       "|git symbolic-ref --short HEAD"
       "|git clean -f -n|git clean -e -f -n|git clean -nd -- a|git add . -n|git add . --dry-run"
+      "|git archive HEAD|git patch-id|git last-modified|git check-mailmap x|git stripspace"
       "|git reflog HEAD|git reflog main|git reflog show drop|git reflog x@{1}"
       "|git clean -n -q|git config a.b --local|git show --quiet x|git stash list --all"
       "|git clean -nfdx|git clean --dry-run|git add -n .|git add -An|git tag --no-merged x"
