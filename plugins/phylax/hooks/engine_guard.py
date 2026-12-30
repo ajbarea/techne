@@ -323,7 +323,7 @@ def judge(engine: Engine, more: list[str]) -> core.Verdict:
         checking = guards.checking
         payload = sys.stdin.buffer.read()
         if not guards.guards:
-            return core.Verdict(core.ALLOW)
+            return guards.decide([])  # allowed, whatever the input holds
         try:
             data = json.loads(payload)
         except ValueError as exc:

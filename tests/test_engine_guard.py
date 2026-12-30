@@ -385,6 +385,7 @@ def test_the_first_of_several_agents_is_checked_too(world):
         ("call_mcp_tool", 3, NO_ARGS),
         ("call_mcp_tool", {"ServerName": "s", "ToolName": "t", "Arguments": 3}, NO_ARGS),
         ("other", [1], NO_ARGS),
+        ("run_command", {"CommandLine": 3}, "the call's CommandLine is not text"),
         ("invoke_subagent", {"Subagents": 3}, "the call's Subagents is not a list"),
         ("invoke_subagent", {"Subagents": [3]}, "the hook input's subagent is not an object"),
         (
@@ -583,6 +584,7 @@ def test_an_mcp_tool_goes_by_its_name_in_claude_code(engine):
     for server, tool, want in (
         ("other", "create_draft", ["mcp__other__create_draft"]),
         ("my server.x", "a-b", ["mcp__my_server_x__a-b"]),
+        ("n\u00e9", "t", ["mcp__n___t"]),
         ("epistole", "search", ["mcp__epistole__search"]),
         ("epistole", "create_draft", ["mcp__epistole__create_draft", mail]),
         ("epistole_epistole", "create_draft", ["mcp__epistole_epistole__create_draft", mail]),
@@ -724,6 +726,12 @@ def test_a_hook_on_task_is_asked_about_a_subagent(world, tmp_path, name, tool):
             {"file_path": "a", "content": "t"},
         ),
         (
+            "create",
+            {"path": "a", "file_text": ""},
+            "Write",
+            {"file_path": "a", "content": ""},
+        ),
+        (
             "str_replace_editor",
             {"command": "view", "path": "a", "file_text": "t"},
             "Edit",
@@ -741,6 +749,11 @@ def test_a_copilot_call_in_claude_codes_form(engine, tool, args, want, given):
         "cwd": "/w",
         "tool_input": given,
     }
+
+
+def test_a_copilot_call_without_a_folder_has_none(engine):
+    (call,) = calls(engine, "copilot", {"toolName": "bash", "toolArgs": {"command": "ls"}})
+    assert call["cwd"] == ""
 
 
 def test_a_copilot_patch_gives_its_lines_and_the_file_beside_it(engine):
@@ -780,12 +793,14 @@ def test_a_copilot_read_gives_its_path_once(engine):
 
 @pytest.mark.parametrize("extra", ["old_str", "new_string", "insert_text", "input", "patch"])
 def test_a_copilot_call_that_creates_and_edits_cannot_be_read(engine, extra):
-    args = {"command": "create", "path": "a", "file_text": "t", extra: "x"}
+    args = {"command": "create", "path": "a", "file_text": "t"}
     for data in (
-        {"toolName": "str_replace_editor", "toolArgs": args},
-        {"tool_name": "Edit", "tool_input": args},
+        {"toolName": "str_replace_editor", "toolArgs": args | {extra: "x"}},
+        {"tool_name": "Edit", "tool_input": args | {extra: ""}},
     ):
-        with pytest.raises(engine.core.Broken, match="both creates a file and edits one"):
+        with pytest.raises(
+            engine.core.Broken, match=r"^the call both creates a file and edits one$"
+        ):
             list(engine.ENGINES["copilot"].calls(data, lambda tool: tool == "Edit"))
 
 

@@ -298,7 +298,7 @@ def combine(verdicts: Iterable[Verdict]) -> Verdict:
 
 def failure(error: BaseException, path: str = "") -> Verdict:
     """The refusal for a call the guards in PATH, or in the file ERROR names, could not check."""
-    path = path or getattr(error, "path", "") or GUARDS
+    path = path or (error.path if isinstance(error, Broken) else "") or GUARDS
     why = str(error) if isinstance(error, Broken) else f"{type(error).__name__}: {error}"
     way = f"That check is set up in {path}."
     if path == GUARDS:
