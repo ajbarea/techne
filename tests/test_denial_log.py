@@ -2069,3 +2069,11 @@ def test_no_valid_trace_context_writes_no_trace_fields(state, repo, tp):
     )
     (deny,) = rows(state)
     assert "trace_id" not in deny and "span_id" not in deny
+
+
+def test_text_sent_to_a_running_shell_is_not_shown(dl):
+    """engine_guard.py marks it `typed`: a password for a prompt has no shape to redact."""
+    given = {"tool_input": {"command": "correct-horse-battery"}}
+    for command in (None, "correct-horse-battery"):
+        assert dl.shown({**given, "typed": True}, command) == "[text sent to a running shell]"
+        assert dl.shown(given, command) == "correct-horse-battery"
