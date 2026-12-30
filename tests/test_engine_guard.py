@@ -636,7 +636,7 @@ def test_an_mcp_tool_goes_by_its_name_in_claude_code(engine):
         ("mcp_x", {}),
         ("read_file", {"Path": "a"}),
         ("manage_task", {"Action": "list"}),
-        ("manage_task", {"Action": "send_input", "TaskId": "t", "Input": "ls"}),
+        ("manage_task", {"Action": "send_input", "TaskId": "t", "Input": "ls\n"}),
         ("define_subagent", {}),
         ("a_tool_of_tomorrow", {"x": 1}),
     ],
@@ -664,7 +664,7 @@ def test_a_hook_for_every_tool_is_asked_about_every_antigravity_tool(world, tmp_
         ("str_replace_editor", {"command": "view", "path": "a"}),
         ("ask_user", None),
         ("ask_user", ""),
-        ("write_bash", {"shellId": "s", "input": "ls"}),
+        ("write_bash", {"shellId": "s", "input": "ls\n"}),
         ("read_bash", {"shellId": "s", "delay": 5}),
         ("github-merge", {}),
     ],
@@ -1082,7 +1082,7 @@ ANSWERED = (
     "\x04\n",
     "\x03y\n",
 )
-NOT_ANSWERS = (
+NOT_ANSWERS = (  # each sent with Enter
     "yy",
     "nq",
     "y;ls",
@@ -1107,7 +1107,7 @@ def test_an_answer_to_a_prompt_is_no_command(engine, world, tmp_path, name, tool
         return [call["tool_input"]["command"] for call in found[:-1]]
 
     assert [text for text in ANSWERED if commands(text)] == []
-    assert [text for text in NOT_ANSWERS if commands(text) != [text]] == []
+    assert [text for text in NOT_ANSWERS if commands(text + "\n") != [text + "\n"]] == []
     command = hooks_file(tmp_path, "Bash", command="echo asked >&2; exit 2")
     command = command.replace(" agy ", f" {name} ")
     assert world.hook(name, typed(name, "y\n", world.repo, tool), command) == ("allow", "")
@@ -1117,15 +1117,16 @@ def test_an_answer_to_a_prompt_is_no_command(engine, world, tmp_path, name, tool
 @pytest.mark.parametrize(("name", "tool"), SENDERS)
 def test_harmless_text_passes_every_guard_of_phylaxs(world, name, tool):
     settings(world.home, *guard_options())
-    for text in ("y\n", "echo one\necho two\n", "don't", "caf\u00e9 \U0001f600\r"):
+    for text in ("y\n", "echo one\necho two\n", "don't\n", "caf\u00e9 \U0001f600\r"):
         assert world.hook(name, typed(name, text, world.repo, tool)) == ("allow", ""), repr(text)
 
 
 @pytest.mark.parametrize("action", ["list", "status", "kill"])
-def test_antigravitys_other_task_actions_pass(world, engine, action):
+@pytest.mark.parametrize("more", [{}, {"Input": None}])
+def test_antigravitys_other_task_actions_pass(world, engine, action, more):
     settings(world.home, *guard_options())
     data = typed("agy", "", world.repo)
-    data["toolCall"]["args"] = {"Action": action, "TaskId": "git commit --no-verify"}
+    data["toolCall"]["args"] = {"Action": action, "TaskId": "git commit --no-verify"} | more
     assert world.hook("agy", data) == ("allow", "")
     (call,) = calls(engine, "agy", data)
     assert call["tool_name"] == "manage_task"
@@ -1134,7 +1135,7 @@ def test_antigravitys_other_task_actions_pass(world, engine, action):
 @pytest.mark.parametrize("action", ["list", "send_input", "SEND_INPUT", "paste"])
 def test_text_beside_any_task_action_is_read(world, action):
     settings(world.home, "block_pkill_full")
-    data = typed("agy", "pkill -f x", world.repo)
+    data = typed("agy", "pkill -f x\n", world.repo)
     data["toolCall"]["args"]["Action"] = action
     refused(world.hook("agy", data), "pkill -f")
 
@@ -1174,6 +1175,7 @@ def test_text_with_a_key_that_edits_the_line_cannot_be_read(engine, world, name,
         ("agy", {"Action": None}, "the call's Action is not text"),
         ("agy", {"Action": ["list"]}, "the call's Action is not text"),
         ("agy", {"Action": "send_input"}, "the call has no Input"),
+        ("agy", {"Action": "send_input", "Input": None}, "the call's Input is not text"),
         ("agy", {"Action": "paste"}, "the call has no Input"),
         ("agy", {"Action": "send_input", "Input": 3}, "the call's Input is not text"),
         ("agy", {"Action": "list", "Input": 3}, "the call's Input is not text"),
@@ -1198,6 +1200,41 @@ def test_typed_text_that_cannot_be_read_says_what(engine, world, name, args, say
     assert world.hook(name, data) == ("allow", "")
 
 
+UNFINISHED = (
+    "the text for the shell does not end with Enter (send whole lines, with a newline at the end)"
+)
+
+
+@pytest.mark.parametrize("name", TYPES)
+def test_text_without_enter_at_its_end_cannot_be_read(engine, world, name):
+    """The next text would go on in the same line."""
+    for text in ("ls", "ls\nls", "ls \\\n", "ls \\\\\\\r", "ls{enter}"):
+        with pytest.raises(engine.core.Broken) as broken:
+            calls(engine, name, typed(name, text, world.repo))
+        assert str(broken.value) == UNFINISHED, repr(text)
+    for text in ("ls\n", "ls\r", "ls \\\\\n", "ls \\\nls\n", "ls\n\n"):
+        assert calls(engine, name, typed(name, text, world.repo))[0]["tool_name"] == "Bash"
+    settings(world.home, "block_pkill_full")
+    refused(world.hook(name, typed(name, "pkill ", world.repo)), UNFINISHED)
+
+
+@pytest.mark.parametrize(("name", "tool"), SENDERS)
+def test_typed_text_stays_out_of_the_log(world, name, tool):
+    """Refused, or the next call after a refusal: a password for a prompt has no shape."""
+    settings(world.home, "block_pkill_full")
+    env = {"XDG_STATE_HOME": str(world.home / "state")}
+    log = world.home / "state" / "phylax" / "denied-calls.jsonl"
+    word = "correct-horse-battery"
+    refused(
+        world.hook(name, typed(name, f"pkill -f {word}\n", world.repo, tool), **env), "pkill -f"
+    )
+    assert world.hook(name, typed(name, f"{word}\n", world.repo, tool), **env) == ("allow", "")
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [row["event"] for row in rows] == ["deny", "next_call"]
+    assert {row["command"] for row in rows} == {"[text sent to a running shell]"}
+    assert word not in log.read_text() and not list(log.parent.glob("pending-denials/*"))
+
+
 def test_a_hook_on_commands_alone_gets_typed_text_as_one(world, tmp_path):
     """The fleet's own guard reads commands so: the text, and an empty folder for none."""
     script = "import json,sys; d=json.load(sys.stdin); sys.exit(repr((d['tool_name'],d['cwd'])))"
@@ -1205,7 +1242,7 @@ def test_a_hook_on_commands_alone_gets_typed_text_as_one(world, tmp_path):
     for name, tool in SENDERS:
         for matcher, asked in (("Bash", "('Bash', '')"), (tool, repr((tool, str(world.repo))))):
             command = hooks_file(tmp_path, matcher, **hook).replace(" agy ", f" {name} ")
-            refused(world.hook(name, typed(name, "ls", world.repo, tool), command), asked)
+            refused(world.hook(name, typed(name, "ls\n", world.repo, tool), command), asked)
 
 
 def test_each_engines_own_matcher_takes_the_tools_that_type():

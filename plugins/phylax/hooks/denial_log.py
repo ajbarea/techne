@@ -459,7 +459,10 @@ DECODE = codecs.getdecoder("unicode_escape")
 def shown(data: dict, command: str | None = None) -> str:
     """The call as a row shows it: COMMAND, else the command in DATA, else its whole input. An
     input is redacted as str() writes it, then again with its escapes undone: in \\nghp_... the n
-    hides where the token starts."""
+    hides where the token starts. Text sent to a running shell (engine_guard.py marks it) is not
+    shown: it may be a password for a prompt, which looks like any other word."""
+    if data.get("typed"):
+        return "[text sent to a running shell]"
     value = command_of(data) if command is None else command
     if isinstance(value, str):
         return clip(value)

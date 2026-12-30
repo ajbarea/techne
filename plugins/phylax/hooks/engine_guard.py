@@ -81,7 +81,8 @@ ANSWER = re.compile(r"y|n|yes|no|q|[0-9]*", re.I)
 
 def typed(base: Mapping, sent: str) -> Iterator[dict]:
     """SENT, text for a shell that already runs, as the command it makes there, if any. No engine
-    says which folder that shell is in, so the call names none; its project stays the session's."""
+    says which folder that shell is in, so the call names none; its project stays the session's.
+    `typed` keeps the text out of phylax's log: a password goes to a prompt the same way."""
     sent = sent.replace("\r", "\n")  # the Enter key
     if all(map(ANSWER.fullmatch, re.split(r"[\n\x03\x04]", sent))):  # with Ctrl-C and Ctrl-D
         return
@@ -90,8 +91,13 @@ def typed(base: Mapping, sent: str) -> Iterator[dict]:
             "the text for the shell holds a control key (such as Tab or an arrow) that changes "
             "its line"
         )
+    if not re.search(r"(?<!\\)(?:\\\\)*\n\Z", sent):  # a backslash before it continues the line
+        raise core.Broken(
+            "the text for the shell does not end with Enter (send whole lines, with a newline at "
+            "the end)"
+        )
     bash = {"command": sent, "run_in_background": True}  # the call ends before the command does
-    where = {"project": base["cwd"], "cwd": ""}
+    where = {"project": base["cwd"], "cwd": "", "typed": True}
     yield {**base, **where, "tool_name": "Bash", "tool_input": bash}
 
 
@@ -207,7 +213,8 @@ def agy_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
     else:
         if name == "manage_task" and "Bash" in named:
             named.remove("Bash")
-            if text(args, "Action") not in AGY_TASK_ACTIONS or "Input" in args:
+            other = text(args, "Action") in AGY_TASK_ACTIONS
+            if not other or args.get("Input") is not None:  # null is a field left out
                 yield from typed(base, text(args, "Input"))
         for tool in named:
             yield {**base, "tool_name": tool, "tool_input": dict(args)}
