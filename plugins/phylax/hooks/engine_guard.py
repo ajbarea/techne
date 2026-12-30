@@ -87,7 +87,7 @@ def typed(base: Mapping, sent: str) -> Iterator[dict]:
     sent = sent.replace("\r", "\n")  # the Enter key
     if all(map(ANSWER.fullmatch, re.split(r"[\n\x03\x04]", sent))):  # with Ctrl-C and Ctrl-D
         return
-    if re.search(r"[^\n\x20-\x7e\xa0-\U0010ffff]", sent):
+    if re.search(r"[\000-\011\013-\037\177-\237]", sent):  # C0 without the newline, DEL, C1
         raise core.Broken(
             "the text for the shell holds a control key (such as Tab or an arrow) that changes "
             "its line"

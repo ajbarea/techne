@@ -17,6 +17,7 @@ import shutil
 import signal
 import subprocess
 import time
+import unicodedata
 from collections.abc import Iterable
 
 import pytest
@@ -1143,6 +1144,16 @@ def test_text_beside_any_task_action_is_read(world, action):
 
 
 KEYS = "the text for the shell holds a control key (such as Tab or an arrow) that changes its line"
+
+
+def test_the_control_keys_are_unicodes_control_characters(engine, world):
+    for char in map(chr, [*range(0x250), 0x2028, 0xD800, 0xFFFF, 0x10FFFF]):
+        refuses = unicodedata.category(char) == "Cc" and char not in "\r\n"
+        try:
+            list(engine.typed({"cwd": str(world.repo)}, f"{char}ls\n"))
+            assert not refuses, repr(char)
+        except engine.core.Broken as broken:
+            assert refuses and str(broken) == KEYS, repr(char)
 
 
 @pytest.mark.parametrize("name", TYPES)
