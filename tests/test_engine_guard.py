@@ -290,6 +290,7 @@ def test_the_recorded_antigravity_calls_in_phylaxs_form(engine):
         "engine": "agy",
         "session_id": "00000000-0000-4000-8000-000000000001",
         "tool_use_id": "call_1",
+        "project": "/work/repo",
         "cwd": "/work/repo",
     }
     want = {
@@ -626,7 +627,9 @@ def test_a_guard_that_changes_the_call_cannot_be_followed(core):
         core.read(0, out, "")
 
 
-def test_a_guard_starts_with_the_calls_folder_and_the_plugins(core):
+def test_a_guard_starts_with_the_calls_folder_and_the_plugins(core, monkeypatch):
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", "/another/session")
+    assert "CLAUDE_PROJECT_DIR" not in core.environment({}, "")
     env = core.environment({"block_secrets": "true"}, "/w")
     assert (env["CLAUDE_PROJECT_DIR"], env["CLAUDE_PLUGIN_ROOT"]) == ("/w", core.ROOT)
     assert env["CLAUDE_PLUGIN_OPTION_BLOCK_SECRETS"] == "true"
@@ -649,21 +652,21 @@ def test_a_guard_that_runs_a_program_directly_gets_its_arguments(tmp_path, world
 
 def test_the_plugins_folder_is_filled_in_for_a_program_started_directly(core):
     hook = {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/x", "args": []}
-    assert core.argv_of(hook) == [f"{core.ROOT}/x"]
+    assert core.argv_of(hook, "") == [f"{core.ROOT}/x"]
 
 
 def test_a_guard_that_runs_out_of_time_takes_its_children_with_it(core, tmp_path):
     late = tmp_path / "late"
     hook = {"type": "command", "command": f"(sleep 1; touch '{late}') & wait", "timeout": 0.2}
     with pytest.raises(core.Broken, match="no answer"):
-        core.ask(hook, b"", os.environ, time.monotonic() + 9)
+        core.ask(hook, b"", os.environ, "", time.monotonic() + 9)
     time.sleep(1.2)
     assert not late.exists()
 
 
 def test_a_reason_that_is_not_utf_8_still_refuses(core):
     hook = {"type": "command", "command": "printf 'no\\377' >&2; printf '\\377'; exit 2"}
-    assert core.ask(hook, b"", os.environ, time.monotonic() + 9) == ("deny", "no\ufffd")
+    assert core.ask(hook, b"", os.environ, "", time.monotonic() + 9) == ("deny", "no\ufffd")
 
 
 def test_of_phylaxs_own_hooks_only_the_guards_run(core):
@@ -673,7 +676,7 @@ def test_of_phylaxs_own_hooks_only_the_guards_run(core):
         for h in g["hooks"]
     ]
     guards = [h for h in hooks if h.get("onFailure") == "block"]
-    assert [h for _, h in core.load_guards([core.GUARDS])] == guards != hooks
+    assert [h for _, h, _ in core.load_guards([core.GUARDS])] == guards != hooks
 
 
 @pytest.mark.skipif(
@@ -722,7 +725,7 @@ def test_an_engine_that_never_closes_the_input_still_gets_an_answer(world, tmp_p
 
 def test_the_time_limits_nest(core, monkeypatch):
     (options,) = load_phylax_hooks(monkeypatch, "git_options")
-    guards = [t for _, hook in core.load_guards([core.GUARDS]) for t in [hook["timeout"]]]
+    guards = [t for _, hook, _ in core.load_guards([core.GUARDS]) for t in [hook["timeout"]]]
     entries = [
         h["timeout"]
         for g in json.loads((PHYLAX / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
@@ -810,63 +813,90 @@ def test_another_hooks_file_judges_the_call_too(world, tmp_path):
     assert kind == "deny" and str(more) in why
 
 
-def test_a_hook_of_another_file_that_may_fail_only_warns_when_it_does(world, tmp_path):
-    """Its refusal counts as in Claude Code, where a hook without onFailure can refuse too."""
-    more = tmp_path / "more.json"
-    command = f'sh "{PHYLAX}/hooks/engine_guard.sh" agy "{more}"'
+def test_a_hook_of_another_file_that_fails_refuses_and_names_the_file(world, tmp_path):
+    """Whatever its onFailure says: Claude Code would let the call run on one that may fail."""
     data = agy("Bash", {"command": "ls"}, world.repo)
-    for code, want in ((0, "allow"), (2, "deny"), (1, "warn")):
-        hook = {"type": "command", "command": f"echo why >&2; exit {code}"}
-        more.write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": [hook]}]}}))
+    for code, want in ((0, "allow"), (2, "deny"), (1, "deny")):
+        command = hooks_file(tmp_path, command=f"echo why >&2; exit {code}")
         kind, why = world.hook("agy", data, command)
         assert kind == want and ("why" in why) == (code != 0)
+        assert ("more.json" in why) == (code == 1) and "/config" not in why
+
+
+def test_a_hook_that_leaves_a_process_behind_refuses(world, tmp_path):
+    data = agy("Bash", {"command": "ls"}, world.repo)
+    for code in (0, 2):
+        command = hooks_file(tmp_path, command=f"sleep 30 & exit {code}", timeout=1)
+        kind, why = world.hook("agy", data, command)
+        assert kind == "deny" and "left a process running" in why
+
+
+@pytest.mark.parametrize("form", ["shell", "exec", "args"])
+def test_a_hook_kept_in_the_project_is_found_wherever_the_call_runs(world, tmp_path, form):
+    script = world.repo / ".claude" / "hooks" / "no.sh"
+    script.parent.mkdir(parents=True)
+    script.write_text("#!/bin/sh\ngrep -q bad && { pwd >&2; exit 2; }\nexit 0\n")
+    script.chmod(0o755)
+    path = "${CLAUDE_PROJECT_DIR}/.claude/hooks/no.sh"
+    command = {
+        "shell": hooks_file(tmp_path, command=f'"{path}"'),
+        "exec": hooks_file(tmp_path, command=path, args=[]),
+        "args": hooks_file(tmp_path, command="sh", args=[path]),
+    }[form]
+    (world.repo / "sub").mkdir()
+    for folder in (None, "sub", str(tmp_path)):
+        for text, want in (("bad", "deny"), ("ls", "allow")):
+            data = agy("Bash", {"command": text}, world.repo)
+            data["toolCall"]["args"].pop("Cwd", None)
+            if folder:
+                data["toolCall"]["args"]["Cwd"] = folder
+            kind, why = world.hook("agy", data, command, CLAUDE_PROJECT_DIR="/elsewhere")
+            where = os.path.realpath(world.repo / (folder or "."))
+            assert (kind, why) == (want, where if want == "deny" else ""), (folder, text)
 
 
 DENIES = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "why"}}
 ANSWERS = [
-    # stdout, then the verdict on exit 0, 1 and 2 of a hook whose failure lets the call run, then
-    # of one whose failure blocks: https://code.claude.com/docs/en/hooks#exit-code-output
-    ("", "allow warn deny", "allow deny deny"),
-    ("all good", "allow warn deny", "allow deny deny"),
-    ('["a list"]', "allow warn deny", "allow deny deny"),
-    ("{}", "allow allow deny", "allow deny deny"),
-    ("{no json}", "warn warn deny", "deny deny deny"),
-    ({"decision": "maybe"}, "warn warn deny", "deny deny deny"),
-    ({"decision": "approve"}, "allow allow deny", "allow deny deny"),
-    ({"decision": "block", "reason": "why"}, "deny deny deny", "deny deny deny"),
-    ({"continue": False}, "deny deny deny", "deny deny deny"),
-    ({"systemMessage": "note"}, "warn warn deny", "warn deny deny"),
-    ({"systemMessage": 3}, "warn warn deny", "deny deny deny"),
-    ({"hookSpecificOutput": 3}, "warn warn deny", "deny deny deny"),
-    (DENIES, "deny deny deny", "deny deny deny"),
-    ({"hookSpecificOutput": {"permissionDecision": "deny"}}, "deny deny deny", "deny deny deny"),
-    (
-        {"hookSpecificOutput": {"permissionDecision": "allow"}},
-        "allow allow deny",
-        "allow deny deny",
-    ),
-    ({"hookSpecificOutput": {"permissionDecision": "ask"}}, "deny deny deny", "deny deny deny"),
-    ({"hookSpecificOutput": {"permissionDecision": "defer"}}, "deny deny deny", "deny deny deny"),
-    ({"hookSpecificOutput": {"permissionDecision": "no"}}, "warn warn deny", "deny deny deny"),
-    ({"hookSpecificOutput": {"updatedInput": {}}}, "deny deny deny", "deny deny deny"),
+    # stdout, then the verdict on exit 0, 1 and 2 of a hook whose failure blocks, by
+    # https://code.claude.com/docs/en/hooks#exit-code-output
+    ("", "allow deny deny"),
+    ("all good", "allow deny deny"),
+    ('["a list"]', "allow deny deny"),
+    ("{}", "allow deny deny"),
+    ("{no json}", "deny deny deny"),
+    ({"decision": "maybe"}, "deny deny deny"),
+    ({"decision": "approve"}, "allow deny deny"),
+    ({"decision": "block", "reason": "why"}, "deny deny deny"),
+    ({"continue": False}, "deny deny deny"),
+    ({"continue": True}, "allow deny deny"),
+    ({"continue": "no"}, "deny deny deny"),
+    ({"systemMessage": "note"}, "warn deny deny"),
+    ({"systemMessage": 3}, "deny deny deny"),
+    ({"hookSpecificOutput": 3}, "deny deny deny"),
+    ({"hookSpecificOutput": []}, "deny deny deny"),
+    (DENIES, "deny deny deny"),
+    ({"hookSpecificOutput": {"permissionDecision": "deny"}}, "deny deny deny"),
+    ({"hookSpecificOutput": {"permissionDecision": "allow"}}, "allow deny deny"),
+    ({"hookSpecificOutput": {"permissionDecision": "ask"}}, "deny deny deny"),
+    ({"hookSpecificOutput": {"permissionDecision": "defer"}}, "deny deny deny"),
+    ({"hookSpecificOutput": {"permissionDecision": "no"}}, "deny deny deny"),
+    ({"hookSpecificOutput": {"updatedInput": {}}}, "deny deny deny"),
 ]
 
 
-@pytest.mark.parametrize(("out", "free", "strict"), ANSWERS, ids=[str(row[0]) for row in ANSWERS])
-def test_a_hooks_answer_counts_as_in_claude_code(core, out, free, strict):
+@pytest.mark.parametrize(("out", "wants"), ANSWERS, ids=[str(row[0]) for row in ANSWERS])
+def test_a_hooks_answer_counts_as_in_claude_code(core, out, wants):
     out = out if isinstance(out, str) else json.dumps(out)
-    for extra, wants in (({}, free), ({"onFailure": "block"}, strict)):
-        for code, want in enumerate(wants.split()):
-            args = ["-c", 'printf %s "$1"; echo err >&2; exit "$2"', "sh", out, str(code)]
-            hook = {"type": "command", "command": "/bin/sh", "args": args, **extra}
-            (said,) = core.run_all(
-                [(hook, b"{}", {"PATH": os.environ["PATH"]})], time.monotonic() + 20
-            )
-            assert (said.kind, bool(said.reason)) == (want, want != "allow"), (code, extra, said)
-            if "why" in out and want == "deny" and (code == 2 or not extra):
-                assert said.reason == "why"
-            elif code == 2:
-                assert said.reason == "err"
+    for code, want in enumerate(wants.split()):
+        try:
+            said = core.read(code, out, "err")
+        except core.Broken as exc:
+            said = core.failure(exc)
+        assert (said.kind, bool(said.reason)) == (want, want != "allow"), (code, said)
+        if want == "deny" and '"why"' in out:
+            assert said.reason == "why"
+        elif code == 2:
+            assert said.reason == "err"
 
 
 def hooks_file(tmp_path, matcher=None, **hook):

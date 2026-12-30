@@ -93,6 +93,7 @@ def agy_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
         "engine": "agy",
         "session_id": root or own,
         "tool_use_id": call.get("id"),
+        "project": cwd,
         "cwd": cwd,
     }
     if root and own and root != own:

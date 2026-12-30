@@ -11,9 +11,9 @@ Code and are not run here. A guard that crashes, cannot start, answers in a form
 know or runs out of time refuses the call and names the error, whatever the engine does with a
 failed hook.
 
-Another settings file's hooks are read by Claude Code's rules too. What only Claude Code can do (put
-the call to the user, change it, run a prompt or HTTP hook, filter by `if`) refuses the call, since
-letting it run would drop the hook's answer.
+Another settings file's hooks are all guards here, whatever their onFailure says: one that fails, or
+that asks for what only Claude Code can do (put the call to the user, change it, run a prompt or
+HTTP hook, filter by `if`), refuses the call. Claude Code would let some of those calls run.
 
 The options come from Claude Code's own settings file, where /config saves them, so there is no
 second copy to fall behind: https://code.claude.com/docs/en/settings-reference#pluginconfigs
@@ -64,11 +64,6 @@ class Broken(Exception):
     """A guard gave no verdict; the text says why."""
 
 
-class Unfit(Broken):
-    """A hook asks for what only Claude Code can do. The hook did not fail, so its onFailure does
-    not count."""
-
-
 # --- the options -------------------------------------------------------------------------
 
 
@@ -113,13 +108,15 @@ def saved_options() -> dict[str, str]:
     return {key: saved.get(key, exported(f.get("default"))) for key, f in declared.items()}
 
 
-def environment(options: Mapping[str, str], cwd: str) -> dict[str, str]:
-    """A guard's environment, with OPTIONS as Claude Code exports them."""
+def environment(options: Mapping[str, str], project: str) -> dict[str, str]:
+    """A guard's environment, with OPTIONS as Claude Code exports them. PROJECT is the folder the
+    session started in, which a call that runs elsewhere does not move."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(DROP)}
     env.update({f"CLAUDE_PLUGIN_OPTION_{key.upper()}": v for key, v in options.items()})
     env["CLAUDE_PLUGIN_ROOT"] = ROOT
-    if cwd:
-        env["CLAUDE_PROJECT_DIR"] = cwd
+    env.pop("CLAUDE_PROJECT_DIR", None)
+    if project:
+        env["CLAUDE_PROJECT_DIR"] = project
     return env
 
 
@@ -136,27 +133,23 @@ def matches(matcher: str | None, tool: str) -> bool:
     return re.search(matcher, tool) is not None
 
 
-def load_guards(files: Iterable[str]) -> list[tuple[str | None, dict]]:
-    """(matcher, hook) for each PreToolUse hook in FILES. Of phylax's own, only the guards."""
+def load_guards(files: Iterable[str]) -> list[tuple[str | None, dict, str]]:
+    """(matcher, hook, file) for each PreToolUse hook in FILES. Of phylax's own, only those whose
+    failure refuses the call: the others advise Claude Code."""
     found = []
     for path in files:
         try:
-            with open(path, encoding="utf-8") as f:
+            with open(path, encoding="utf-8-sig") as f:
                 groups = json.load(f)["hooks"]["PreToolUse"]
             found += [
-                (group.get("matcher"), hook)
+                (group.get("matcher"), hook, path)
                 for group in groups
                 for hook in group["hooks"]
-                if (path != GUARDS or blocks(hook)) and not background(hook)
+                if (path != GUARDS or hook.get("onFailure") == "block") and not background(hook)
             ]
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             raise Broken(f"the guards in {path} could not be read ({exc!r})") from exc
     return found
-
-
-def blocks(hook: Mapping) -> bool:
-    """Whether HOOK's failure refuses the call. https://code.claude.com/docs/en/hooks"""
-    return hook.get("onFailure") == "block"
 
 
 def background(hook: Mapping) -> bool:
@@ -165,18 +158,20 @@ def background(hook: Mapping) -> bool:
     return hook.get("async") is True or hook.get("asyncRewake") is True
 
 
-def argv_of(hook: Mapping) -> list[str]:
+def argv_of(hook: Mapping, project: str) -> list[str]:
     """How Claude Code starts HOOK: its command in sh, or the program itself when it has args.
     https://code.claude.com/docs/en/hooks#exec-form-and-shell-form"""
     if hook.get("type") != "command" or not isinstance(hook.get("command"), str):
-        raise Unfit("a guard is not a command, which only Claude Code can run")
+        raise Broken("a guard is not a command, which only Claude Code can run")
     if hook.get("if"):
-        raise Unfit(f"a guard is for {hook['if']!r} alone, an `if` that only Claude Code reads")
+        raise Broken(f"a guard is for {hook['if']!r} alone, an `if` that only Claude Code reads")
     if hook.get("shell") not in (None, "bash"):
-        raise Unfit(f"a guard is written for {hook['shell']}, which only Claude Code starts")
+        raise Broken(f"a guard is written for {hook['shell']}, which only Claude Code starts")
     words = [hook["command"], *(hook.get("args") or [])]
     words = [str(word).replace("${CLAUDE_PLUGIN_ROOT}", ROOT) for word in words]
-    return words if "args" in hook else ["/bin/sh", "-c", words[0]]
+    if "args" not in hook:
+        return ["/bin/sh", "-c", words[0]]  # sh fills in the project folder, from the environment
+    return [word.replace("${CLAUDE_PROJECT_DIR}", project) for word in words]
 
 
 def first_lines(text: str) -> str:
@@ -193,15 +188,15 @@ def stop(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
-def ask(hook: Mapping, call: bytes, env: Mapping[str, str], until: float) -> Verdict:
-    """HOOK's answer to CALL, or Broken when it gives none by UNTIL or by its own timeout."""
+def ask(hook: Mapping, call: bytes, env: Mapping[str, str], cwd: str, until: float) -> Verdict:
+    """HOOK's answer to CALL, asked in the folder CWD, or Broken when it gives none by UNTIL or by
+    its own timeout."""
     limit = until - time.monotonic()
     if isinstance(hook.get("timeout"), (int, float)):
         limit = min(limit, hook["timeout"])
-    folder = env.get("CLAUDE_PROJECT_DIR", "")
     proc = subprocess.Popen(
-        argv_of(hook),
-        cwd=folder if os.path.isdir(folder) else None,
+        argv_of(hook, env.get("CLAUDE_PROJECT_DIR", "")),
+        cwd=cwd if os.path.isdir(cwd) else None,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -211,48 +206,48 @@ def ask(hook: Mapping, call: bytes, env: Mapping[str, str], until: float) -> Ver
     try:
         out, err = proc.communicate(call, timeout=max(limit, 0.0))
     except subprocess.TimeoutExpired:
+        ended = proc.poll() is not None
         stop(proc)
+        if ended:
+            raise Broken("a guard ended and left a process running that holds its output") from None
         raise Broken(f"a guard gave no answer in {max(limit, 0.0):.0f} s") from None
     except BaseException:
         stop(proc)
         raise
-    said = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
-    return read(proc.returncode, *said, blocks(hook))
+    return read(proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))
 
 
-def read(code: int, out: str, err: str, strict: bool = True) -> Verdict:
-    """What Claude Code takes from a hook's exit code and output; STRICT when its failure blocks.
+def read(code: int, out: str, err: str) -> Verdict:
+    """What Claude Code takes from the exit code and output of a hook whose failure blocks.
     https://code.claude.com/docs/en/hooks#exit-code-output"""
     out, silent = out.strip(), "a guard refused this call and gave no reason"
-    said, wrong = None, None
+    said = Verdict(ALLOW)
     if out.startswith("{") and out.endswith("}"):  # anything else is plain text, which says nothing
         try:
             said = answer(json.loads(out))
-        except Unfit as exc:
-            if code != 2:
-                raise
-            wrong = exc
-        except (ValueError, TypeError, AttributeError) as exc:
-            wrong = Broken(f"a guard's answer could not be read ({exc!r})")
-    if code == 2:
-        why = said.reason if said and said.kind == DENY else ""
-        return Verdict(DENY, why or err.strip() or silent)
-    if wrong:
-        raise wrong
-    if code != 0 and (strict or said is None):
+        except (Broken, ValueError, TypeError, AttributeError) as exc:
+            if code == 0:  # any other code decides by itself
+                known = isinstance(exc, Broken)
+                why = str(exc) if known else f"a guard's answer could not be read ({exc!r})"
+                raise Broken(why) from exc
+    refused = said.kind == DENY
+    if refused or code == 2:
+        return Verdict(DENY, (said.reason if refused else "") or err.strip() or silent)
+    if code != 0:
         why = first_lines(err) or first_lines(out) or "no message"
         raise Broken(f"a guard failed (exit {code}: {why})")
-    if said and said.kind == DENY:
-        return Verdict(DENY, said.reason or silent)
-    return said or Verdict(ALLOW)
+    return said
 
 
 def answer(said: dict) -> Verdict:
-    """The verdict in a hook's JSON. Raises Unfit for one that only Claude Code can carry out."""
+    """The verdict in a hook's JSON. Raises Broken for one that only Claude Code can carry out."""
     older = said.get("decision")  # the older form, which Claude Code still takes
     if older not in (None, "approve", "block"):
         raise ValueError(f"unknown decision {older!r}")
-    spec = said.get("hookSpecificOutput") or {}
+    spec, go_on = said.get("hookSpecificOutput"), said.get("continue")
+    if not isinstance(spec, (dict, type(None))) or not isinstance(go_on, (bool, type(None))):
+        raise TypeError("hookSpecificOutput is not an object, or continue is not true or false")
+    spec = spec or {}
     decision, why = spec.get("permissionDecision"), spec.get("permissionDecisionReason")
     if decision not in (None, "allow", "deny", "ask", "defer"):
         raise ValueError(f"unknown decision {decision!r}")
@@ -263,12 +258,12 @@ def answer(said: dict) -> Verdict:
     if decision == "deny":
         return Verdict(DENY, why or "")
     # A stop of the whole turn, which no other engine can do, ends this call at least.
-    if older == "block" or said.get("continue") is False:
+    if older == "block" or go_on is False:
         return Verdict(DENY, said.get("reason") or said.get("stopReason") or "")
     if decision in ("ask", "defer"):
-        raise Unfit(f"a guard answered {decision!r}, which only Claude Code can act on")
+        raise Broken(f"a guard answered {decision!r}, which only Claude Code can act on")
     if spec.get("updatedInput") is not None:
-        raise Unfit("a guard answered with another call, which only Claude Code can run")
+        raise Broken("a guard answered with another call, which only Claude Code can run")
     return Verdict(WARN, context) if context else Verdict(ALLOW)
 
 
@@ -282,28 +277,36 @@ def combine(verdicts: Iterable[Verdict]) -> Verdict:
     return Verdict(ALLOW)
 
 
-def failure(error: BaseException) -> Verdict:
-    """The refusal for a call the guards could not check."""
+def failure(error: BaseException, path: str = GUARDS) -> Verdict:
+    """The refusal for a call the guards in PATH could not check."""
     why = str(error) if isinstance(error, Broken) else f"{type(error).__name__}: {error}"
-    return Verdict(
-        DENY,
-        f"phylax: {why}, so this call could not be checked; it was not run. To switch a guard "
-        "off, turn its phylax option off in Claude Code's /config, or run /phylax:setup there.",
-    )
+    way = f"Mend that hook in {path}."
+    if path == GUARDS:
+        way = "To switch a guard off, turn its phylax option off in Claude Code's /config, or run "
+        way += "/phylax:setup there."
+    return Verdict(DENY, f"phylax: {why}, so this call could not be checked; it was not run. {way}")
 
 
-def run_all(jobs: list[tuple[Mapping, bytes, Mapping[str, str]]], until: float) -> list[Verdict]:
+class Job(NamedTuple):
+    """One hook to ask about one call."""
+
+    hook: Mapping
+    path: str  # the file that holds it
+    call: bytes
+    env: Mapping[str, str]
+    cwd: str
+
+
+def run_all(jobs: list[Job], until: float) -> list[Verdict]:
     """Each job's verdict, all asked at once as Claude Code does."""
     said: list[Verdict] = [Verdict(ALLOW)] * len(jobs)
 
     def one(n: int) -> None:
+        job = jobs[n]
         try:
-            said[n] = ask(*jobs[n], until)
+            said[n] = ask(job.hook, job.call, job.env, job.cwd, until)
         except Exception as exc:
-            said[n] = failure(exc)
-            # A hook that failed and may: Claude Code tells the user and lets the call run.
-            if not isinstance(exc, Unfit) and not blocks(jobs[n][0]):
-                said[n] = Verdict(WARN, f"phylax: another hook gave no verdict: {exc}")
+            said[n] = failure(exc, job.path)
 
     others = [threading.Thread(target=one, args=(n,), daemon=True) for n in range(1, len(jobs))]
     for thread in others:
@@ -329,15 +332,21 @@ class Guards:
 
     def cover(self, tool: str) -> bool:
         """Whether any guard reads calls to TOOL, by its name in Claude Code."""
-        return any(matches(matcher, tool) for matcher, _ in self.guards)
+        return any(matches(matcher, tool) for matcher, *_ in self.guards)
 
     def decide(self, calls: Iterable[Mapping]) -> Verdict:
-        """The verdict on CALLS, the parts of one tool call in Claude Code's form."""
+        """The verdict on CALLS, the parts of one tool call in Claude Code's form. A call's
+        `project`, when it has one, is the folder its session started in."""
         jobs = []
         for call in calls:
-            env = environment(self.options, str(call.get("cwd") or ""))
+            cwd = str(call.get("cwd") or "")
+            env = environment(self.options, str(call.get("project") or cwd))
             text = json.dumps(call).encode()
-            jobs += [(h, text, env) for m, h in self.guards if matches(m, call["tool_name"])]
+            jobs += [
+                Job(hook, path, text, env, cwd)
+                for matcher, hook, path in self.guards
+                if matches(matcher, call["tool_name"])
+            ]
         return combine(run_all(jobs, self.until))
 
 
