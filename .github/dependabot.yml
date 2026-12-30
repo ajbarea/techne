@@ -33,8 +33,11 @@ updates:
 
   - package-ecosystem: "npm"
     # The Mermaid CLI the docs-site template ships (docs_hooks/); sites take updates
-    # through the docs-site sync, so only techne's canonical copy is watched.
-    directory: "/plugins/techne/skills/docs-site/templates/shared/docs_hooks"
+    # through the docs-site sync. techne's own site holds a copy that a test keeps equal to
+    # the template's, so both change in one pull request.
+    directories:
+      - "/docs_hooks"
+      - "/plugins/techne/skills/docs-site/templates/shared/docs_hooks"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -47,6 +50,9 @@ updates:
       include: "scope"
     groups:
       mermaid:
+        patterns: ["*"]
+      mermaid-security:
+        applies-to: security-updates
         patterns: ["*"]
 
   - package-ecosystem: "github-actions"
