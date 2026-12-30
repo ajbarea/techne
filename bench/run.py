@@ -4,13 +4,13 @@ Usage: uv run python bench/run.py --out FILE [--label NAME] [--runs N] [--warmup
 
 The cases, their inputs and the sandbox they run in are tests/test_hook_latency.py's, so this and
 the latency budgets time the same commands. For each case one hyperfine call times the floor
-(`python3 -c pass`) and the hook's hooks.json command, both through `sh -c` with the case's
-input on stdin. hyperfine discards what a command prints, so each case first runs once through
-the latency test's own check (exit 0, nothing on stderr, the expected output): a hook that fails
-fast or takes the wrong path is refused rather than recorded as a speed-up. The summary holds,
-per case, both medians, their ratio, the spread and (where the machine exposes them) the medians
-of retired instructions, plus where and how it was measured. bench/compare.py reads two
-summaries.
+(`python3 -c pass`) and the command that hooks.json or guards.json registers for the hook, both
+through `sh -c` with the case's input on stdin. hyperfine discards what a command prints, so each
+case first runs once through the latency test's own check (exit 0, nothing on stderr, the expected
+output): a hook that fails fast or takes the wrong path is refused rather than recorded as a
+speed-up. The summary holds, per case, both medians, their ratio, the spread and (where the machine
+exposes them) the medians of retired instructions, plus where and how it was measured.
+bench/compare.py reads two summaries.
 
 HYPERFINE names the binary, which must be hyperfine 2 (its JSON schema); `make bench` installs
 the pinned one with scripts/install_hyperfine.sh unless HYPERFINE is already set.
