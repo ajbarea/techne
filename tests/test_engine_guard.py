@@ -423,6 +423,11 @@ def test_a_copilot_patch_is_an_edit_of_each_file_it_names(engine, given):
     assert {edit["new_string"] for edit in found} == {"new"}
 
 
+def test_a_copilot_patch_that_names_no_file_cannot_be_read(engine):
+    with pytest.raises(engine.core.Broken, match="names no file"):
+        calls(engine, "copilot", {"toolName": "apply_patch", "toolArgs": "*** Begin Patch\n+x"})
+
+
 @pytest.mark.parametrize("name", ENTRY)
 def test_a_tool_no_guard_reads_passes_whatever_it_holds(engine, name):
     data = {"agy": {"toolCall": {"name": "read_file"}}, "copilot": {"toolName": "view"}}[name]
@@ -545,6 +550,25 @@ def test_a_reason_that_is_not_utf_8_still_refuses(core):
     assert core.ask(hook, b"", os.environ, time.monotonic() + 9) == ("deny", "no\ufffd")
 
 
+def test_of_phylaxs_own_hooks_only_the_guards_run(core):
+    hooks = [
+        h
+        for g in json.loads(pathlib.Path(core.GUARDS).read_text())["hooks"]["PreToolUse"]
+        for h in g["hooks"]
+    ]
+    guards = [h for h in hooks if h.get("onFailure") == "block"]
+    assert [h for _, h in core.load_guards([core.GUARDS])] == guards != hooks
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="needs a file this user cannot read"
+)
+def test_settings_this_user_may_not_read_refuse_the_call(world):
+    settings(world.home, SKIP).chmod(0)
+    kind, why = world.bash("agy", "ls")
+    assert kind == "deny" and "settings.json could not be read" in why
+
+
 def test_the_whole_check_ends_at_its_deadline(core, monkeypatch, tmp_path):
     more = tmp_path / "more.json"
     slow = {"type": "command", "command": "sleep 30", "onFailure": "block"}
@@ -562,17 +586,21 @@ def test_an_engine_that_never_closes_the_input_still_gets_an_answer(world, tmp_p
     script = plugin / "hooks" / "guard_core.py"
     script.write_text(script.read_text().replace("DEADLINE = 80.0", "DEADLINE = -1.5"))
     settings(world.home, SKIP)
-    proc = subprocess.Popen(
-        ["sh", "-c", command_of("agy", plugin)],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        text=True,
-        env=world.env,
-    )
-    assert proc.stdout and proc.stdin
-    out = json.loads(proc.stdout.readline())
-    proc.stdin.close()
-    assert proc.wait(5) == 0
+    theirs, ours = os.pipe()  # OURS stays open until the answer is in
+    try:
+        done = subprocess.run(
+            ["sh", "-c", command_of("agy", plugin)],
+            stdin=theirs,
+            capture_output=True,
+            text=True,
+            env=world.env,
+            timeout=20,
+        )
+    finally:
+        os.close(ours)
+        os.close(theirs)
+    out = json.loads(done.stdout)
+    assert done.returncode == 0
     assert out["decision"] == "deny" and "ran past 0.5 s" in out["reason"]
 
 
