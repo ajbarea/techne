@@ -11,7 +11,7 @@ read normal.
 Only a background session (PHYLAX_BUDGET_ROLE=background) or an interactive one that opts
 in (PHYLAX_BUDGET=on) is routed; every other session reads normal (see role()).
 
-Modes, run by hooks.json while budget_mode is on:
+Modes, run by the plugin's hooks while budget_mode is on:
   session  SessionStart: keep the snapshot copy at ${CLAUDE_PLUGIN_DATA} current, and add the
            routing table unless the level is normal; a resumed or compacted session that
            last saw lean or frugal is told it is back to normal.

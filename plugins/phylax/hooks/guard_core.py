@@ -339,10 +339,19 @@ class Guards:
         # A user who switched nothing on pays for no process.
         on = "true" in self.options.values()
         self.guards = load_guards(([GUARDS] if on else []) + extra)
+        self.asked: set[str] = set()  # the files with a hook for this call
 
     def cover(self, tool: str) -> bool:
         """Whether any guard reads calls to TOOL, by its name in Claude Code."""
-        return any(matches(matcher, tool) for matcher, *_ in self.guards)
+        found = {path for matcher, _, path in self.guards if matches(matcher, tool)}
+        self.asked |= found
+        return bool(found)
+
+    def checking(self) -> str:
+        """The files to name when the call cannot be read: those with a hook for it, or all of them
+        while its tool is not known. Phylax's own alone when it is one of them."""
+        files = self.asked or {path for *_, path in self.guards}
+        return GUARDS if GUARDS in files else ", ".join(sorted(files))
 
     def decide(self, calls: Iterable[Mapping]) -> Verdict:
         """The verdict on CALLS, the parts of one tool call in Claude Code's form. A call's

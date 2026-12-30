@@ -157,7 +157,7 @@ def test_no_hooks_in_hooks_json(tmp_path, plugin):
     edit_hooks(plugin, lambda data: data["hooks"].clear())
     done, found = check(plugin, tmp_path)
     assert failed(found) == set(OPTIONS)
-    assert "hooks.json starts no hook for Bash" in found["block_secrets"][1]
+    assert "phylax has no hook for Bash" in found["block_secrets"][1]
     assert done.returncode == 1 and "block_secrets" in done.stdout.splitlines()[-1]
 
 

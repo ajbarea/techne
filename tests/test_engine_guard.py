@@ -435,7 +435,7 @@ def test_copilots_editor_tool_goes_by_its_command(engine):
     (edit,) = sent(command="str_replace", path="a", old_str="x", new_str="y")
     assert edit["tool_name"] == "Edit" and edit["tool_input"]["old_string"] == "x"
     (seen,) = sent(command="view", path="a")
-    assert seen["tool_name"] == "view"
+    assert (seen["tool_name"], seen["tool_input"]["file_path"]) == ("Read", "a")
 
 
 @pytest.mark.parametrize(
@@ -566,7 +566,7 @@ def test_a_hook_for_every_tool_is_asked_about_every_antigravity_tool(world, tmp_
     ("tool", "args"),
     [
         ("view", {"path": "a"}),
-        ("str_replace_editor", {"command": "view"}),
+        ("str_replace_editor", {"command": "view", "path": "a"}),
         ("ask_user", None),
         ("ask_user", ""),
         ("github-merge", {}),
@@ -577,6 +577,54 @@ def test_a_hook_for_every_tool_is_asked_about_copilots_others(world, tmp_path, t
     for code, want in ((2, ("deny", "asked")), (0, ("allow", ""))):
         command = hooks_file(tmp_path, "*", command=f"echo asked >&2; exit {code}")
         assert world.hook("copilot", data, command.replace(" agy ", " copilot ")) == want
+
+
+# The whole table of https://docs.github.com/en/copilot/reference/hooks-reference, by runtime name.
+COPILOTS = {
+    "bash powershell": ("Bash", {"command": "ls"}),
+    "view": ("Read", {"path": "a"}),
+    "create": ("Write", {"path": "a", "file_text": "t"}),
+    "edit str_replace_editor apply_patch": ("Edit", {"path": "a", "old_str": "x"}),
+    "grep rg": ("Grep", {"pattern": "p"}),
+    "glob": ("Glob", {"pattern": "p"}),
+    "web_fetch": ("WebFetch", {"url": "u"}),
+    "web_search": ("WebSearch", {"query": "q"}),
+    "ask_user": ("AskUserQuestion", {"question": "q"}),
+    "update_todo": ("TodoWrite", {"todos": "t"}),
+    "task": ("Agent", {"agent_type": "t"}),
+}
+
+
+@pytest.mark.parametrize(
+    ("runtime", "claude", "args"),
+    [(tool, name, args) for tools, (name, args) in COPILOTS.items() for tool in tools.split()],
+)
+def test_a_copilot_tool_has_one_name_in_both_event_forms(engine, core, runtime, claude, args):
+    camel = {"toolName": runtime, "toolArgs": json.dumps(args), "cwd": "/w"}
+    pascal = {"tool_name": claude, "tool_input": args, "cwd": "/w"}
+    ((one,), (two,)) = (calls(engine, "copilot", data) for data in (camel, pascal))
+    assert one == two and one["tool_name"] == claude
+    if claude == "Read":
+        assert one["tool_input"]["file_path"] == "a"
+    for matcher, asked in ((claude, True), (runtime, False), ("*", True)):
+        found = engine.ENGINES["copilot"].calls(camel, lambda t, m=matcher: core.matches(m, t))
+        assert bool(list(found)) == asked
+
+
+def test_a_refusal_names_the_file_whose_hook_checks_the_call(world, tmp_path):
+    """An option that is on for other tools did not ask for this check."""
+    settings(world.home, SKIP)
+    command = hooks_file(tmp_path, "Write|Bash", command="exit 0")
+    data = recorded("write_file")
+    del data["toolCall"]["args"]["Content"]
+    kind, why = world.hook("agy", data, command)
+    assert kind == "deny" and "no Content" in why
+    assert "more.json" in why and "/config" not in why
+    data["toolCall"] = {"name": "run_command", "args": {}}
+    kind, why = world.hook("agy", data, command)
+    assert kind == "deny" and "no CommandLine" in why and "/config" in why
+    data["toolCall"] = {"name": "edit_file", "args": {}}  # no hook reads edits, so nothing refuses
+    assert world.hook("agy", data, command) == ("allow", "")
 
 
 MATCHERS = [

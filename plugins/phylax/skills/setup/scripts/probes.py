@@ -1,4 +1,4 @@
-"""Bad and good calls for each phylax option, sent through hooks.json as Claude Code sends them,
+"""Bad and good calls for each phylax option, sent through its hooks as Claude Code sends them,
 and what each guard answered.
 
 PROBES is the one list of these calls: the setup doctor runs it on the user's machine, and
@@ -47,10 +47,10 @@ DENY, WARN, MOVE, PASS, FAILED, ODD = "deny", "warn", "move", "pass", "failed", 
 RECORD, CLEAR = "record", "clear"
 # When several hooks answer one call, the first of these decides.
 RANK = (FAILED, ODD, DENY, MOVE, WARN, PASS)
-# The hooks.json fields this file follows. Another one, such as `if`, can keep a hook from running.
+# The hook fields this file follows. Another one, such as `if`, can keep a hook from running.
 GROUP_FIELDS = {"matcher", "hooks"}
 HOOK_FIELDS = {"type", "command", "timeout", "onFailure"}
-# Seconds a hook gets here, when hooks.json gives it more: a probe's repository holds one file.
+# Seconds a hook gets here, when the plugin gives it more: a probe's repository holds one file.
 LIMIT = 20.0
 WORKERS = 8
 SESSION = "phylax-check"
@@ -602,7 +602,7 @@ def ask(
     """Send CASE to every hook Claude Code would run for it, with only OPTION on."""
     handlers = handlers_for(hooks, case.event, case.tool)
     if not handlers:
-        return Answer(PASS, f"hooks.json starts no hook for {case.tool or case.event}")
+        return Answer(PASS, f"phylax has no hook for {case.tool or case.event}")
     env = environment(option, values, plugin, case, state, ggshield)
     uid = os.getuid() if hasattr(os, "getuid") else 0
     record = state / "run" / f"phylax-restart-{uid}" / f"turn-{SESSION}.json"

@@ -7,9 +7,10 @@ hooks.json starts this through engine_guard.sh for both engines. Each HOOKS_FILE
 settings file whose PreToolUse hooks judge the call as well.
 
 An engine is its two functions in ENGINES. `calls` yields the call in Claude Code's form, or
-nothing for a tool no guard reads. A tool Claude Code has no equal of keeps the engine's own name,
-so a hook for every tool (`*`) is asked about it too; the tools that read or search files are among
-those, so a HOOKS_FILE's hook on `Read` is not. A call it cannot read raises, which refuses it.
+nothing for a tool no guard reads. A tool without a Claude Code name here keeps the engine's own,
+so a hook for every tool (`*`) is asked about it too; Antigravity's tools that read or search files
+are among those, so a HOOKS_FILE's hook on `Read` is not. A call it cannot read raises, which
+refuses it.
 `say` writes the verdict; both engines take it on stdout with exit 0.
 
 Runs on the system python3, so it stays compatible with 3.9 (macOS's).
@@ -184,15 +185,25 @@ def agy_say(verdict: core.Verdict) -> dict:
 
 # --- Copilot CLI -------------------------------------------------------------------------
 
-# Its tools by their name in Claude Code, which an event named `PreToolUse` sends already.
+# Its tools by their name in Claude Code, which an event named `PreToolUse` sends already. All of
+# the reference's table, so that a tool has one name here whichever event the hook is on:
+# https://docs.github.com/en/copilot/reference/hooks-reference
 COPILOT_TOOLS = {
     "bash": "Bash",
     "powershell": "Bash",
+    "view": "Read",
     "create": "Write",
     "edit": "Edit",
     "str_replace": "Edit",
     "str_replace_editor": "Edit",
     "apply_patch": "Edit",
+    "grep": "Grep",
+    "rg": "Grep",
+    "glob": "Glob",
+    "web_fetch": "WebFetch",
+    "web_search": "WebSearch",
+    "ask_user": "AskUserQuestion",
+    "update_todo": "TodoWrite",
     "task": "Agent",
     "Task": "Agent",
 }
@@ -210,7 +221,7 @@ def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
     if raw in ("str_replace_editor", "Edit") and isinstance(given, Mapping):
         # One tool with a `command` of its own: view, create, insert or str_replace.
         if given.get("command") == "view" and not EDITS & given.keys():
-            tool = "view"
+            tool = "Read"
         if given.get("command") == "create":
             tool = "Write"
     if not covers(tool):
@@ -232,6 +243,8 @@ def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
         later = args.get("mode") == "async" or args.get("detach") is True
         bash = {"command": text(args, "command"), "run_in_background": later}
         yield {**base, "tool_input": bash}
+    elif tool == "Read":
+        yield {**base, "tool_input": {**args, "file_path": text(args, "path", "file_path")}}
     elif tool == "Write":
         path = text(args, "path", "file_path")
         write = {"file_path": path, "content": text(args, "file_text", "content")}
@@ -289,12 +302,10 @@ ENGINES = {
 
 def judge(engine: Engine, more: list[str]) -> core.Verdict:
     """The verdict on the call on stdin; an error is a refusal that names it."""
-    path = ""
+    guards = None
     try:
         core.give_up_after(core.DEADLINE + 2)
         guards = core.Guards(more)
-        if all(file != core.GUARDS for *_, file in guards.guards):
-            path = ", ".join(more)  # no phylax option asked for this check
         payload = sys.stdin.buffer.read()
         if not guards.guards:
             return core.Verdict(core.ALLOW)
@@ -304,7 +315,7 @@ def judge(engine: Engine, more: list[str]) -> core.Verdict:
             raise core.Broken(f"the hook input is not JSON ({exc})") from exc
         return guards.decide(engine.calls(fields(data, "content"), guards.cover))
     except Exception as exc:
-        return core.failure(exc, path)
+        return core.failure(exc, guards.checking() if guards else "")
 
 
 if __name__ == "__main__":
