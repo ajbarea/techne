@@ -36,14 +36,19 @@ import guard_core as core
 Covers = Callable[[str], bool]
 
 
-def text(args: Mapping, *names: str) -> str:
-    """The first of ARGS' fields NAMES that is there. Raises Broken unless it is text."""
-    for name in names:
-        if name in args:
-            if isinstance(args[name], str):
-                return args[name]
-            raise core.Broken(f"the call's {name} is not text")
-    raise core.Broken(f"the call has no {names[0]}")
+def text(args: Mapping, *names: str, default: str | None = None) -> str:
+    """ARGS' field under any of NAMES, or DEFAULT. Raises Broken unless it is text, and when two of
+    the names hold different values: the engine reads one, and a guard could read the other."""
+    given = [args[name] for name in names if name in args]
+    if not given and default is not None:
+        return default
+    if not given:
+        raise core.Broken(f"the call has no {names[0]}")
+    if not all(isinstance(value, str) for value in given):
+        raise core.Broken(f"the call's {names[0]} is not text")
+    if len(set(given)) > 1:
+        raise core.Broken(f"the call gives {' and '.join(names)} different values")
+    return given[0]
 
 
 def decoded(value: object) -> object:
@@ -72,6 +77,7 @@ def fields(value: object, what: str) -> Mapping:
 AGY_TYPES = {"research": "Explore", "self": "fork"}
 # epistole's tools that write a draft, the mail Claude Code's hook reads.
 MAIL = ("create_draft", "update_draft")
+EPISTOLE = "mcp__plugin_epistole_epistole__"
 
 
 def agy_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
@@ -111,9 +117,11 @@ def agy_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
         yield {**base, "tool_name": "Edit", "tool_input": edit}
     elif name == "invoke_subagent" and covers("Agent"):
         args = fields(args, "args")
-        agents = args.get("Subagents", [args])
+        agents = decoded(args.get("Subagents", []))
         if not isinstance(agents, list):
             raise core.Broken("the call's Subagents is not a list")
+        if not agents or args.keys() & {"TypeName", "Prompt", "Role", "Model"}:
+            agents = [*agents, args]
         for agent in agents:
             agent = fields(agent, "subagent")
             kind, model = agent.get("TypeName"), agent.get("Model")
@@ -127,10 +135,16 @@ def agy_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
     elif name == "call_mcp_tool":
         args = fields(args, "args")
         server, tool = text(args, "ServerName"), text(args, "ToolName")
-        full = f"mcp__plugin_epistole_epistole__{tool}"
-        if "epistole" in server and tool in MAIL and covers(full):
+        if "epistole" in server and tool in MAIL and covers(EPISTOLE + tool):
             given = fields(args.get("Arguments") or {}, "Arguments")
-            yield {**base, "tool_name": full, "tool_input": dict(given)}
+            yield {**base, "tool_name": EPISTOLE + tool, "tool_input": dict(given)}
+    elif name.startswith("mcp_") and "epistole" in name:
+        # A server set to "eager": true. `agy plugin install` (1.6.6) drops a matcher for these, so
+        # only a hook written in Antigravity's own hooks.json brings them here.
+        for tool in MAIL:
+            if name.endswith(f"_{tool}") and covers(EPISTOLE + tool):
+                given = dict(fields(args, "args"))
+                yield {**base, "tool_name": EPISTOLE + tool, "tool_input": given}
 
 
 def agy_say(verdict: core.Verdict) -> dict:
@@ -159,16 +173,21 @@ COPILOT_TOOLS = {
 }
 
 
+# What only a call that changes a file holds.
+EDITS = {"old_str", "old_string", "new_str", "new_string", "insert_text", "file_text", "content"}
+EDITS |= {"input", "patch"}
+
+
 def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
     raw = text(data, "tool_name", "toolName")
     tool = COPILOT_TOOLS.get(raw, raw)
     given = decoded(data.get("tool_input", data.get("toolArgs")))
-    # One tool with a `command` of its own: view, create, insert or str_replace.
-    act = given.get("command") if tool == "Edit" and isinstance(given, Mapping) else None
-    if act == "view":
-        return
-    if act == "create":
-        tool = "Write"
+    if raw in ("str_replace_editor", "Edit") and isinstance(given, Mapping):
+        # One tool with a `command` of its own: view, create, insert or str_replace.
+        if given.get("command") == "view" and not EDITS & given.keys():
+            return
+        if given.get("command") == "create":
+            tool = "Write"
     if not covers(tool):
         return
     base = {
@@ -189,33 +208,38 @@ def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
         bash = {"command": text(args, "command"), "run_in_background": later}
         yield {**base, "tool_input": bash}
     elif tool == "Write":
-        path = text(args, "file_path", "path")
-        write = {"file_path": path, "content": text(args, "content", "file_text")}
+        path = text(args, "path", "file_path")
+        write = {"file_path": path, "content": text(args, "file_text", "content")}
         yield {**base, "tool_input": write}
-    elif tool == "Edit" and ("input" in args or "patch" in args):
-        patch = text(args, "input", "patch")
-        named = re.findall(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$", patch, re.M)
-        if not named:
-            raise core.Broken("the patch names no file")
-        new = "\n".join(re.findall(r"^\+(.*)$", patch, re.M))
-        for path in named:
-            edit = {"file_path": path.strip(), "old_string": "", "new_string": new}
-            yield {**base, "tool_input": edit}
     elif tool == "Edit":
-        # An insertion replaces nothing, and a deletion may leave its new text out.
-        some = {"old_string": "", "new_string": "", **args}
-        edit = {
-            "file_path": text(args, "file_path", "path"),
-            "old_string": text(some, "old_str", "old_string"),
-            "new_string": text(some, "new_str", "insert_text", "new_string"),
-        }
-        yield {**base, "tool_input": edit}
+        for edit in copilot_edits(args):
+            yield {**base, "tool_input": edit}
     elif tool == "Agent":
-        spawn = dict(args)
-        spawn.setdefault("subagent_type", args.get("agent_type"))
-        yield {**base, "tool_input": spawn}
+        kind = text(args, "agent_type", "subagent_type", default="")
+        yield {**base, "tool_input": {**args, "subagent_type": kind or None}}
     else:
         yield {**base, "tool_input": dict(args)}
+
+
+def copilot_edits(args: Mapping) -> Iterator[dict]:
+    """Each file an edit names, in its patch and in its path."""
+    if "input" in args or "patch" in args:
+        patch = text(args, "input", "patch")
+        named = re.findall(r"^\s*\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$", patch, re.M)
+        if not named:
+            raise core.Broken("the patch names no file")
+        old = "\n".join(re.findall(r"^-(.*)$", patch, re.M))
+        new = "\n".join(re.findall(r"^\+(.*)$", patch, re.M))
+        for path in named:
+            yield {"file_path": path.strip(), "old_string": old, "new_string": new}
+        if "path" not in args and "file_path" not in args:
+            return
+    # An insertion replaces nothing, and a deletion may leave its new text out.
+    yield {
+        "file_path": text(args, "path", "file_path"),
+        "old_string": text(args, "old_str", "old_string", default=""),
+        "new_string": text(args, "new_str", "insert_text", "new_string", default=""),
+    }
 
 
 def copilot_say(verdict: core.Verdict) -> dict:

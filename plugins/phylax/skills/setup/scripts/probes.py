@@ -358,11 +358,15 @@ PROBES: dict[str, Probe] = {
 
 
 def load_hooks(plugin: Path) -> dict:
-    """PLUGIN's own hooks, by event: hooks.json's, then guards.json's, which the manifest names and
+    """PLUGIN's own hooks, by event: hooks.json's, then those of the file the manifest names, which
     Claude Code merges with them. Raises OSError or ValueError when either is unusable."""
     merged: dict = {}
-    for name in ("hooks.json", "guards.json"):
-        data = json.loads((plugin / "hooks" / name).read_text(encoding="utf-8"))
+    manifest = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    named = manifest.get("hooks") if isinstance(manifest, dict) else None
+    if not isinstance(named, str):
+        raise ValueError("plugin.json names no file of guards")
+    for name in ("hooks/hooks.json", named):
+        data = json.loads((plugin / name).read_text(encoding="utf-8"))
         hooks = data.get("hooks") if isinstance(data, dict) else None
         if not isinstance(hooks, dict):
             raise ValueError(f'no "hooks" object in {name}')

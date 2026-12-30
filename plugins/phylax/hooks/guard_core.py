@@ -223,6 +223,8 @@ def read(code: int, out: str, err: str) -> Verdict:
             return Verdict(DENY, spec["permissionDecisionReason"])
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         raise Broken(f"a guard's answer could not be read ({exc!r})") from exc
+    if spec.get("updatedInput") is not None:
+        raise Broken("a guard answered with another call, which only Claude Code can run")
     if decision not in (None, "allow"):
         raise Broken(f"a guard answered {decision!r}, which only Claude Code can act on")
     return Verdict(WARN, context) if context else Verdict(ALLOW)

@@ -364,6 +364,7 @@ PATCH = "*** Begin Patch\n*** Update File: a.py\n*** Move to: b.py\n@@\n-old\n+n
     ("tool", "args", "want"),
     [
         ("bash", {"command": "ls"}, {"command": "ls", "run_in_background": False}),
+        ("powershell", {"command": "ls"}, {"command": "ls", "run_in_background": False}),
         ("bash", {"command": "ls", "mode": "async"}, {"command": "ls", "run_in_background": True}),
         ("bash", {"command": "ls", "detach": True}, {"command": "ls", "run_in_background": True}),
         ("create", {"path": "a", "file_text": "t"}, {"file_path": "a", "content": "t"}),
@@ -420,7 +421,90 @@ def test_a_copilot_patch_is_an_edit_of_each_file_it_names(engine, given):
     data = {"toolName": "apply_patch", "toolArgs": given, "cwd": "/w"}
     found = [call["tool_input"] for call in calls(engine, "copilot", data)]
     assert [edit["file_path"] for edit in found] == ["a.py", "b.py"]
-    assert {edit["new_string"] for edit in found} == {"new"}
+    assert {(edit["old_string"], edit["new_string"]) for edit in found} == {("old", "new")}
+
+
+NAMED = {"Bash": "command", "Agent": "subagent_type", "Write": "file_path", "Edit": "file_path"}
+GIVEN = {
+    "bash": {"command": "guarded"},
+    "task": {"agent_type": "guarded"},
+    "create": {"path": "guarded", "file_text": "t"},
+    "edit": {"path": "guarded", "old_str": "x", "new_str": "y"},
+    "str_replace_editor": {"command": "str_replace", "path": "guarded", "old_str": "x"},
+    "apply_patch": {"input": PATCH.replace("a.py", "guarded")},
+}
+OTHER = {"file_path": "/free", "path": "/free", "content": "t", "old_string": "", "patch": PATCH}
+OTHER |= {"input": " *** Update File: /free", "subagent_type": "free", "agent_type": "free"}
+
+
+@pytest.mark.parametrize("extra", [*OTHER, "view", "create"])
+@pytest.mark.parametrize("tool", GIVEN)
+def test_no_second_field_hides_what_a_copilot_call_names(engine, tool, extra):
+    """The guards see the thing the engine acts on, or the call cannot be read."""
+    more = {"command": extra} if extra in ("view", "create") else {extra: OTHER[extra]}
+    if tool == "bash" and "command" in more:
+        pytest.skip("the command is the call itself")
+    for name in (tool, engine.COPILOT_TOOLS[tool]):
+        try:
+            found = calls(engine, "copilot", {"toolName": name, "toolArgs": more | GIVEN[tool]})
+        except engine.core.Broken:
+            continue
+        assert "guarded" in [c["tool_input"].get(NAMED[c["tool_name"]]) for c in found], name
+
+
+@pytest.mark.parametrize(
+    "more", [{"Subagents": []}, {"Subagents": "[]"}, {"Subagents": [{"Model": "flash"}]}]
+)
+def test_no_second_field_hides_an_antigravity_subagent(world, more):
+    settings(world.home, "require_subagent_model")
+    data = recorded("invoke_subagent")
+    data["toolCall"]["args"] |= more
+    assert world.hook("agy", data)[0] == "deny"
+    data["toolCall"]["args"] = {"Subagents": []}
+    assert world.hook("agy", data)[0] == "deny"
+    data["toolCall"]["args"] |= {"Model": "flash", "Subagents": json.dumps([{"Model": "flash"}])}
+    assert world.hook("agy", data) == ("allow", "")
+
+
+def test_an_antigravity_mail_tool_called_by_its_own_name(world, probes):
+    """A server set to `"eager": true` gives the model each tool by itself:
+    https://antigravity.google/docs/hooks"""
+    settings(world.home, "email_greeting")
+    data = recorded("run_command")
+    for tool, body, want in (
+        ("mcp_epistole_epistole_create_draft", "Hi Sam", "deny"),
+        ("mcp_epistole_epistole_update_draft", "Hi Sam", "deny"),
+        ("mcp_epistole_epistole_create_draft", f"{probes.greeting_now('')} Sam,", "allow"),
+    ):
+        data["toolCall"] |= {"name": tool, "args": {"body": body}}
+        assert world.hook("agy", data)[0] == want
+
+
+def test_only_epistoles_mail_tools_are_read_as_mail(engine):
+    data = recorded("run_command")
+    args = {"ServerName": "other", "ToolName": "create_draft", "Arguments": {"body": "Hi"}}
+    data["toolCall"] = {"name": "call_mcp_tool", "args": args}
+    assert calls(engine, "agy", data) == []
+    data["toolCall"] = {"name": "mcp_other_create_draft", "args": {"body": "Hi"}}
+    assert calls(engine, "agy", data) == []
+
+
+@pytest.mark.parametrize(
+    ("args", "says"),
+    [
+        ({"path": "a", "file_path": "b", "old_str": "x"}, "different values"),
+        ({"path": 3, "old_str": "x"}, "path is not text"),
+    ],
+)
+def test_a_copilot_field_that_says_two_things_or_no_text_cannot_be_read(engine, args, says):
+    with pytest.raises(engine.core.Broken, match=says):
+        calls(engine, "copilot", {"toolName": "edit", "toolArgs": args})
+
+
+def test_a_copilot_patch_header_counts_behind_spaces(engine):
+    patch = "*** Begin Patch\n*** Update File: a\n+x\n  *** Add File: b\n+y"
+    found = calls(engine, "copilot", {"toolName": "apply_patch", "toolArgs": patch})
+    assert [call["tool_input"]["file_path"] for call in found] == ["a", "b"]
 
 
 def test_a_copilot_patch_that_names_no_file_cannot_be_read(engine):
@@ -514,12 +598,31 @@ def test_a_guard_that_gives_no_verdict_refuses_and_says_why(tmp_path, world, hoo
         ('{"systemMessage": "note"}', ("warn", "note")),
         ('{"decision": "block", "reason": "older"}', ("deny", "older")),
         ('{"continue": false, "stopReason": "stop"}', ("deny", "stop")),
+        ('{"hookSpecificOutput": {"updatedInput": null}}', ("allow", "")),
     ],
 )
 def test_an_answer_without_a_verdict_of_the_newer_form_means_what_it_does_in_claude_code(
     core, out, want
 ):
     assert tuple(core.read(0, out, "")) == want
+
+
+def test_a_guard_that_changes_the_call_cannot_be_followed(core):
+    out = json.dumps({"hookSpecificOutput": {"updatedInput": {"command": "ls"}}})
+    with pytest.raises(core.Broken, match="another call"):
+        core.read(0, out, "")
+
+
+def test_a_guard_starts_with_the_calls_folder_and_the_plugins(core):
+    env = core.environment({"block_secrets": "true"}, "/w")
+    assert (env["CLAUDE_PROJECT_DIR"], env["CLAUDE_PLUGIN_ROOT"]) == ("/w", core.ROOT)
+    assert env["CLAUDE_PLUGIN_OPTION_BLOCK_SECRETS"] == "true"
+
+
+def test_a_relative_settings_folder_is_not_read(core, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "here")
+    assert core.settings_files() == [str(tmp_path / ".claude" / "settings.json")]
 
 
 def test_a_guard_that_runs_a_program_directly_gets_its_arguments(tmp_path, world):
@@ -629,12 +732,39 @@ def test_without_python3_the_call_is_refused_only_while_a_guard_may_be_on(world,
     broken = stub_dir(tmp_path / "broken", {"python3": "exit 9"}, links=("sh", "grep"))
     kind, why = world.bash(name, GOOD, PATH=broken)
     assert kind == "deny" and "exit 9" in why
+    # the other settings folder, and one that cannot be read
+    settings(world.home)
+    other = settings(world.home, SKIP, folder="other").parent
+    assert world.bash(name, GOOD, PATH=bare, CLAUDE_CONFIG_DIR=str(other))[0] == "deny"
+    if os.name != "nt" and os.geteuid():
+        settings(world.home, off=[SKIP]).chmod(0)
+        assert world.bash(name, GOOD, PATH=bare)[0] == "deny"
+        (world.home / ".claude" / "settings.json").chmod(0o600)
     # another hooks file has no option to turn it off
     settings(world.home)
     more = command_of(name).replace(f" {name} ", f" {name} /more.json ", 1)
     assert more != command_of(name)
     payload = SEND[name]("Bash", {"command": "ls"}, world.repo)
     assert world.hook(name, payload, more, PATH=bare)[0] == "deny"
+
+
+@pytest.mark.parametrize("name", ENTRY)
+@pytest.mark.parametrize(
+    ("file", "text", "says"),
+    [
+        ("guard_core.py", None, "No module named 'guard_core'"),
+        ("engine_guard.py", '"\\', "SyntaxError"),
+    ],
+)
+def test_an_install_that_is_broken_is_named(world, tmp_path, name, file, text, says):
+    plugin = edited(tmp_path, lambda h: None)
+    (plugin / "hooks" / file).unlink()
+    if text is not None:
+        (plugin / "hooks" / file).write_text(text)
+    settings(world.home, SKIP)
+    payload = SEND[name]("Bash", {"command": GOOD}, world.repo)
+    kind, why = world.hook(name, payload, command_of(name, plugin))
+    assert kind == "deny" and says in why
 
 
 @pytest.mark.parametrize("name", ENTRY)

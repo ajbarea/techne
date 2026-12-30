@@ -90,12 +90,12 @@ A refusal tells Claude the reason, so it can fix the command and retry. A warnin
 The same guards can check the tool calls of [Antigravity CLI](https://antigravity.google/docs/hooks) and [Copilot CLI](https://docs.github.com/en/copilot/reference/hooks-reference), with the same verdict and the same reason. There is one list of guards, `hooks/guards.json`. Claude Code runs it itself; for another engine, `hooks/engine_guard.sh` turns the call into Claude Code's form, runs the hooks in that list that can refuse, and answers in the engine's own form.
 
 - **One set of options.** They are read at each call from where `/config` saves them, `pluginConfigs` in Claude Code's user `settings.json`, so a change there holds in every engine at once. An option is on when it is on in `~/.claude` or in the folder `CLAUDE_CONFIG_DIR` names. Options set by an organization's managed settings are not read.
-- **What is checked.** Shell commands, subagent calls and, in Antigravity, the drafts epistole writes. Antigravity's `research` agent counts as `Explore`, and its `Model: inherit` as no model.
+- **What is checked.** Shell commands, subagent calls and, in Antigravity, the drafts epistole writes. With `"eager": true` on epistole's server there, add `mcp_.*` to the matcher in your own [hooks.json](https://antigravity.google/docs/hooks) for that: `agy plugin install` does not take it from a plugin. Antigravity's `research` agent counts as `Explore`, and its `Model: inherit` as no model.
 - **What is not.** Budget mode, the restart and the check for sent drafts act on Claude Code alone.
-- **When a check fails.** Both engines let a call through when its hook runs out of time, and Antigravity also when the hook fails. So the check answers within 80 seconds, inside the hook's limit of 90, and refuses the call with the error's name. Settings that cannot be read refuse too. With every option off, nothing is checked.
+- **When a check fails.** Both engines let a call through when its hook runs out of time, and Antigravity also when the hook fails. So the check answers within 80 seconds, inside the hook's limit of 90, and refuses the call with the error's name. A call that gives the same field twice with different values is refused as well. Settings that cannot be read refuse too. With every option off, nothing is checked.
 - **State.** Antigravity 1.6.5's calls were recorded from a live session, except the epistole one. Copilot's follow its reference only and have not been seen live.
 
-To add it to Antigravity, run `agy plugin install https://github.com/ajbarea/techne/tree/main/plugins/phylax`. That is a copy: install it again after an update.
+To add it to Antigravity, run `agy plugin install https://github.com/ajbarea/techne/tree/main/plugins/phylax`; to Copilot CLI, `copilot plugin marketplace add ajbarea/techne` and `copilot plugin install phylax@techne`. Each keeps a copy: install it again after an update. Both need a POSIX `sh` (macOS, Linux or WSL). Native Windows is not supported here: Antigravity runs its hooks in `cmd.exe` there, and lets a call through when the hook cannot start.
 
 ### Limits
 

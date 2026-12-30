@@ -15,7 +15,11 @@ if command -v python3 >/dev/null 2>&1; then
 		printf '%s\n' "$out"
 		exit 0
 	fi
-	why="python3 failed (exit $rc)"
+	# The error again, without the call's input: its last line, in characters JSON takes as they are.
+	said=$(python3 -I -S "$here/engine_guard.py" "$@" 2>&1 >/dev/null </dev/null)
+	said=$(printf '%s' "${said##*"
+"}" | tr -cd '\40\41\43-\133\135-\176' 2>/dev/null)
+	why="python3 failed (exit $rc${said:+: $said})"
 else
 	why="python3 is not on PATH"
 fi
@@ -33,7 +37,7 @@ if [ $# -lt 2 ] && command -v grep >/dev/null 2>&1; then
 		exit 0
 	fi
 fi
-why="phylax: $why, so no guard could check this call; it was not run. Fix python3, or turn the phylax options off in Claude Code's /config."
+why="phylax: $why, so no guard could check this call; it was not run. Fix that (reinstall phylax when it names one of its files), or turn the phylax options off in Claude Code's /config."
 case $1 in
 copilot) printf '{"permissionDecision": "deny", "permissionDecisionReason": "%s"}\n' "$why" ;;
 *) printf '{"decision": "deny", "reason": "%s"}\n' "$why" ;;
