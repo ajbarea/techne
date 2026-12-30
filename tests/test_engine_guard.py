@@ -36,12 +36,20 @@ def probes(monkeypatch, python_path):
 
 
 @pytest.fixture
-def core(monkeypatch):
+def no_settings(monkeypatch, tmp_path):
+    """A home with no settings: the core reads the user's, and a guard switched on there is not
+    this suite's."""
+    monkeypatch.setenv("HOME", str(tmp_path / "nobody"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+
+
+@pytest.fixture
+def core(monkeypatch, no_settings):
     return load_phylax_hooks(monkeypatch, "guard_core")[0]
 
 
 @pytest.fixture
-def engine(monkeypatch):
+def engine(monkeypatch, no_settings):
     return load_phylax_hooks(monkeypatch, "engine_guard")[0]
 
 
@@ -268,7 +276,6 @@ def test_saved_options_read_claude_codes_settings(core, monkeypatch, tmp_path, c
     path.parent.mkdir()
     path.write_text(json.dumps(config))
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     options = core.saved_options()
     assert options[SKIP] == want
     manifest = json.loads((PHYLAX / ".claude-plugin" / "plugin.json").read_text())
@@ -1276,12 +1283,10 @@ def test_settings_this_user_may_not_read_refuse_the_call(world):
     assert kind == "deny" and "settings.json could not be read" in why
 
 
-def test_the_whole_check_ends_at_its_deadline(core, monkeypatch, tmp_path):
+def test_the_whole_check_ends_at_its_deadline(core, tmp_path):
     more = tmp_path / "more.json"
     slow = {"type": "command", "command": "sleep 30", "onFailure": "block"}
     more.write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": [slow, slow]}]}}))
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     start = time.monotonic()
     verdict = core.Guards([str(more)], deadline=0.5).decide([{"tool_name": "Bash"}])
     assert verdict.kind == "deny" and "no answer" in verdict.reason
