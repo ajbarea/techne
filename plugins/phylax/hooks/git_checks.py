@@ -26,7 +26,9 @@ from git_options import (
     BODIES,
     COMMITS_MD,
     MAIN_CHECKOUT,
+    PIPED,
     SECRETS,
+    SKIPPED,
     blocking_on,
     failed,
     option_on,
@@ -275,8 +277,12 @@ READERS = {
     "awk",
 }
 # Readers that write the files they name given one of these options, short ones
-# also inside a cluster (`sed -Ei`, `sort -uo x`).
-IN_PLACE = {"sed": ("i", "--in-place"), "sort": ("o", "--output"), "awk": ("i", "--include")}
+# also inside a cluster (`sed -Ei`, `sort -uo x`) up to one of the last, whose value ends it.
+IN_PLACE = {
+    "sed": ("i", "--in-place", "efl"),
+    "sort": ("o", "--output", "kStT"),
+    "awk": ("i", "--include", "vFfeE"),
+}
 # Builtins that assign their `NAME=VALUE` words, as a bare assignment does.
 DECLARERS = {"export", "declare", "local", "typeset", "readonly"}
 # An expansion this check cannot know, in a `gh api` path.
@@ -340,6 +346,26 @@ REF_MOVERS = {
     "update-ref",
     "symbolic-ref",
     "worktree",
+}
+
+
+# The commands githooks(5) names a hook of the repo for, and `git config`, which can name another
+# hooks folder: block_skipped_hooks checks these. Any other (`git status`, a clone, whose repo has
+# no hooks yet) skips none.
+HOOKED = {
+    "commit",
+    "am",
+    "merge",
+    "pull",
+    "push",
+    "rebase",
+    "p4",
+    "cherry-pick",
+    "revert",
+    "checkout",
+    "switch",
+    "worktree",
+    "config",
 }
 
 
@@ -753,6 +779,26 @@ def resolve_dir(cwd: Path, target: str, env: dict[str, str]) -> Path:
     return Path(os.path.normpath(cwd / expanded))
 
 
+def change_dir(argv: list[str], cwd: Path, env: dict[str, str], dirstack: list[Path]) -> Path:
+    """The folder after ARGV, a `cd`, `pushd` or `popd` run in CWD; ENV and DIRSTACK follow."""
+    name = Path(argv[0]).name
+    args = [a for a in argv[1:] if a not in CD_FLAGS]
+    args = args[1:] if args[:1] == ["--"] else args
+    old = cwd
+    if name == "popd":
+        cwd = dirstack.pop() if dirstack else cwd
+    elif args[:1] == ["-"]:
+        cwd = Path(env.get("OLDPWD", cwd))
+    elif name == "pushd" and not args:
+        return cwd
+    else:
+        cwd = resolve_dir(cwd, args[0] if args else "~", env)
+    if name == "pushd":
+        dirstack.append(old)
+    env["OLDPWD"], env["PWD"] = str(old), str(cwd)
+    return cwd
+
+
 def read_message_file(path: str, cwd: Path) -> str | None:
     target = Path(os.path.expanduser(path))
     if not target.is_absolute():
@@ -816,6 +862,8 @@ class Command:
         self.repo_args: list[str] = []
         self.sub = ""
         self.args: list[str] = []
+        # Its `-c` and `--config-env` options, each with its value.
+        self.config: list[tuple[str, str]] = []
 
 
 def parse_git(argv: list[str], cwd: Path, env: dict[str, str]) -> Command | None:
@@ -829,11 +877,15 @@ def parse_git(argv: list[str], cwd: Path, env: dict[str, str]) -> Command | None
                 cmd.cwd = resolve_dir(cmd.cwd, value, env)
             elif tok in {"--git-dir", "--work-tree"}:
                 cmd.repo_args += [tok, str(cmd.cwd / os.path.expanduser(value))]
+            elif tok in {"-c", "--config-env"}:
+                cmd.config.append((tok, value))
             i += 2
             continue
         if tok.startswith(("--git-dir=", "--work-tree=")):
             name, _, value = tok.partition("=")
             cmd.repo_args += [name, str(cmd.cwd / os.path.expanduser(value))]
+        elif tok.startswith("--config-env="):
+            cmd.config.append(("--config-env", tok.partition("=")[2]))
         elif not tok.startswith("-"):
             cmd.sub = tok
             cmd.args = argv[i + 1 :]
@@ -877,7 +929,12 @@ def resolve_alias(cmd: Command) -> None:
             return
         words = shlex.split(alias)
         while words and (words[0] in ALIAS_OPTIONS or words[0].startswith(ALIAS_OPTION_PREFIXES)):
-            words = words[1 + ALIAS_OPTIONS.get(words[0], False) :]
+            valued = ALIAS_OPTIONS.get(words[0], False)
+            if valued and words[2:]:  # with nothing after its value there is no command
+                cmd.config.append((words[0], words[1]))
+            elif words[0].startswith("--config-env="):
+                cmd.config.append(("--config-env", words[0].partition("=")[2]))
+            words = words[1 + valued :]
         if not words or words[0].startswith("-"):
             return  # an option git refuses before an alias's command
         cmd.sub, cmd.args = words[0], words[1:] + cmd.args
@@ -1026,6 +1083,49 @@ def parse_gh_pr(args: list[str], words: tuple[str, ...] = ()) -> tuple[list[str]
     return texts, files
 
 
+def gh_words(argv: list[str]) -> tuple[list[str], list[int], str | None]:
+    """The subcommand words of a gh command (`pr`, `merge`), where each sits in ARGV, and a word
+    before the subcommand this check cannot know, if there is one."""
+    words: list[str] = []
+    at: list[int] = []
+    i = 1
+    unknown = None  # a word before the subcommand this check cannot know
+    while i < len(argv) and len(words) < 2:
+        tok = argv[i]
+        if tok == "":
+            i += 1  # cobra skips an empty argument when it looks for the subcommand
+            continue
+        # Only where the next word decides the subcommand: `--name=$V` and `-R$R` stay one option.
+        option = tok.startswith("-") and ("=" in tok or tok[1:2].isalpha())
+        if ("$" in tok or "`" in tok) and not option and words in ([], ["pr"], ["issue"]):
+            unknown = tok
+            break
+        if tok in GH_GLOBAL_VALUE_FLAGS:
+            i += 2
+            continue
+        # Before the subcommand gh (cobra) takes an option it does not know there as
+        # one with a value, `gh pr -b TEXT comment 3`: so does this, and `gh_body`
+        # reads every option in the command as gh then does.
+        long_bare = tok.startswith("--") and "=" not in tok and tok != "--"
+        if long_bare or (len(tok) == 2 and tok[0] == "-" and tok != "--"):
+            i += 2
+            continue
+        if not tok.startswith("-"):
+            words.append(tok)
+            at.append(i)
+        i += 1
+    return words, at, unknown
+
+
+def in_place(prog: str, args: list[str]) -> bool:
+    """Whether ARGS make the reader PROG write the files it names (`sed -i`, `sort -o`)."""
+    if prog not in IN_PLACE:
+        return False
+    short, long, valued = IN_PLACE[prog]
+    cluster = re.compile(f"-[^-{valued}{short}]*{short}")
+    return any(a.startswith(long) or cluster.match(a) for a in args)
+
+
 class Verdict:
     def __init__(self, agy: bool = False) -> None:
         self.denies: list[str] = []
@@ -1053,6 +1153,8 @@ class Verdict:
 
 
 class Guards:
+    hooked = False  # whether a git command seen so far runs hooks or may move their folder
+
     def __init__(self, bodies: list[tuple[str, str, bool]], who: str = ""):
         self.bodies = bodies
         # Files the subcommands so far write: the heredoc each was written from, or None
@@ -1080,6 +1182,10 @@ class Guards:
         self.created_scratch: list[str] = []
         self.writer_text = ""
         self.errors: list[str] = []
+        # piped_gate.hidden(): the commands a check's lost status lets run, and that check.
+        self.hidden: dict[tuple[str, str], str] = {}
+        # Those of them that `run` came across: it does not see one after `flock FILE`, say.
+        self.gated: set[tuple[str, str]] = set()
         self.verdict = Verdict()
         self._repo_off: dict[tuple[str, tuple[str, ...]], set[str]] = {}
 
@@ -1399,6 +1505,29 @@ class Guards:
         )
         self.verdict.deny(SECRETS, why)
 
+    def deny_skipped_hooks(self, why: str | None, cmd: Command) -> None:
+        if why and self.enabled(SKIPPED, cmd):
+            self.verdict.deny(
+                SKIPPED,
+                f"phylax: {why}. Run the command with the hooks on and fix what they report; if a "
+                "hook is slow, let the command run in the background, or report the hook so it "
+                "gets faster.",
+            )
+
+    def check_piped_gate(self, gate: tuple[str, str], cmd: Command) -> None:
+        self.gated.add(gate)
+        check = self.hidden.get(gate)
+        if check is None or not self.enabled(PIPED, cmd):
+            return
+        shown = " ".join(gate)
+        check = check if len(check) <= 60 else check[:57] + "..."
+        self.verdict.deny(
+            PIPED,
+            f"phylax: `{shown}` would run even when `{check}` fails, since the pipe after it "
+            "replaces its exit status. Write the output to a file, keep the exit code, then read "
+            f"the file: `CHECK > out.log 2>&1; rc=$?; tail out.log; [ $rc -eq 0 ] && {shown}`.",
+        )
+
     def check_main_checkout(self, cmd: Command) -> None:
         if not self.enabled(MAIN_CHECKOUT, cmd):
             return
@@ -1424,8 +1553,9 @@ class Guards:
                 "commit. Prefer a worktree per session."
             )
 
-    def run(self, groups: list[list[str]], cwd: Path) -> None:
-        """Check each subcommand; `groups` keep their redirections for the side text."""
+    def run(self, groups: list[list[str]], cwd: Path) -> Path:
+        """Check each subcommand; `groups` keep their redirections for the side text. The folder
+        the last one leaves the line in."""
         unwrapped = [unwrap(drop_redirections(g)) for g in groups]
         for k, (argv, _) in enumerate(unwrapped):
             name = Path(argv[0]).name if argv else ""
@@ -1476,20 +1606,7 @@ class Guards:
             for target in chdirs:
                 run_cwd = resolve_dir(run_cwd, target, env)
             if name in {"cd", "pushd", "popd"}:
-                args = [a for a in argv[1:] if a not in CD_FLAGS]
-                args = args[1:] if args[:1] == ["--"] else args
-                old = cwd
-                if name == "popd":
-                    cwd = dirstack.pop() if dirstack else cwd
-                elif args[:1] == ["-"]:
-                    cwd = Path(env.get("OLDPWD", str(cwd)))
-                elif name == "pushd" and not args:
-                    continue
-                else:
-                    cwd = resolve_dir(cwd, args[0] if args else "~", env)
-                if name == "pushd":
-                    dirstack.append(old)
-                env["OLDPWD"], env["PWD"] = str(old), str(cwd)
+                cwd = change_dir(argv, cwd, env, dirstack)
                 continue
             self.stdin_heredoc = stdin_heredoc(group)
             self.stdin_other = stdin_redirect(group)
@@ -1521,6 +1638,7 @@ class Guards:
             self.note_written(group, argv, run_cwd, env)
             if name not in {"git", "gh"}:
                 self.note_touched(argv, run_cwd, env)
+        return cwd
 
     def note_written(
         self, group: list[str], argv: list[str], cwd: Path, env: dict[str, str]
@@ -1554,12 +1672,7 @@ class Guards:
         than a plain reader or a writer `note_written` follows: each of those files'
         text is unknown from here on."""
         prog = Path(argv[0]).name if argv else ""
-        short, long = IN_PLACE.get(prog, ("", ""))
-        in_place = bool(short) and any(
-            a.startswith(long) or (a[:1] == "-" and a[1:2] != "-" and short in a[1:])
-            for a in argv[1:]
-        )
-        if (prog in READERS or prog in IN_PLACE) and not in_place:
+        if (prog in READERS or prog in IN_PLACE) and not in_place(prog, argv[1:]):
             return
         if prog in CREATORS or prog in {"cd", "pushd", "popd"}:
             return
@@ -1585,7 +1698,11 @@ class Guards:
         cmd = parse_git(argv, cwd, env)
         if cmd is None:
             return
+        typed = cmd.sub
         resolve_alias(cmd)
+        self.hooked = self.hooked or cmd.sub in HOOKED
+        if cmd.sub in {"commit", "push"}:
+            self.check_piped_gate(("git", typed), cmd)
         if cmd.sub in ADD_SUBCOMMANDS:
             self.pending_adds.append(cmd)
             self.check_add(cmd)
@@ -1613,39 +1730,12 @@ class Guards:
         self.git_before = True
 
     def check_gh(self, argv: list[str], cwd: Path, env: dict[str, str]) -> None:
-        words: list[str] = []
-        at: list[int] = []  # where each subcommand word sits in argv
-        i = 1
-        unknown = None  # a word before the subcommand this check cannot know
-        while i < len(argv) and len(words) < 2:
-            tok = argv[i]
-            if tok == "":
-                i += 1  # cobra skips an empty argument when it looks for the subcommand
-                continue
-            # Only where the next word decides the subcommand; `--name=$V` stays one option.
-            option = tok.startswith("-") and (
-                "=" in tok or (len(tok) > 2 and tok[1].isalpha())  # `-R$R` is one option
-            )
-            if ("$" in tok or "`" in tok) and not option and words in ([], ["pr"], ["issue"]):
-                unknown = tok
-                break
-            if tok in GH_GLOBAL_VALUE_FLAGS:
-                i += 2
-                continue
-            # Before the subcommand gh (cobra) takes an option it does not know there as
-            # one with a value, `gh pr -b TEXT comment 3`: so does this, and `gh_body`
-            # reads every option in the command as gh then does.
-            long_bare = tok.startswith("--") and "=" not in tok and tok != "--"
-            if long_bare or (len(tok) == 2 and tok[0] == "-" and tok != "--"):
-                i += 2
-                continue
-            if not tok.startswith("-"):
-                words.append(tok)
-                at.append(i)
-            i += 1
+        words, at, unknown = gh_words(argv)
         # gh (cobra) drops the subcommand words and parses the rest, so an option just
         # before one takes the word after it: `gh pr -b review TEXT 1`.
         rest = [a for j, a in enumerate(argv) if j and j not in at]
+        if words == ["pr", "merge"]:
+            self.check_piped_gate(("gh", "pr merge"), Command(cwd))
         if unknown is not None:
             on = [g for g in (BODIES, ATTRIBUTION) if self.enabled(g, Command(cwd), local=False)]
             if on:
@@ -2061,7 +2151,22 @@ def check(data: dict, raw: str) -> int:
             if guards.enabled(ATTRIBUTION, Command(cwd)):
                 guards.check_attribution("this command", [raw], [], cwd, "", [], {})
             tokens = rough_tokenize(stripped)
-        guards.run(split_subcommands(tokens), cwd)
+        if option_on(PIPED) and "|" in stripped:
+            import piped_gate
+
+            guards.hidden = piped_gate.hidden(stripped)
+        end = guards.run(split_subcommands(tokens), cwd)
+        for gate in [("git", "commit"), ("git", "push"), ("gh", "pr merge")]:
+            if gate not in guards.gated:
+                guards.check_piped_gate(gate, Command(end))
+        # The tokens above end a quote at the next one, also at one inside its own `$(...)`, so
+        # this guard reads the line again. It need not when no git command can skip a hook. The
+        # words tell of one the loop above does not see (in a function, after `flock FILE`).
+        nested = "git" in stripped and ("$(" in stripped or "`" in stripped)
+        if option_on(SKIPPED) and (guards.hooked or nested or not HOOKED.isdisjoint(tokens)):
+            import hook_skips
+
+            hook_skips.check(guards, stripped, cwd)
     except Exception as exc:
         guards.errors.append(str(exc))
     for error in guards.errors:

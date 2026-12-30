@@ -205,6 +205,15 @@ ATTRIBUTION = "block_attribution_trailers"
         ('gh pr comment 1 --body "$NOT_SET_HERE"', [BODIES], BODIES, "does not set"),
         ('gh pr comment 1 --body "$(curl x)"', [BODIES], BODIES, "cannot run"),
         ("gh pr create --fill", [BODIES], BODIES, "--fill"),
+        ("make | tail && git push", ["block_piped_gate"], "block_piped_gate", "exit status"),
+        (
+            "git commit -nm x",
+            ["block_skipped_hooks"],
+            "block_skipped_hooks",
+            "phylax: `git commit -nm` skips this repo's git hooks. Run the command with the hooks "
+            "on and fix what they report; if a hook is slow, let the command run in the "
+            "background, or report the hook so it gets faster.",
+        ),
     ],
 )
 def test_each_git_refusal_site_logs_its_own_guard(state, repo, command, on, guard, site):

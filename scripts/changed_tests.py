@@ -138,7 +138,10 @@ def defined(node: ast.stmt) -> set[str]:
 class Selection:
     def __init__(self, root: pathlib.Path = ROOT) -> None:
         self.root = root
-        self.mapped = mutation.load_config(root)
+        self.mapped = {  # an entry may name one test of a file
+            module: {test.split("::")[0] for test in tests}
+            for module, tests in mutation.load_config(root).items()
+        }
         tool = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["techne"]
         self.folders: dict[str, list[str]] = tool.get("test-changed", {})
         self.tracked = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")

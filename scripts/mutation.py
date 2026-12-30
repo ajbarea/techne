@@ -18,19 +18,23 @@ source (`mutmut apply`), and the tests run against the real files:
    functions whose lines changed since REF; of those, a mutant that changes none of the changed
    lines is not run (cargo-mutants' --in-diff).
 3. For each mutant: write it into the scratch copy, run the tests that reached its function
-   (all of the module's tests when none did), restore the file. A mutant that survives the
-   subset is run once more against all of the module's tests before it counts as survived,
+   (all of the module's tests when none did), the first case of each test before any second,
+   restore the file. The module's checksum in a *.sha256 file follows the mutant. A mutant
+   that survives the subset is run once more against all of the module's tests before it counts,
    unless --no-confirm (the weekly full run, where this re-run of every survivor cost 70% of
    the time and turned 3 of about 790 survivors into kills). Each run gets its own bytecode
    cache, so a stale .pyc cannot stand in for the mutant, and every process it starts is held to
    MEMORY_LIMIT_KB of data, so a mutant that allocates without end fails its test instead of
-   taking the machine down. A kill counts only when the tests that decided it, the subset or
-   the confirming rerun, pass on the unmutated copy (checked once per test list); otherwise the
+   taking the machine down. A kill counts only when the tests that decided it, those of the
+   subset or the confirming rerun up to the one that failed, pass on the unmutated copy (checked
+   once per test list, and not again for the start of one that passed); otherwise the
    mutant is judged by its module's tests, and a run whose module tests fail unmutated stops.
    SIGINT, SIGTERM or SIGHUP (a cancelled job, `timeout`) kills every test process at once and
    removes the scratch copy.
 
-[tool.techne.mutation] in pyproject.toml maps each module to the test files that exercise it.
+[tool.techne.mutation] in pyproject.toml maps each module to the test files that exercise it. A
+single test (FILE::NAME) named before them runs first among those that reach a function: a quick
+one that ends most mutants there saves the rest.
 A survivor whose mutated function is listed in mutation/equivalent.toml (by the `hash` of the
 mutated function's source, with the reason) counts as equivalent, not survived. A timeout counts
 as detected, as Stryker counts it, when the same tests finish unmutated within the same limit;
@@ -446,8 +450,9 @@ def trace(scratch: pathlib.Path, config: dict[str, list[str]], modules: list[str
         for line in baseline_annotations(said):
             print(line, flush=True)  # logcheck: ignore[stderr-for-errors] ::error annotations
         raise SystemExit(f"the unmutated tests did not pass ({status}): {' '.join(tests)}\n{said}")
+    files_of = {m: {t.partition("::")[0] for t in config[m]} for m in modules}
     for module in modules:
-        seconds[module] = took * len(config[module]) / len(tests)
+        seconds[module] = took * len(files_of[module]) / len(set().union(*files_of.values()))
     by_path = {str((scratch / m).resolve()): m for m in modules}
     for log in out.glob("*.jsonl"):
         for line in log.read_text().splitlines():
@@ -456,6 +461,49 @@ def trace(scratch: pathlib.Path, config: dict[str, list[str]], modules: list[str
                 if hit in by_path:
                     reached.setdefault((by_path[hit], name), set()).add(row["test"])
     return reached, seconds
+
+
+def in_order(tests: set[str], entries: list[str]) -> list[str]:
+    """TESTS (node ids) as a mutant meets them: the first case of every test, then the second of
+    each, and so on, since the cases of one test mostly fail together. Among equals, by the first
+    of ENTRIES, a module's test files and single tests, that holds each."""
+    seen: collections.Counter[str] = collections.Counter()
+    keys: dict[str, tuple[int, int]] = {}
+    for test in sorted(tests):
+        name = test.partition("[")[0]
+        file = name.partition("::")[0]
+        rank = next((k for k, e in enumerate(entries) if e in (test, name, file)), len(entries))
+        keys[test] = (seen[name], rank)
+        seen[name] += 1
+    return sorted(keys, key=lambda t: (keys[t], t))
+
+
+def up_to_the_failure(tests: list[str], said: str) -> list[str]:
+    """TESTS as far as the one that pytest's output SAID names as failed, where -x stopped the
+    run; all of them when it names none."""
+    for line in reversed(said.splitlines()):
+        kind, _, name = line.partition(" ")
+        if kind in {"FAILED", "ERROR"}:
+            at = [
+                k
+                for k, t in enumerate(tests)
+                if name == t or name.startswith((t + " - ", t + "::"))
+            ]
+            if at:
+                return tests[: at[-1] + 1]
+    return tests
+
+
+def record_checksum(root: pathlib.Path, old: bytes, new: bytes) -> dict[pathlib.Path, str]:
+    """Write the SHA-256 of NEW for that of OLD in each *.sha256 file under ROOT, as a release of
+    NEW would; what those files held. A test that compares a module with its recorded checksum
+    fails for every change of it, so it would kill each mutant and tell nothing."""
+    before, after = (hashlib.sha256(data).hexdigest() for data in (old, new))
+    held = {file: file.read_text() for file in root.rglob("*.sha256")}
+    held = {file: text for file, text in held.items() if before in text}
+    for file, text in held.items():
+        file.write_text(text.replace(before, after))
+    return held
 
 
 def run_mutant(
@@ -474,6 +522,7 @@ def run_mutant(
     its status is outside. A mutant that cannot be applied is an error, with mutmut's reason."""
     target = worker / module
     pristine = target.read_bytes()
+    recorded: dict[pathlib.Path, str] = {}
     try:
         try:
             run_checked([sys.executable, "-m", "mutmut", "apply", mutant], worker)
@@ -487,6 +536,7 @@ def run_mutant(
             return Outcome("error", 0.0, 0, "", "", [], reason=why)
         if diff_lines is not None and not lines & diff_lines:
             return Outcome("outside", 0.0, 0, key, diff, [])
+        recorded = record_checksum(worker, pristine, mutated)
         decided, limit = tests or everything, budget
         status, took, said = run_tests(worker, decided, limit)
         if confirm and status == "passed" and tests and tests != everything:
@@ -495,6 +545,8 @@ def run_mutant(
             took += more
     finally:
         target.write_bytes(pristine)
+        for file, text in recorded.items():
+            file.write_text(text)
     status = {"failed": "killed", "passed": "survived"}.get(status, status)
     return Outcome(status, took, len(decided), key, diff, decided, limit, said)
 
@@ -614,6 +666,11 @@ def main(argv: list[str] | None = None) -> int:
             Returns the verdict and, when they fail, the cause and the end of pytest's output."""
             with lock:
                 known = passes_unmutated.get((tuple(tests), budget))
+                if known is None and any(
+                    ok and limit == budget and list(ran[: len(tests)]) == tests
+                    for (ran, limit), (ok, _) in passes_unmutated.items()
+                ):
+                    known = (True, "")
             if known is None:
                 status, _, said = run_tests(worker, tests, budget)
                 known = (status == "passed", said)
@@ -624,7 +681,7 @@ def main(argv: list[str] | None = None) -> int:
         def one(job, worker):
             name, module, function = job
             everything = config[module]
-            tests = sorted(reached.get((module, function), set()))
+            tests = in_order(reached.get((module, function), set()), everything)
             budget = max(MIN_TIMEOUT, 3 * seconds[module])
             run = (worker, name, module, function)
             more = (budget, not args.no_confirm, diff_lines[module])
@@ -636,7 +693,10 @@ def main(argv: list[str] | None = None) -> int:
                 # A timeout counts as detected only when the same tests finish unmutated within
                 # the same limit; a kill only needs them to pass.
                 limit = out.limit if status == "timeout" else budget * 3
-                ok, said = sound(worker, out.decided, limit)
+                ran = out.decided
+                if status == "killed":
+                    ran = up_to_the_failure(ran, out.reason)
+                ok, said = sound(worker, ran, limit)
                 if ok:
                     break
                 if out.decided == everything:

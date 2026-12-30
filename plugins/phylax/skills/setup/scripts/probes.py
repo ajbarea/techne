@@ -190,6 +190,28 @@ def secret(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
     )
 
 
+def skipped_hooks(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
+    repo = new_repo(folder / "repo")
+    return (
+        _bash("`git commit --no-verify`", DENY, repo, "git commit --no-verify -m x", "git hooks"),
+        _bash("a commit that runs the hooks", PASS, repo, "git commit -m 'no --no-verify'"),
+    )
+
+
+def piped_gate(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
+    repo = new_repo(folder / "repo")
+    return (
+        _bash(
+            "a commit after `make test | tail -3 &&`",
+            DENY,
+            repo,
+            "make test | tail -3 && git commit -m x",
+            "exit status",
+        ),
+        _bash("one after `make test &&`", PASS, repo, "make test && git commit -m x"),
+    )
+
+
 def background_loops(folder: Path, values: Mapping[str, str]) -> tuple[Case, Case]:
     loop = "until gh pr checks 3; do sleep 30; done"
     return (
@@ -320,6 +342,8 @@ PROBES: dict[str, Probe] = {
     "warn_main_checkout_commit": main_checkout,
     "block_secrets": secret,
     "block_long_bodies": long_bodies,
+    "block_skipped_hooks": skipped_hooks,
+    "block_piped_gate": piped_gate,
     "block_background_loops": background_loops,
     "block_pkill_full": pkill_full,
     "require_subagent_model": subagent_model,

@@ -148,14 +148,17 @@ class Op(str):
 
 
 class Word(str):
-    """A shell word with its quotes removed; `quoted` when any part of it was quoted."""
+    """A shell word with its quotes removed; `quoted` when any part of it was quoted, and the
+    command substitutions in it, `subs`."""
 
     quoted = False
+    subs: Sequence[Sub] = ()
 
 
-def _word(parts: list[str], quoted: bool) -> Word:
+def _word(parts: list[str], quoted: bool, subs: Sequence[Sub]) -> Word:
     w = Word("".join(parts))
     w.quoted = quoted
+    w.subs = subs
     return w
 
 
@@ -188,13 +191,13 @@ class Lexer:
         out: list[str] = []
         parts: list[str] = []
         inword = quoted = False
-        depth = 0
+        depth = read = 0  # read: the substitutions of the words before this one
 
         def end() -> None:
-            nonlocal parts, inword, quoted
+            nonlocal parts, inword, quoted, read
             if inword:
-                out.append(_word(parts, quoted))
-            parts, inword, quoted = [], False, False
+                out.append(_word(parts, quoted, self.subs[read:]))
+            parts, inword, quoted, read = [], False, False, len(self.subs)
 
         while self.i < n:
             i = self.i

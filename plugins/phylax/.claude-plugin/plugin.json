@@ -1,6 +1,6 @@
 {
   "name": "phylax",
-  "description": "Opt-in Claude Code hooks: refuse attribution lines in commits and PRs, refuse staging COMMITS.md, refuse commits and pushes that carry a secret, refuse issue and PR bodies past their length budget, warn on commits in a main checkout, refuse a subagent call that would silently inherit the session's model, refuse a final message that calls an email unsent without a look at the drafts, restart idle sessions onto an updated Claude Code, and route work to cheaper models while the usage allowance burns too fast.",
+  "description": "Opt-in Claude Code hooks: refuse attribution lines in commits and PRs, refuse staging COMMITS.md, refuse commits and pushes that carry a secret, refuse issue and PR bodies past their length budget, refuse git commands that skip the repo's hooks, refuse a commit gated on a piped check, warn on commits in a main checkout, refuse a subagent call that would silently inherit the session's model, refuse a final message that calls an email unsent without a look at the drafts, restart idle sessions onto an updated Claude Code, and route work to cheaper models while the usage allowance burns too fast.",
   "author": {
     "name": "AJ",
     "email": "ajbareaa@gmail.com"
@@ -44,6 +44,18 @@
       "type": "boolean",
       "title": "Block long issue and PR bodies",
       "description": "Refuse gh pr/issue create, edit and comment, and gh api writes to issues, pulls and their comments, when the body's visible text (outside <details>) runs past its budget: about 150 words for a PR or comment, 300 for an issue. Also refuses a budget: marker in a body, and warns on sentences over 25 words. Fires for subagents too.",
+      "default": false
+    },
+    "block_skipped_hooks": {
+      "type": "boolean",
+      "title": "Block git commands that skip the repo's hooks",
+      "description": "Refuse a git command that would skip the repo's own hooks: --no-verify (and -n of commit and am), another core.hooksPath, or a hook manager's switch such as HUSKY=0. Fires for subagents too.",
+      "default": false
+    },
+    "block_piped_gate": {
+      "type": "boolean",
+      "title": "Block a commit gated on a piped check",
+      "description": "Refuse git commit, git push or gh pr merge when a pipe hides the exit status of the check that gates it (make test | tail -3 && git commit), unless pipefail is on or the line tests PIPESTATUS. Fires for subagents too.",
       "default": false
     },
     "block_background_loops": {

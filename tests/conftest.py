@@ -24,6 +24,7 @@ import pwd
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -124,6 +125,38 @@ def load_phylax_hooks(monkeypatch, *names: str) -> list[types.ModuleType]:
         monkeypatch.delitem(sys.modules, path.stem)
     monkeypatch.syspath_prepend(str(hooks))
     return [importlib.import_module(name) for name in names]
+
+
+@pytest.fixture
+def judge_here(monkeypatch, capsys):
+    """Runs the git guard on (command, folder, options) in this process and gives its JSON output,
+    or None when it is silent: a whole table of cases in seconds, where a process for each takes
+    a minute. scripts/mutation.py runs such a test first when pyproject.toml names it or its name
+    sorts first, and it ends most mutants at once, one that loops included."""
+    (checks,) = load_phylax_hooks(monkeypatch, "git_checks")
+
+    def late(signum: int, frame: object) -> None:
+        raise TimeoutError("one command took over 10 s")
+
+    def judge(command: str, cwd: pathlib.Path, on: Iterable[str]) -> dict | None:
+        with monkeypatch.context() as m:
+            env = hook_env(on)
+            for key in set(os.environ) - set(env):
+                m.delenv(key)
+            for key, value in env.items():
+                m.setenv(key, value)
+            signal.alarm(10)
+            try:
+                code = checks.check({"cwd": str(cwd)}, command)
+            finally:
+                signal.alarm(0)
+        said = capsys.readouterr()
+        assert code == 0, said.err
+        return json.loads(said.out) if said.out else None
+
+    was = signal.signal(signal.SIGALRM, late)
+    yield judge
+    signal.signal(signal.SIGALRM, was)
 
 
 def assert_log_line(row: dict, **own) -> None:

@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 import pytest
-from conftest import HOOK_PYTHON, hook_env
+from conftest import HOOK_PYTHON, hook_env, load_phylax_hooks
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 HOOKS = ROOT / "plugins" / "phylax" / "hooks"
@@ -1218,3 +1218,8 @@ def test_check_reads_the_body_as_its_parts_do(kind, monkeypatch):
         assert any(f"has {n} visible words" in d for d in denies) == (n > 0), body
         assert (warnings != []) == (long != []), body
         assert not long or f"{len(long)} sentence(s)" in warnings[0], body
+
+
+def test_two_dashes_before_a_word_take_no_value(monkeypatch):
+    (checks,) = load_phylax_hooks(monkeypatch, "git_checks")
+    assert checks.gh_words(["gh", "api", "--", "x"]) == (["api", "x"], [1, 3], None)
