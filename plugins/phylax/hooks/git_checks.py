@@ -787,7 +787,7 @@ def change_dir(argv: list[str], cwd: Path, env: dict[str, str], dirstack: list[P
     old = cwd
     if name == "popd":
         cwd = dirstack.pop() if dirstack else cwd
-    elif args == ["-"]:
+    elif args[:1] == ["-"]:
         cwd = Path(env.get("OLDPWD", cwd))
     elif name == "pushd" and not args:
         return cwd

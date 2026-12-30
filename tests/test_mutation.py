@@ -940,6 +940,12 @@ def test_the_tests_up_to_the_failure_are_the_ones_that_ran(said, count):
     assert mutation.up_to_the_failure(tests, said) == tests[:count]
 
 
+def test_a_failure_two_entries_hold_is_read_as_the_later_one():
+    tests = ["t.py::a", "u.py", "t.py", "v.py"]
+    said = "FAILED v.py::b - quoted by a test\nFAILED t.py::a - assert 0"
+    assert mutation.up_to_the_failure(tests, said) == tests[:3]
+
+
 def test_a_kill_is_rechecked_with_the_tests_that_ran_and_once(toy, tmp_path, monkeypatch):
     ran = [f"tests/test_guard.py::test_{c}" for c in "abc"]
     said = [f"pytest exited 1:\nFAILED {ran[k]} - assert 0" for k in (1, 0, 1)]
@@ -949,6 +955,36 @@ def test_a_kill_is_rechecked_with_the_tests_that_ran_and_once(toy, tmp_path, mon
     monkeypatch.setattr(mutation, "run_mutant", lambda *a, **k: next(outcomes, last))
     mutation.main(["--root", str(toy), "--workers", "1", "--report-only"])
     assert [tests for tests, _ in calls] == [ran[:2]]  # the second kill's test passed in it
+
+
+def test_tests_that_fail_unmutated_do_not_vouch_for_their_start(toy, tmp_path, monkeypatch):
+    # The first kill's tests fail unmutated, so the module's tests judge it, and pass. The second
+    # kill's tests are the start of those that failed: they are run, not taken as passed.
+    ran, everything = [f"tests/test_guard.py::test_{c}" for c in "ab"], ["tests/test_guard.py"]
+    outcomes = iter(
+        [
+            mutation.Outcome("killed", 1.0, 2, "k", "", ran, 40.0, f"FAILED {ran[1]} - x"),
+            mutation.Outcome("survived", 1.0, 1, "k", "", everything, 40.0),
+            mutation.Outcome("killed", 1.0, 2, "k", "", ran, 40.0, f"FAILED {ran[0]} - x"),
+        ]
+    )
+    calls = _fake_mutant_runs(monkeypatch, None, ("failed", 0.1, "red"))
+    last = mutation.Outcome("survived", 1.0, 1, "z", "", everything, 40.0)
+    monkeypatch.setattr(mutation, "run_mutant", lambda *a, **k: next(outcomes, last))
+    out = tmp_path / "results.json"
+    mutation.main(["--root", str(toy), "--workers", "1", "--out", str(out), "--report-only"])
+    assert [tests for tests, _ in calls] == [ran, ran[:1]]
+    assert {r.status for r in mutation.read_results(out).results} == {"survived"}
+
+
+def test_the_seconds_of_a_module_are_the_share_of_its_test_files(toy, tmp_path, monkeypatch):
+    monkeypatch.setattr(mutation, "run_tests", lambda *a, **k: ("passed", 90.0, ""))
+    config = {
+        "a.py": ["tests/test_a.py::test_x", "tests/test_a.py", "tests/test_b.py"],
+        "b.py": ["tests/test_c.py"],
+    }
+    _, seconds = mutation.trace(toy, config, list(config))
+    assert seconds == {"a.py": 60.0, "b.py": 30.0}
 
 
 def test_a_timeout_is_not_judged_by_an_unmutated_run_at_a_longer_limit(toy, tmp_path, monkeypatch):

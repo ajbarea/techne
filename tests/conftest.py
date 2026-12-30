@@ -131,8 +131,8 @@ def load_phylax_hooks(monkeypatch, *names: str) -> list[types.ModuleType]:
 def judge_here(monkeypatch, capsys):
     """Runs the git guard on (command, folder, options) in this process and gives its JSON output,
     or None when it is silent: a whole table of cases in seconds, where a process for each takes
-    a minute. scripts/mutation.py runs the tests that reach a mutant by name, so a test named to
-    sort first that uses this ends most mutants at once, one that loops included."""
+    a minute. scripts/mutation.py runs such a test first when pyproject.toml names it or its name
+    sorts first, and it ends most mutants at once, one that loops included."""
     (checks,) = load_phylax_hooks(monkeypatch, "git_checks")
 
     def late(signum: int, frame: object) -> None:

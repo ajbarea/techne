@@ -662,8 +662,10 @@ def test_a_function_that_calls_itself_is_read_once(repo):
 def test_an_alias_of_commit_is_a_commit(repo):
     _git(repo, "config", "alias.ci", "commit")
     _git(repo, "config", "alias.up", "push")
-    for write in ("git ci -m x", "git up"):
-        assert denied(run_hook(f"check | tail && {write}", repo, on=[PIPED]))
+    (repo / "sub").mkdir()
+    for start in ("", "cd sub; cd - >| out; "):
+        for write in ("git ci -m x", "git up"):
+            assert denied(run_hook(f"{start}check | tail && {write}", repo, on=[PIPED]))
 
 
 @pytest.mark.parametrize(

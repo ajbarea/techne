@@ -33,8 +33,8 @@ source (`mutmut apply`), and the tests run against the real files:
    removes the scratch copy.
 
 [tool.techne.mutation] in pyproject.toml maps each module to the test files that exercise it. A
-single test (FILE::NAME) named before them runs first: a quick one that ends most mutants there
-saves the rest.
+single test (FILE::NAME) named before them runs first among those that reach a function: a quick
+one that ends most mutants there saves the rest.
 A survivor whose mutated function is listed in mutation/equivalent.toml (by the `hash` of the
 mutated function's source, with the reason) counts as equivalent, not survived. A timeout counts
 as detected, as Stryker counts it, when the same tests finish unmutated within the same limit;
@@ -450,8 +450,9 @@ def trace(scratch: pathlib.Path, config: dict[str, list[str]], modules: list[str
         for line in baseline_annotations(said):
             print(line, flush=True)  # logcheck: ignore[stderr-for-errors] ::error annotations
         raise SystemExit(f"the unmutated tests did not pass ({status}): {' '.join(tests)}\n{said}")
+    files_of = {m: {t.partition("::")[0] for t in config[m]} for m in modules}
     for module in modules:
-        seconds[module] = took * len(config[module]) / len(tests)
+        seconds[module] = took * len(files_of[module]) / len(set().union(*files_of.values()))
     by_path = {str((scratch / m).resolve()): m for m in modules}
     for log in out.glob("*.jsonl"):
         for line in log.read_text().splitlines():

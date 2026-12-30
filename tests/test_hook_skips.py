@@ -61,7 +61,7 @@ def world(tmp_path) -> World:
     remote, a folder `good` with a working hook, an empty folder `empty` and a git config file
     `hooks.cfg` that names no folder of hooks."""
     repo, ran = tmp_path / "repo", tmp_path / "ran"
-    env = {k: v for k, v in hook_env([SKIPPED]).items() if not k.startswith("GIT_")}
+    env = {k: v for k, v in hook_env([SKIPPED], ("GIT_", "OLDPWD")).items() if k[:4] != "GIT_"}
     env |= {f"GIT_{r}_{f}": "t@t" for r in ("AUTHOR", "COMMITTER") for f in ("NAME", "EMAIL")}
     env |= {"HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1", "GIT_EDITOR": "true"}
     repo.mkdir()
@@ -456,6 +456,7 @@ def test_the_folder_after_a_bare_cd_or_a_cd_with_no_way_back(world, monkeypatch,
         assert world.bash(line.replace("SET", "rev-parse --show-prefix")).stdout == "\n"
         reason = refused(world, line.replace("SET", "config core.hooksPath ../empty"))
         assert reason and "holds no hook" in reason
+    assert refused(world, "cd -; git config core.hooksPath ../good") is None
 
 
 def test_an_alias_of_an_option_alone_runs_nothing(world):
