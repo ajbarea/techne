@@ -8,7 +8,8 @@ settings file whose PreToolUse hooks judge the call as well.
 
 An engine is its two functions in ENGINES. `calls` yields the call in Claude Code's form, or
 nothing for a tool no guard reads. A call it cannot read raises, which refuses it. `say` writes
-the verdict; both engines take it on stdout with exit 0.
+the verdict; both engines take it on stdout with exit 0. The tools that only read or search files
+are not put in Claude Code's form, so a HOOKS_FILE's hook on `Read` is not asked about them.
 
 Runs on the system python3, so it stays compatible with 3.9 (macOS's).
 """
@@ -73,7 +74,8 @@ def fields(value: object, what: str) -> Mapping:
 
 # Its built-in agent types, by the Claude Code type that runs on the same model: `research` takes
 # the caller's unless the call names one, as Explore does, and `self` is a copy of the caller.
-# https://antigravity.google/docs/subagents#built-in-subagents
+# The page does not say which model `browser` and `image-generator` run on, so they count as agents
+# of the user's own: https://antigravity.google/docs/subagents#built-in-subagents
 AGY_TYPES = {"research": "Explore", "self": "fork"}
 # epistole's tools that write a draft, the mail Claude Code's hook reads.
 MAIL = ("create_draft", "update_draft")
@@ -126,10 +128,10 @@ def agy_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
             agent = fields(agent, "subagent")
             kind, model = agent.get("TypeName"), agent.get("Model")
             spawn = {"description": agent.get("Role") or "", "prompt": agent.get("Prompt") or ""}
-            if isinstance(kind, str) and kind:
+            if isinstance(kind, str) and kind.strip():
                 # The user's own agent may share a name with one of Claude Code's.
-                spawn["subagent_type"] = AGY_TYPES.get(kind, f"agy:{kind}")
-            if model and model != "inherit":
+                spawn["subagent_type"] = AGY_TYPES.get(kind.strip().lower(), f"agy:{kind}")
+            if model and str(model).strip().lower() not in ("", "inherit"):
                 spawn["model"] = model
             yield {**base, "tool_name": "Agent", "tool_input": spawn}
     elif name == "call_mcp_tool":

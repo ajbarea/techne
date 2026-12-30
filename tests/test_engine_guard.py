@@ -340,8 +340,22 @@ def test_one_agent_of_several_without_a_model_refuses_the_call(world):
     one = {**data["toolCall"]["args"], "Model": "flash"}
     data["toolCall"]["args"] = {"Subagents": [one, one]}
     assert world.hook("agy", data) == ("allow", "")
-    data["toolCall"]["args"]["Subagents"][1] = {**one, "Model": "inherit"}
-    assert world.hook("agy", data)[0] == "deny"
+    for no_model in ("inherit", " Inherit ", " "):
+        data["toolCall"]["args"]["Subagents"][1] = {**one, "Model": no_model}
+        assert world.hook("agy", data)[0] == "deny"
+
+
+def test_a_built_in_agent_is_known_however_it_is_written(engine):
+    data = recorded("invoke_subagent")
+    for name, want in (
+        ("Research", "Explore"),
+        (" SELF ", "fork"),
+        ("Mine", "agy:Mine"),
+        (" ", None),
+    ):
+        data["toolCall"]["args"] = {"TypeName": name, "Prompt": "p"}
+        (call,) = calls(engine, "agy", data)
+        assert call["tool_input"].get("subagent_type") == want
 
 
 def test_only_an_engines_own_agents_decide_a_subagents_model(world):
@@ -565,8 +579,7 @@ def edited(tmp_path, change) -> pathlib.Path:
         ({"command": "exit 7"}, "exit 7: no message"),
         ({"command": "echo no >&2; exit 2"}, "no"),
         ({"command": "exit 2"}, "gave no reason"),
-        ({"command": "echo not json"}, "could not be read"),
-        ({"command": "echo '[]'"}, "could not be read"),
+        ({"command": "echo '{not json}'"}, "could not be read"),
         ({"command": 'echo \'{"decision": "deny"}\''}, "could not be read"),
         ({"command": "sleep 30", "timeout": 0.3}, "no answer"),
         ({"command": "sleep 30 & wait", "timeout": 0.3}, "no answer"),
@@ -807,6 +820,112 @@ def test_a_hook_of_another_file_that_may_fail_only_warns_when_it_does(world, tmp
         more.write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": [hook]}]}}))
         kind, why = world.hook("agy", data, command)
         assert kind == want and ("why" in why) == (code != 0)
+
+
+DENIES = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "why"}}
+ANSWERS = [
+    # stdout, then the verdict on exit 0, 1 and 2 of a hook whose failure lets the call run, then
+    # of one whose failure blocks: https://code.claude.com/docs/en/hooks#exit-code-output
+    ("", "allow warn deny", "allow deny deny"),
+    ("all good", "allow warn deny", "allow deny deny"),
+    ('["a list"]', "allow warn deny", "allow deny deny"),
+    ("{}", "allow allow deny", "allow deny deny"),
+    ("{no json}", "warn warn deny", "deny deny deny"),
+    ({"decision": "maybe"}, "warn warn deny", "deny deny deny"),
+    ({"decision": "approve"}, "allow allow deny", "allow deny deny"),
+    ({"decision": "block", "reason": "why"}, "deny deny deny", "deny deny deny"),
+    ({"continue": False}, "deny deny deny", "deny deny deny"),
+    ({"systemMessage": "note"}, "warn warn deny", "warn deny deny"),
+    ({"systemMessage": 3}, "warn warn deny", "deny deny deny"),
+    ({"hookSpecificOutput": 3}, "warn warn deny", "deny deny deny"),
+    (DENIES, "deny deny deny", "deny deny deny"),
+    ({"hookSpecificOutput": {"permissionDecision": "deny"}}, "deny deny deny", "deny deny deny"),
+    (
+        {"hookSpecificOutput": {"permissionDecision": "allow"}},
+        "allow allow deny",
+        "allow deny deny",
+    ),
+    ({"hookSpecificOutput": {"permissionDecision": "ask"}}, "deny deny deny", "deny deny deny"),
+    ({"hookSpecificOutput": {"permissionDecision": "defer"}}, "deny deny deny", "deny deny deny"),
+    ({"hookSpecificOutput": {"permissionDecision": "no"}}, "warn warn deny", "deny deny deny"),
+    ({"hookSpecificOutput": {"updatedInput": {}}}, "deny deny deny", "deny deny deny"),
+]
+
+
+@pytest.mark.parametrize(("out", "free", "strict"), ANSWERS, ids=[str(row[0]) for row in ANSWERS])
+def test_a_hooks_answer_counts_as_in_claude_code(core, out, free, strict):
+    out = out if isinstance(out, str) else json.dumps(out)
+    for extra, wants in (({}, free), ({"onFailure": "block"}, strict)):
+        for code, want in enumerate(wants.split()):
+            args = ["-c", 'printf %s "$1"; echo err >&2; exit "$2"', "sh", out, str(code)]
+            hook = {"type": "command", "command": "/bin/sh", "args": args, **extra}
+            (said,) = core.run_all(
+                [(hook, b"{}", {"PATH": os.environ["PATH"]})], time.monotonic() + 20
+            )
+            assert (said.kind, bool(said.reason)) == (want, want != "allow"), (code, extra, said)
+            if "why" in out and want == "deny" and (code == 2 or not extra):
+                assert said.reason == "why"
+            elif code == 2:
+                assert said.reason == "err"
+
+
+def hooks_file(tmp_path, matcher=None, **hook):
+    more = tmp_path / "more.json"
+    group = {"hooks": [{"type": "command", **hook}]} | ({"matcher": matcher} if matcher else {})
+    more.write_text(json.dumps({"hooks": {"PreToolUse": [group]}}))
+    return f'sh "{PHYLAX}/hooks/engine_guard.sh" agy "{more}"'
+
+
+@pytest.mark.parametrize(
+    ("hook", "says"),
+    [
+        ({"type": "prompt", "prompt": "ok?"}, "not a command"),
+        ({"type": "http", "url": "http://localhost"}, "not a command"),
+        ({"command": "exit 0", "if": "Bash(rm *)"}, "'Bash(rm *)' alone"),
+        ({"command": "exit 0", "shell": "powershell"}, "powershell"),
+    ],
+)
+def test_a_hook_only_claude_code_can_run_refuses_and_says_so(world, tmp_path, hook, says):
+    kind, why = world.hook(
+        "agy", agy("Bash", {"command": "ls"}, world.repo), hooks_file(tmp_path, **hook)
+    )
+    assert kind == "deny" and says in why and "only Claude Code" in why
+
+
+def test_a_background_hook_refuses_nothing(world, tmp_path):
+    data = agy("Bash", {"command": "ls"}, world.repo)
+    for key in ("async", "asyncRewake"):
+        command = hooks_file(tmp_path, command="exit 2", onFailure="block", **{key: True})
+        assert world.hook("agy", data, command) == ("allow", "")
+    command = hooks_file(tmp_path, command="echo no >&2; exit 2", shell="bash")
+    assert world.hook("agy", data, command) == ("deny", "no")
+
+
+def test_a_hook_runs_in_the_calls_folder(world, tmp_path):
+    command = hooks_file(tmp_path, command="pwd >&2; exit 2")
+    data = agy("Bash", {"command": "ls"}, world.repo)
+    assert world.hook("agy", data, command, cwd=tmp_path) == ("deny", os.path.realpath(world.repo))
+    data = agy("Bash", {"command": "ls"}, tmp_path / "gone")
+    assert world.hook("agy", data, command, cwd=tmp_path) == ("deny", os.path.realpath(tmp_path))
+
+
+def test_a_matcher_with_other_signs_is_found_anywhere_in_the_name(world, tmp_path):
+    data = agy("Bash", {"command": "ls"}, world.repo)
+    for matcher, want in (
+        ("as.", "deny"),
+        ("^as.", "allow"),
+        ("as", "allow"),
+        ("Edit, Bash", "deny"),
+    ):
+        command = hooks_file(tmp_path, matcher, command="exit 2")
+        assert world.hook("agy", data, command)[0] == want, matcher
+
+
+def test_settings_with_a_byte_order_mark_are_read(world):
+    path = settings(world.home, SKIP)
+    path.write_text("\ufeff" + path.read_text(), encoding="utf-8")
+    assert SKIP_WHY in world.bash("agy", BAD)[1]
+    assert world.bash("agy", GOOD) == ("allow", "")
 
 
 def test_the_copy_agy_plugin_install_makes_still_refuses(world, tmp_path):

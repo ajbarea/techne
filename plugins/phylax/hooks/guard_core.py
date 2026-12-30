@@ -11,6 +11,10 @@ Code and are not run here. A guard that crashes, cannot start, answers in a form
 know or runs out of time refuses the call and names the error, whatever the engine does with a
 failed hook.
 
+Another settings file's hooks are read by Claude Code's rules too. What only Claude Code can do (put
+the call to the user, change it, run a prompt or HTTP hook, filter by `if`) refuses the call, since
+letting it run would drop the hook's answer.
+
 The options come from Claude Code's own settings file, where /config saves them, so there is no
 second copy to fall behind: https://code.claude.com/docs/en/settings-reference#pluginconfigs
 
@@ -58,6 +62,11 @@ class Verdict(NamedTuple):
 
 class Broken(Exception):
     """A guard gave no verdict; the text says why."""
+
+
+class Unfit(Broken):
+    """A hook asks for what only Claude Code can do. The hook did not fail, so its onFailure does
+    not count."""
 
 
 # --- the options -------------------------------------------------------------------------
@@ -138,7 +147,7 @@ def load_guards(files: Iterable[str]) -> list[tuple[str | None, dict]]:
                 (group.get("matcher"), hook)
                 for group in groups
                 for hook in group["hooks"]
-                if path != GUARDS or blocks(hook)
+                if (path != GUARDS or blocks(hook)) and not background(hook)
             ]
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             raise Broken(f"the guards in {path} could not be read ({exc!r})") from exc
@@ -150,11 +159,21 @@ def blocks(hook: Mapping) -> bool:
     return hook.get("onFailure") == "block"
 
 
+def background(hook: Mapping) -> bool:
+    """Whether HOOK runs in the background, where it can refuse nothing.
+    https://code.claude.com/docs/en/hooks#run-hooks-in-the-background"""
+    return hook.get("async") is True or hook.get("asyncRewake") is True
+
+
 def argv_of(hook: Mapping) -> list[str]:
     """How Claude Code starts HOOK: its command in sh, or the program itself when it has args.
     https://code.claude.com/docs/en/hooks#exec-form-and-shell-form"""
     if hook.get("type") != "command" or not isinstance(hook.get("command"), str):
-        raise Broken("a guard is not a command, which only Claude Code can run")
+        raise Unfit("a guard is not a command, which only Claude Code can run")
+    if hook.get("if"):
+        raise Unfit(f"a guard is for {hook['if']!r} alone, an `if` that only Claude Code reads")
+    if hook.get("shell") not in (None, "bash"):
+        raise Unfit(f"a guard is written for {hook['shell']}, which only Claude Code starts")
     words = [hook["command"], *(hook.get("args") or [])]
     words = [str(word).replace("${CLAUDE_PLUGIN_ROOT}", ROOT) for word in words]
     return words if "args" in hook else ["/bin/sh", "-c", words[0]]
@@ -179,8 +198,10 @@ def ask(hook: Mapping, call: bytes, env: Mapping[str, str], until: float) -> Ver
     limit = until - time.monotonic()
     if isinstance(hook.get("timeout"), (int, float)):
         limit = min(limit, hook["timeout"])
+    folder = env.get("CLAUDE_PROJECT_DIR", "")
     proc = subprocess.Popen(
         argv_of(hook),
+        cwd=folder if os.path.isdir(folder) else None,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -195,38 +216,59 @@ def ask(hook: Mapping, call: bytes, env: Mapping[str, str], until: float) -> Ver
     except BaseException:
         stop(proc)
         raise
-    return read(proc.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace"))
+    said = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+    return read(proc.returncode, *said, blocks(hook))
 
 
-def read(code: int, out: str, err: str) -> Verdict:
-    """What Claude Code takes from a guard's exit code and output."""
+def read(code: int, out: str, err: str, strict: bool = True) -> Verdict:
+    """What Claude Code takes from a hook's exit code and output; STRICT when its failure blocks.
+    https://code.claude.com/docs/en/hooks#exit-code-output"""
+    out, silent = out.strip(), "a guard refused this call and gave no reason"
+    said, wrong = None, None
+    if out.startswith("{") and out.endswith("}"):  # anything else is plain text, which says nothing
+        try:
+            said = answer(json.loads(out))
+        except Unfit as exc:
+            if code != 2:
+                raise
+            wrong = exc
+        except (ValueError, TypeError, AttributeError) as exc:
+            wrong = Broken(f"a guard's answer could not be read ({exc!r})")
     if code == 2:
-        return Verdict(DENY, err.strip() or "a guard refused this call and gave no reason")
-    if code != 0:
+        why = said.reason if said and said.kind == DENY else ""
+        return Verdict(DENY, why or err.strip() or silent)
+    if wrong:
+        raise wrong
+    if code != 0 and (strict or said is None):
         why = first_lines(err) or first_lines(out) or "no message"
         raise Broken(f"a guard failed (exit {code}: {why})")
-    if not out.strip():
-        return Verdict(ALLOW)
-    try:
-        answer = json.loads(out)
-        # The older form, which Claude Code still takes, and a stop of the whole turn.
-        older = answer.get("decision")
-        if older not in (None, "approve", "block"):
-            raise ValueError(f"unknown decision {older!r}")
-        if older == "block" or answer.get("continue") is False:
-            why = answer.get("reason") or answer.get("stopReason")
-            return Verdict(DENY, why or "a guard refused this call and gave no reason")
-        spec = answer.get("hookSpecificOutput") or {}
-        decision = spec.get("permissionDecision")
-        context = spec.get("additionalContext") or answer.get("systemMessage")
-        if decision == "deny":
-            return Verdict(DENY, spec["permissionDecisionReason"])
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise Broken(f"a guard's answer could not be read ({exc!r})") from exc
+    if said and said.kind == DENY:
+        return Verdict(DENY, said.reason or silent)
+    return said or Verdict(ALLOW)
+
+
+def answer(said: dict) -> Verdict:
+    """The verdict in a hook's JSON. Raises Unfit for one that only Claude Code can carry out."""
+    older = said.get("decision")  # the older form, which Claude Code still takes
+    if older not in (None, "approve", "block"):
+        raise ValueError(f"unknown decision {older!r}")
+    spec = said.get("hookSpecificOutput") or {}
+    decision, why = spec.get("permissionDecision"), spec.get("permissionDecisionReason")
+    if decision not in (None, "allow", "deny", "ask", "defer"):
+        raise ValueError(f"unknown decision {decision!r}")
+    context = spec.get("additionalContext") or said.get("systemMessage")
+    for words in (why, context, said.get("reason"), said.get("stopReason")):
+        if not isinstance(words, (str, type(None))):
+            raise TypeError(f"{words!r} is not text")
+    if decision == "deny":
+        return Verdict(DENY, why or "")
+    # A stop of the whole turn, which no other engine can do, ends this call at least.
+    if older == "block" or said.get("continue") is False:
+        return Verdict(DENY, said.get("reason") or said.get("stopReason") or "")
+    if decision in ("ask", "defer"):
+        raise Unfit(f"a guard answered {decision!r}, which only Claude Code can act on")
     if spec.get("updatedInput") is not None:
-        raise Broken("a guard answered with another call, which only Claude Code can run")
-    if decision not in (None, "allow"):
-        raise Broken(f"a guard answered {decision!r}, which only Claude Code can act on")
+        raise Unfit("a guard answered with another call, which only Claude Code can run")
     return Verdict(WARN, context) if context else Verdict(ALLOW)
 
 
@@ -259,7 +301,8 @@ def run_all(jobs: list[tuple[Mapping, bytes, Mapping[str, str]]], until: float) 
             said[n] = ask(*jobs[n], until)
         except Exception as exc:
             said[n] = failure(exc)
-            if not blocks(jobs[n][0]):  # Claude Code tells the user and lets the call run
+            # A hook that failed and may: Claude Code tells the user and lets the call run.
+            if not isinstance(exc, Unfit) and not blocks(jobs[n][0]):
                 said[n] = Verdict(WARN, f"phylax: another hook gave no verdict: {exc}")
 
     others = [threading.Thread(target=one, args=(n,), daemon=True) for n in range(1, len(jobs))]
