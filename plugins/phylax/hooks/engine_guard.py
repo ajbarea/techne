@@ -258,8 +258,13 @@ COPILOT_TOOLS = {
 }
 # Those that send text to a running shell, which have no name in Claude Code.
 COPILOT_TYPES = ("write_bash", "write_powershell")
-# The keys their text may name: {enter} is a return, and the others move in the line or edit it.
-COPILOT_KEYS = re.compile(r"\{(?:up|down|left|right|backspace)\}")
+
+
+def copilot_text(sent: str) -> str:
+    """SENT as Copilot CLI 1.0.25 hands it to the shell: a key for its name in braces, then one
+    return for each line end. The keys that change the line are all \\x1b here."""
+    sent = re.sub(r"\{(?:up|down|left|right|backspace)\}", "\x1b", sent.replace("{enter}", "\r"))
+    return re.sub(r"\r?\n", "\r", sent)
 
 
 # What only a call that changes a file holds: part of one, then all of it.
@@ -311,8 +316,7 @@ def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
     args = fields({} if given in (None, "") else given, "tool input")
     if raw in COPILOT_TYPES:
         if covers("Bash"):
-            sent = text(args, "input").replace("{enter}", "\r")
-            yield from typed(base, COPILOT_KEYS.sub("\x1b", sent))
+            yield from typed(base, copilot_text(text(args, "input")))
         if covers(raw):
             yield {**base, "tool_name": raw, "tool_input": dict(args)}
     elif tool == "Bash":

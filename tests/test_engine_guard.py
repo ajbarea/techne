@@ -8,9 +8,11 @@ follow its hooks reference only: https://docs.github.com/en/copilot/reference/ho
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import subprocess
@@ -1237,6 +1239,31 @@ def test_the_keys_copilots_text_names_are_the_keys(engine, world):
     for tool in TYPES["copilot"]:
         data = typed("copilot", "echo a{enter}pkill -f x{enter}", world.repo, tool)
         refused(world.hook("copilot", data), "`pkill -f`")
+
+
+def test_copilots_text_is_read_as_copilot_sends_it(engine):
+    """Against the replacements in Copilot CLI 1.0.25's app.js, written out one by one."""
+    keys = {"{up}": "\x1b[A", "{down}": "\x1b[B", "{left}": "\x1b[D", "{right}": "\x1b[C"}
+    keys |= {"{enter}": "\r", "{backspace}": "\b"}
+    parts = ("ls", " \\", "\r", "\n", "{", "enter}", *keys)
+    texts = ["".join(some) for n in range(1, 5) for some in itertools.product(parts, repeat=n)]
+    for text in texts:
+        want = text
+        for name, key in keys.items():
+            want = want.replace(name, key)
+        want = want.replace("\r\n", "\r").replace("\n", "\r")
+        got = engine.copilot_text(text)
+        assert got == re.sub(r"\x1b\[[ABCD]|\x08", "\x1b", want), repr(text)
+
+
+def test_a_line_that_goes_on_after_a_copilot_line_end_is_one_command(engine, world):
+    settings(world.home, "block_pkill_full")
+    for end in ("\n", "\r", "\r\n", "{enter}", "{enter}\n"):
+        sent = f"pkill \\{end}-f x{end}"
+        refused(world.hook("copilot", typed("copilot", sent, world.repo)), "`pkill -f`")
+        with pytest.raises(engine.core.Broken) as broken:
+            calls(engine, "copilot", typed("copilot", f"ls \\{end}", world.repo))
+        assert str(broken.value) == UNFINISHED, repr(end)
 
 
 @pytest.mark.parametrize(("name", "tool"), SENDERS)
