@@ -23,8 +23,9 @@ Runs on the system python3, so it stays compatible with 3.9 (macOS's).
 # without one, a live session named `flash_lite` and went through. Copilot's come from its reference
 # (https://docs.github.com/en/copilot/reference/hooks-reference), and its tools' argument names
 # from the schemas in its own 1.0.129 package, since no page has them: not yet seen live. The tools
-# that send text to a running shell are from the same page and package (`write_bash` is in the
-# package alone), and from the schema in Antigravity 1.6.6: not recorded either.
+# that send text to a running shell are from Antigravity's page and its 1.6.6 schema, and from
+# Copilot's packages alone: 1.0.25 offers `write_bash` and says which key names it takes; 1.0.129
+# still reads its fields, though the changelog drops typed input at 1.0.62. Not recorded either.
 
 from __future__ import annotations
 
@@ -257,6 +258,8 @@ COPILOT_TOOLS = {
 }
 # Those that send text to a running shell, which have no name in Claude Code.
 COPILOT_TYPES = ("write_bash", "write_powershell")
+# The keys their text may name: {enter} is a return, and the others move in the line or edit it.
+COPILOT_KEYS = re.compile(r"\{(?:up|down|left|right|backspace)\}")
 
 
 # What only a call that changes a file holds: part of one, then all of it.
@@ -308,7 +311,8 @@ def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
     args = fields({} if given in (None, "") else given, "tool input")
     if raw in COPILOT_TYPES:
         if covers("Bash"):
-            yield from typed(base, text(args, "input"))
+            sent = text(args, "input").replace("{enter}", "\r")
+            yield from typed(base, COPILOT_KEYS.sub("\x1b", sent))
         if covers(raw):
             yield {**base, "tool_name": raw, "tool_input": dict(args)}
     elif tool == "Bash":

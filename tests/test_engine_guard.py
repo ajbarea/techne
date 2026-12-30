@@ -1208,7 +1208,7 @@ UNFINISHED = (
 @pytest.mark.parametrize("name", TYPES)
 def test_text_without_enter_at_its_end_cannot_be_read(engine, world, name):
     """The next text would go on in the same line."""
-    for text in ("ls", "ls\nls", "ls \\\n", "ls \\\\\\\r", "ls{enter}"):
+    for text in ("ls", "ls\nls", "ls \\\n", "ls \\\\\\\r"):
         with pytest.raises(engine.core.Broken) as broken:
             calls(engine, name, typed(name, text, world.repo))
         assert str(broken.value) == UNFINISHED, repr(text)
@@ -1216,6 +1216,27 @@ def test_text_without_enter_at_its_end_cannot_be_read(engine, world, name):
         assert calls(engine, name, typed(name, text, world.repo))[0]["tool_name"] == "Bash"
     settings(world.home, "block_pkill_full")
     refused(world.hook(name, typed(name, "pkill ", world.repo)), UNFINISHED)
+
+
+def test_the_keys_copilots_text_names_are_the_keys(engine, world):
+    """Copilot CLI 1.0.25 puts the key in for its name. Antigravity names none: there it is text."""
+
+    def commands(name, text):
+        found = calls(engine, name, typed(name, text, world.repo))
+        return [call["tool_input"]["command"] for call in found if call["tool_name"] == "Bash"]
+
+    assert commands("copilot", "y{enter}") == commands("copilot", "{enter}") == []
+    assert commands("copilot", "ls{enter}pwd{enter}") == ["ls\npwd\n"]
+    assert commands("copilot", "echo {tab} {Enter} {up\n") == ["echo {tab} {Enter} {up\n"]
+    for key in ("up", "down", "left", "right", "backspace"):
+        with pytest.raises(engine.core.Broken) as broken:
+            commands("copilot", f"lsx{{{key}}}{{enter}}")
+        assert str(broken.value) == KEYS
+        assert commands("agy", f"ls {{{key}}}\n") == [f"ls {{{key}}}\n"]
+    settings(world.home, "block_pkill_full")
+    for tool in TYPES["copilot"]:
+        data = typed("copilot", "echo a{enter}pkill -f x{enter}", world.repo, tool)
+        refused(world.hook("copilot", data), "`pkill -f`")
 
 
 @pytest.mark.parametrize(("name", "tool"), SENDERS)

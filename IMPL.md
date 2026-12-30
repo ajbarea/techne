@@ -3,7 +3,7 @@
 Branch `feat/guard-typed-377`. For #377, after #748.
 
 - Done: Antigravity's `manage_task` (`Action: send_input`) and Copilot's `write_bash` and `write_powershell` go through the guards as a Bash call in no known folder; `hooks.json` starts the check for them. A plain answer to a prompt is no command. A hook on the engine's own tool name still gets the call.
-- Sources: the Antigravity hooks page and the tool's schema in agy 1.6.6; the Copilot hooks reference and the schema in the 1.0.129 package. The two fixtures say `source`: nobody recorded them.
+- Sources: the Antigravity hooks page and the tool's schema in agy 1.6.6; the Copilot hooks reference and the schemas in the packages 1.0.25 (which also takes key names such as `{enter}`) and 1.0.129. The two fixtures say `source`: nobody recorded them.
 - Tests: `tests/test_engine_guard.py`, the part "text sent to a running shell", runs the setup doctor's calls as typed text through both adapters.
 - Next: a clean review round and green CI, then the orchestrator merges and updates the installed phylax. Then klepsydra's matchers take the same tools (its own PR, after klepsydra#1265).
 - Last: Copilot's adapter needs one live session (a refused call and a harmless one).
