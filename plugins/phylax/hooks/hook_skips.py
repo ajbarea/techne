@@ -259,7 +259,12 @@ def hooks_folder(
     return os.path.realpath(out[:-1]) if out else None
 
 
-def moved(cmd: Command, root: Path, sets: dict[str, str], env: dict[str, str]) -> str | None:
+def top_of(guards: Guards, cmd: Command) -> Path:
+    """The top folder of the repo CMD runs in, or its folder when that is in none."""
+    return guards.toplevel(cmd) or cmd.cwd
+
+
+def moved(guards: Guards, cmd: Command, sets: dict[str, str], env: dict[str, str]) -> str | None:
     """What in this one command gives git another hooks folder than the repo's own, or None."""
     config: list[str] = []
     named: set[str] = set()
@@ -282,6 +287,7 @@ def moved(cmd: Command, root: Path, sets: dict[str, str], env: dict[str, str]) -
     named = {n for n in named if not n.startswith("GIT_TRACE")}
     plain = {k: v for k, v in sets.items() if k in GIT_FOLDERS}
     git_env = {**plain, **overrides, **{k: v for k, v in sets.items() if k in named}}
+    root = top_of(guards, cmd)
     if not root.is_dir():  # made earlier in this line: git cannot be asked there yet
         named_there = any(HOOKS_PATH in v.lower() for v in [*config, *git_env.values()])
         return f"`{what[0]}` names a hooks folder" if named_there else None
@@ -428,6 +434,7 @@ class Walk:
         elif name == "unset":
             for var in argv[1:]:
                 shell.exported.pop(var, None)
+                shell.env.pop(var, None)
         elif name in {"cd", "pushd", "popd"}:
             shell.cwd = change_dir(argv, shell.cwd, shell.env, shell.dirstack)
         elif name == "git":
@@ -447,17 +454,18 @@ class Walk:
     def reason(self, cmd: Command, sets: dict[str, str], env: dict[str, str]) -> str | None:
         """Why CMD skips the hooks of its repo, or None. SETS holds the variables this line hands
         git, ENV every variable known here."""
-        root = self.guards.toplevel(cmd) or cmd.cwd
         if cmd.sub == "config":
             value = config_sets(cmd.args)
-            return None if value is None else points_away(value, cmd, root, env, self.chmods)
+            if value is None:
+                return None
+            return points_away(value, cmd, top_of(self.guards, cmd), env, self.chmods)
         word = no_verify(cmd.sub, option_words(cmd.args, env))
         if word:
             return f"`git {cmd.sub} {word}` skips this repo's git hooks"
         for name, skips in SWITCHES.items():
             if name in sets and skips(sets[name]):
                 return f"`{name}={sets[name]}` makes the hook manager skip hooks"
-        return moved(cmd, root, sets, env)
+        return moved(self.guards, cmd, sets, env)
 
 
 def check(guards: Guards, text: str, cwd: Path) -> None:

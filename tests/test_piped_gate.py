@@ -30,10 +30,15 @@ ACTS = [
       "|git submodule update|git fetch|git clone x|git rm x|git mv a b|git tag x|git branch x"
       "|git branch -r -d x|git worktree add x|git remote add x y|git clean -f|git config a.b c"
       "|git notes add|git reflog expire|git made-up|git diff --check|git diff --exit-code"
-      "|git -C . add x|git branch -D x").split("|"),
+      "|git -C . add x|git branch -D x|git branch --sort=x -d y|git config --unset a.b"
+      "|git config --global a.b c|git config --type bool a.b true|git symbolic-ref HEAD x"
+      "|git symbolic-ref -d x|git clean -fd|git add -u|git tag -d x|git branch -f x y"
+      "|git config --edit|git branch -d -r x|git branch -r x -d|git stash -u"
+      "|git reflog delete x").split("|"),
     *("gh pr create|gh pr ready 3|gh pr merge 3|gh pr checks 3|gh pr edit 3|gh run watch 3"
       "|gh run view 3 --exit-status|gh run rerun 3|gh issue close 3|gh made up|gh pr"
-      "|gh api -X POST a/b|gh api a/b -f c=d|gh api a/b --input f|gh api -XDELETE a/b"
+      "|gh api -X POST a/b|gh api -XPOST a/b|gh api a/b -f c=d|gh api a/b --input f"
+      "|gh api -XDELETE a/b"
       "|gh api graphql -f query=mutation{x}|gh repo clone x|gh -R o/r pr create").split("|"),
 ]  # fmt: skip
 READS = [
@@ -42,9 +47,17 @@ READS = [
       "|git tag --list v1|git remote|git remote -v|git remote show x|git stash list -n 3"
       "|git stash show -p|git worktree list|git submodule|git submodule status|git notes show"
       "|git reflog|git reflog show|git bisect log|git config --get a.b|git config get a.b"
+      "|git branch --sort -committerdate|git tag --sort -v:refname|git tag -l --sort -x|git tag -n1"
+      "|git branch -avv|git branch -a --no-color|git branch --no-color|git config user.name"
+      "|git config --global --get a.b|git config --global a.b|git config --list --show-origin"
+      "|git config --type=bool --get a.b|git config --type bool a.b|git config -f x a.b"
+      "|git reflog -5|git reflog --date=iso -n 3|git symbolic-ref HEAD|git clean -nd"
+      "|git symbolic-ref --short HEAD"
+      "|git clean -nfdx|git clean --dry-run|git add -n .|git add -An|git tag --no-merged x"
       "|git add --help|git commit -h|git -C . log|git ls-files x|git rev-parse HEAD").split("|"),
     *("gh pr list|gh pr view 3|gh pr diff 3|gh pr status|gh run list|gh run view 3|gh search prs x"
-      "|gh api a/b|gh api a/b --jq .x|gh api -X GET a/b -f c=d|gh auth status|gh --version|gh"
+      "|gh api a/b|gh api a/b --jq .x|gh api -X GET a/b -f c=d|gh api -XGET a/b -f c=d"
+      "|gh api --method=GET a/b -f c=d|gh auth status|gh --version|gh"
       "|gh api graphql -f query={x}|gh pr create --help|gh config get x").split("|"),
 ]  # fmt: skip
 BIN = {
@@ -164,6 +177,24 @@ HIDDEN = [
     "ls | cat; rc=${PIPESTATUS[0]}; [ $rc -eq 0 ] && check | tail && git commit -m x",
     "x=$(false)$(check | tail) && git commit -m x",
     "check | tail && echo hi; check | tail && git commit -m x",
+    "check | tail || { echo failed; exit 1; } && git commit -m x",
+    "check | tail || exit 1; git commit -m x",
+    "check | tail || exit 1\necho a\ngit commit -m x",
+    "check | tail; [ $? -eq 0 ] || exit 1; git commit -m x",
+    "check | tail; [ $? -ne 0 ] && exit 1; git commit -m x",
+    "check | tail; rc=$?; [ $rc -eq 0 ] || exit $rc; git commit -m x",
+    "f() { check | tail || return 1; }; f && git commit -m x",
+    "f() { check | tail || return 1; git add a; }; f; f && git commit -m x",
+    "f() { check | tail || exit 1; }; f; git commit -m x",
+    "for f in a b; do check $f | tail -1 || exit 1; done; git push",
+    "(check | tail || exit 1; true) && git commit -m x",
+    "check | tail || exit 0; git commit -m x",
+    "(check | tail; exit $?) && git commit -m x",
+    "[ -z a ] && exit 1; check | tail && git commit -m x",
+    "check | tail && { [ -z a ] && exit 1; git commit -m x; }",
+    "args=()\ncheck | tail && git commit -m x",
+    "check | tail; export rc=$?; [ $rc -eq 0 ] && git commit -m x",
+    "check | tail; rc=$?; export rc; [ $rc -eq 0 ] && git commit -m x",
 ]
 SEEN = [
     "check && git commit -m x",
@@ -212,6 +243,16 @@ SEEN = [
     "check | tail && (( PIPESTATUS[0] == 0 )) && git commit -m x",
     "f() { set -o pipefail; }; f; check | tail && git commit -m x",
     "x=1 | cat && git commit -m x",
+    "check | tail; [ ${PIPESTATUS[0]} -eq 0 ] || exit 1; git commit -m x",
+    "check | tail; [ -z a ] && exit 1; git commit -m x",
+    "check | tail; if [ -z a ]; then exit 1; fi; git commit -m x",
+    "(check | tail || exit 1); git commit -m x",
+    "(check | tail || exit 0) && git commit -m x",
+    "{ check | tail || exit 1; } | cat; git commit -m x",
+    "f() { check | tail || return 1; }; f; git commit -m x",
+    "failed=()\nset -o pipefail\ncheck | tail && git commit -m x",
+    "check | tail && declare rc=${PIPESTATUS[0]} && [ $rc -eq 0 ] && git commit -m x",
+    "awk -vlimit=5 '{print}' a | head && git commit -m x",
     "/bin/cat a | tail -1 && git commit -m x",
     "set -o pipefail; true | true; check | tail && git commit -m x",
     "set -o pipefail; (true); check | tail && git commit -m x",
@@ -260,9 +301,25 @@ def test_a_git_or_gh_command_that_only_reads_is_no_check(repo, command):
     assert run_hook(f"{command} | tail -1 && git push", repo, on=[PIPED]) is None
 
 
-@pytest.mark.parametrize("command", ["sed -i s/a/b/ f", "sort -uo f f", "awk -i inplace 1 f"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "sed -i s/a/b/ f",
+        "sed -Ei.bak s/a/b/ f",
+        "sed --in-place s/a/b/ f",
+        "sort -uo f f",
+        "awk -i inplace 1 f",
+    ],
+)
 def test_a_text_command_that_writes_its_file_counts(repo, command):
     assert denied(run_hook(f"{command} | tail -1 && git push", repo, on=[PIPED]))
+
+
+@pytest.mark.parametrize(
+    "command", ["sed -es/i/x/ f", "sort -to f", "sort -k1,1 f", "awk -Fi 1 f", "sed s/-i/x/ f"]
+)
+def test_a_text_command_with_that_letter_in_a_value_is_no_check(repo, command):
+    assert run_hook(f"{command} | tail -1 && git push", repo, on=[PIPED]) is None
 
 
 @pytest.mark.parametrize("write", ["git push --dry-run", "git push -n o x", "git commit --help"])
@@ -315,6 +372,7 @@ TREES = {
     ),
     "[[ a && ( b || c ) ]] && d": "[[ a b c ]] && d",
     "x=(a b $(c)) d": "x= d <c>",
+    "x=()\ny+=()\na": "x=; y+=; a",
     'a $(b | c) "$(d; e)" `f $(g)`; h $(i)': (
         "a $(b | c) $(d; e) `f $(g)` <b | c> <d; e> <f $(g) <g>>; h $(i) <i>"
     ),

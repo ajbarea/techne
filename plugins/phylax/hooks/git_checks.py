@@ -277,8 +277,12 @@ READERS = {
     "awk",
 }
 # Readers that write the files they name given one of these options, short ones
-# also inside a cluster (`sed -Ei`, `sort -uo x`).
-IN_PLACE = {"sed": ("i", "--in-place"), "sort": ("o", "--output"), "awk": ("i", "--include")}
+# also inside a cluster (`sed -Ei`, `sort -uo x`) up to one of the last, whose value ends it.
+IN_PLACE = {
+    "sed": ("i", "--in-place", "efl"),
+    "sort": ("o", "--output", "kStT"),
+    "awk": ("i", "--include", "vFfeE"),
+}
 # Builtins that assign their `NAME=VALUE` words, as a bare assignment does.
 DECLARERS = {"export", "declare", "local", "typeset", "readonly"}
 # An expansion this check cannot know, in a `gh api` path.
@@ -1117,10 +1121,11 @@ def gh_words(argv: list[str]) -> tuple[list[str], list[int], str | None]:
 
 def in_place(prog: str, args: list[str]) -> bool:
     """Whether ARGS make the reader PROG write the files it names (`sed -i`, `sort -o`)."""
-    short, long = IN_PLACE.get(prog, ("", ""))
-    return bool(short) and any(
-        a.startswith(long) or (a[:1] == "-" and a[1:2] != "-" and short in a[1:]) for a in args
-    )
+    if prog not in IN_PLACE:
+        return False
+    short, long, valued = IN_PLACE[prog]
+    cluster = re.compile(f"-[^-{valued}{short}]*{short}")
+    return any(a.startswith(long) or cluster.match(a) for a in args)
 
 
 class Verdict:
@@ -2150,9 +2155,10 @@ def check(data: dict, raw: str) -> int:
             guards.hidden = piped_gate.hidden(stripped)
         guards.run(split_subcommands(tokens), cwd)
         # The tokens above end a quote at the next one, also at one inside its own `$(...)`, so
-        # this guard reads the line again. It need not when no git command can skip a hook.
+        # this guard reads the line again. It need not when no git command can skip a hook. The
+        # words tell of one the loop above does not see (in a function, after `flock FILE`).
         nested = "git" in stripped and ("$(" in stripped or "`" in stripped)
-        if option_on(SKIPPED) and (guards.hooked or nested):
+        if option_on(SKIPPED) and (guards.hooked or nested or not HOOKED.isdisjoint(tokens)):
             import hook_skips
 
             hook_skips.check(guards, stripped, cwd)

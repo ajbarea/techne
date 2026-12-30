@@ -12,6 +12,7 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 from typing import NamedTuple
 
 import pytest
@@ -149,6 +150,7 @@ SKIPS = [
     'git commit -m ">" -n',
     'git commit -m "`echo "a b"`" --no-verify',
     'echo "$(git commit -nm x)"',
+    'echo "`git commit -nm x`"',
     "echo `git commit -nm x`",
     'git config core.hooksPath "$(echo "/dev/null")" && git commit -m x',
     "export HUSKY=0; export -n HUSKY; export HUSKY; git commit -m x",
@@ -171,6 +173,8 @@ SKIPS = [
     "case $(git commit -nm x) in a) ;; esac",
     "pushd sub >/dev/null; popd >/dev/null; git -c core.hooksPath=../empty commit -m x",
     "SKIP=a=b; export SKIP; git commit -m x",
+    "flock ../lock git commit -nm x",
+    "function f { git commit -nm x; }; f",
     "HUSKY+=0 git commit -m x",
     "read -r D <<<../empty/; git -c core.hooksPath=${D}.git/hooks commit -m x",
     "git config -- core.hooksPath -x && git commit -m x",
@@ -259,6 +263,7 @@ RUNS = [
     "D=sub; git -C $D commit -m x",
     "export HUSKY=0; env -u HUSKY -C . git commit -m x",
     "unset NOPE; git commit -m x",
+    "export HUSKY=0; unset HUSKY; export HUSKY; git commit -m x",
     "env -uNOPE git commit -m x",
     "export HUSKY=0; timeout 60 env -u HUSKY git commit -m x",
     'export HUSKY=0; env --ignore-environment PATH="$PATH" HOME="$HOME" GIT_AUTHOR_NAME=a '
@@ -468,6 +473,22 @@ def test_a_command_the_check_cannot_finish_is_named_and_the_next_one_still_read(
     said = f"phylax git guard error: {broken[:80]}: No closing quotation"
     assert said in done.stderr.splitlines()
     assert refused(world, f"{broken}; git commit -nm x")
+
+
+@pytest.mark.parametrize(
+    ("command", "on", "module"),
+    [
+        ("git status", [SKIPPED], "hook_skips"),
+        ("git commit -m x", ["block_piped_gate"], "hook_skips"),
+        ("git log | head -3", [SKIPPED], "piped_gate"),
+        ("git status", ["block_piped_gate"], "piped_gate"),
+    ],
+)
+def test_a_command_with_nothing_to_judge_does_not_load_the_guard(
+    world, judge_here, command, on, module
+):
+    assert judge_here(command, world.repo, on) is None
+    assert module not in sys.modules
 
 
 def test_the_repo_switch_and_the_option_turn_it_off(world):
