@@ -459,7 +459,7 @@ def test_the_guard_s_own_exit_passes_through(tmp_path, key, handler, rc):
 
 @pytest.mark.parametrize(
     ("key", "handler"),
-    [p for p in refusing_phylax_handlers() if p.values[0] not in ("Bash|Monitor", "run_command")],
+    [p for p in refusing_phylax_handlers() if p.values[0] != "Bash|Monitor"],
 )
 def test_a_failing_python3_refuses_the_model_and_greeting_guards_with_the_way_out(
     tmp_path, key, handler

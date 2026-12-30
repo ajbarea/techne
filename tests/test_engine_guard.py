@@ -677,6 +677,96 @@ def test_a_copilot_tool_has_one_name_in_both_event_forms(engine, core, runtime, 
         assert bool(list(found)) == asked
 
 
+def test_a_hook_of_another_file_is_asked_whatever_options_it_mentions(world, tmp_path):
+    command = 'echo "${CLAUDE_PLUGIN_OPTION_OF_MINE:-off}" >&2; exit 2'
+    data = agy("Bash", {"command": "ls"}, world.repo)
+    said = world.hook("agy", data, hooks_file(tmp_path, command=command))
+    assert said == ("deny", "off")
+
+
+@pytest.mark.parametrize(("name", "tool"), [("agy", "invoke_subagent"), ("copilot", "task")])
+def test_a_hook_on_task_is_asked_about_a_subagent(world, tmp_path, name, tool):
+    data = {"agy": recorded("invoke_subagent"), "copilot": {"toolName": tool, "toolArgs": {}}}
+    command = hooks_file(tmp_path, "Task", command="echo asked >&2; exit 2")
+    command = command.replace(" agy ", f" {name} ")
+    assert world.hook(name, data[name], command) == ("deny", "asked")
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "want", "given"),
+    [
+        ("bash", {"command": "view"}, "Bash", {"command": "view", "run_in_background": False}),
+        ("Task", {"subagent_type": "a"}, "Agent", {"subagent_type": "a"}),
+        ("task", {}, "Agent", {"subagent_type": None}),
+        ("task", {"agent_type": None}, "Agent", {"subagent_type": None}),
+        (
+            "str_replace",
+            {"file_path": "a", "old_string": "x", "new_string": "y"},
+            "Edit",
+            {"file_path": "a", "old_string": "x", "new_string": "y"},
+        ),
+        (
+            "edit",
+            {"path": "a", "old_str": "x", "new_str": None},
+            "Edit",
+            {"file_path": "a", "old_string": "x", "new_string": ""},
+        ),
+        (
+            "edit",
+            {"path": "a", "insert_text": "y"},
+            "Edit",
+            {"file_path": "a", "old_string": "", "new_string": "y"},
+        ),
+        (
+            "str_replace_editor",
+            {"command": "create", "path": "a", "file_text": "t", "old_str": None, "new_str": None},
+            "Write",
+            {"file_path": "a", "content": "t"},
+        ),
+        (
+            "str_replace_editor",
+            {"command": "view", "path": "a", "file_text": "t"},
+            "Edit",
+            {"file_path": "a", "old_string": "", "new_string": ""},
+        ),
+    ],
+)
+def test_a_copilot_call_in_claude_codes_form(engine, tool, args, want, given):
+    (call,) = calls(engine, "copilot", {"toolName": tool, "toolArgs": args, "cwd": "/w"})
+    assert call == {
+        "hook_event_name": "PreToolUse",
+        "engine": "copilot",
+        "session_id": None,
+        "tool_name": want,
+        "cwd": "/w",
+        "tool_input": given,
+    }
+
+
+def test_a_copilot_patch_gives_its_lines_and_the_file_beside_it(engine):
+    patch = "*** Begin Patch\n*** Update File: a\n-one\n-two\n+three\n+four"
+    for beside in ("path", "file_path"):
+        args = {"input": patch, beside: "b", "old_str": "x"}
+        found = calls(engine, "copilot", {"toolName": "edit", "toolArgs": args})
+        assert [call["tool_input"] for call in found] == [
+            {"file_path": "a", "old_string": "one\ntwo", "new_string": "three\nfour"},
+            {"file_path": "b", "old_string": "x", "new_string": ""},
+        ]
+
+
+@pytest.mark.parametrize(
+    ("payload", "says"),
+    [
+        ("{", "phylax: the hook input is not JSON (Expecting property name"),
+        ("[]", "phylax: the hook input's content is not an object, so this call"),
+    ],
+)
+def test_input_that_is_no_call_is_refused_in_these_words(world, payload, says):
+    settings(world.home, SKIP)
+    kind, why = world.hook("agy", payload)
+    assert kind == "deny" and why.startswith(says)
+
+
 def test_a_copilot_read_gives_its_path_once(engine):
     def read(**args):
         return calls(engine, "copilot", {"tool_name": "Read", "tool_input": args})
@@ -768,6 +858,10 @@ MATCHERS = [
     ("Edit.*", "NotebookEdit", "Write"),
     ("^Edit$", "Edit", "NotebookEdit"),
     ("mcp__memory", "mcp__memory", "mcp__memory__read"),
+    ("Task", "Agent", "TaskCreate"),
+    ("Task|Bash", "Agent", "Write"),
+    ("^Task$", "Agent", "TaskCreate"),
+    ("^Agent$", "Agent", "Task"),
     ("mcp__memory__.*", "mcp__memory__read", "mcp__other__read"),
 ]
 
@@ -830,7 +924,7 @@ def test_a_copilot_patch_header_counts_behind_spaces(engine):
 
 
 def test_a_copilot_patch_that_names_no_file_cannot_be_read(engine):
-    with pytest.raises(engine.core.Broken, match="names no file"):
+    with pytest.raises(engine.core.Broken, match=r"^the patch names no file$"):
         calls(engine, "copilot", {"toolName": "apply_patch", "toolArgs": "*** Begin Patch\n+x"})
 
 
@@ -1001,6 +1095,7 @@ TRACEBACK = "Traceback (most recent call last):\n  File x\n\nKeyError: 1\nend"
         (0, spec(updatedInput={}), "", ONLY.format("with another call", "run")),
         (3, "", "", "a guard failed (exit 3: no message)"),
         (3, "said", "", "a guard failed (exit 3: said)"),
+        (3, "said", "x", "a guard failed (exit 3: x)"),
         (3, "said", TRACEBACK, "a guard failed (exit 3: KeyError: 1 end)"),
         (3, "", "x" * 700, f"a guard failed (exit 3: {'x' * 600})"),
     ],

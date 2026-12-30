@@ -72,8 +72,8 @@ class Broken(Exception):
 
 def settings_files() -> list[str]:
     """Claude Code's user settings: in CLAUDE_CONFIG_DIR when that is set, and in ~/.claude."""
-    folders = [os.environ.get("CLAUDE_CONFIG_DIR") or "", os.path.expanduser("~/.claude")]
-    found = [os.path.join(f, "settings.json") for f in folders if os.path.isabs(f)]
+    folders = [os.environ.get("CLAUDE_CONFIG_DIR"), os.path.expanduser("~/.claude")]
+    found = [os.path.join(f, "settings.json") for f in folders if f and os.path.isabs(f)]
     return list(dict.fromkeys(found))
 
 
@@ -132,13 +132,15 @@ def environment(options: Mapping[str, str], project: str) -> dict[str, str]:
 
 def matches(matcher: str | None, tool: str) -> bool:
     """Whether Claude Code runs a group with MATCHER for TOOL: a list of names, or a regular
-    expression when it holds any other character. Raises for one that cannot be read.
+    expression when it holds any other character. Raises for one that cannot be read. `Task`, the
+    older name of Agent, counts as it: the page does not say, and to ask the hook is the safe side.
     https://code.claude.com/docs/en/hooks#matcher-patterns"""
     if not matcher or matcher == "*":
         return True
+    names = ("Agent", "Task") if tool == "Agent" else (tool,)
     if re.fullmatch(r"[A-Za-z0-9_\-,| ]+", matcher):
-        return tool in (name.strip() for name in re.split(r"[|,]", matcher))
-    return re.search(matcher, tool) is not None
+        return not {name.strip() for name in re.split(r"[|,]", matcher)}.isdisjoint(names)
+    return any(re.search(matcher, name) for name in names)
 
 
 def load_guards(files: Iterable[str]) -> list[tuple[str | None, dict, str]]:
@@ -149,7 +151,7 @@ def load_guards(files: Iterable[str]) -> list[tuple[str | None, dict, str]]:
         try:
             groups = read_json(path)["hooks"]["PreToolUse"]
             for group in groups:
-                matches(group.get("matcher"), "")  # raises now, whatever tool is called
+                matches(group.get("matcher"), path)  # raises now, whatever tool is called
             found += [
                 (group.get("matcher"), hook, path)
                 for group in groups

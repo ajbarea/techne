@@ -195,7 +195,8 @@ def agy_say(verdict: core.Verdict) -> dict:
 # --- Copilot CLI -------------------------------------------------------------------------
 
 # Its tools by their name in Claude Code, which an event named `PreToolUse` sends already. All of
-# the reference's table, so that a tool has one name here whichever event the hook is on:
+# the reference's table, and `str_replace`, so that a tool has one name here whichever event the
+# hook is on:
 # https://docs.github.com/en/copilot/reference/hooks-reference
 COPILOT_TOOLS = {
     "bash": "Bash",
@@ -221,13 +222,14 @@ COPILOT_TOOLS = {
 # What only a call that changes a file holds: part of one, then all of it.
 EDITS = {"old_str", "old_string", "new_str", "new_string", "insert_text", "input", "patch"}
 WRITES = {"file_text", "content"}
-EDITS |= {"input", "patch"}
 
 
 def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
     raw = text(data, "tool_name", "toolName")
     tool = COPILOT_TOOLS.get(raw, raw)
     given = decoded(data.get("tool_input", data.get("toolArgs")))
+    if isinstance(given, Mapping):  # a field set to null is one left out
+        given = {key: value for key, value in given.items() if value is not None}
     if raw in ("str_replace_editor", "Edit") and isinstance(given, Mapping):
         # One tool with a `command` of its own: view, create, insert or str_replace.
         if given.get("command") == "view" and not (EDITS | WRITES) & given.keys():
@@ -314,10 +316,11 @@ ENGINES = {
 
 def judge(engine: Engine, more: list[str]) -> core.Verdict:
     """The verdict on the call on stdin; an error is a refusal that names it."""
-    guards = None
+    checking = str  # no file to name until the guards are read
     try:
         core.give_up_after(core.DEADLINE + 2)
         guards = core.Guards(more)
+        checking = guards.checking
         payload = sys.stdin.buffer.read()
         if not guards.guards:
             return core.Verdict(core.ALLOW)
@@ -327,7 +330,7 @@ def judge(engine: Engine, more: list[str]) -> core.Verdict:
             raise core.Broken(f"the hook input is not JSON ({exc})") from exc
         return guards.decide(engine.calls(fields(data, "content"), guards.cover))
     except Exception as exc:
-        return core.failure(exc, guards.checking() if guards else "")
+        return core.failure(exc, checking())
 
 
 if __name__ == "__main__":

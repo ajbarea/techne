@@ -377,13 +377,14 @@ def load_hooks(plugin: Path) -> dict:
 
 def matches(matcher: str | None, tool: str) -> bool:
     """Whether Claude Code runs a group with MATCHER for TOOL: a list of names, or a regular
-    expression when it holds any other character.
+    expression when it holds any other character. `Task` counts as Agent, whose older name it is.
     https://code.claude.com/docs/en/hooks#matcher-patterns"""
     if not matcher or matcher == "*":
         return True
+    names = ("Agent", "Task") if tool == "Agent" else (tool,)
     if re.fullmatch(r"[A-Za-z0-9_\-,| ]+", matcher):
-        return tool in (name.strip() for name in re.split(r"[|,]", matcher))
-    return re.search(matcher, tool) is not None
+        return not {name.strip() for name in re.split(r"[|,]", matcher)}.isdisjoint(names)
+    return any(re.search(matcher, name) for name in names)
 
 
 def handlers_for(hooks: Mapping, event: str, tool: str = "") -> list[dict]:
