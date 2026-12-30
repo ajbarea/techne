@@ -186,6 +186,20 @@ def test_types_whose_definition_decides_are_silent(agent):
     assert decision(run_guard(payload(subagent_type=agent))) is None
 
 
+# engine_guard.py names the engine in a call it passes on. Claude Code's settings and agent files
+# say nothing about the model another engine picks, so there the type alone decides.
+@pytest.mark.parametrize("engine", ["agy", "copilot"])
+@pytest.mark.parametrize(
+    ("agent", "refused"), [*((kind, True) for kind in INHERITING_TYPES), ("research", False)]
+)
+def test_another_engine_is_judged_by_the_type_alone(engine, agent, refused):
+    define(place("project"), agent, "haiku")
+    call = json.loads(payload(subagent_type=agent))
+    settings = {VAR: "haiku", FORCE: "haiku"}
+    assert decision(run_guard(json.dumps(call), **settings)) is None  # Claude Code's own call
+    assert bool(decision(run_guard(json.dumps(call | {"engine": engine}), **settings))) is refused
+
+
 def test_other_tools_are_silent():
     stdin = json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}})
     assert decision(run_guard(stdin)) is None
