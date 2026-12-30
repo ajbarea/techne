@@ -349,7 +349,7 @@ def _handlers() -> list[dict]:
 
 
 def run_handler(handler: dict, command: str, cwd: pathlib.Path, *, on, env_extra=None, **fields):
-    """Run the hooks.json fallback through sh, as Claude Code does for a shell-form hook."""
+    """Run the guards.json fallback through sh, as Claude Code does for a shell-form hook."""
     env = hook_env(on, drop=("PHYLAX_",), **(env_extra or {}))
     payload = json.dumps({"cwd": str(cwd), "tool_input": {"command": command}, **fields})
     proc = run_hook_handler("phylax", handler, payload, env)

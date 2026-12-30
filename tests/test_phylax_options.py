@@ -1,7 +1,7 @@
 """One rule for a phylax option being on, kept by every reader: the value is exactly `true`.
 
 Claude Code hands an option to a hook as CLAUDE_PLUGIN_OPTION_<KEY> and to the doctor as
-KEY=VALUE; a hand-edited settings.json can store any text there. Each hooks.json handler,
+KEY=VALUE; a hand-edited settings.json can store any text there. Each hook handler,
 git_guards.py and the doctor must agree on which values switch an option on. The mod needs
 no case here: Claude Code refuses to load a hooks module whose options do not fit their
 userConfig types, so register.ts only ever sees booleans.
@@ -21,7 +21,7 @@ PLUGIN = ROOT / "plugins" / "phylax"
 GUARDS = PLUGIN / "hooks" / "git_guards.py"
 DOCTOR = PLUGIN / "skills" / "setup" / "scripts" / "doctor.py"
 MANIFEST = PLUGIN / ".claude-plugin" / "plugin.json"
-# The on/off options, each gating a hooks.json handler; budget mode's thresholds and file are
+# The on/off options, each gating a hook handler; budget mode's thresholds and file are
 # numbers and a path, read by budget.py itself (test_budget.py).
 OPTIONS = tuple(
     k for k, v in json.loads(MANIFEST.read_text())["userConfig"].items() if v["type"] == "boolean"

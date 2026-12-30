@@ -209,8 +209,9 @@ COPILOT_TOOLS = {
 }
 
 
-# What only a call that changes a file holds.
-EDITS = {"old_str", "old_string", "new_str", "new_string", "insert_text", "file_text", "content"}
+# What only a call that changes a file holds: part of one, then all of it.
+EDITS = {"old_str", "old_string", "new_str", "new_string", "insert_text", "input", "patch"}
+WRITES = {"file_text", "content"}
 EDITS |= {"input", "patch"}
 
 
@@ -220,9 +221,11 @@ def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
     given = decoded(data.get("tool_input", data.get("toolArgs")))
     if raw in ("str_replace_editor", "Edit") and isinstance(given, Mapping):
         # One tool with a `command` of its own: view, create, insert or str_replace.
-        if given.get("command") == "view" and not EDITS & given.keys():
+        if given.get("command") == "view" and not (EDITS | WRITES) & given.keys():
             tool = "Read"
         if given.get("command") == "create":
+            if EDITS & given.keys():
+                raise core.Broken("the call both creates a file and edits one")
             tool = "Write"
     if not covers(tool):
         return

@@ -165,6 +165,12 @@ def background(hook: Mapping) -> bool:
     return hook.get("async") is True or hook.get("asyncRewake") is True
 
 
+def switched_on(hook: Mapping, options: Mapping[str, str]) -> bool:
+    """Whether an option that HOOK's own command tests is on. One that tests none is always on."""
+    keys = re.findall(r"CLAUDE_PLUGIN_OPTION_([A-Z_]+)", hook.get("command", ""))
+    return not keys or any(options.get(key.lower()) == "true" for key in keys)
+
+
 def argv_of(hook: Mapping, project: str) -> list[str]:
     """How Claude Code starts HOOK: its command in sh, or the program itself when it has args.
     https://code.claude.com/docs/en/hooks#exec-form-and-shell-form"""
@@ -338,7 +344,11 @@ class Guards:
         extra = list(more)
         # A user who switched nothing on pays for no process.
         on = "true" in self.options.values()
-        self.guards = load_guards(([GUARDS] if on else []) + extra)
+        self.guards = [
+            guard
+            for guard in load_guards(([GUARDS] if on else []) + extra)
+            if guard[2] != GUARDS or switched_on(guard[1], self.options)
+        ]
         self.asked: set[str] = set()  # the files with a hook for this call
 
     def cover(self, tool: str) -> bool:

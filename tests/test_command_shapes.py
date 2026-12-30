@@ -984,7 +984,7 @@ def bash_payload(command: str, background: bool | None = None) -> str:
 
 
 def run_guard(stdin: str, on, shapes: bool = True) -> subprocess.CompletedProcess:
-    """Run git_guards.py as hooks.json does: with --shapes while a shape option is on."""
+    """Run git_guards.py as guards.json does: with --shapes while a shape option is on."""
     return subprocess.run(
         [HOOK_PYTHON, str(GUARDS), *(["--shapes"] if shapes else [])],
         input=stdin,
@@ -1127,7 +1127,7 @@ def test_no_option_is_read_for_a_call_without_the_words(monkeypatch):
 
 
 def test_without_the_flag_no_shape_is_checked():
-    """hooks.json passes --shapes only while a shape option is on; without it, none runs."""
+    """guards.json passes --shapes only while a shape option is on; without it, none runs."""
     assert reason(run_guard(bash_payload("pkill -f marker"), [FULL], shapes=False)) is None
 
 

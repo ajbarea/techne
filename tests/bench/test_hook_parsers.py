@@ -203,7 +203,7 @@ def test_git_guard_triage(benchmark, guards_on, monkeypatch, description, parsed
 
 
 def test_shape_triage_with_the_options_on(benchmark, guards_on, monkeypatch):
-    """With the shape options on (hooks.json passes --shapes), a call that cannot hold a
+    """With the shape options on (guards.json passes --shapes), a call that cannot hold a
     shape costs the word scan alone: command_shapes is never reached."""
     for key in git_options.SHAPES:
         monkeypatch.setenv(f"CLAUDE_PLUGIN_OPTION_{key.upper()}", "true")

@@ -1,5 +1,5 @@
 """Advertised means enforced: each guard the docs' Guards table lists is probed through the real
-hooks.json handlers, as Claude Code runs them, and must refuse (or, for the one warning, warn).
+plugin's handlers, as Claude Code runs them, and must refuse (or, for the one warning, warn).
 
 The calls are the setup doctor's own (skills/setup/scripts/probes.py). An option without one
 fails, and so does one whose guard no longer fires, so the docs, the doctor and the hooks cannot

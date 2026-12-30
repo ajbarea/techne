@@ -611,6 +611,67 @@ def test_a_copilot_tool_has_one_name_in_both_event_forms(engine, core, runtime, 
         assert bool(list(found)) == asked
 
 
+def test_a_copilot_read_gives_its_path_once(engine):
+    def read(**args):
+        return calls(engine, "copilot", {"tool_name": "Read", "tool_input": args})
+
+    (one,) = read(file_path="a", limit=3)
+    assert one["tool_input"] == {"file_path": "a", "limit": 3}
+    assert read(path="a", file_path="a")[0]["tool_input"]["file_path"] == "a"
+    with pytest.raises(engine.core.Broken, match="path and file_path different values"):
+        read(path="a", file_path="b")
+
+
+@pytest.mark.parametrize("extra", ["old_str", "new_string", "insert_text", "input", "patch"])
+def test_a_copilot_call_that_creates_and_edits_cannot_be_read(engine, extra):
+    args = {"command": "create", "path": "a", "file_text": "t", extra: "x"}
+    for data in (
+        {"toolName": "str_replace_editor", "toolArgs": args},
+        {"tool_name": "Edit", "tool_input": args},
+    ):
+        with pytest.raises(engine.core.Broken, match="both creates a file and edits one"):
+            list(engine.ENGINES["copilot"].calls(data, lambda tool: tool == "Edit"))
+
+
+def test_a_refusal_names_every_file_that_checks_the_call(core, world, tmp_path):
+    files = []
+    for name, matcher in (("b", "Write"), ("a", "Write|Bash"), ("c", "Edit")):
+        (tmp_path / name).mkdir()
+        hooks_file(tmp_path / name, matcher, command="exit 0")
+        files.append(str(tmp_path / name / "more.json"))
+    command = f'sh "{PHYLAX}/hooks/engine_guard.sh" agy ' + " ".join(f'"{f}"' for f in files)
+    data = recorded("write_file")
+    del data["toolCall"]["args"]["Content"]
+    refused(world.hook("agy", data, command), f"That check is set up in {files[1]}, {files[0]}.")
+    guards = core.Guards(files)
+    assert guards.cover("Bash") and guards.checking() == files[1]
+    assert guards.cover("Edit") and guards.checking() == f"{files[1]}, {files[2]}"
+
+
+@pytest.mark.parametrize("option", ["budget_mode", "restart_on_update", "require_subagent_model"])
+def test_a_call_no_switched_on_option_guards_is_left_alone(world, option):
+    """Even one that cannot be read: its refusal would name no option to turn off."""
+    settings(world.home, option)
+    data = recorded("run_command")
+    data["toolCall"]["args"] = {}
+    assert world.hook("agy", data) == ("allow", "")
+    data = {"toolName": "bash", "toolArgs": {}}
+    assert world.hook("copilot", data) == ("allow", "")
+
+
+def test_a_guard_whose_command_tests_no_option_is_always_on(core):
+    on = {"block_secrets": "true", "budget_mode": "false"}
+    for command, want in (
+        ("python3 x.py", True),
+        ('case "$CLAUDE_PLUGIN_OPTION_BLOCK_SECRETS" in true) x ;; esac', True),
+        ('case "$CLAUDE_PLUGIN_OPTION_BUDGET_MODE" in true) x ;; esac', False),
+        ('"$CLAUDE_PLUGIN_OPTION_BUDGET_MODE" "$CLAUDE_PLUGIN_OPTION_BLOCK_SECRETS"', True),
+        ('case "$CLAUDE_PLUGIN_OPTION_UNKNOWN" in true) x ;; esac', False),
+    ):
+        assert core.switched_on({"command": command}, on) == want
+    assert core.switched_on({"type": "prompt"}, on)
+
+
 def test_a_refusal_names_the_file_whose_hook_checks_the_call(world, tmp_path):
     """An option that is on for other tools did not ask for this check."""
     settings(world.home, SKIP)

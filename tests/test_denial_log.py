@@ -1,5 +1,5 @@
 """phylax's denied-calls log (hooks/denial_log.py, techne#399): each deny and the same session's
-next guarded call share one id, run through the hooks.json handlers as Claude Code runs them."""
+next guarded call share one id, run through the guards.json handlers as Claude Code runs them."""
 
 from __future__ import annotations
 
@@ -83,7 +83,7 @@ def bash(state, cwd, command, *, on, session=SESSION, agent_id=None, env_extra=N
 
 
 def tool(state, home, matcher, option, tool_name, tool_input, session=SESSION):
-    """Run the handler hooks.json registers for MATCHER on one TOOL_NAME call."""
+    """Run the handler guards.json registers for MATCHER on one TOOL_NAME call."""
     (handler,) = [
         h for h in hook_handlers("phylax", "PreToolUse", matcher) if option in h["command"]
     ]
