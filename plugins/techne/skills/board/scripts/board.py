@@ -44,7 +44,7 @@ RUN_SECONDS = 120.0
 WRITES_PER_RUN = 80
 SAME_FAILURES = 5  # GitHub does not list its refusals: this many of one in a row end the writing
 MOST_DAYS = 60  # how far a sync looks back to its last good run
-QUIET = dt.timedelta(hours=1)  # how long a lost connection is no failure: four runs of the timer
+QUIET = dt.timedelta(hours=1)  # how long a lost connection is no failure
 LONG_SECONDS = 1200.0  # a sync, or a read of the whole board: 500 pages when it is full
 BOARD_PAGE = f"""
 query($project: ID!, $after: String) {{
@@ -345,14 +345,23 @@ def cmd_sync(board: pb.Board, args: argparse.Namespace) -> int:
     for name, issues in repos:
         read(name, issues)
     for name, (issues, _) in list(lost.items()):  # once more: most outages are seconds long
+        if budget.left() < LONG_SECONDS / 2:  # the rest of the run still needs its time
+            break
         read(name, issues)
     offline = [f"{name}: {exc}" for name, (_, exc) in lost.items()]
     # Ask about the items found, not for the whole board: its size then costs nothing, and an
     # item is absent only when GitHub says so, under a project ID read for this run.
-    ids = pb.board_ids(board, budget, refresh=True)
-    on_board, open_ids = pb.items_on_board(
-        ids, list(dict.fromkeys(row.id for row in found)), budget, LIST_TIMEOUT
-    )
+    try:
+        ids = pb.board_ids(board, budget, refresh=True)
+        on_board, open_ids = pb.items_on_board(
+            ids, list(dict.fromkeys(row.id for row in found)), budget, LIST_TIMEOUT
+        )
+    except pb.BoardError as exc:
+        for line in [*refused, *offline]:
+            print(f"  failed {line}")
+        if refused and isinstance(exc, pb.Unreachable):  # the refusal is a failure by itself
+            raise pb.BoardError(str(exc)) from exc
+        raise
     actions, counts = plan_sync(on_board, found, open_ids)
     done, failed, left = write_all(board, ids, actions, budget)
     for url, exc in failed:

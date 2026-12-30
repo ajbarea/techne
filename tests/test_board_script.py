@@ -628,6 +628,10 @@ OFFLINE = [
     "non-200 OK status code: 502 Bad Gateway body: ",
     "HTTP 503: Service Unavailable (https://api.github.com/graphql)",
     "gh: Server Error (HTTP 502)",
+    "gh: HTTP 502",
+    "read tcp 10.0.0.2:5->48.202.248.39:443: read: connection reset by peer",
+    "stream error: stream ID 1; CANCEL; received from peer",
+    "unexpected EOF",
 ]
 
 
@@ -636,8 +640,13 @@ def test_a_lost_connection_is_told_from_a_refusal(pb, why):
     budget = pb.Budget(1)
     assert isinstance(pb.refusal(why + "\n", {}, budget), pb.Unreachable)
     for refused in ("HTTP 404: Not Found", "HTTP 401: Bad credentials", "issue 502 not found",
-                    "the repo has disabled issues", "HTTP 422: title: dial tcp"):  # fmt: skip
+                    "the repo has disabled issues", "HTTP 422: title: dial tcp",
+                    f"{API}tls: failed to verify certificate: x509: unknown authority",
+                    f'{API}net/http: invalid header field value for "Authorization"'):  # fmt: skip
         assert not isinstance(pb.refusal(refused, {}, budget), pb.Unreachable), refused
+    for status, kind in (("502", True), ("504", True), ("500", False), ("200", False)):
+        got = pb.refusal("gh: Something went wrong", {":status": status}, budget)
+        assert isinstance(got, pb.Unreachable) is kind, status
     assert isinstance(pb.refusal(why, {"retry-after": "5"}, budget), pb.RateLimited)
 
 
@@ -664,6 +673,53 @@ def test_a_lost_connection_fails_the_sync_only_when_it_lasts(board: GhStub, ago,
     assert why in proc.stdout + proc.stderr  # said either way
     if ago is not None:
         assert last_file(board).read_text() == old  # so the next run looks back past this one
+
+
+def test_a_refusal_is_told_even_when_the_connection_is_lost_after_it(board: GhStub):
+    last_sync(board, dt.datetime.now(dt.UTC))
+    no = {"match": ["issue", "list"], "stderr": "HTTP 403: Forbidden\n", "exit": 1}
+    lost = {"match": ["api", "graphql"], "stderr": f"{OFFLINE[0]}\n", "exit": 1}
+    for rules, code in (([no, lost], 1), ([lost], 0)):
+        board.rules([*rules, *techne_rules(), *board_rules()])
+        proc = run(board, "sync")
+        assert proc.returncode == code, proc.stdout + proc.stderr
+        assert ("failed techne: HTTP 403" in proc.stdout) is (code == 1)
+
+
+def test_reading_again_never_spends_the_time_the_rest_needs(bd, pb, monkeypatch, capsys):
+    """Eleven of thirteen repos hang: the two that answered are still filed."""
+    clock = [0.0]
+    monkeypatch.setattr(pb.time, "monotonic", lambda: clock[0])
+    names = [f"r{n:02}" for n in range(13)]
+    reads, wrote = [], []
+
+    def found(slug, issues, since, budget):
+        reads.append(slug)
+        name = slug.split("/")[1]
+        if name < "r11":
+            clock[0] += budget.timeout(bd.LIST_TIMEOUT)
+            raise pb.Unreachable("timed out")
+        return [bd.Found(name, name, "Issue", True)]
+
+    def lookup(ids, asked, budget, cap):
+        budget.timeout(cap)  # raises once the time is spent, as a real call does
+        return {}, set(asked)
+
+    def write(board, ids, actions, budget):
+        budget.timeout()
+        wrote.extend(actions)
+        return {"add": len(actions), "move": 0}, [], 0
+
+    monkeypatch.setattr(bd, "look_back", lambda *a: (dt.datetime.now(dt.UTC), None))
+    monkeypatch.setattr(bd, "recent_repos", lambda *a: [(n, True) for n in names])
+    monkeypatch.setattr(bd, "repo_found", found)
+    monkeypatch.setattr(pb, "board_ids", lambda *a, **k: None)
+    monkeypatch.setattr(pb, "items_on_board", lookup)
+    monkeypatch.setattr(bd, "write_all", write)
+    monkeypatch.setattr(bd, "synced_lately", lambda board: True)
+    assert bd.cmd_sync(pb.Board("o", 1), types.SimpleNamespace(days=3)) == 0
+    assert len(wrote) == 2 and "failed 11" in capsys.readouterr().out
+    assert len(reads) == 13
 
 
 def test_a_write_that_lost_the_connection_is_left_to_the_next_run(board: GhStub):
