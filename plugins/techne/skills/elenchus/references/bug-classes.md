@@ -28,7 +28,7 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** a new path that mirrors an existing one passes its tests, yet one input cell reaches a failure the sibling path guards against, because the structure was copied and the guard or its regression test was not.
 - **Question:** for every guard and regression test on the sibling path, does the new path have both, and which cell of the input matrix (type x location x state) is untested? Test-first does not find it: it tests the behaviour someone specified, and nobody specified the missing cell.
 - **Guard:** one shared helper that every parallel path calls, so a guard cannot be added to one path alone; otherwise the input matrix written as a parametrized test over every path.
-- **Incidents:** techne#189 r1 to r18 (2026-10-21): one `GIT_*` env strip missed in five places and a UTF-16 decode missing on three read paths, hit in 15 of 18 passes until the reads shared one helper; techne#692 r1 to r4 (2026-12-25): names the next fetch drops still counted as keeping a commit.
+- **Incidents:** techne#189 r1 to r18 (2026-10-21): one `GIT_*` env strip missed in five places until the reads shared one helper; techne#692 r1 to r4 (2026-12-25): names the next fetch drops still counted as keeping a commit; klepsydra#1259 r1 (2026-12-30): the service that syncs the second folder left the headless one out.
 
 ### 3. migration-tolerance: Migration tolerance
 
@@ -51,7 +51,7 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** null, an empty string, zero rows, an unset environment variable, a missing file or an extreme value throws, mis-buckets or silently does nothing.
 - **Question:** which boundary input reachable from a real caller breaks this, judged by running it, not by checking the formula?
 - **Guard:** a parametrized test over the boundary cells (empty, one, first, last, the `>= N` edge, the largest value the CLI accepts).
-- **Incidents:** klepsydra#1131 r1 (2026-12-25): a budget of `,` ended in a traceback; klepsydra#1137 r1 (2026-12-26): a future date kept the doctor green.
+- **Incidents:** klepsydra#1137 r1 (2026-12-26): a future date kept the doctor green; klepsydra#1252 r1 (2026-12-29): a second failure of one subject went untold.
 - **Reviewed:** 2026-11-20
 
 ### 6. looks-done-not-done: Looks done is not done
@@ -59,7 +59,7 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** lint and tests are green, but the value path was never run end to end: a test mocks the seam it claims to cover, or one config typo aborts the whole boot.
 - **Question:** what run, outside the unit tests, shows the feature working, does any test mock the very wiring under test, and has each gate or detector been seen to fire?
 - **Guard:** an end-to-end run of the shipped path (start the server, run the CLI, load the plugin) recorded in the PR; a test through the unmocked wiring; a test where each gate fires (see class `vacuous-guard`).
-- **Incidents:** klepsydra#948 r3 (2026-12-22): the fast tier stamped a tree that CI's full shell lint then failed.
+- **Incidents:** klepsydra#1252 r1 (2026-12-29): a check that could not look cleared what it had found.
 - **Reviewed:** 2026-11-20
 
 ### 7. flake-vs-real-red: Flake versus real red
@@ -75,7 +75,7 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** the PR body, a docstring, a comment or a `Closes #N` says something the code does not do, and a `Closes` retires a gap that is still open.
 - **Question:** does each sentence of the description, each changed docstring and each closing keyword match what the code now does?
 - **Guard:** reread the description against the final diff after the last push; docs that state numbers read them from the code or a registry a test checks.
-- **Incidents:** techne#200 r2 (2026-10-24): the PR body described the first commit; sphragis#335 r1 (2026-12-25): docs said gates recheck the rule, yet a failed check passed; klepsydra#1131 r1 (2026-12-25): a report said to write nothing saved a `.pyc`.
+- **Incidents:** sphragis#335 r1 (2026-12-25): docs said gates recheck, yet a failed check passed; klepsydra#1131 r1 (2026-12-25): a report said to write nothing saved a `.pyc`; klepsydra#1258 r1 (2026-12-30): a delay said to hold every step skipped reads.
 
 ### 9. wrong-altitude: DRY and right altitude
 
@@ -98,21 +98,21 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** a guard validates a path or object, then the command acts on something else: a symlink created later in the same command, a file swapped between check and use, an env var the command sets.
 - **Question:** between the moment the guard reads the state and the moment the command acts, what can change it, including the command itself?
 - **Guard:** resolve once and act on the resolved value (a realpath, a file descriptor, a pinned SHA), or deny the shapes that create state mid-command; a test that creates the state inside the guarded command.
-- **Incidents:** techne#555 r1 to r4 (2026-12-08): a page approved when written was rendered again and went up unapproved.
+- **Incidents:** klepsydra#1257 r1 to r3 (2026-12-30): a terminal closed, or a screen came back, mid-change and went untold.
 
 ### over-broad-trigger: The guard fires on commands it was not meant for
 
 - **Symptom:** a deny or rewrite note hits a benign command that shares a word with the dangerous one, so users learn to route around the guard or switch it off.
 - **Question:** which legitimate commands share this trigger's word or shape, and does each still pass with no note?
 - **Guard:** a table of benign look-alikes tested beside every trip case; deny notes that name a command the user can actually run.
-- **Incidents:** techne#194 r1 to r3 (2026-10-22): a model guard refused agents that pin their own model, then calls whose `model` Claude Code drops, until it stood down instead of modelling the host; techne#692 r1 (2026-12-25): any branch a PR was once opened against hid its stranded commits.
+- **Incidents:** techne#194 r1 to r3 (2026-10-22): a model guard refused agents that pin their own model, then stood down; techne#692 r1 (2026-12-25): any branch a PR was once opened against hid its stranded commits; klepsydra#1258 r3 (2026-12-30): one missed wait cut every later wait, failing slow reloads.
 
 ### unmodeled-host-config: The code assumes one host, version or config
 
 - **Symptom:** it works on the author's machine and crashes or silently skips on another OS, an older interpreter, a managed-settings path, or a config location the code never read.
 - **Question:** which OS, interpreter versions, networks and config locations does this run under, and which of them has a test or a CI leg?
 - **Guard:** hook and doctor tests on the oldest supported interpreter (`make test-hooks-oldest`); every config path the platform defines listed and tested; an unknown host fails closed with a named reason.
-- **Incidents:** techne#194 r4 (2026-10-22): Explore and Plan pin `inherit` in the Claude Code binary, which the docs did not say; techne#202 (2026-10-23): epistole, built on WSL2 (no IPv6 behind NAT), hung every Gmail call on a Mac whose IPv6 route dropped packets, because httplib2 and urllib3 try addresses in turn; techne#304 r1 to r24 (2026-12-10): the guard ignored an Enterprise host and `GIT_DIR`.
+- **Incidents:** techne#202 (2026-10-23): epistole, built on WSL2 (no IPv6 behind NAT), hung every Gmail call on a Mac whose IPv6 route dropped packets, because httplib2 and urllib3 try addresses in turn; techne#304 r1 to r24 (2026-12-10): the guard ignored an Enterprise host and `GIT_DIR`; klepsydra#1259 r1 (2026-12-30): a documented folder variable never reached the timed sync, which said all was well.
 
 ### hot-path-latency: Slow work on a path that runs on every call
 
@@ -126,28 +126,28 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** a verdict, file or test result changes between runs on the same input: set or dict order, `PYTHONHASHSEED`, directory listing order, thread timing.
 - **Question:** does any result depend on the order of a set, a directory listing, a hash or concurrent completion?
 - **Guard:** sort before deciding or emitting; run the test under several `PYTHONHASHSEED` values or shuffled inputs.
-- **Incidents:** klepsydra#805 r2 to r4 (2026-12-08): a cron's name depended on record order.
+- **Incidents:** klepsydra#1252 r1 (2026-12-29): a changing count in the name told the same trouble twice.
 
 ### unenumerated-input-shape: An input shape the code never listed
 
 - **Symptom:** a valid but uncommon input (a bare repo, a worktree of a bare repo, a submodule, a detached HEAD, a path with spaces or a leading dash) takes a branch nobody wrote for it.
 - **Question:** what shapes can this input take in the wild, and is each one a test case or an explicit refusal?
 - **Guard:** the shape list written into the test module as a parametrized table before the code; an unknown shape fails closed with a named reason.
-- **Incidents:** techne#222 r1 (2026-10-27): odd/even running heads went unrecognised; klepsydra#265 r1 (2026-11-02): an apostrophe in a limit's name did not match; klepsydra#1136 r1 (2026-12-26): a live worktree of another clone was called safe to remove.
+- **Incidents:** klepsydra#1136 r1 (2026-12-26): another clone's live worktree was called safe to remove; klepsydra#1252 r1 (2026-12-29): a guard turned to CRLF read as harmless; klepsydra#1259 r1 to r2 (2026-12-30): a sync missed that `!` rules undo earlier ones.
 
 ### asymmetric-signal: One source wins whoever set it
 
 - **Symptom:** a value committed to the repo, or set by one party, overrides every other party's setting, so one clone's choice silently applies to everyone.
 - **Question:** who can set each input this decision reads, and should a shared committed value outrank a local one, or the reverse?
 - **Guard:** an explicit, documented precedence order, tested with conflicting values from each source.
-- **Incidents:** klepsydra#948 r1 to r2 (2026-12-22): a cached pass cleared a full run's red.
+- **Incidents:** klepsydra#1257 r1 (2026-12-30): a window the user put away counted as Windows' doing.
 
 ### undiagnosable-failure: Every failure reads the same
 
 - **Symptom:** a check fails, but its message cannot say why: stderr discarded, exceptions collapsed to one line, every cause mapped to one exit code.
 - **Question:** if this fails on a user's machine, does the output name the cause well enough to fix it without a rerun under a debugger?
 - **Guard:** keep the first line of stderr or the exception in the message; one test per failure cause asserting its distinct reason.
-- **Incidents:** techne#692 r1 (2026-12-25): a lost network was reported as an unreadable repo.
+- **Incidents:** klepsydra#1258 r2 (2026-12-30): long waits hit the limit before naming the failure.
 
 ### option-injection: A value is parsed as an option
 
@@ -183,14 +183,14 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** a check passes everywhere, including on the case it was written to reject, while tests are green and the prose calls it enforced.
 - **Question:** what input makes this guard fail, and has anyone switched off the thing it protects and watched a test go red? When a change moves, ports or rewrites a test, does the new test still fail on everything the old one caught?
 - **Guard:** a mutation check: flip each guard condition in turn and confirm a test fails (mutmut, Stryker, or by hand), against both versions of a moved test; assert that edit scripts changed the file. A budget read from a tool (strace, a profiler) also runs with the tool stubbed (`STRACE=false`) and on the old code: zero or an unchanged count fails ([Tessl](https://tessl.io/registry/testland/perf-budget-gate/quality)).
-- **Incidents:** techne#201 r2 (2026-10-24): reverting two doctor `is True` gates to `bool` left every test green; klepsydra#497 r1 (2026-11-20): a fork budget passed with `STRACE=false` and on main, which forked as often on its two-file fixture; sphragis#335 r3 (2026-12-25): a record was tested at rank 32 only, so always writing 32 passed.
+- **Incidents:** klepsydra#497 r1 (2026-11-20): a fork budget passed with `STRACE=false` and on main, which forked as often on its two-file fixture; sphragis#335 r3 (2026-12-25): a record was tested at rank 32 only, so always writing 32 passed; klepsydra#1258 r2 to r3 (2026-12-30): a 60 s wait passed labels that stayed too long.
 
 ### instance-patch: The same fix again instead of a guard
 
 - **Symptom:** the same correction is made a second, third, fourth time (a widened regex, a re-stamped provenance, a re-typed table), and wrong output ships between fixes.
 - **Question:** is this the second time this fix was needed (say so out loud), and what structural change would make a third impossible, or why is a guard not worth it?
 - **Guard:** on the second occurrence, build the guard (a canonical format instead of a wider regex, a generated table, a CI assert) and trip it before trusting it.
-- **Incidents:** pharos (2026-08-06): five hand-typed doc tables corrected before they became generated blocks; techne#189 r2 to r10 (2026-10-21): an owner-marker regex widened round after round, 15 findings, until the canonical-marker redesign; klepsydra#959 r2 (2026-12-22): r1 fixed only the refresh path.
+- **Incidents:** klepsydra#959 r2 (2026-12-22): r1 fixed only the refresh path; klepsydra#1252 r2 to r3 (2026-12-29): each fix left failures untold, until one rule covered the whole check; klepsydra#1257 r2 to r5 (2026-12-30): each fix for screen changes missed another case.
 
 ### green-exit-not-a-verdict: The exit code reports the last process, not the work
 
