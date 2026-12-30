@@ -177,7 +177,7 @@ class Simple(Node):
 class Block(Node):
     """A `( )` (SUBSHELL), a `{ }` or a loop, `if` or `case`: the lists in it, run in order."""
 
-    def __init__(self, lists: list[List], subshell: bool, name: str = "") -> None:
+    def __init__(self, lists: list[List], subshell: bool = False, name: str = "") -> None:
         self.lists = lists
         self.subshell = subshell
         self.name = name  # of the function this defines, which runs where it is called
@@ -222,13 +222,15 @@ class Parser:
 
     def op(self) -> str:
         """The operator here, or ""."""
-        tok = self.tokens[self.i] if self.more() else ""
-        return str(tok) if isinstance(tok, Op) else ""
+        if self.more() and isinstance(tok := self.tokens[self.i], Op):
+            return str(tok)
+        return ""
 
     def word(self) -> str:
         """The unquoted word here, which may be a keyword, or ""."""
-        tok = self.tokens[self.i] if self.more() else ""
-        return str(tok) if isinstance(tok, Word) and not tok.quoted else ""
+        if self.more() and isinstance(tok := self.tokens[self.i], Word) and not tok.quoted:
+            return str(tok)
+        return ""
 
     def skip(self, until: str) -> None:
         """Move to the operator or keyword UNTIL, or to the end."""
@@ -336,7 +338,7 @@ class Parser:
         body = [alone(self.command())]
         for simple in commands(body):
             simple.called = True
-        return Block([body], False, name)
+        return Block([body], name=name)
 
     def simple(self) -> Node:
         start = self.i
@@ -402,13 +404,13 @@ class World:
     member_failed = False  # in the pipeline before, what PIPESTATUS tells
     last_failed = False  # and what `$?` tells
     failed = False  # whether FAILS ran
+    ran: set[tuple[tuple[str, str], Simple]]  # the gates run after it, in a world of when()'s
 
     def __init__(self, tick: Callable[[], None]) -> None:
         self.tick = tick
         self.functions: dict[str, Block] = {}
         self.calls: list[str] = []
         self.saved: dict[str, bool] = {}  # variables that hold such a status
-        self.ran: set[tuple[tuple[str, str], Simple]] = set()  # the gates run after it
 
     def when(self, fails: Simple, kept: bool) -> World:
         """This world so far, with FAILS failing from here on."""

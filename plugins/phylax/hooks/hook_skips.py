@@ -27,7 +27,6 @@ from git_checks import (
     HOOKED,
     PUSH_VALUE,
     VAR_RE,
-    WRAPPERS,
     Command,
     Guards,
     change_dir,
@@ -37,6 +36,7 @@ from git_checks import (
     resolve_dir,
     run_git,
     unwrap,
+    unwrap_wrappers,
     wrapper_name,
 )
 from piped_gate import Block, List, Node, Simple, commands, parse
@@ -165,7 +165,6 @@ CONFIG_OTHER = {
     "--file",
     "--blob",
 }
-CONFIG_VERBS = {"list", "get", "unset", "edit", "rename-section", "remove-section"}
 
 
 def no_verify(sub: str, args: list[str]) -> str:
@@ -174,7 +173,7 @@ def no_verify(sub: str, args: list[str]) -> str:
     opts = NO_VERIFY.get(sub)
     if opts is None:
         return ""
-    found = ""
+    found = "--verify"  # as with neither option
     i = 0
     while i < len(args):
         tok = args[i]
@@ -182,10 +181,9 @@ def no_verify(sub: str, args: list[str]) -> str:
         if tok in {"--", "--end-of-options"}:
             break
         if tok.startswith("--"):
-            if tok.startswith(opts.shortest) and "--no-verify".startswith(tok):
+            off = tok.startswith(opts.shortest) and "--no-verify".startswith(tok)
+            if off or "--verify".startswith(tok):
                 found = tok
-            elif tok.startswith("--veri") and "--verify".startswith(tok):
-                found = ""
             elif tok in opts.long_value or sum(o.startswith(tok) for o in opts.long_value) == 1:
                 i += 1
         elif tok.startswith("-"):
@@ -197,7 +195,7 @@ def no_verify(sub: str, args: list[str]) -> str:
                     break
                 if flag == opts.short:
                     found = tok
-    return found
+    return "" if "--verify".startswith(found) else found
 
 
 def option_words(args: list[str], env: dict[str, str]) -> list[str]:
@@ -228,7 +226,7 @@ def config_sets(args: list[str]) -> str | None:
             break
     if words[:1] == ["set"]:
         words = words[1:]
-    if len(words) < 2 or words[0] in CONFIG_VERBS or words[0].lower() != HOOKS_PATH:
+    if len(words) < 2 or words[0].lower() != HOOKS_PATH:
         return None
     return words[1]
 
@@ -265,20 +263,20 @@ def moved(cmd: Command, root: Path, sets: dict[str, str], env: dict[str, str]) -
     """What in this one command gives git another hooks folder than the repo's own, or None."""
     config: list[str] = []
     named: set[str] = set()
-    what = None
+    what: list[str] = []
     for flag, setting in cmd.config:
         key, eq, value = setting.partition("=")
         if not eq or not key.lower().startswith((HOOKS_PATH, "include")):
             continue  # git stops at a core.hooksPath with no value, and runs nothing
-        what = f"{flag} {key}"
+        what.append(f"{flag} {key}")
         if flag == "-c":
             setting = f"{key}={expand(value, env, unknown=None)}"
         else:
             named.add(value)
         config += [flag, setting]
     overrides = {k: v for k, v in sets.items() if k.startswith("GIT_CONFIG")}
-    what = what or next(iter(overrides), None)
-    if what is None:
+    what += overrides
+    if not what:
         return None
     # Only what names a folder or a setting: a GIT_TRACE would make this check write its file.
     named = {n for n in named if not n.startswith("GIT_TRACE")}
@@ -286,13 +284,13 @@ def moved(cmd: Command, root: Path, sets: dict[str, str], env: dict[str, str]) -
     git_env = {**plain, **overrides, **{k: v for k, v in sets.items() if k in named}}
     if not root.is_dir():  # made earlier in this line: git cannot be asked there yet
         named_there = any(HOOKS_PATH in v.lower() for v in [*config, *git_env.values()])
-        return f"`{what}` names a hooks folder" if named_there else None
+        return f"`{what[0]}` names a hooks folder" if named_there else None
     own = hooks_folder(cmd, root, env=plain)
     if own is None or not holds_hook(own):
         return None  # no repo there, or one without hooks: nothing to skip
     if hooks_folder(cmd, root, config, git_env) == own:
         return None
-    return f"`{what}` gives git another hooks folder than this repo's, so its hooks do not run"
+    return f"`{what[0]}` gives git another hooks folder than this repo's, so its hooks do not run"
 
 
 def points_away(
@@ -342,13 +340,18 @@ class Shell:
             word = word.replace(TOP_CODE, top.strip()) if top else word
         return word
 
-    def assign(self, word: str) -> str:
-        """Run the assignment WORD; the variable's name."""
+    def read(self, word: str) -> tuple[str, str]:
+        """The variable that the assignment WORD sets, and its value; `NAME+=` appends."""
         name, _, value = word.partition("=")
         value = expand(self.known(value), self.env)
         if name.endswith("+"):
             name = name[:-1]
             value = self.env.get(name, "") + value
+        return name, value
+
+    def assign(self, word: str) -> str:
+        """Run the assignment WORD; the variable's name."""
+        name, value = self.read(word)
         self.env[name] = value
         if name in self.exported or name in os.environ:
             self.exported[name] = value
@@ -356,34 +359,32 @@ class Shell:
 
     def declare(self, argv: list[str]) -> None:
         """Run ARGV, an `export`, `declare` or the like."""
-        flags = "".join(a for a in argv[1:] if a[:1] in ("-", "+"))
-        ends = "n" in flags if argv[0] == "export" else "+x" in flags
+        signs = {flag: a[0] for a in argv[1:] if a[:1] in {"-", "+"} for flag in a[1:]}
+        ends = "n" in signs if argv[0] == "export" else signs.get("x") == "+"
         for word in argv[1:]:
             name = self.assign(word) if ASSIGNMENT_RE.match(word) else word
             if ends:
                 self.exported.pop(name, None)
-            elif name in self.env and (argv[0] == "export" or "x" in flags):
+            elif name in self.env and (argv[0] == "export" or "x" in signs):
                 self.exported[name] = self.env[name]
 
     def handed(self, ahead: list[str]) -> dict[str, str]:
         """The variables of this line that a command gets with the words AHEAD of it: its own
         assignments, and an `env` that drops some."""
         out = dict(self.exported)
-        tool = ""
         for k, word in enumerate(ahead):
             if ASSIGNMENT_RE.match(word):
-                name, _, value = word.partition("=")
-                out[name] = expand(self.known(value), self.env)
-            elif wrapper_name(word) in WRAPPERS:
-                tool = wrapper_name(word)
-            elif tool != "env":
-                continue
-            elif word in {"-i", "--ignore-environment"}:
-                out.clear()
-            elif word in {"-u", "--unset"}:
-                out.pop(ahead[k + 1], None)
-            elif word.startswith(("-u", "--unset=")):
-                out.pop(word[2:] if word[1] == "u" else word.partition("=")[2], None)
+                name, value = self.read(word)
+                out[name] = value
+            elif wrapper_name(word) == "env":
+                options = unwrap_wrappers(ahead[k:])[2][0][1]
+                for j, option in enumerate(options):
+                    if option in {"-i", "--ignore-environment"}:
+                        out.clear()
+                    elif option in {"-u", "--unset"}:
+                        out.pop(options[j + 1], None)
+                    elif option.startswith(("-u", "--unset=")):
+                        out.pop(option.removeprefix("--unset=").removeprefix("-u"), None)
         return out
 
 
@@ -418,8 +419,10 @@ class Walk:
         if simple.assigns:
             for word in simple.words:
                 shell.assign(word)
+        if not simple.argv:
+            return
         argv = [shell.known(w) for w in simple.argv]
-        name = Path(argv[0]).name if argv else ""
+        name = Path(argv[0]).name
         if name in DECLARERS:
             shell.declare(argv)
         elif name == "unset":
@@ -444,7 +447,7 @@ class Walk:
     def reason(self, cmd: Command, sets: dict[str, str], env: dict[str, str]) -> str | None:
         """Why CMD skips the hooks of its repo, or None. SETS holds the variables this line hands
         git, ENV every variable known here."""
-        root = (self.guards.toplevel(cmd) if cmd.cwd.is_dir() else None) or cmd.cwd
+        root = self.guards.toplevel(cmd) or cmd.cwd
         if cmd.sub == "config":
             value = config_sets(cmd.args)
             return None if value is None else points_away(value, cmd, root, env, self.chmods)

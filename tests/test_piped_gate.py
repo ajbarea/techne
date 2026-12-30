@@ -14,6 +14,7 @@ import pathlib
 import subprocess
 import sys
 import time
+import types
 
 import pytest
 from conftest import HOOK_PYTHON, hook_env
@@ -156,6 +157,13 @@ HIDDEN = [
     "check | tail && [ ${PIPESTATUS[0]} -ne 0 ] && git push",
     "(cd .) && ! check | tail || git push",
     "git -C $HOME log | cat && check | tail && git push",
+    "check | tail; X=$?; (( X == 0 )) && git commit -m x",
+    "check | tail; [ $? != 0 ] || git push",
+    "f() { :; } && check | tail && git commit -m x",
+    "set -o pipefail | cat; check | tail && git commit -m x",
+    "ls | cat; rc=${PIPESTATUS[0]}; [ $rc -eq 0 ] && check | tail && git commit -m x",
+    "x=$(false)$(check | tail) && git commit -m x",
+    "check | tail && echo hi; check | tail && git commit -m x",
 ]
 SEEN = [
     "check && git commit -m x",
@@ -203,7 +211,21 @@ SEEN = [
     "check | tail > >(cat) & git commit -m x",
     "check | tail && (( PIPESTATUS[0] == 0 )) && git commit -m x",
     "f() { set -o pipefail; }; f; check | tail && git commit -m x",
+    "x=1 | cat && git commit -m x",
+    "/bin/cat a | tail -1 && git commit -m x",
+    "set -o pipefail; true | true; check | tail && git commit -m x",
+    "set -o pipefail; (true); check | tail && git commit -m x",
+    "check | tail; rc=$?; rc=0; [ $rc -eq 0 ] && git commit -m x",
+    "check | tail; rc=$?; rc=a=b; [ $rc = a=b ] && git commit -m x",
 ]
+
+
+def test_a_case_table_judged_in_one_process(repo, judge_here):
+    """The verdicts alone, first and fast; the tests below hold each equal to what bash does."""
+    for line in HIDDEN:
+        assert denied(judge_here(line, repo, [PIPED])), line
+    for line in SEEN:
+        assert judge_here(line, repo, [PIPED]) is None, line
 
 
 @pytest.mark.parametrize("line", HIDDEN)
@@ -301,6 +323,11 @@ TREES = {
     "&& a": "; a",
     "a (b); c": "a; c",
     "a 'b; c | d": "a b; c | d",
+    "$(a); for x in $(b); do c; done": "$(a) <a>; {(b) / c}",
+    "$(a); case $(b) in c) d;; esac": "$(a) <a>; {(b) / d}",
+    "a; case b in esac; c": "a; {}; c",
+    'function "f" { a; }': "{{a}}",
+    "a &&": "a &&",
     "": "",
 }
 
@@ -308,6 +335,27 @@ TREES = {
 @pytest.mark.parametrize("line", TREES)
 def test_a_line_is_read_into_its_lists_and_pipelines(line):
     assert shown(load("piped_gate").parse(line)) == TREES[line]
+
+
+def test_the_code_of_a_substitution_is_split_into_words_once(monkeypatch):
+    """Read again at each level, a line of nested substitutions takes as many times longer."""
+    gate, read = load("piped_gate"), []
+    lexer = gate.Lexer
+    monkeypatch.setattr(gate, "Lexer", lambda text: read.append(text) or lexer(text))
+    gate.parse("a $(b $(c)) `d`")
+    assert read == ["a $(b $(c)) `d`", "d"]
+
+
+def test_a_line_may_take_its_whole_time_and_no_more(monkeypatch):
+    gate, now = load("piped_gate"), [5.0]
+    monkeypatch.setattr(gate, "time_left", lambda cap: cap)
+    monkeypatch.setattr(gate, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+    tick = gate.clock()
+    now[0] += gate.READ_LIMIT
+    tick()
+    now[0] += 0.5
+    with pytest.raises(TimeoutError, match="in 10 s; split it"):
+        tick()
 
 
 def test_a_function_that_calls_itself_is_read_once(repo):

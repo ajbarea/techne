@@ -15,8 +15,8 @@ import subprocess
 from typing import NamedTuple
 
 import pytest
-from conftest import _load, hook_env
-from test_git_guards import denied, run_hook
+from conftest import HOOK_PYTHON, _load, hook_env
+from test_git_guards import GUARDS, denied, run_hook
 
 SKIPPED = "block_skipped_hooks"
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -55,7 +55,8 @@ class World(NamedTuple):
 @pytest.fixture
 def world(tmp_path) -> World:
     """main with one commit more than side's base, a branch `side`, a patch, a staged file, a
-    remote, a folder `good` with a working hook and an empty folder `empty`."""
+    remote, a folder `good` with a working hook, an empty folder `empty` and a git config file
+    `hooks.cfg` that names no folder of hooks."""
     repo, ran = tmp_path / "repo", tmp_path / "ran"
     env = {k: v for k, v in hook_env([SKIPPED]).items() if not k.startswith("GIT_")}
     env |= {f"GIT_{r}_{f}": "t@t" for r in ("AUTHOR", "COMMITTER") for f in ("NAME", "EMAIL")}
@@ -79,6 +80,7 @@ def world(tmp_path) -> World:
             hook.write_text(f"#!/bin/sh\n{SWITCH} && exit 0\necho {name} >>'{ran}'\n")
             hook.chmod(0o755)
     (tmp_path / "plain/pre-commit").write_text((tmp_path / "good/pre-commit").read_text())
+    (tmp_path / "hooks.cfg").write_text("[core]\nhooksPath = /dev/null\n")
     sample = tmp_path / "samples/pre-commit.sample"
     sample.write_text("#!/bin/sh\n")
     sample.chmod(0o755)
@@ -168,6 +170,16 @@ SKIPS = [
     "for x in $(git commit -nm x); do :; done",
     "case $(git commit -nm x) in a) ;; esac",
     "pushd sub >/dev/null; popd >/dev/null; git -c core.hooksPath=../empty commit -m x",
+    "SKIP=a=b; export SKIP; git commit -m x",
+    "HUSKY+=0 git commit -m x",
+    "read -r D <<<../empty/; git -c core.hooksPath=${D}.git/hooks commit -m x",
+    "git config -- core.hooksPath -x && git commit -m x",
+    "git -c include.path=$PWD/../hooks.cfg commit -m x",
+    "git -c user.name=me -c core.hooksPath=/dev/null commit -m x",
+    "git commit -n -m x -- c",
+    "git commit -nuno -m x",
+    "git commit --quiet -n -m x",
+    "git commit --message x -n",
 ]
 RUNS = [
     "git commit -m '--no-verify is banned'",
@@ -232,7 +244,35 @@ RUNS = [
     "GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a git commit -m x",
     "true | export HUSKY=0; git commit -m x",
     "echo $(export HUSKY=0); git commit -m x",
+    "declare -gx HUSKY=0; declare +gx HUSKY; git commit -m x",
+    "DIR=../go; DIR+=od; git config core.hooksPath $DIR && git commit -m x",
+    "NEW+=../good; git config core.hooksPath $NEW && git commit -m x",
+    "A=../good; B=$A; git config core.hooksPath $B && git commit -m x",
+    "cd sub && git config core.hooksPath ../good && git commit -m x",
+    'pushd sub >/dev/null; git config core.hooksPath "$(pwd)/../../good" && git commit -m x',
+    'pushd sub >/dev/null; popd >/dev/null; git config core.hooksPath "$(pwd)/../good" && '
+    "git commit -m x",
+    "(pushd sub >/dev/null; popd >/dev/null; git commit -m x)",
+    "pushd sub >/dev/null; (popd >/dev/null); popd >/dev/null; "
+    'git config core.hooksPath "$(pwd)/../good" && git commit -m x',
+    "D=sub; env -C $D git commit -m x",
+    "D=sub; git -C $D commit -m x",
+    "export HUSKY=0; env -u HUSKY -C . git commit -m x",
+    "unset NOPE; git commit -m x",
+    "env -uNOPE git commit -m x",
+    "export HUSKY=0; timeout 60 env -u HUSKY git commit -m x",
+    'export HUSKY=0; env --ignore-environment PATH="$PATH" HOME="$HOME" GIT_AUTHOR_NAME=a '
+    "GIT_AUTHOR_EMAIL=a GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a git commit -m x",
+    "git commit -m HUSKY=0",
 ]
+
+
+def test_a_case_table_judged_in_one_process(world, judge_here):
+    """The verdicts alone, first and fast; the tests below hold each equal to what git does."""
+    for command in SKIPS:
+        assert denied(judge_here(STAGE + command, world.repo, [SKIPPED])), command
+    for command in RUNS:
+        assert judge_here(STAGE + command, world.repo, [SKIPPED]) is None, command
 
 
 @pytest.mark.parametrize("command", SKIPS)
@@ -286,6 +326,7 @@ def test_every_spelling_on_every_command_is_judged_as_git_does(world, sub, optio
         "git config --unset core.hooksPath",
         "git config --file ../other core.hooksPath /dev/null",
         "git config --file=../other core.hooksPath /dev/null",
+        "git config --file=../a=b core.hooksPath /dev/null",
         "git -c core.hooksPath commit -m x",
         "git config user.name x",
         "git -c core.hooksPath=/dev/null status",
@@ -329,7 +370,11 @@ def test_a_folder_that_is_not_there_yet_is_refused(world):
 
 def test_a_folder_that_cannot_be_named_is_refused_as_unknown(world):
     reason = refused(world, "git config core.hooksPath $(mktemp -d)")
-    assert reason and "cannot know" in reason and "Name the folder as it is. " in reason
+    assert reason and reason.startswith(
+        "phylax: core.hooksPath would point at a folder this check cannot know, which may hold no "
+        "hook. Name the folder as it is. "
+    )
+    assert "cannot know" in (refused(world, 'git config core.hooksPath "$NOPE"') or "")
     assert "cannot know" in (refused(world, "git config core.hooksPath `mktemp -d`") or "")
     reason = refused(world, "git -c core.hooksPath=../a=b commit -m x")
     assert reason and "`-c core.hooksPath` gives" in reason
@@ -376,7 +421,12 @@ def test_setting_the_folder_git_reads_already_changes_nothing(world, tmp_path):
 def test_a_repository_without_hooks_has_none_to_skip(world, tmp_path):
     world.bash("git init -q ../bare-of-hooks")
     command = "git -c core.hooksPath=/dev/null commit --allow-empty -m x"
-    assert run_hook(command, tmp_path / "bare-of-hooks", on=[SKIPPED]) is None
+    fresh = tmp_path / "bare-of-hooks"
+    assert run_hook(command, fresh, on=[SKIPPED]) is None
+    assert refused(world, f"env -C ../bare-of-hooks {command}") is None
+    (fresh / ".git/hooks/pre-commit").write_text("#!/bin/sh\nexit 1\n")  # git runs no such file
+    assert run_hook(command, fresh, on=[SKIPPED]) is None
+    assert world.bash("cd ../bare-of-hooks && git commit --allow-empty -m x").returncode == 0
 
 
 def test_a_folder_without_a_repository_has_no_hooks_to_skip(world, tmp_path):
@@ -402,6 +452,24 @@ def test_the_option_tables_name_every_option_with_a_value(world, monkeypatch):
             assert not long or f"--{long}" in opts.long_value, (sub, line)
 
 
+def test_a_command_the_check_cannot_finish_is_named_and_the_next_one_still_read(world):
+    world.bash('git config alias.bad "commit -m \'x"')
+    broken = f"git bad {'a' * 40} {'b' * 40}"
+    done = subprocess.run(
+        [HOOK_PYTHON, str(GUARDS)],
+        input=json.dumps(
+            {"cwd": str(world.repo), "tool_input": {"command": f'echo "$({broken})"'}}
+        ),
+        capture_output=True,
+        text=True,
+        env=hook_env([SKIPPED]),
+    )
+    assert done.returncode == 2
+    said = f"phylax git guard error: {broken[:80]}: No closing quotation"
+    assert said in done.stderr.splitlines()
+    assert refused(world, f"{broken}; git commit -nm x")
+
+
 def test_the_repo_switch_and_the_option_turn_it_off(world):
     assert run_hook("git commit -nm x", world.repo, on=[]) is None
     world.bash("git config phylax.blockSkippedHooks false")
@@ -409,8 +477,6 @@ def test_the_repo_switch_and_the_option_turn_it_off(world):
 
 
 def test_antigravity_gets_the_refusal_in_its_own_shape(world):
-    from test_git_guards import GUARDS, HOOK_PYTHON
-
     call = {"toolCall": {"args": {"CommandLine": "git commit -nm x", "Cwd": str(world.repo)}}}
     done = subprocess.run(
         [HOOK_PYTHON, str(GUARDS)],

@@ -4,9 +4,9 @@ Branch `headless-techne-hooks`. Closes #236.
 
 - Done: `block_skipped_hooks` (`hooks/hook_skips.py`) and `block_piped_gate` (`hooks/piped_gate.py`), both off by default and called from `git_checks.py`. Every option list, the doctor's test calls and the docs carry both.
 - Rule: git decides which hooks folder is read, and the tests compare each verdict with real git and real bash.
-- Reviews: four rounds. Fixed since the last: words are read with the shell lexer in both guards, git and gh commands that change something count as checks, long lines end in time, and the smaller findings.
-- Open: the survivors of the mutation jobs in CI, then a fresh reader.
-- Next: CI green, that reader, merge. The orchestrator switches the options on after the merge.
+- Mutants: every one of both files is killed by the tests (run in one process, and the rest with the test files). Lines no input could reach are deleted. One test per file judges the whole case table in one process, so that most mutants end at once and the CI shards stay inside their hour.
+- Reviews: four rounds before that; the next readers start at `eff74ed`.
+- Next: CI green, a clean last read, merge. The orchestrator switches the options on after the merge.
 - Verify: `uv run pytest -q tests/test_hook_skips.py tests/test_piped_gate.py`, then `make lint` and `make guards`.
 
 ## Carried over from main, still open
