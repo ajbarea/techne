@@ -47,6 +47,10 @@ def engine(monkeypatch):
 # --- a call as each engine sends it ------------------------------------------------------
 
 
+EVENT = {"hookEventName": "PreToolUse"}  # what a hook's own output has to name
+ASKS = json.dumps({"hookSpecificOutput": {**EVENT, "permissionDecision": "ask"}})
+
+
 def recorded(name: str) -> dict:
     return json.loads((FIXTURES / f"agy-{name}.json").read_text())
 
@@ -425,7 +429,8 @@ def test_copilots_editor_tool_goes_by_its_command(engine):
     assert (made["tool_name"], made["tool_input"]) == ("Write", {"file_path": "a", "content": "t"})
     (edit,) = sent(command="str_replace", path="a", old_str="x", new_str="y")
     assert edit["tool_name"] == "Edit" and edit["tool_input"]["old_string"] == "x"
-    assert sent(command="view", path="a") == []
+    (seen,) = sent(command="view", path="a")
+    assert seen["tool_name"] == "view"
 
 
 @pytest.mark.parametrize(
@@ -495,13 +500,84 @@ def test_an_antigravity_mail_tool_called_by_its_own_name(world, probes):
         assert world.hook("agy", data)[0] == want
 
 
-def test_only_epistoles_mail_tools_are_read_as_mail(engine):
+def named(engine, name, args):
     data = recorded("run_command")
-    args = {"ServerName": "other", "ToolName": "create_draft", "Arguments": {"body": "Hi"}}
-    data["toolCall"] = {"name": "call_mcp_tool", "args": args}
-    assert calls(engine, "agy", data) == []
-    data["toolCall"] = {"name": "mcp_other_create_draft", "args": {"body": "Hi"}}
-    assert calls(engine, "agy", data) == []
+    data["toolCall"] = {"name": name, "args": args}
+    return [(call["tool_name"], call["tool_input"]) for call in calls(engine, "agy", data)]
+
+
+def test_an_mcp_tool_goes_by_its_name_in_claude_code(engine):
+    mail = "mcp__plugin_epistole_epistole__create_draft"
+    body = {"body": "Hi"}
+    for server, tool, want in (
+        ("other", "create_draft", ["mcp__other__create_draft"]),
+        ("my server.x", "a-b", ["mcp__my_server_x__a-b"]),
+        ("epistole", "search", ["mcp__epistole__search"]),
+        ("epistole", "create_draft", [mail, "mcp__epistole__create_draft"]),
+    ):
+        args = {"ServerName": server, "ToolName": tool, "Arguments": body}
+        assert named(engine, "call_mcp_tool", args) == [(name, body) for name in want]
+    eager = ["mcp__my__db_query", "mcp__my_db__query"]
+    assert named(engine, "mcp_my_db_query", body) == [(name, body) for name in eager]
+    found = [name for name, _ in named(engine, "mcp_epistole_epistole_create_draft", body)]
+    assert found.count(mail) == 1 and "mcp__epistole_epistole__create_draft" in found
+    assert mail not in [name for name, _ in named(engine, "mcp_other_create_draft", body)]
+
+
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("run_command", {"CommandLine": "ls"}),
+        ("write_file", {"Path": "a", "Content": "b"}),
+        ("edit_file", {"Path": "a", "Target": "b", "Replacement": "c"}),
+        ("invoke_subagent", {"TypeName": "research", "Prompt": "p"}),
+        ("call_mcp_tool", {"ServerName": "github", "ToolName": "merge", "Arguments": {}}),
+        ("mcp_github_merge", {}),
+        ("mcp_x", {}),
+        ("read_file", {"Path": "a"}),
+        ("define_subagent", {}),
+        ("a_tool_of_tomorrow", {"x": 1}),
+    ],
+)
+def test_a_hook_for_every_tool_is_asked_about_every_antigravity_tool(world, tmp_path, name, args):
+    data = recorded("run_command")
+    data["toolCall"] = {"name": name, "args": args}
+    for matcher in (None, "*"):
+        command = hooks_file(tmp_path, matcher, command="exit 2")
+        assert world.hook("agy", data, command)[0] == "deny"
+    if "github" in str(data["toolCall"]):
+        command = hooks_file(tmp_path, "mcp__github__merge", command="exit 2")
+        assert world.hook("agy", data, command)[0] == "deny"
+    command = hooks_file(tmp_path, "SomethingElse", command="exit 2")
+    assert world.hook("agy", data, command) == ("allow", "")
+
+
+def test_a_hook_for_every_tool_is_asked_about_a_copilot_view(world, tmp_path):
+    command = hooks_file(tmp_path, "*", command="exit 2").replace(" agy ", " copilot ")
+    for tool, args in (("view", {"path": "a"}), ("str_replace_editor", {"command": "view"})):
+        data = {"toolName": tool, "toolArgs": args, "cwd": str(world.repo)}
+        assert world.hook("copilot", data, command)[0] == "deny"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        None,
+        "{",
+        "{}",
+        '{"hooks": {"PreToolUse": [{"matcher": "(", "hooks": []}]}}',
+        '{"hooks": {"PreToolUse": [{"matcher": 3, "hooks": []}]}}',
+    ],
+)
+def test_a_hooks_file_that_cannot_be_read_is_the_one_to_mend(world, tmp_path, text):
+    command = hooks_file(tmp_path, command="exit 0")
+    more = tmp_path / "more.json"
+    data = agy("Bash", {"command": "ls"}, world.repo)
+    more.write_text("\ufeff" + more.read_text(), encoding="utf-8")
+    assert world.hook("agy", data, command) == ("allow", "")
+    more.unlink() if text is None else more.write_text(text)
+    kind, why = world.hook("agy", data, command)
+    assert kind == "deny" and f"Mend {more}" in why and "/config" not in why
 
 
 @pytest.mark.parametrize(
@@ -587,7 +663,7 @@ def edited(tmp_path, change) -> pathlib.Path:
         ({"command": "/no/such/program", "args": []}, "FileNotFoundError"),
         ({"type": "prompt"}, "not a command"),
         (
-            {"command": 'echo \'{"hookSpecificOutput": {"permissionDecision": "ask"}}\''},
+            {"command": f"echo '{ASKS}'"},
             "'ask'",
         ),
     ],
@@ -612,7 +688,10 @@ def test_a_guard_that_gives_no_verdict_refuses_and_says_why(tmp_path, world, hoo
         ('{"systemMessage": "note"}', ("warn", "note")),
         ('{"decision": "block", "reason": "older"}', ("deny", "older")),
         ('{"continue": false, "stopReason": "stop"}', ("deny", "stop")),
-        ('{"hookSpecificOutput": {"updatedInput": null}}', ("allow", "")),
+        (
+            '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": null}}',
+            ("allow", ""),
+        ),
     ],
 )
 def test_an_answer_without_a_verdict_of_the_newer_form_means_what_it_does_in_claude_code(
@@ -622,7 +701,7 @@ def test_an_answer_without_a_verdict_of_the_newer_form_means_what_it_does_in_cla
 
 
 def test_a_guard_that_changes_the_call_cannot_be_followed(core):
-    out = json.dumps({"hookSpecificOutput": {"updatedInput": {"command": "ls"}}})
+    out = json.dumps({"hookSpecificOutput": {**EVENT, "updatedInput": {"command": "ls"}}})
     with pytest.raises(core.Broken, match="another call"):
         core.read(0, out, "")
 
@@ -855,7 +934,9 @@ def test_a_hook_kept_in_the_project_is_found_wherever_the_call_runs(world, tmp_p
             assert (kind, why) == (want, where if want == "deny" else ""), (folder, text)
 
 
-DENIES = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "why"}}
+DENIES = {
+    "hookSpecificOutput": {**EVENT, "permissionDecision": "deny", "permissionDecisionReason": "why"}
+}
 ANSWERS = [
     # stdout, then the verdict on exit 0, 1 and 2 of a hook whose failure blocks, by
     # https://code.claude.com/docs/en/hooks#exit-code-output
@@ -874,13 +955,17 @@ ANSWERS = [
     ({"systemMessage": 3}, "deny deny deny"),
     ({"hookSpecificOutput": 3}, "deny deny deny"),
     ({"hookSpecificOutput": []}, "deny deny deny"),
+    ({"hookSpecificOutput": {}}, "allow deny deny"),
+    ({"hookSpecificOutput": {"permissionDecision": "allow"}}, "deny deny deny"),
+    ({"hookSpecificOutput": {"hookEventName": "Stop"}}, "deny deny deny"),
+    ({"hookSpecificOutput": EVENT}, "allow deny deny"),
     (DENIES, "deny deny deny"),
-    ({"hookSpecificOutput": {"permissionDecision": "deny"}}, "deny deny deny"),
-    ({"hookSpecificOutput": {"permissionDecision": "allow"}}, "allow deny deny"),
-    ({"hookSpecificOutput": {"permissionDecision": "ask"}}, "deny deny deny"),
-    ({"hookSpecificOutput": {"permissionDecision": "defer"}}, "deny deny deny"),
-    ({"hookSpecificOutput": {"permissionDecision": "no"}}, "deny deny deny"),
-    ({"hookSpecificOutput": {"updatedInput": {}}}, "deny deny deny"),
+    ({"hookSpecificOutput": {**EVENT, "permissionDecision": "deny"}}, "deny deny deny"),
+    ({"hookSpecificOutput": {**EVENT, "permissionDecision": "allow"}}, "allow deny deny"),
+    ({"hookSpecificOutput": {**EVENT, "permissionDecision": "ask"}}, "deny deny deny"),
+    ({"hookSpecificOutput": {**EVENT, "permissionDecision": "defer"}}, "deny deny deny"),
+    ({"hookSpecificOutput": {**EVENT, "permissionDecision": "no"}}, "deny deny deny"),
+    ({"hookSpecificOutput": {**EVENT, "updatedInput": {}}}, "deny deny deny"),
 ]
 
 

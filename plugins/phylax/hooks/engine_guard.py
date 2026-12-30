@@ -7,9 +7,10 @@ hooks.json starts this through engine_guard.sh for both engines. Each HOOKS_FILE
 settings file whose PreToolUse hooks judge the call as well.
 
 An engine is its two functions in ENGINES. `calls` yields the call in Claude Code's form, or
-nothing for a tool no guard reads. A call it cannot read raises, which refuses it. `say` writes
-the verdict; both engines take it on stdout with exit 0. The tools that only read or search files
-are not put in Claude Code's form, so a HOOKS_FILE's hook on `Read` is not asked about them.
+nothing for a tool no guard reads. A tool Claude Code has no equal of keeps the engine's own name,
+so a hook for every tool (`*`) is asked about it too; the tools that read or search files are among
+those, so a HOOKS_FILE's hook on `Read` is not. A call it cannot read raises, which refuses it.
+`say` writes the verdict; both engines take it on stdout with exit 0.
 
 Runs on the system python3, so it stays compatible with 3.9 (macOS's).
 """
@@ -82,6 +83,25 @@ MAIL = ("create_draft", "update_draft")
 EPISTOLE = "mcp__plugin_epistole_epistole__"
 
 
+def mcp_names(server: str, tool: str) -> list[str]:
+    """What Claude Code may call TOOL of the MCP server SERVER."""
+    mail = [EPISTOLE + tool] if "epistole" in server and tool in MAIL else []
+    return [
+        *mail,
+        "mcp__" + "__".join(re.sub(r"[^\w-]", "_", x, flags=re.A) for x in (server, tool)),
+    ]
+
+
+def eager_names(name: str) -> list[str]:
+    """The same for NAME, `mcp_<server>_<tool>`, which does not say where the server's name ends."""
+    parts = name.split("_")[1:]
+    cuts = [("_".join(parts[:n]), "_".join(parts[n:])) for n in range(1, len(parts))]
+    return list(dict.fromkeys(found for cut in cuts for found in mcp_names(*cut))) or [name]
+
+
+AGY_TOOLS = ("run_command", "write_file", "edit_file", "invoke_subagent")
+
+
 def agy_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
     call = fields(data.get("toolCall"), "toolCall")
     name, args = text(call, "name"), call.get("args") or {}
@@ -135,19 +155,17 @@ def agy_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
             if model and str(model).strip().lower() not in ("", "inherit"):
                 spawn["model"] = model
             yield {**base, "tool_name": "Agent", "tool_input": spawn}
-    elif name == "call_mcp_tool":
-        args = fields(args, "args")
-        server, tool = text(args, "ServerName"), text(args, "ToolName")
-        if "epistole" in server and tool in MAIL and covers(EPISTOLE + tool):
-            given = fields(args.get("Arguments") or {}, "Arguments")
-            yield {**base, "tool_name": EPISTOLE + tool, "tool_input": dict(given)}
-    elif name.startswith("mcp_") and "epistole" in name:
-        # A server set to "eager": true. `agy plugin install` (1.6.6) drops a matcher for these, so
-        # only a hook written in Antigravity's own hooks.json brings them here.
-        for tool in MAIL:
-            if name.endswith(f"_{tool}") and covers(EPISTOLE + tool):
-                given = dict(fields(args, "args"))
-                yield {**base, "tool_name": EPISTOLE + tool, "tool_input": given}
+    elif name not in AGY_TOOLS:
+        # An MCP server set to "eager": true has its tools under names of their own. `agy plugin
+        # install` (1.6.6) drops a matcher for these, so only a hook written in Antigravity's own
+        # hooks.json brings them here.
+        named = eager_names(name) if name.startswith("mcp_") else [name]
+        if name == "call_mcp_tool":
+            args = fields(args, "args")
+            named = mcp_names(text(args, "ServerName"), text(args, "ToolName"))
+            args = args.get("Arguments") or {}
+        for tool in filter(covers, named):
+            yield {**base, "tool_name": tool, "tool_input": dict(fields(args, "arguments"))}
 
 
 def agy_say(verdict: core.Verdict) -> dict:
@@ -188,7 +206,7 @@ def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
     if raw in ("str_replace_editor", "Edit") and isinstance(given, Mapping):
         # One tool with a `command` of its own: view, create, insert or str_replace.
         if given.get("command") == "view" and not EDITS & given.keys():
-            return
+            tool = "view"
         if given.get("command") == "create":
             tool = "Write"
     if not covers(tool):

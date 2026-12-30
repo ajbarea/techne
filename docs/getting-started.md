@@ -8,7 +8,7 @@ Install the plugins you need, check each one's requirements, and run a first ski
 
 ## Prerequisites
 
-[Claude Code](https://code.claude.com/docs) (the CLI, the desktop app, or an IDE extension) runs every plugin. Antigravity CLI, Codex and Copilot CLI run techne, graphe and dokimasia, and phylax's guards also work in Antigravity and Copilot CLI; see [Antigravity CLI](#antigravity-cli) and [Codex and Copilot CLI](#codex-and-copilot-cli). Each plugin's setup skill checks the rest and prints the install command for each tool that is missing.
+[Claude Code](https://code.claude.com/docs) (the CLI, the desktop app, or an IDE extension) runs every plugin. Antigravity CLI, Codex and Copilot CLI run techne, graphe and dokimasia, and phylax's guards also work in Antigravity, and in Copilot CLI by its reference (not yet seen live); see [Antigravity CLI](#antigravity-cli) and [Codex and Copilot CLI](#codex-and-copilot-cli). Each plugin's setup skill checks the rest and prints the install command for each tool that is missing.
 
 ## 1. Add the marketplace
 

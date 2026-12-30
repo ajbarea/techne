@@ -2,7 +2,7 @@
 
 On a deny, a hook calls record_denial: one `deny` row goes to denied-calls.jsonl and a
 pending record is left for the session. The next call a phylax PreToolUse hook sees from that
-session (a Bash/run_command, Agent/Task or email-draft call; other tools run no phylax hook)
+session (a Bash, Agent/Task or email-draft call; other tools run no phylax hook)
 adds a `next_call` row under the same id. Commands are redacted and cut to COMMAND_MAX
 characters. The log stays on this machine (mode 0600) and is never sent anywhere.
 

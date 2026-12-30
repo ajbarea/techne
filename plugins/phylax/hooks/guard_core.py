@@ -61,7 +61,11 @@ class Verdict(NamedTuple):
 
 
 class Broken(Exception):
-    """A guard gave no verdict; the text says why."""
+    """A guard gave no verdict; the text says why, and PATH which file of hooks to mend."""
+
+    def __init__(self, why: str, path: str = "") -> None:
+        super().__init__(why)
+        self.path = path
 
 
 # --- the options -------------------------------------------------------------------------
@@ -141,14 +145,16 @@ def load_guards(files: Iterable[str]) -> list[tuple[str | None, dict, str]]:
         try:
             with open(path, encoding="utf-8-sig") as f:
                 groups = json.load(f)["hooks"]["PreToolUse"]
+            for group in groups:
+                re.compile(group.get("matcher") or "")
             found += [
                 (group.get("matcher"), hook, path)
                 for group in groups
                 for hook in group["hooks"]
                 if (path != GUARDS or hook.get("onFailure") == "block") and not background(hook)
             ]
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-            raise Broken(f"the guards in {path} could not be read ({exc!r})") from exc
+        except (OSError, ValueError, LookupError, TypeError, AttributeError, re.error) as exc:
+            raise Broken(f"the guards in {path} could not be read ({exc!r})", path) from exc
     return found
 
 
@@ -247,6 +253,8 @@ def answer(said: dict) -> Verdict:
     spec, go_on = said.get("hookSpecificOutput"), said.get("continue")
     if not isinstance(spec, (dict, type(None))) or not isinstance(go_on, (bool, type(None))):
         raise TypeError("hookSpecificOutput is not an object, or continue is not true or false")
+    if spec and spec.get("hookEventName") != "PreToolUse":  # the page requires it
+        raise ValueError("hookSpecificOutput does not name PreToolUse")
     spec = spec or {}
     decision, why = spec.get("permissionDecision"), spec.get("permissionDecisionReason")
     if decision not in (None, "allow", "deny", "ask", "defer"):
@@ -277,10 +285,11 @@ def combine(verdicts: Iterable[Verdict]) -> Verdict:
     return Verdict(ALLOW)
 
 
-def failure(error: BaseException, path: str = GUARDS) -> Verdict:
-    """The refusal for a call the guards in PATH could not check."""
+def failure(error: BaseException, path: str = "") -> Verdict:
+    """The refusal for a call the guards in PATH, or in the file ERROR names, could not check."""
+    path = path or getattr(error, "path", "") or GUARDS
     why = str(error) if isinstance(error, Broken) else f"{type(error).__name__}: {error}"
-    way = f"Mend that hook in {path}."
+    way = f"Mend {path}, which holds that hook."
     if path == GUARDS:
         way = "To switch a guard off, turn its phylax option off in Claude Code's /config, or run "
         way += "/phylax:setup there."
