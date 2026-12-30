@@ -84,12 +84,16 @@ EPISTOLE = "mcp__plugin_epistole_epistole__"
 
 
 def mcp_names(server: str, tool: str) -> list[str]:
-    """What Claude Code may call TOOL of the MCP server SERVER."""
-    mail = [EPISTOLE + tool] if "epistole" in server and tool in MAIL else []
-    return [
-        *mail,
-        "mcp__" + "__".join(re.sub(r"[^\w-]", "_", x, flags=re.A) for x in (server, tool)),
-    ]
+    """What Claude Code may call TOOL of the MCP server SERVER. Antigravity names a plugin's server
+    <plugin>_<server>, which Claude Code puts behind `plugin_`; the user's own may look the same.
+    https://antigravity.google/docs/plugins, https://code.claude.com/docs/en/hooks#match-mcp-tools"""
+    clean, end = (re.sub(r"[^\w-]", "_", name, flags=re.A) for name in (server, tool))
+    names = [f"mcp__{clean}__{end}"]
+    if "_" in server:
+        names.append(f"mcp__plugin_{clean}__{end}")
+    if "epistole" in server and tool in MAIL:
+        names.append(EPISTOLE + tool)
+    return list(dict.fromkeys(names))
 
 
 def eager_names(name: str) -> list[str]:
@@ -223,7 +227,7 @@ def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
         base["agent_id"] = agent
     if tool == "Edit" and isinstance(given, str):
         given = {"input": given}  # a bare patch
-    args = fields(given, "tool input")
+    args = fields({} if given in (None, "") else given, "tool input")
     if tool == "Bash":
         later = args.get("mode") == "async" or args.get("detach") is True
         bash = {"command": text(args, "command"), "run_in_background": later}
@@ -285,9 +289,12 @@ ENGINES = {
 
 def judge(engine: Engine, more: list[str]) -> core.Verdict:
     """The verdict on the call on stdin; an error is a refusal that names it."""
+    path = ""
     try:
         core.give_up_after(core.DEADLINE + 2)
         guards = core.Guards(more)
+        if all(file != core.GUARDS for *_, file in guards.guards):
+            path = ", ".join(more)  # no phylax option asked for this check
         payload = sys.stdin.buffer.read()
         if not guards.guards:
             return core.Verdict(core.ALLOW)
@@ -297,7 +304,7 @@ def judge(engine: Engine, more: list[str]) -> core.Verdict:
             raise core.Broken(f"the hook input is not JSON ({exc})") from exc
         return guards.decide(engine.calls(fields(data, "content"), guards.cover))
     except Exception as exc:
-        return core.failure(exc)
+        return core.failure(exc, path)
 
 
 if __name__ == "__main__":

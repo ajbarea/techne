@@ -129,7 +129,8 @@ def environment(options: Mapping[str, str], project: str) -> dict[str, str]:
 
 def matches(matcher: str | None, tool: str) -> bool:
     """Whether Claude Code runs a group with MATCHER for TOOL: a list of names, or a regular
-    expression when it holds any other character."""
+    expression when it holds any other character. Raises for one that cannot be read.
+    https://code.claude.com/docs/en/hooks#matcher-patterns"""
     if not matcher or matcher == "*":
         return True
     if re.fullmatch(r"[A-Za-z0-9_\-,| ]+", matcher):
@@ -146,7 +147,7 @@ def load_guards(files: Iterable[str]) -> list[tuple[str | None, dict, str]]:
             with open(path, encoding="utf-8-sig") as f:
                 groups = json.load(f)["hooks"]["PreToolUse"]
             for group in groups:
-                re.compile(group.get("matcher") or "")
+                matches(group.get("matcher"), "")  # raises now, whatever tool is called
             found += [
                 (group.get("matcher"), hook, path)
                 for group in groups
@@ -289,7 +290,7 @@ def failure(error: BaseException, path: str = "") -> Verdict:
     """The refusal for a call the guards in PATH, or in the file ERROR names, could not check."""
     path = path or getattr(error, "path", "") or GUARDS
     why = str(error) if isinstance(error, Broken) else f"{type(error).__name__}: {error}"
-    way = f"Mend {path}, which holds that hook."
+    way = f"That check is set up in {path}."
     if path == GUARDS:
         way = "To switch a guard off, turn its phylax option off in Claude Code's /config, or run "
         way += "/phylax:setup there."

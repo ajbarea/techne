@@ -88,6 +88,11 @@ def copilot(tool: str, given: dict, cwd: pathlib.Path) -> dict:
 SEND = {"agy": agy, "copilot": copilot}
 
 
+def refused(said: tuple[str, str], says: str) -> None:
+    """A refusal for the reason meant: a check that breaks refuses too, and must not pass as one."""
+    assert said[0] == "deny" and says in said[1], said
+
+
 def settings(
     home: pathlib.Path, *on: str, off: Iterable[str] = (), folder: str = ".claude"
 ) -> pathlib.Path:
@@ -231,10 +236,10 @@ def test_an_option_on_in_either_settings_file_is_on(world):
     other = {"CLAUDE_CONFIG_DIR": str(world.home / "other")}
     settings(world.home, SKIP)
     settings(world.home, off=[SKIP], folder="other")
-    assert world.bash("agy", BAD, **other)[0] == "deny"
+    refused(world.bash("agy", BAD, **other), SKIP_WHY)
     settings(world.home, off=[SKIP])
     settings(world.home, SKIP, folder="other")
-    assert world.bash("agy", BAD, **other)[0] == "deny"
+    refused(world.bash("agy", BAD, **other), SKIP_WHY)
     assert world.bash("agy", BAD) == ("allow", "")
 
 
@@ -347,7 +352,7 @@ def test_one_agent_of_several_without_a_model_refuses_the_call(world):
     assert world.hook("agy", data) == ("allow", "")
     for no_model in ("inherit", " Inherit ", " "):
         data["toolCall"]["args"]["Subagents"][1] = {**one, "Model": no_model}
-        assert world.hook("agy", data)[0] == "deny"
+        refused(world.hook("agy", data), "names no model")
 
 
 def test_a_built_in_agent_is_known_however_it_is_written(engine):
@@ -370,7 +375,7 @@ def test_only_an_engines_own_agents_decide_a_subagents_model(world):
     folder.mkdir(parents=True)
     (folder / "e.md").write_text("---\nname: Explore\ndescription: d\nmodel: haiku\n---\n")
     data = recorded("invoke_subagent")
-    assert world.hook("agy", data)[0] == "deny"
+    refused(world.hook("agy", data), "names no model")
     for kind in ("Plan", "mine"):  # the user's own agent, whose file names its model
         data["toolCall"]["args"]["TypeName"] = kind
         assert world.hook("agy", data) == ("allow", "")
@@ -479,9 +484,9 @@ def test_no_second_field_hides_an_antigravity_subagent(world, more):
     settings(world.home, "require_subagent_model")
     data = recorded("invoke_subagent")
     data["toolCall"]["args"] |= more
-    assert world.hook("agy", data)[0] == "deny"
+    refused(world.hook("agy", data), "names no model")
     data["toolCall"]["args"] = {"Subagents": []}
-    assert world.hook("agy", data)[0] == "deny"
+    refused(world.hook("agy", data), "names no model")
     data["toolCall"]["args"] |= {"Model": "flash", "Subagents": json.dumps([{"Model": "flash"}])}
     assert world.hook("agy", data) == ("allow", "")
 
@@ -513,11 +518,13 @@ def test_an_mcp_tool_goes_by_its_name_in_claude_code(engine):
         ("other", "create_draft", ["mcp__other__create_draft"]),
         ("my server.x", "a-b", ["mcp__my_server_x__a-b"]),
         ("epistole", "search", ["mcp__epistole__search"]),
-        ("epistole", "create_draft", [mail, "mcp__epistole__create_draft"]),
+        ("epistole", "create_draft", ["mcp__epistole__create_draft", mail]),
+        ("epistole_epistole", "create_draft", ["mcp__epistole_epistole__create_draft", mail]),
+        ("git-hub_db", "q", ["mcp__git-hub_db__q", "mcp__plugin_git-hub_db__q"]),
     ):
         args = {"ServerName": server, "ToolName": tool, "Arguments": body}
         assert named(engine, "call_mcp_tool", args) == [(name, body) for name in want]
-    eager = ["mcp__my__db_query", "mcp__my_db__query"]
+    eager = ["mcp__my__db_query", "mcp__my_db__query", "mcp__plugin_my_db__query"]
     assert named(engine, "mcp_my_db_query", body) == [(name, body) for name in eager]
     found = [name for name, _ in named(engine, "mcp_epistole_epistole_create_draft", body)]
     assert found.count(mail) == 1 and "mcp__epistole_epistole__create_draft" in found
@@ -542,21 +549,70 @@ def test_an_mcp_tool_goes_by_its_name_in_claude_code(engine):
 def test_a_hook_for_every_tool_is_asked_about_every_antigravity_tool(world, tmp_path, name, args):
     data = recorded("run_command")
     data["toolCall"] = {"name": name, "args": args}
-    for matcher in (None, "*"):
-        command = hooks_file(tmp_path, matcher, command="exit 2")
-        assert world.hook("agy", data, command)[0] == "deny"
+    asked = "echo asked >&2; exit 2"
+    for matcher in (None, "", "*"):
+        command = hooks_file(tmp_path, matcher, command=asked)
+        assert world.hook("agy", data, command) == ("deny", "asked")
+        command = hooks_file(tmp_path, matcher, command="exit 0")
+        assert world.hook("agy", data, command) == ("allow", "")
     if "github" in str(data["toolCall"]):
-        command = hooks_file(tmp_path, "mcp__github__merge", command="exit 2")
-        assert world.hook("agy", data, command)[0] == "deny"
-    command = hooks_file(tmp_path, "SomethingElse", command="exit 2")
+        command = hooks_file(tmp_path, "mcp__github__merge", command=asked)
+        assert world.hook("agy", data, command) == ("deny", "asked")
+    command = hooks_file(tmp_path, "SomethingElse", command=asked)
     assert world.hook("agy", data, command) == ("allow", "")
 
 
-def test_a_hook_for_every_tool_is_asked_about_a_copilot_view(world, tmp_path):
-    command = hooks_file(tmp_path, "*", command="exit 2").replace(" agy ", " copilot ")
-    for tool, args in (("view", {"path": "a"}), ("str_replace_editor", {"command": "view"})):
-        data = {"toolName": tool, "toolArgs": args, "cwd": str(world.repo)}
-        assert world.hook("copilot", data, command)[0] == "deny"
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("view", {"path": "a"}),
+        ("str_replace_editor", {"command": "view"}),
+        ("ask_user", None),
+        ("ask_user", ""),
+        ("github-merge", {}),
+    ],
+)
+def test_a_hook_for_every_tool_is_asked_about_copilots_others(world, tmp_path, tool, args):
+    data = {"toolName": tool, "toolArgs": args, "cwd": str(world.repo)}
+    for code, want in ((2, ("deny", "asked")), (0, ("allow", ""))):
+        command = hooks_file(tmp_path, "*", command=f"echo asked >&2; exit {code}")
+        assert world.hook("copilot", data, command.replace(" agy ", " copilot ")) == want
+
+
+MATCHERS = [
+    # matcher, a tool it matches, one it does not: the examples of
+    # https://code.claude.com/docs/en/hooks#matcher-patterns
+    (None, "Bash", None),
+    ("", "Bash", None),
+    ("*", "Bash", None),
+    ("Bash", "Bash", "BashOutput"),
+    ("Edit|Write", "Write", "NotebookEdit"),
+    ("Edit, Write", "Write", "NotebookEdit"),
+    ("code-reviewer", "code-reviewer", "code-reviewer-2"),
+    ("^Notebook", "NotebookEdit", "Edit"),
+    ("Edit.*", "NotebookEdit", "Write"),
+    ("^Edit$", "Edit", "NotebookEdit"),
+    ("mcp__memory", "mcp__memory", "mcp__memory__read"),
+    ("mcp__memory__.*", "mcp__memory__read", "mcp__other__read"),
+]
+
+
+@pytest.mark.parametrize(("matcher", "tool", "other"), MATCHERS)
+def test_a_matcher_reads_as_in_claude_codes_docs(core, probes, tmp_path, matcher, tool, other):
+    for matches in (core.matches, probes.matches):
+        assert matches(matcher, tool) and (other is None or not matches(matcher, other))
+    hooks_file(tmp_path, matcher, command="exit 0")
+    assert len(core.load_guards([str(tmp_path / "more.json")])) == 1
+
+
+def test_a_call_only_another_file_checks_does_not_blame_an_option(world, tmp_path):
+    command = hooks_file(tmp_path, command="exit 0")
+    kind, why = world.hook("agy", {"toolCall": 3}, command)
+    assert kind == "deny" and "toolCall is not an object" in why
+    assert "more.json" in why and "/config" not in why
+    settings(world.home, SKIP)
+    kind, why = world.hook("agy", {"toolCall": 3}, command)
+    assert kind == "deny" and "/config" in why
 
 
 @pytest.mark.parametrize(
@@ -577,7 +633,7 @@ def test_a_hooks_file_that_cannot_be_read_is_the_one_to_mend(world, tmp_path, te
     assert world.hook("agy", data, command) == ("allow", "")
     more.unlink() if text is None else more.write_text(text)
     kind, why = world.hook("agy", data, command)
-    assert kind == "deny" and f"Mend {more}" in why and "/config" not in why
+    assert kind == "deny" and f"set up in {more}." in why and "/config" not in why
 
 
 @pytest.mark.parametrize(
@@ -830,17 +886,17 @@ def test_without_python3_the_call_is_refused_only_while_a_guard_may_be_on(world,
     # the other settings folder, and one that cannot be read
     settings(world.home)
     other = settings(world.home, SKIP, folder="other").parent
-    assert world.bash(name, GOOD, PATH=bare, CLAUDE_CONFIG_DIR=str(other))[0] == "deny"
+    refused(world.bash(name, GOOD, PATH=bare, CLAUDE_CONFIG_DIR=str(other)), "python3")
     if os.name != "nt" and os.geteuid():
         settings(world.home, off=[SKIP]).chmod(0)
-        assert world.bash(name, GOOD, PATH=bare)[0] == "deny"
+        refused(world.bash(name, GOOD, PATH=bare), "python3")
         (world.home / ".claude" / "settings.json").chmod(0o600)
     # another hooks file has no option to turn it off
     settings(world.home)
     more = command_of(name).replace(f" {name} ", f" {name} /more.json ", 1)
     assert more != command_of(name)
     payload = SEND[name]("Bash", {"command": "ls"}, world.repo)
-    assert world.hook(name, payload, more, PATH=bare)[0] == "deny"
+    refused(world.hook(name, payload, more, PATH=bare), "python3")
 
 
 @pytest.mark.parametrize("name", ENTRY)
@@ -883,8 +939,8 @@ def test_another_hooks_file_judges_the_call_too(world, tmp_path):
     )
     command = f'sh "{PHYLAX}/hooks/engine_guard.sh" agy "{more}"'
     data = agy("Bash", {"command": "ls x"}, world.repo)
-    assert world.hook("agy", data, command)[0] == "deny"
-    assert world.hook("agy", recorded("edit_file"), command)[0] == "deny"  # new.txt
+    refused(world.hook("agy", data, command), "gave no reason")
+    refused(world.hook("agy", recorded("edit_file"), command), "gave no reason")  # new.txt
     data = agy("Bash", {"command": "ls"}, world.repo)
     assert world.hook("agy", data, command) == ("allow", "")
     more.unlink()
@@ -986,7 +1042,9 @@ def test_a_hooks_answer_counts_as_in_claude_code(core, out, wants):
 
 def hooks_file(tmp_path, matcher=None, **hook):
     more = tmp_path / "more.json"
-    group = {"hooks": [{"type": "command", **hook}]} | ({"matcher": matcher} if matcher else {})
+    group = {"hooks": [{"type": "command", **hook}]} | (
+        {} if matcher is None else {"matcher": matcher}
+    )
     more.write_text(json.dumps({"hooks": {"PreToolUse": [group]}}))
     return f'sh "{PHYLAX}/hooks/engine_guard.sh" agy "{more}"'
 
