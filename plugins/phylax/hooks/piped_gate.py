@@ -34,6 +34,8 @@ from git_options import time_left
 
 # Seconds one line may take: a real one takes milliseconds.
 READ_LIMIT = 10.0
+# Only the words of a git command are read here, so the folder it runs in does not matter.
+ANYWHERE = Path("/")
 # Commands that only show or reshape text, besides git_checks.READERS: one that fails left of a
 # pipe is no failed check.
 SHOWS = READERS | {
@@ -118,30 +120,33 @@ class Node:
 class Simple(Node):
     """One simple command: its words, and the code of the substitutions in them."""
 
+    piped = False  # left of a pipe, at any depth
+    called = False  # in a function, so it runs where that is called
+    gate: tuple[str, str] | None = None  # the git or gh subcommand, as written
+
     def __init__(self, words: list[str], subs: list[Block]) -> None:
         self.subs = subs
-        self.piped = False  # left of a pipe, at any depth
-        self.called = False  # in a function, so it runs where that is called
         self.words = words[command_start(words) :]
         self.argv, _, code, _ = peel(list(self.words))
         self.assigns = bool(self.words) and not self.argv and code is None
         first = self.argv[0] if self.argv else ""
         self.name = wrapper_name(first) or first
-        self.gate: tuple[str, str] | None = None  # the git or gh subcommand, as written
         self.may_check = code is not None or (
             bool(first) and (self.name not in SHOWS or in_place(self.name, self.argv[1:]))
         )
         tool = Path(first).name
         if tool == "git":
-            cmd = parse_git(self.argv, Path("/"), {})
+            cmd = parse_git(self.argv, ANYWHERE, {})
             sub, args = (cmd.sub, cmd.args) if cmd else ("", [])
             self.may_check = not git_reads(sub, args)
             dry = "--dry-run" in args or (sub == "push" and "-n" in args)
-            self.gate = ("git", sub) if self.may_check and not dry else None
+            if self.may_check and not dry:
+                self.gate = ("git", sub)
         elif tool == "gh":
             subs_of = gh_words(self.argv)[0]
             self.may_check = not gh_reads(subs_of, self.argv)
-            self.gate = ("gh", " ".join(subs_of)) if self.may_check else None
+            if self.may_check:
+                self.gate = ("gh", " ".join(subs_of))
 
     def reads(self, saved: dict[str, bool], pipe: bool, last: bool) -> bool | None:
         """The verdict of a test of `PIPESTATUS` (PIPE: whether a member failed), of `$?` (LAST:
@@ -391,18 +396,19 @@ class World:
     """One run of the line in which FAILS exits 1 and any other command 0. KEPT: each pipe keeps
     the status of a failed member, as under pipefail."""
 
+    fails: Simple | None = None
+    kept = False
+    pipefail = False
+    member_failed = False  # in the pipeline before, what PIPESTATUS tells
+    last_failed = False  # and what `$?` tells
+    failed = False  # whether FAILS ran
+
     def __init__(self, tick: Callable[[], None]) -> None:
         self.tick = tick
-        self.fails: Simple | None = None
-        self.kept = False
-        self.pipefail = False
-        self.member_failed = False  # in the pipeline before, what PIPESTATUS tells
-        self.last_failed = False  # and what `$?` tells
         self.functions: dict[str, Block] = {}
         self.calls: list[str] = []
         self.saved: dict[str, bool] = {}  # variables that hold such a status
-        self.failed = False  # whether FAILS ran
-        self.ran: set[Simple] = set()  # the git and gh commands run after it
+        self.ran: set[tuple[tuple[str, str], Simple]] = set()  # the gates run after it
 
     def when(self, fails: Simple, kept: bool) -> World:
         """This world so far, with FAILS failing from here on."""
@@ -479,7 +485,7 @@ class World:
             self.calls.pop()
             return ok
         if simple.gate and self.failed:
-            self.ran.add(simple)
+            self.ran.add((simple.gate, simple))
         return simple.name != "false"
 
 
@@ -496,15 +502,14 @@ def hidden(text: str) -> dict[tuple[str, str], str]:
                 return found
             if not (check.piped and check.may_check):
                 continue
-            lost, kept = before.when(check, kept=False), before.when(check, kept=True)
+            lost, kept = (before.when(check, keeps) for keeps in (False, True))
             for later in whole[k:]:
                 lost.run_list([later])
                 kept.run_list([later])
                 # Alike from here on, unless a function runs the check again.
                 if lost.state() == kept.state() and not check.called:
                     break
-            for gate in lost.ran - kept.ran:
-                if gate.gate:
-                    found.setdefault(gate.gate, " ".join(check.words))
+            for gate, _ in lost.ran - kept.ran:
+                found.setdefault(gate, " ".join(check.words))
         before.run_list([item])
     return found

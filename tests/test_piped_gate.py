@@ -7,10 +7,12 @@ pipe hid the failure when the write happened in the first run and not in the sec
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import pathlib
 import subprocess
+import sys
 import time
 
 import pytest
@@ -145,6 +147,15 @@ HIDDEN = [
     "f() { check | tail; }; f; f && git commit -m x",
     "check | tail && x=(a b); [ $? -eq 0 ] && git commit -m x",
     "time -p check | tail && git commit -m x",
+    "check | tail && x=$() && git commit -m x",
+    "echo -o pipefail; check | tail && git commit -m x",
+    "set -e; check | tail && git commit -m x",
+    "check | tail; rc=$?; [ ${rc} -eq 0 ] && git commit -m x",
+    "check | tail && [ a != b ] && git commit -m x",
+    "check | tail; [ $? -gt 0 ] || git push",
+    "check | tail && [ ${PIPESTATUS[0]} -ne 0 ] && git push",
+    "(cd .) && ! check | tail || git push",
+    "git -C $HOME log | cat && check | tail && git push",
 ]
 SEEN = [
     "check && git commit -m x",
@@ -190,6 +201,8 @@ SEEN = [
     "check | tail; rc=${PIPESTATUS[0]}; [ $rc -gt 0 ] || git commit -m x",
     "case a in b) check | tail ;; a) true ;; esac; git commit -m x",
     "check | tail > >(cat) & git commit -m x",
+    "check | tail && (( PIPESTATUS[0] == 0 )) && git commit -m x",
+    "f() { set -o pipefail; }; f; check | tail && git commit -m x",
 ]
 
 
@@ -206,8 +219,9 @@ def test_a_line_whose_pipe_hides_no_failed_check_passes(repo, line):
     assert run_hook(line, repo, on=[PIPED]) is None
 
 
-def test_pipefail_switched_off_again_is_refused(repo):
-    line = "set -o pipefail; set +o pipefail; check | tail && git commit -m x"
+@pytest.mark.parametrize("off", ["set +o pipefail", "shopt -uo pipefail"])
+def test_pipefail_switched_off_again_is_refused(repo, off):
+    line = f"set -o pipefail; {off}; check | tail && git commit -m x"
     assert writes(repo, line)
     assert denied(run_hook(line, repo, on=[PIPED]))
 
@@ -232,6 +246,68 @@ def test_a_text_command_that_writes_its_file_counts(repo, command):
 @pytest.mark.parametrize("write", ["git push --dry-run", "git push -n o x", "git commit --help"])
 def test_a_command_that_writes_nothing_passes(repo, write):
     assert run_hook(f"check | tail && {write}", repo, on=[PIPED]) is None
+
+
+def load(name: str):
+    sys.path.insert(0, str(GUARDS.parent))
+    try:
+        return importlib.import_module(name)
+    finally:
+        sys.path.pop(0)
+
+
+def shown(items) -> str:
+    """A parsed line as text: `( )` for a subshell, `{ }` for any other block, `<a>` for the code
+    of a substitution."""
+
+    def node(n) -> str:
+        if isinstance(n, load("piped_gate").Simple):
+            return " ".join([*n.words, *(f"<{lists(b)}>" for b in n.subs)])
+        return f"{n.name}({lists(n)})" if n.subshell else f"{n.name}{{{lists(n)}}}"
+
+    def lists(block) -> str:
+        return " / ".join(shown(x) for x in block.lists)
+
+    def pipeline(p) -> str:
+        return "! " * p.negated + " | ".join(node(m) for m in p.members)
+
+    return "; ".join(" ".join(f"{j} {pipeline(p)}".strip() for j, p in a) for a in items)
+
+
+TREES = {
+    "a && b || c; d & e\nf": "a && b || c; d; e; f",
+    "a |& b |\n c &&\n\n d": "a | b | c && d",
+    "! a; time -p b; time { ! c; }; ! ! d": "! a; b; {! c}; d",
+    "(a; b) > f 2>&1 | c": "(a; b) | c",
+    "{ a; } < f >> g; b": "{a}; b",
+    "a > f b 2>&1 c < $(d)": "a b c <d>",
+    "if a; then b; elif c; then d; else e; fi | f": "{ / a / b / c / d / e} | f",
+    "while a; do b; done; until c; do d; done": "{ / a / b}; { / c / d}",
+    "for x in $(a) b; do c; done; d": "{(a) / c}; d",
+    "for ((i=0; i<3; i++)); do a; done; b": "{ / a}; b",
+    "select x in a; do b; done": "{ / b}",
+    "case $(a) in\n (b|c) d;;\n e) f; g;& h) ;; esac; i": "{(a) / d / f; g / }; i",
+    "case a in b) c;; esac | d": "{ / c} | d",
+    "f() { a; }; g () (b); function h { c; }; function i () { d; }; j() \n { e; }": (
+        "f{{a}}; g{(b)}; h{{c}}; i{{d}}; j{{e}}"
+    ),
+    "[[ a && ( b || c ) ]] && d": "[[ a b c ]] && d",
+    "x=(a b $(c)) d": "x= d <c>",
+    'a $(b | c) "$(d; e)" `f $(g)`; h $(i)': (
+        "a $(b | c) $(d; e) `f $(g)` <b | c> <d; e> <f $(g) <g>>; h $(i) <i>"
+    ),
+    "\"if\" a; 'x' '{'": "if a; x {",
+    ") a; fi; b": "a; b",
+    "&& a": "; a",
+    "a (b); c": "a; c",
+    "a 'b; c | d": "a b; c | d",
+    "": "",
+}
+
+
+@pytest.mark.parametrize("line", TREES)
+def test_a_line_is_read_into_its_lists_and_pipelines(line):
+    assert shown(load("piped_gate").parse(line)) == TREES[line]
 
 
 def test_a_function_that_calls_itself_is_read_once(repo):

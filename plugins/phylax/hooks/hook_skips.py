@@ -14,6 +14,7 @@ Runs on the system python3, so it stays compatible with 3.9 (macOS's).
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -167,13 +168,13 @@ CONFIG_OTHER = {
 CONFIG_VERBS = {"list", "get", "unset", "edit", "rename-section", "remove-section"}
 
 
-def no_verify(sub: str, args: list[str]) -> str | None:
-    """The word of `git SUB ARGS` that turns hooks off, or None. As git reads them: the last of
+def no_verify(sub: str, args: list[str]) -> str:
+    """The word of `git SUB ARGS` that turns hooks off, or "". As git reads them: the last of
     --no-verify and --verify wins, a value is no option, and `--` ends the options."""
     opts = NO_VERIFY.get(sub)
     if opts is None:
-        return None
-    found = None
+        return ""
+    found = ""
     i = 0
     while i < len(args):
         tok = args[i]
@@ -181,12 +182,10 @@ def no_verify(sub: str, args: list[str]) -> str | None:
         if tok in {"--", "--end-of-options"}:
             break
         if tok.startswith("--"):
-            if "=" in tok:
-                continue
             if tok.startswith(opts.shortest) and "--no-verify".startswith(tok):
                 found = tok
             elif tok.startswith("--veri") and "--verify".startswith(tok):
-                found = None
+                found = ""
             elif tok in opts.long_value or sum(o.startswith(tok) for o in opts.long_value) == 1:
                 i += 1
         elif tok.startswith("-"):
@@ -245,7 +244,9 @@ def holds_hook(folder: str, chmods: bool = False) -> bool:
         return False
 
 
-def hooks_folder(cmd: Command, top: Path, config: list[str], env: dict[str, str]) -> str | None:
+def hooks_folder(
+    cmd: Command, top: Path, config: Sequence[str] = (), env: dict[str, str] | None = None
+) -> str | None:
     """The hooks folder git reads in TOP, as git itself says, under CONFIG's `-c` options and ENV;
     None when git gives none (no repo, or an empty core.hooksPath)."""
     out = run_git(
@@ -257,7 +258,7 @@ def hooks_folder(cmd: Command, top: Path, config: list[str], env: dict[str, str]
         "hooks",
         env=env,
     )
-    return os.path.realpath(out.rstrip("\n")) if out else None
+    return os.path.realpath(out[:-1]) if out else None
 
 
 def moved(cmd: Command, root: Path, sets: dict[str, str], env: dict[str, str]) -> str | None:
@@ -286,7 +287,7 @@ def moved(cmd: Command, root: Path, sets: dict[str, str], env: dict[str, str]) -
     if not root.is_dir():  # made earlier in this line: git cannot be asked there yet
         named_there = any(HOOKS_PATH in v.lower() for v in [*config, *git_env.values()])
         return f"`{what}` names a hooks folder" if named_there else None
-    own = hooks_folder(cmd, root, [], plain)
+    own = hooks_folder(cmd, root, env=plain)
     if own is None or not holds_hook(own):
         return None  # no repo there, or one without hooks: nothing to skip
     if hooks_folder(cmd, root, config, git_env) == own:
@@ -308,7 +309,7 @@ def points_away(
     if not root.is_dir() and not os.path.isabs(place) and place:
         return None  # in a repo this line makes: what it holds cannot be seen yet
     folder = os.path.realpath(root / place)
-    if place and (holds_hook(folder, chmods) or folder == hooks_folder(cmd, root, [], {})):
+    if place and (holds_hook(folder, chmods) or folder == hooks_folder(cmd, root)):
         return None
     return (
         f"core.hooksPath would point at {place!r}, which holds no hook, so git would run none; "

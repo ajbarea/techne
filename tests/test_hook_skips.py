@@ -159,6 +159,15 @@ SKIPS = [
     "H=/dev/null; H+=/x; git -c core.hooksPath=$H commit -m x",
     "cd sub && cd - >/dev/null && git -c core.hooksPath=../empty commit -m x",
     "HUSKY=0; { export HUSKY; }; if true; then git commit -m x; fi",
+    "git commit -mx -n",
+    "git config --type path core.hooksPath /dev/null && git commit -m x",
+    "git config -- core.hooksPath /dev/null && git commit -m x",
+    "git config --local --type path core.hooksPath /dev/null && git commit -m x",
+    "git -c core.hooksPath=../empty -c include.path=$PWD/none commit -m x",
+    "git -c core.hooksPath=../a=b commit -m x",
+    "for x in $(git commit -nm x); do :; done",
+    "case $(git commit -nm x) in a) ;; esac",
+    "pushd sub >/dev/null; popd >/dev/null; git -c core.hooksPath=../empty commit -m x",
 ]
 RUNS = [
     "git commit -m '--no-verify is banned'",
@@ -206,6 +215,11 @@ RUNS = [
     'M="$(echo "HUSKY=0 -n")" git commit -m x',
     'M="$(echo "a -n b")"; git commit -m "$M"',
     'git commit -m "-n" -- c',
+    'A=-n; git commit -m "-x $A"',
+    "touch ./-n && git add -- -n && git commit -m x --end-of-options -n",
+    "args=(git commit -n); git commit -m x",
+    "export HUSKY=0; HUSKY=1; git commit -m x",
+    "HUSKY=0; (cd sub; export HUSKY); git commit -m x",
     'git -c core.hooksPath="$(git rev-parse --show-toplevel)/.git/hooks" commit -m x',
     'git -c core.hooksPath="$(pwd)/.git/hooks" commit -m x',
     "export HUSKY=0; export -n HUSKY; git commit -m x",
@@ -271,6 +285,8 @@ def test_every_spelling_on_every_command_is_judged_as_git_does(world, sub, optio
         "git config get core.hooksPath",
         "git config --unset core.hooksPath",
         "git config --file ../other core.hooksPath /dev/null",
+        "git config --file=../other core.hooksPath /dev/null",
+        "git -c core.hooksPath commit -m x",
         "git config user.name x",
         "git -c core.hooksPath=/dev/null status",
         "HUSKY=0 git log",
@@ -313,7 +329,10 @@ def test_a_folder_that_is_not_there_yet_is_refused(world):
 
 def test_a_folder_that_cannot_be_named_is_refused_as_unknown(world):
     reason = refused(world, "git config core.hooksPath $(mktemp -d)")
-    assert reason and "cannot know" in reason and "Name the folder" in reason
+    assert reason and "cannot know" in reason and "Name the folder as it is. " in reason
+    assert "cannot know" in (refused(world, "git config core.hooksPath `mktemp -d`") or "")
+    reason = refused(world, "git -c core.hooksPath=../a=b commit -m x")
+    assert reason and "`-c core.hooksPath` gives" in reason
 
 
 @pytest.mark.parametrize(
@@ -332,7 +351,7 @@ def test_a_folder_made_in_the_same_line_is_no_skip(world, command):
 def test_a_folder_the_line_still_has_to_fill_is_refused_with_the_way_out(world):
     command = "mkdir .new && cp ../good/pre-commit .new/ && git config core.hooksPath .new"
     reason = refused(world, command)
-    assert reason and "in a call of its own" in reason
+    assert reason and "'.new', which" in reason and "in a call of its own first. " in reason
 
 
 def test_a_worktree_added_without_the_hooks_is_refused(world):
