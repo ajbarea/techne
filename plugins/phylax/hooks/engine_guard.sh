@@ -9,7 +9,7 @@
 
 here=${0%/*}
 if command -v python3 >/dev/null 2>&1; then
-	out=$(python3 "$here/engine_guard.py" "$@")
+	out=$(python3 -I -S "$here/engine_guard.py" "$@") # no site packages, no PYTHON* variable
 	rc=$?
 	if [ $rc -eq 0 ] && [ -n "$out" ]; then
 		printf '%s\n' "$out"
