@@ -157,12 +157,12 @@ def test_a_repo_only_the_ladder_names_is_a_name_too(world):
 
 
 def test_the_catalog_of_this_repo_breaks_no_rule_of_its_own(world):
-    """Or every fold would be refused."""
-    w = {**world, "repo": ROOT, "base": "HEAD"}
-    shown = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{pub.CATALOG}"],
-                           capture_output=True, text=True, check=True).stdout  # fmt: skip
-    if shown == (ROOT / pub.CATALOG).read_text():
-        assert run(w, "edit").stdout.strip() == ""
+    """Or every fold would be refused. ROOT has no git history in mutation.py's scratch copy."""
+    (world["repo"] / pub.CATALOG).write_bytes((ROOT / pub.CATALOG).read_bytes())
+    git(world["repo"], "commit", "-q", "-am", "the real catalog")
+    world["base"] = git(world["repo"], "rev-parse", "HEAD")
+    out = run(world, "edit")
+    assert (out.returncode, out.stdout.strip()) == (0, ""), out.stderr
 
 
 def test_an_edit_keeps_the_budget_and_every_class(world):
