@@ -129,7 +129,9 @@ MAY_END = ANSWERS | TESTS | FORGETS  # a loop on one of these comes to an end
 REF_RE = re.compile(r"\$\{?[#!]?(\w+|\?)")
 NAME_RE = re.compile(r"[A-Za-z_]\w*")
 # The names that arithmetic without spaces gives a value: `n+=1`, `n++`, `++n`, `r[0]=1`.
-SETS_RE = re.compile(r"(\w+)(?:\[[^]]*\])?(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?!=))|(?:\+\+|--)(\w+)")
+SETS_RE = re.compile(
+    r"\b(\w+)(?:\[[^]]*\])?(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?!=))|(?:\+\+|--)(\w+)"
+)
 ELEMENT_RE = re.compile(r"(\w+)\[[^]]*\]\+?=")  # `r[0]=1`, which here adds to `r`
 COMMANDS_RE = re.compile(r"[;\n]|[\w}] [\w$/.~]")  # in `((`: what no arithmetic holds
 # A test of one variable or status against 0, and the operators that hold for 0 and for a failure.
@@ -217,9 +219,11 @@ class Simple(Node):
         first = self.argv[0] if self.argv else ""
         self.name = wrapper_name(first) or first
         text = " ".join(self.words)
-        if self.name == "let":
+        if self.name == "let" or (self.name == ":" and "((" in text):  # `: $((n += 1))`
             text = f"(({','.join(self.argv[1:])}))"
         self.math = text.startswith("((")
+        if self.math:
+            text = "".join(text.split())
         shows = self.name in SHOWS and not in_place(self.name, self.argv[1:])
         self.may_check = code is not None or bool(first and not self.math and not shows)
         reads = self.math or self.name in TESTS | {"exit", "return"} or first[:1] == "$"
@@ -878,6 +882,8 @@ def hidden(text: str) -> dict[tuple[str, str], str]:
     """Each git and gh command of TEXT (strip_heredocs's output) that runs although a check left
     of a pipe failed, as ("git", its subcommand) or ("gh", its words), and that check."""
     whole = parse(text)
+    if not any(c.gate for c in commands(whole)):
+        return {}
     runs = Runs(clock(), read_by_tests(whole))
     runs.items(whole, Pair(State(), State()))
     return runs.found

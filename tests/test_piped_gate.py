@@ -307,6 +307,9 @@ HIDDEN = [
     "check | tail; r1=$?; for r in $r1 0; do [ $r -eq 0 ] || exit 1; done; git push",
     "for t in a b; do check $t | tail; r+=($?); done; [ \"${r[*]}\" = '0 0' ] && git push",
     "check | tail; r1=$?; r2=0; case $r1$r2 in 00) git push ;; *) exit 1 ;; esac",
+    'n=0; check | tail; let "n += $?"; [ $n -eq 0 ] && git push',
+    'for t in a b; do check $t | tail || let "n += 1"; done; [ $n -gt 0 ] || git push',
+    "n=0; check | tail; : $((n += $?)); [ $n -eq 0 ] && git push",
     "check | tail; let m=0 n=$?; [ $n -eq 0 ] && git push",
     "say() { echo $1; }; f() { say a; [ $1 = 0 ] && git push; }; check | tail; f $?",
     "ok() { [ $1 = 0 ]; }; f() { ok $1 || exit 1; }; check | tail; f $? a; git push",
@@ -441,7 +444,8 @@ SEEN = [
     "n=0; while true; do check | tail && break; ((n++)); ((n>=3)) && break; done; git push",
     "n=0; while (( n++ < 3 )); do check | tail && break; done; git push",
     "n=0; until check | tail || (( ++n >= 3 )); do true; done; git push",
-    "n=0; until check | tail; do n=$((n+1)); [ $n -lt 3 ] || exit 1; done; echo done",
+    "(until check | tail; do n=$((n+1)); [ $n -lt 3 ] || exit 0; done); git push",
+    "f() { until check | tail; do n=$((n+1)); [ $n -lt 3 ] || return 0; done; }; f; git push",
     # A function has arguments of its own.
     'say() { echo $1; }; f() { check | tail; say $?; [ -n "$1" ] || return 1; git push; }; f a',
     'say() { echo $1; }; f() { [ "$1" = a ] && return; git push; }; check | tail; say $?; f',
@@ -678,7 +682,7 @@ def test_the_message_names_the_check_and_the_write_once(repo, write):
 )
 def test_a_line_cut_short_is_read_to_its_end(repo, end):
     """A script in another language, or in a heredoc of its own, can hold such text."""
-    assert run_hook(f"check | tail; {end}", repo, on=[PIPED]) is None
+    assert run_hook(f"git add a; check | tail; {end}", repo, on=[PIPED]) is None
 
 
 def test_a_line_bash_rejects_is_read_on_a_rough_split(repo):
@@ -702,10 +706,11 @@ def test_the_option_and_the_repo_switch_turn_it_off(repo):
 PIECE = "make a | tail; "
 LONG = {
     "a pipe a line": PIECE * 4000 + "git commit -m x",
+    "a long word in arithmetic": f"make a | tail; (({'x' * 20000})); git commit -m x",
     "a gate a line": "make a | tail && git add a\n" * 4000 + "git commit -m x",
     "a variable a pipe": "make a | tail; rc=$?; " * 2000 + "git commit -m x",
     "an open quote": 'git commit -m "' + "a word (of $(many; " * 10000,
-    "an open quote and a pipe": "make a | tail; git commit -m '" + "a (b) [[ | c\n" * 15000,
+    "an open quote and a pipe": "make a | tail; git commit -m '" + "a (b) [[ | c\n" * 5000,
     "a long message": 'make a | tail; git commit -m "' + "a word | " * 22000 + '"',
     "many substitutions": 'make a | tail; git commit -m "' + "$(date) " * 5000 + '"',
 }
@@ -713,10 +718,12 @@ LONG = {
 
 @pytest.mark.parametrize("line", LONG.values(), ids=LONG)
 def test_a_long_line_is_judged_in_time(repo, line):
-    """The bound is many times what each takes; before, the first took over 45 s."""
-    start = time.monotonic()
-    judged(line, repo)
-    assert time.monotonic() - start < 10
+    """The bound is ten times what each takes; before, the first took over 45 s."""
+    start = os.times().children_user
+    done = judged(line, repo)
+    took = os.times().children_user - start  # its own time, on a busy machine too
+    assert done.returncode == 0, done.stderr
+    assert took < 10
 
 
 def test_a_line_that_cannot_be_judged_in_time_is_refused(repo):

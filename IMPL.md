@@ -4,9 +4,9 @@ Branch `headless-techne-hooks`. Closes #236.
 
 - Done: `block_skipped_hooks` (`hooks/hook_skips.py`) and `block_piped_gate` (`hooks/piped_gate.py`), both off by default and called from `git_checks.py`. Every option list, the doctor's test calls and the docs carry both.
 - Rule: git decides which hooks folder is read, and the tests compare each verdict with real git and real bash.
-- Mutants: every one of both files is killed by the tests (run in one process, and the rest with the test files). Lines no input could reach are deleted. One test per file judges the whole case table in one process, so that most mutants end at once and the CI shards stay inside their hour.
+- Mutants: every one of both files is killed by the tests (run in one process, and the rest with the test files). Lines no input could reach are deleted. One test per file judges the whole case table in one process, so that most mutants end at once; the mutation shards of the last push before that (`645820a`) ran into their one-hour limit.
 - The pipe guard's engine (`Runs` in `piped_gate.py`) runs the line twice in step, with and without pipes that keep a check's failure, and follows every outcome of every command. It replaced the guess that an unknown command succeeds, which rounds 5 to 7 kept finding holes in. A value made from a status (`fail=$((fail + $?))`) counts as that status. 21,000 random scripts were compared with bash, and 34,000 real commands were judged with the old and the new engine.
-- Reviews: ten rounds and a first read of the whole PR so far; the next reader starts at `560142c`, then one reads the whole PR against main.
+- Reviews: eleven rounds and two reads of the whole PR so far; the next reader starts at `1ea3d8a`, then one reads the whole PR against main.
 - Next: CI green, a clean last read, merge. The orchestrator switches the options on after the merge.
 - Verify: `uv run pytest -q tests/test_hook_skips.py tests/test_piped_gate.py`, then `make lint` and `make guards`.
 

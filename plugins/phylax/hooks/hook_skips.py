@@ -303,19 +303,27 @@ def moved(guards: Guards, cmd: Command, sets: dict[str, str], env: dict[str, str
     return f"`{what[0]}` gives git another hooks folder than this repo's, so its hooks do not run"
 
 
+def strays(target: str, env: dict[str, str], stray: bool) -> bool:
+    """Whether a `cd` or `-C` to TARGET, from a folder that is (STRAY) or is not a guess, ends in
+    one that is: resolve_dir stays where it is for a loop's variable, say."""
+    place = os.path.expanduser(expand(target, env, unknown=None))
+    return "$" in place or "`" in place or (stray and not os.path.isabs(place))
+
+
 def points_away(
-    value: str, cmd: Command, root: Path, env: dict[str, str], chmods: bool
+    value: str, cmd: Command, root: Path | None, env: dict[str, str], chmods: bool
 ) -> str | None:
-    """Why core.hooksPath set to VALUE in the repo at ROOT would leave it without hooks, or None.
-    CHMODS: the line runs a chmod."""
+    """Why core.hooksPath set to VALUE in the repo at ROOT, None when that is not known, would
+    leave it without hooks, or None. CHMODS: the line runs a chmod."""
     place = os.path.expanduser(expand(value, env, unknown=None))
     if "$" in place or "`" in place:
         return (
             "core.hooksPath would point at a folder this check cannot know, which may hold no "
             "hook. Name the folder as it is"
         )
-    if not root.is_dir() and not os.path.isabs(place) and place:
-        return None  # in a repo this line makes: what it holds cannot be seen yet
+    if (root is None or not root.is_dir()) and not os.path.isabs(place) and place:
+        return None  # in a repo not known, or that this line makes: what it holds cannot be seen
+    root = root or cmd.cwd
     folder = os.path.realpath(root / place)
     if place and (holds_hook(folder, chmods) or folder == hooks_folder(cmd, root)):
         return None
@@ -329,6 +337,8 @@ class Shell:
     """What a line has set by the time a command runs: the folder, the variables and, of these,
     the ones it exports, so that git gets them."""
 
+    stray = False  # the folder is a guess
+
     def __init__(self, cwd: Path) -> None:
         self.cwd = cwd
         self.env = {**os.environ, "PWD": str(cwd)}
@@ -338,6 +348,7 @@ class Shell:
     def copy(self) -> Shell:
         """A subshell's own, whose changes end with it."""
         new = Shell(self.cwd)
+        new.stray = self.stray
         new.env, new.exported = dict(self.env), dict(self.exported)
         new.dirstack = list(self.dirstack)
         return new
@@ -440,29 +451,34 @@ class Walk:
                 shell.exported.pop(var, None)
                 shell.env.pop(var, None)
         elif name in {"cd", "pushd", "popd"}:
+            shell.stray = strays(argv[-1], shell.env, shell.stray)
             shell.cwd = change_dir(argv, shell.cwd, shell.env, shell.dirstack)
         elif name == "git":
-            cwd = shell.cwd
+            cwd, stray = shell.cwd, shell.stray
             for target in unwrap(simple.words)[1]:  # `env -C DIR`
+                stray = strays(target, shell.env, stray)
                 cwd = resolve_dir(cwd, target, shell.env)
+            for flag, target in zip(argv, argv[1:]):  # noqa: B905, RUF007 (Python 3.9 has neither)
+                stray = strays(target, shell.env, stray) if flag == "-C" else stray
             cmd = parse_git(argv, cwd, shell.env)
             if cmd is not None:
                 ahead = simple.words[: len(simple.words) - len(argv)]
-                self.git(cmd, shell.handed(ahead), shell.env)
+                resolve_alias(cmd)
+                if cmd.sub in HOOKED:
+                    why = self.reason(cmd, shell.handed(ahead), shell.env, stray)
+                    self.guards.deny_skipped_hooks(why, cmd)
 
-    def git(self, cmd: Command, sets: dict[str, str], env: dict[str, str]) -> None:
-        resolve_alias(cmd)
-        if cmd.sub in HOOKED:
-            self.guards.deny_skipped_hooks(self.reason(cmd, sets, env), cmd)
-
-    def reason(self, cmd: Command, sets: dict[str, str], env: dict[str, str]) -> str | None:
+    def reason(
+        self, cmd: Command, sets: dict[str, str], env: dict[str, str], stray: bool
+    ) -> str | None:
         """Why CMD skips the hooks of its repo, or None. SETS holds the variables this line hands
-        git, ENV every variable known here."""
+        git, ENV every variable known here. STRAY: the repo is a guess."""
         if cmd.sub == "config":
             value = config_sets(cmd.args)
             if value is None:
                 return None
-            return points_away(value, cmd, top_of(self.guards, cmd), env, self.chmods)
+            root = None if stray else top_of(self.guards, cmd)
+            return points_away(value, cmd, root, env, self.chmods)
         word = no_verify(cmd.sub, option_words(cmd.args, env))
         if word:
             return f"`git {cmd.sub} {word}` skips this repo's git hooks"

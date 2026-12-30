@@ -405,6 +405,39 @@ def test_a_folder_made_in_the_same_line_is_no_skip(world, command):
     assert refused(world, command) is None
 
 
+@pytest.mark.parametrize(
+    ("line", "known"),
+    [
+        ("for r in ../new; do git -C $r SET; done", False),
+        ("for r in ../new; do (cd $r && git SET); done", False),
+        ("for r in ../new; do env -C $r git SET; done", False),
+        ("for r in ../new; do cd $r; cd scripts; cd ..; git SET; done", False),
+        ("for r in ../new; do cd $r; git -C . SET; done", False),
+        ("for r in ../new; do cd $r; env -C . git SET; done", False),
+        ("for r in ../new; do cd $r; (git SET); done", False),
+        ("cd `echo ../new`; git SET", False),
+        ("git -c a.b=$NOPE SET", True),
+        ("for r in ../new; do cd $r; cd $OLDPWD; git SET; done", True),
+        ("cd ../new; cd - >/dev/null; git SET", True),
+        ("git -C . SET", True),
+    ],
+)
+def test_a_hooks_folder_is_not_looked_for_in_a_repo_the_guard_cannot_know(world, line, known):
+    """scripts/ holds a hook in ../new and none here."""
+    world.bash(
+        "git init -q ../new; mkdir scripts ../new/scripts; cp ../good/* ../new/scripts; "
+        "cp ../good/pre-commit ../new/.git/hooks/"
+    )
+    command = line.replace("SET", "config core.hooksPath scripts")
+    assert bool(refused(world, command)) == known
+    for value in ("/dev/null", '""'):
+        assert refused(world, line.replace("SET", f"config core.hooksPath {value}"))
+    commit = "git commit --allow-empty -m x"
+    assert world.bash(command).returncode == 0
+    assert world.skipped(commit) == known
+    assert known or not world.skipped(f"cd ../new && {commit}")
+
+
 def test_a_folder_the_line_still_has_to_fill_is_refused_with_the_way_out(world):
     command = "mkdir .new && cp ../good/pre-commit .new/ && git config core.hooksPath .new"
     reason = refused(world, command)

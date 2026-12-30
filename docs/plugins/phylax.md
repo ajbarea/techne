@@ -1,5 +1,5 @@
 ---
-description: phylax plugin, opt-in Claude Code hooks. Block attribution lines in commits and PRs, block staging COMMITS.md, refuse commits and pushes that carry a secret, refuse issue and PR bodies past their length budget, warn on main-checkout commits, refuse subagent calls that would silently inherit the session's model, check the drafts before a message calls an email unsent, restart an idle session onto an updated Claude Code, and route work to cheaper models while usage burns too fast.
+description: phylax plugin, opt-in Claude Code hooks. Block attribution lines in commits and PRs, block staging COMMITS.md, refuse commits and pushes that carry a secret, refuse issue and PR bodies past their length budget, refuse git commands that skip the repo's hooks, refuse a commit gated on a piped check, warn on main-checkout commits, refuse subagent calls that would silently inherit the session's model, check the drafts before a message calls an email unsent, restart an idle session onto an updated Claude Code, and route work to cheaper models while usage burns too fast.
 ---
 
 # phylax
@@ -12,6 +12,7 @@ phylax adds opt-in Claude Code hooks. Each is off until you switch it on in `/co
 - A `COMMITS.md` scratchpad must never be committed.
 - A commit or push must never carry a secret.
 - Issue and PR bodies should stay short, with the depth folded away.
+- A commit should never skip the repo's own hooks, or go out after a check whose failure a pipe hid.
 - You work with several Claude sessions and want a warning before committing in a main checkout that has linked worktrees.
 - A subagent should never silently inherit the session's model.
 - Claude should look at your drafts before it tells you to send an email you may have sent already.
