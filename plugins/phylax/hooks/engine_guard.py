@@ -15,9 +15,10 @@ Runs on the system python3, so it stays compatible with 3.9 (macOS's).
 
 # research(2026-12): Antigravity 1.6.5's payloads were recorded live (tests/fixtures/engines), and
 # differ from https://antigravity.google/docs/hooks: a subagent call holds one agent's fields, not
-# a `Subagents` list, so both are read. Copilot's come from its reference alone
+# a `Subagents` list, so both are read. Its `Model` is the calling model's to fill in: refused
+# without one, a live session named `flash_lite` and went through. Copilot's come from its reference
 # (https://docs.github.com/en/copilot/reference/hooks-reference), and its tools' argument names
-# from no published page: not yet seen live.
+# from the schemas in its own 1.0.129 package, since no page has them: not yet seen live.
 
 from __future__ import annotations
 
@@ -45,13 +46,19 @@ def text(args: Mapping, *names: str) -> str:
     raise core.Broken(f"the call has no {names[0]}")
 
 
-def fields(value: object, what: str) -> Mapping:
-    """VALUE as an object; an engine may hand it over as JSON text."""
+def decoded(value: object) -> object:
+    """VALUE, which an engine may hand over as JSON text."""
     if isinstance(value, str):
         try:
-            value = json.loads(value)
+            return json.loads(value)
         except ValueError:
             pass
+    return value
+
+
+def fields(value: object, what: str) -> Mapping:
+    """VALUE as an object."""
+    value = decoded(value)
     if isinstance(value, Mapping):
         return value
     raise core.Broken(f"the hook input's {what} is not an object")
@@ -110,11 +117,10 @@ def agy_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
         for agent in agents:
             agent = fields(agent, "subagent")
             kind, model = agent.get("TypeName"), agent.get("Model")
-            spawn = {
-                "description": agent.get("Role") or "",
-                "prompt": agent.get("Prompt") or "",
-                "subagent_type": AGY_TYPES.get(kind, kind) if isinstance(kind, str) else None,
-            }
+            spawn = {"description": agent.get("Role") or "", "prompt": agent.get("Prompt") or ""}
+            if isinstance(kind, str) and kind:
+                # The user's own agent may share a name with one of Claude Code's.
+                spawn["subagent_type"] = AGY_TYPES.get(kind, f"agy:{kind}")
             if model and model != "inherit":
                 spawn["model"] = model
             yield {**base, "tool_name": "Agent", "tool_input": spawn}
@@ -145,6 +151,7 @@ COPILOT_TOOLS = {
     "powershell": "Bash",
     "create": "Write",
     "edit": "Edit",
+    "str_replace": "Edit",
     "str_replace_editor": "Edit",
     "apply_patch": "Edit",
     "task": "Agent",
@@ -155,9 +162,15 @@ COPILOT_TOOLS = {
 def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
     raw = text(data, "tool_name", "toolName")
     tool = COPILOT_TOOLS.get(raw, raw)
+    given = decoded(data.get("tool_input", data.get("toolArgs")))
+    # One tool with a `command` of its own: view, create, insert or str_replace.
+    act = given.get("command") if tool == "Edit" and isinstance(given, Mapping) else None
+    if act == "view":
+        return
+    if act == "create":
+        tool = "Write"
     if not covers(tool):
         return
-    given = data.get("tool_input", data.get("toolArgs"))
     base = {
         "hook_event_name": "PreToolUse",
         "engine": "copilot",
@@ -168,8 +181,8 @@ def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
     agent = data.get("agent_id") or data.get("agentId")
     if agent:
         base["agent_id"] = agent
-    if tool == "Edit" and isinstance(given, str) and "*** Begin Patch" in given:
-        given = {"input": given}
+    if tool == "Edit" and isinstance(given, str):
+        given = {"input": given}  # a bare patch
     args = fields(given, "tool input")
     if tool == "Bash":
         later = args.get("mode") == "async" or args.get("detach") is True
@@ -189,10 +202,12 @@ def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
             edit = {"file_path": path.strip(), "old_string": "", "new_string": new}
             yield {**base, "tool_input": edit}
     elif tool == "Edit":
+        # An insertion replaces nothing, and a deletion may leave its new text out.
+        some = {"old_string": "", "new_string": "", **args}
         edit = {
             "file_path": text(args, "file_path", "path"),
-            "old_string": text(args, "old_string", "old_str"),
-            "new_string": text(args, "new_string", "new_str"),
+            "old_string": text(some, "old_str", "old_string"),
+            "new_string": text(some, "new_str", "insert_text", "new_string"),
         }
         yield {**base, "tool_input": edit}
     elif tool == "Agent":

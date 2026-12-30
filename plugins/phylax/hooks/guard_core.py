@@ -6,9 +6,10 @@ guards.json itself. For any other engine `decide` does what Claude Code does: it
 there whose matcher takes the call, with the user's saved options, and reads the answer. So
 guards.json is the one list of guards, and a guard added or fixed there holds in every engine.
 
-Only a hook that sets onFailure "block" is a guard. The others (budget.py) advise Claude Code and
-are not run here. A guard that crashes, cannot start, answers in a form this file does not know or
-runs out of time refuses the call and names the error, whatever the engine does with a failed hook.
+Only a hook there that sets onFailure "block" is a guard. The others (budget.py) advise Claude
+Code and are not run here. A guard that crashes, cannot start, answers in a form this file does not
+know or runs out of time refuses the call and names the error, whatever the engine does with a
+failed hook.
 
 The options come from Claude Code's own settings file, where /config saves them, so there is no
 second copy to fall behind: https://code.claude.com/docs/en/settings-reference#pluginconfigs
@@ -127,7 +128,7 @@ def matches(matcher: str | None, tool: str) -> bool:
 
 
 def load_guards(files: Iterable[str]) -> list[tuple[str | None, dict]]:
-    """(matcher, hook) for each PreToolUse hook in FILES that refuses when it fails."""
+    """(matcher, hook) for each PreToolUse hook in FILES. Of phylax's own, only the guards."""
     found = []
     for path in files:
         try:
@@ -137,11 +138,16 @@ def load_guards(files: Iterable[str]) -> list[tuple[str | None, dict]]:
                 (group.get("matcher"), hook)
                 for group in groups
                 for hook in group["hooks"]
-                if hook.get("onFailure") == "block"
+                if path != GUARDS or blocks(hook)
             ]
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             raise Broken(f"the guards in {path} could not be read ({exc!r})") from exc
     return found
+
+
+def blocks(hook: Mapping) -> bool:
+    """Whether HOOK's failure refuses the call. https://code.claude.com/docs/en/hooks"""
+    return hook.get("onFailure") == "block"
 
 
 def argv_of(hook: Mapping) -> list[str]:
@@ -202,8 +208,17 @@ def read(code: int, out: str, err: str) -> Verdict:
     if not out.strip():
         return Verdict(ALLOW)
     try:
-        spec = json.loads(out)["hookSpecificOutput"]
-        decision, context = spec.get("permissionDecision"), spec.get("additionalContext")
+        answer = json.loads(out)
+        # The older form, which Claude Code still takes, and a stop of the whole turn.
+        older = answer.get("decision")
+        if older not in (None, "approve", "block"):
+            raise ValueError(f"unknown decision {older!r}")
+        if older == "block" or answer.get("continue") is False:
+            why = answer.get("reason") or answer.get("stopReason")
+            return Verdict(DENY, why or "a guard refused this call and gave no reason")
+        spec = answer.get("hookSpecificOutput") or {}
+        decision = spec.get("permissionDecision")
+        context = spec.get("additionalContext") or answer.get("systemMessage")
         if decision == "deny":
             return Verdict(DENY, spec["permissionDecisionReason"])
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -242,6 +257,8 @@ def run_all(jobs: list[tuple[Mapping, bytes, Mapping[str, str]]], until: float) 
             said[n] = ask(*jobs[n], until)
         except Exception as exc:
             said[n] = failure(exc)
+            if not blocks(jobs[n][0]):  # Claude Code tells the user and lets the call run
+                said[n] = Verdict(WARN, f"phylax: another hook gave no verdict: {exc}")
 
     others = [threading.Thread(target=one, args=(n,), daemon=True) for n in range(1, len(jobs))]
     for thread in others:

@@ -58,7 +58,9 @@ def agy(tool: str, given: dict, cwd: pathlib.Path) -> dict:
     elif tool == "Agent":
         data = recorded("invoke_subagent")
         args = {"Prompt": given["prompt"], "Role": given["description"]}
-        args |= {"TypeName": given["subagent_type"], "Model": given.get("model", "inherit")}
+        # Antigravity's built-in agent that runs on the caller's model.
+        kind = {"general-purpose": "research"}.get(given["subagent_type"], given["subagent_type"])
+        args |= {"TypeName": kind, "Model": given.get("model", "inherit")}
     else:
         data, args = recorded("run_command"), {"ServerName": "epistole", "Arguments": given}
         args["ToolName"] = tool.rsplit("__", 1)[1]
@@ -342,6 +344,19 @@ def test_one_agent_of_several_without_a_model_refuses_the_call(world):
     assert world.hook("agy", data)[0] == "deny"
 
 
+def test_only_an_engines_own_agents_decide_a_subagents_model(world):
+    """Claude Code's agent files name models; no other engine runs those agents."""
+    settings(world.home, "require_subagent_model")
+    folder = world.home / ".claude" / "agents"
+    folder.mkdir(parents=True)
+    (folder / "e.md").write_text("---\nname: Explore\ndescription: d\nmodel: haiku\n---\n")
+    data = recorded("invoke_subagent")
+    assert world.hook("agy", data)[0] == "deny"
+    for kind in ("Plan", "mine"):  # the user's own agent, whose file names its model
+        data["toolCall"]["args"]["TypeName"] = kind
+        assert world.hook("agy", data) == ("allow", "")
+
+
 PATCH = "*** Begin Patch\n*** Update File: a.py\n*** Move to: b.py\n@@\n-old\n+new\n*** End Patch"
 
 
@@ -356,6 +371,16 @@ PATCH = "*** Begin Patch\n*** Update File: a.py\n*** Move to: b.py\n@@\n-old\n+n
             "edit",
             {"path": "a", "old_str": "x", "new_str": "y"},
             {"file_path": "a", "old_string": "x", "new_string": "y"},
+        ),
+        (
+            "edit",
+            {"path": "a", "old_str": "*** Begin Patch"},
+            {"file_path": "a", "old_string": "*** Begin Patch", "new_string": ""},
+        ),
+        (
+            "str_replace_editor",
+            {"command": "insert", "path": "a", "insert_line": 1, "new_str": "y"},
+            {"file_path": "a", "old_string": "", "new_string": "y"},
         ),
         ("task", {"agent_type": "a"}, {"agent_type": "a", "subagent_type": "a"}),
     ],
@@ -376,7 +401,21 @@ def test_copilots_two_payload_forms_read_the_same(engine, tool, args, want):
         assert call["tool_name"] == engine.COPILOT_TOOLS[tool] and call["engine"] == "copilot"
 
 
-@pytest.mark.parametrize("given", [PATCH, {"input": PATCH}, {"patch": PATCH}])
+def test_copilots_editor_tool_goes_by_its_command(engine):
+    def sent(**args):
+        return calls(engine, "copilot", {"toolName": "str_replace_editor", "toolArgs": args})
+
+    (made,) = sent(command="create", path="a", file_text="t")
+    assert (made["tool_name"], made["tool_input"]) == ("Write", {"file_path": "a", "content": "t"})
+    (edit,) = sent(command="str_replace", path="a", old_str="x", new_str="y")
+    assert edit["tool_name"] == "Edit" and edit["tool_input"]["old_string"] == "x"
+    assert sent(command="view", path="a") == []
+
+
+@pytest.mark.parametrize(
+    "given",
+    [PATCH, json.dumps(PATCH), {"input": PATCH}, {"patch": PATCH}, json.dumps({"input": PATCH})],
+)
 def test_a_copilot_patch_is_an_edit_of_each_file_it_names(engine, given):
     data = {"toolName": "apply_patch", "toolArgs": given, "cwd": "/w"}
     found = [call["tool_input"] for call in calls(engine, "copilot", data)]
@@ -461,6 +500,23 @@ def test_a_guard_that_gives_no_verdict_refuses_and_says_why(tmp_path, world, hoo
     assert time.monotonic() - start < 10
 
 
+@pytest.mark.parametrize(
+    ("out", "want"),
+    [
+        ("{}", ("allow", "")),
+        ('{"continue": true, "suppressOutput": true}', ("allow", "")),
+        ('{"decision": "approve"}', ("allow", "")),
+        ('{"systemMessage": "note"}', ("warn", "note")),
+        ('{"decision": "block", "reason": "older"}', ("deny", "older")),
+        ('{"continue": false, "stopReason": "stop"}', ("deny", "stop")),
+    ],
+)
+def test_an_answer_without_a_verdict_of_the_newer_form_means_what_it_does_in_claude_code(
+    core, out, want
+):
+    assert tuple(core.read(0, out, "")) == want
+
+
 def test_a_guard_that_runs_a_program_directly_gets_its_arguments(tmp_path, world):
     script = "import json, sys; d = json.load(sys.stdin); sys.exit(sys.argv[1] + d['tool_name'])"
     hook = {"command": HOOK_PYTHON, "args": ["-c", script, "got "]}
@@ -468,6 +524,25 @@ def test_a_guard_that_runs_a_program_directly_gets_its_arguments(tmp_path, world
     settings(world.home, SKIP)
     payload = agy("Bash", {"command": "ls"}, world.repo)
     assert "got Bash" in world.hook("agy", payload, command_of("agy", plugin))[1]
+
+
+def test_the_plugins_folder_is_filled_in_for_a_program_started_directly(core):
+    hook = {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/x", "args": []}
+    assert core.argv_of(hook) == [f"{core.ROOT}/x"]
+
+
+def test_a_guard_that_runs_out_of_time_takes_its_children_with_it(core, tmp_path):
+    late = tmp_path / "late"
+    hook = {"type": "command", "command": f"(sleep 1; touch '{late}') & wait", "timeout": 0.2}
+    with pytest.raises(core.Broken, match="no answer"):
+        core.ask(hook, b"", os.environ, time.monotonic() + 9)
+    time.sleep(1.2)
+    assert not late.exists()
+
+
+def test_a_reason_that_is_not_utf_8_still_refuses(core):
+    hook = {"type": "command", "command": "printf 'no\\377' >&2; printf '\\377'; exit 2"}
+    assert core.ask(hook, b"", os.environ, time.monotonic() + 9) == ("deny", "no\ufffd")
 
 
 def test_the_whole_check_ends_at_its_deadline(core, monkeypatch, tmp_path):
@@ -564,6 +639,18 @@ def test_another_hooks_file_judges_the_call_too(world, tmp_path):
     assert kind == "deny" and str(more) in why
 
 
+def test_a_hook_of_another_file_that_may_fail_only_warns_when_it_does(world, tmp_path):
+    """Its refusal counts as in Claude Code, where a hook without onFailure can refuse too."""
+    more = tmp_path / "more.json"
+    command = f'sh "{PHYLAX}/hooks/engine_guard.sh" agy "{more}"'
+    data = agy("Bash", {"command": "ls"}, world.repo)
+    for code, want in ((0, "allow"), (2, "deny"), (1, "warn")):
+        hook = {"type": "command", "command": f"echo why >&2; exit {code}"}
+        more.write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": [hook]}]}}))
+        kind, why = world.hook("agy", data, command)
+        assert kind == want and ("why" in why) == (code != 0)
+
+
 def test_the_copy_agy_plugin_install_makes_still_refuses(world, tmp_path):
     """agy 1.6.5 moves hooks/hooks.json into a file of its own form, keeps every other file, and
     runs the commands from the plugin folder with `./` for the plugin root (seen 2026-12)."""
@@ -584,3 +671,8 @@ def test_the_engines_groups_match_no_tool_of_claude_codes(probes):
     assert guards.keys() == {"PreToolUse"}
     manifest = json.loads((PHYLAX / ".claude-plugin" / "plugin.json").read_text())
     assert manifest["hooks"] == "./hooks/guards.json"
+    # Copilot reads .plugin/plugin.json before Claude Code's manifest, whose hooks are not for it:
+    # https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference
+    copilot = json.loads((PHYLAX / ".plugin" / "plugin.json").read_text())
+    assert copilot.pop("hooks") == "./hooks/hooks.json"
+    assert copilot == {key: manifest[key] for key in copilot} and "version" not in manifest

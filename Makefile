@@ -14,7 +14,7 @@ setup: check-env        ## Install dev dependencies (uv sync --locked)
 	@uv sync --locked
 
 manifests:              ## Verify plugin + marketplace manifest JSON (stdlib json.tool)
-	@for f in .claude-plugin/marketplace.json plugins/*/.claude-plugin/plugin.json; do \
+	@for f in .claude-plugin/marketplace.json plugins/*/.claude-plugin/plugin.json plugins/*/.plugin/plugin.json; do \
 		uv run python -m json.tool "$$f" >/dev/null || { echo "FAIL: $$f" >&2; exit 1; }; \
 	done
 

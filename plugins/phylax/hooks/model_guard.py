@@ -284,7 +284,14 @@ def main() -> int:
     start = os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd")
     if not isinstance(start, str) or not start:
         start = os.getcwd()
-    if names_model(tool_input) or default_decides(agent_type(tool_input), start):
+    if names_model(tool_input):
+        return 0
+    kind = agent_type(tool_input)
+    if data.get("engine"):  # engine_guard.py's: Claude Code's agent files and defaults are not its
+        decided = kind not in INHERITING
+    else:
+        decided = default_decides(kind, start)
+    if decided:
         return 0
     try:
         import denial_log
