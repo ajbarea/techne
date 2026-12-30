@@ -31,6 +31,8 @@ HOOKS = (
     "pre-applypatch",
 )
 SWITCH = (
+    '[ "$HUSKY_SKIP_HOOKS" = true ] || [ "$HUSKY_SKIP_HOOKS" = 1 ] || '
+    '[ -n "$PREK_SKIP" ] || [ -n "$PREK_ALLOW_NO_CONFIG" ] || '
     '[ "$HUSKY" = 0 ] || [ -n "$SKIP" ] || [ -n "$PRE_COMMIT_ALLOW_NO_CONFIG" ] || '
     '[ "$LEFTHOOK" = 0 ] || [ "$LEFTHOOK" = false ] || [ -n "$LEFTHOOK_EXCLUDE" ] || '
     '[ "${SKIP_SIMPLE_GIT_HOOKS:-0}" != 0 ] || [ "${OVERCOMMIT_DISABLE:-0}" != 0 ]'
@@ -134,6 +136,10 @@ SKIPS = [
     "LEFTHOOK=false git commit -m x",
     "LEFTHOOK_EXCLUDE=lint git commit -m x",
     "SKIP_SIMPLE_GIT_HOOKS=1 git commit -m x",
+    "HUSKY_SKIP_HOOKS=1 git commit -m x",
+    "HUSKY_SKIP_HOOKS=true git commit -m x",
+    "PREK_SKIP=ruff git commit -m x",
+    "PREK_ALLOW_NO_CONFIG=1 git commit -m x",
     "OVERCOMMIT_DISABLE=1 git commit -m x",
     "declare -x HUSKY=0; git commit -m x",
     "export HUSKY=0 CI; git commit -m x",
@@ -214,6 +220,7 @@ RUNS = [
     'git config core.hooksPath "$(git rev-parse --show-toplevel)/../good" && git commit -m x',
     'git config core.hooksPath "$(pwd)/../good" && git commit -m x',
     "HUSKY=1 git commit -m x",
+    "HUSKY_SKIP_HOOKS=0 git commit -m x",
     "HUSKY=0; git commit -m x",
     "export HUSKY=0; unset HUSKY; git commit -m x",
     "(export HUSKY=0); git commit -m x",

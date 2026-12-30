@@ -127,12 +127,16 @@ NO_VERIFY = {
 }
 OFF = {"", "0"}
 # Each hook manager's own variable, and whether a value of it skips hooks:
-# https://typicode.github.io/husky/how-to.html, https://pre-commit.com/#temporarily-disabling-hooks,
+# https://typicode.github.io/husky/how-to.html, https://github.com/typicode/husky/tree/v4.3.8 (the
+# old one), https://prek.j178.dev/reference/environment-variables/, https://pre-commit.com/#temporarily-disabling-hooks,
 # https://github.com/pre-commit/pre-commit/blob/main/pre_commit/commands/hook_impl.py,
 # https://lefthook.dev/usage/envs/LEFTHOOK/, https://github.com/toplenboren/simple-git-hooks and
 # https://github.com/sds/overcommit (SKIP too).
 SWITCHES = {
     "HUSKY": lambda v: v == "0",
+    "HUSKY_SKIP_HOOKS": lambda v: v in {"1", "true"},
+    "PREK_SKIP": bool,
+    "PREK_ALLOW_NO_CONFIG": bool,
     "SKIP": bool,
     "PRE_COMMIT_ALLOW_NO_CONFIG": bool,
     "LEFTHOOK": lambda v: v in {"0", "false"},

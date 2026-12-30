@@ -66,7 +66,8 @@ READS = [
       "|gh search prs x"
       "|gh api a/b|gh api a/b --jq .x|gh api -X GET a/b -f c=d|gh api -XGET a/b -f c=d"
       "|gh api --method=GET a/b -f c=d|gh auth status|gh --version|gh"
-      "|gh api graphql -f query={x}|gh pr create --help|gh config get x").split("|"),
+      "|gh api graphql -f query={x}|gh api --paginate graphql -f query={x}"
+      "|gh pr create --help|gh config get x").split("|"),
 ]  # fmt: skip
 BIN = {
     "check": "#!/bin/sh\necho failed\nexit 1\n",
@@ -299,6 +300,16 @@ HIDDEN = [
     "fail=0; check | tail; (( fail += $? )); [ $fail -eq 0 ] && git commit -m x",
     "fail=0; check | tail; let fail+=$?; [ $fail -eq 0 ] && git commit -m x",
     'ck() { [ "$1" -eq 0 ] || exit 1; }; check | tail; ck $? test; git commit -m x',
+    "for t in a b; do check $t | tail; rc=$?; ((n+=rc)); done; [ $n -eq 0 ] && git push",
+    "for t in a b; do check $t | tail; (( n |= $? )); done; [ $n -eq 0 ] && git push",
+    "for t in a b; do check $t | tail || (( n = 1 )); done; (( n > 0 )) && exit 1; git push",
+    "check | tail; rc=$?; (( ok = !rc )); [ $ok = 1 ] && git push",
+    "check | tail; r1=$?; for r in $r1 0; do [ $r -eq 0 ] || exit 1; done; git push",
+    "for t in a b; do check $t | tail; r+=($?); done; [ \"${r[*]}\" = '0 0' ] && git push",
+    "check | tail; r1=$?; r2=0; case $r1$r2 in 00) git push ;; *) exit 1 ;; esac",
+    "check | tail; let m=0 n=$?; [ $n -eq 0 ] && git push",
+    "say() { echo $1; }; f() { say a; [ $1 = 0 ] && git push; }; check | tail; f $?",
+    "f() { true $1; check | tail; [ $1 = 0 ] && git push; }; check | tail; f $?",
     "ck() { [ $2 = 0 ] || exit 1; }; check | tail; rc=$?; ck test $rc; git commit -m x",
     "check | tail; rc=$?; case $rc in 0|5) git commit -m x ;; *) exit 1 ;; esac",
     "check | tail; case $? in 0|5) git commit -m x ;; esac",
@@ -417,7 +428,15 @@ SEEN = [
     # A wait that counts its turns ends.
     "n=0; until check | tail; do n=$((n+1)); [ $n -ge 3 ] && break; done; git push",
     "n=0; while true; do check | tail && break; ((n++)); ((n>=3)) && break; done; git push",
-    "while true; do check | tail && break; n=$((n+1)); case $n in 3) break ;; esac; done; git push",
+    "n=0; while (( n++ < 3 )); do check | tail && break; done; git push",
+    "n=0; until check | tail || (( ++n >= 3 )); do true; done; git push",
+    "n=0; until check | tail; do n=$((n+1)); [ $n -lt 3 ] || exit 1; done; echo done",
+    # A function has arguments of its own.
+    'say() { echo $1; }; f() { check | tail; say $?; [ -n "$1" ] || return 1; git push; }; f a',
+    'say() { echo $1; }; f() { [ "$1" = a ] && return; git push; }; check | tail; say $?; f',
+    "(( 1 )) | cat && git push",
+    "mask=6; if (( mask | 1 )); then git push; fi",
+    "check | tail; ( (true; check) ); git push",
     "check | tail; while false; do git add a; done && git push",
     "for i in 1 2; do (true); break; check | tail && git commit -m x; done",
     "for i in 1 2; do for j in 1; do true; done; break; check | tail && git push; done",
@@ -546,18 +565,22 @@ TREES = {
         "f{{a}}; g{(b)}; h{{c}}; i{{d}}; j{{e}}"
     ),
     "[[ a && ( b || c ) ]] && d": "[[ a b c ]] && d",
-    "x=(a b $(c)) d": "x= d <c>",
-    "x=()\ny+=()\na": "x=; y+=; a",
-    "((n++)); (( n += 1 )); (( n == 0 )); ( (a) ); (x=1); (x=1; b)": (
-        "n++; n += 1; ((n == 0)); ((a)); (x=1); (x=1; b)"
+    "x=(a b $(c)) d": "x=(a b $(c)) d <c>",
+    "x=()\ny+=()\na": "x=(); y+=(); a",
+    "((n++)); (( n += 1 )) > f; (( n | $(a) )) | b; (x=1); ( (a b) ); ((a); b); ((a) | b)": (
+        "((n++)); ((n+=1)); ((n|$(a))) <a> | b; (x=1); ((a b)); ((a); b); ((a) | b)"
     ),
+    "((a": "((a))",
+    "(( (n + 1) * 2 )); b": "(((n+1)*2)); b",
+    "declare x=(a b) y": "declare x=(a b) y",
+    "((a) b": "((a); b)",
     'a $(b | c) "$(d; e)" `f $(g)`; h $(i)': (
         "a $(b | c) $(d; e) `f $(g)` <b | c> <d; e> <f $(g) <g>>; h $(i) <i>"
     ),
     "\"if\" a; 'x' '{'": "if a; x {",
     ") a; fi; b": "a; b",
     "&& a": "; a",
-    "a (b); c": "a; c",
+    "a (b); c": "a(b); c",
     "a 'b; c | d": "a b; c | d",
     "$(a); for x in $(b); do c; done": "$(a) <a>; {(b) / c}",
     "$(a); case $(b) in c) d;; esac": "$(a) <a>; {(b) / d}",
@@ -600,6 +623,8 @@ def test_a_line_may_take_its_whole_time_and_no_more(monkeypatch):
     [
         "while true; do check | tail && break; ls; sleep 5; done; git push",
         "until check | tail; do sleep 5; done; git push",
+        "until check | tail; do n=$((n+1)); ((n++)); echo $n; sleep 5; done; git push",
+        "while true; do check | tail && break; n=$((n+1)); done; git push",
     ],
 )
 def test_a_wait_that_would_go_on_is_refused(repo, line):
@@ -630,6 +655,14 @@ def test_the_message_names_the_check_and_the_write_once(repo, write):
     reason = denied(run_hook(f"make test | tail -3 && {write}", repo, on=[PIPED]))
     assert reason and reason.count("`git push` would run even when `make test` fails") == 1
     assert reason.count("exit status") == 1
+
+
+@pytest.mark.parametrize(
+    "end", ["for", "for x in a; b", "while", "until a", "while a; done", "if", "case", "((", "f()"]
+)
+def test_a_line_cut_short_is_read_to_its_end(repo, end):
+    """A script in another language, or in a heredoc of its own, can hold such text."""
+    assert run_hook(f"check | tail; {end}", repo, on=[PIPED]) is None
 
 
 def test_a_line_bash_rejects_is_read_on_a_rough_split(repo):

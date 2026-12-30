@@ -122,14 +122,18 @@ TESTS = {"[", "[[", "test"}
 # succeed, and so are a bare redirection and a few more. How any other command ends is not known.
 ANSWERS = {"grep", "egrep", "fgrep", "rg", "ls", "cd", "which", "type", "find", "fd", "jq", "yq"}
 LEAVES = {"break", "continue"}
+STOPS = {"break", "exit", "return"}
 SURE = (SHOWS - ANSWERS - TESTS) | LEAVES | {"", "true", "printf", "shopt"}
 FORGETS = {"read", "unset", "mapfile", "readarray"}  # what they set is not known
 MAY_END = ANSWERS | TESTS | FORGETS  # a loop on one of these comes to an end
 REF_RE = re.compile(r"\$\{?[#!]?(\w+|\?)")
 NAME_RE = re.compile(r"[A-Za-z_]\w*")
+SETS_RE = re.compile(r"\+\+|--|<<=|>>=|(?<![=!<>])=(?!=)")  # in `((n += 1))`, read as `((n+=1))`
+COMMANDS_RE = re.compile(r"[;\n]|[\w}] [\w$/.~]")  # in `((`: what no arithmetic holds
 # A test of one variable or status against 0, and the operators that hold for 0 and for a failure.
 TEST_RE = re.compile(
-    r"(?:(?:\[\[?|test) )?(?:\$\{?)?(\?|\w+)(?:\[\d*\])?\}? ?(-\w\w|[=!<>]=?) ?0(?: \]\]?)?"
+    r"(?:(?:\[\[?|test) |\(\()(?:\$\{?)?(\?|\w+)(?:\[\d*\])?\}?"
+    r" ?(-\w\w|[=!<>]=?) ?0(?: \]\]?|\)\))?"
 )
 IF_FINE = {"-eq", "=", "==", "-le", "<=", "-ge", ">="}
 IF_FAILED = {"-ne", "!=", "-gt", ">", "-ge", ">="}
@@ -176,7 +180,7 @@ def git_reads(sub: str, args: list[str]) -> bool:
 def gh_reads(words: list[str], argv: list[str]) -> bool:
     """Whether the gh command ARGV, whose subcommand is WORDS, only reads."""
     if words[:1] == ["api"]:
-        if "graphql" in words:
+        if "graphql" in argv:
             return not any("mutation" in a for a in argv)
         gets = {"GET", "-XGET", "--method=GET"} & set(argv)
         return bool(gets) or not any(a.startswith(GH_API_SENDS) for a in argv)
@@ -192,6 +196,7 @@ class Node:
     """What a pipeline is made of: a Simple or a Block."""
 
     asks: Sequence[str] = ()  # the variables that decide how it ends
+    gives: Sequence[tuple[str, str]] = ()  # those it gives a value, each with the text of it
 
 
 class Simple(Node):
@@ -203,32 +208,28 @@ class Simple(Node):
         self.subs = subs
         self.words = words[command_start(words) :]
         self.argv, _, code, _ = peel(list(self.words))
-        if self.words and "==" in self.words[0]:
-            self.argv = self.words  # `((n==0))`
         self.assigns = bool(self.words) and not self.argv and code is None
         first = self.argv[0] if self.argv else ""
         self.name = wrapper_name(first) or first
-        self.may_check = code is not None or (
-            bool(first) and (self.name not in SHOWS or in_place(self.name, self.argv[1:]))
-        )
         text = " ".join(self.words)
-        reads = self.name in TESTS | {"exit", "return"} or first[:1] == "$"
+        if self.name == "let":
+            text = f"(({''.join(self.argv[1:])}))"
+        self.math = text.startswith("((")
+        shows = self.name in SHOWS and not in_place(self.name, self.argv[1:])
+        self.may_check = code is not None or bool(first and not self.math and not shows)
+        reads = self.math or self.name in TESTS | {"exit", "return"} or first[:1] == "$"
         self.asks = refs(text) if reads else [first]
-        # `let n+=1`, `((n++))`, `((n += 1))`: what it gives each of its names follows from them.
-        counts = self.name == "let" or first.strip("+-") != first or self.words[1:2] == ["+="]
-        self.sets = NAME_RE.findall(text) if self.name in FORGETS or counts else []
-        # The variables it gives a value, each with the text of it. A function gets `$1`, `$2`.
-        self.gives = [(str(k), word) for k, word in enumerate(self.argv[1:], 1)]
-        if self.sets:
-            self.gives = [(name, f"$(({text}))" if counts else self.name) for name in self.sets]
+        self.gives = [(str(k), word) for k, word in enumerate(self.argv[1:], 1)]  # a function's
+        if self.math:
+            self.gives = [(n, f"${text}") for n in NAME_RE.findall(text) if SETS_RE.search(text)]
+        elif self.name in FORGETS:
+            self.gives = [(name, self.name) for name in NAME_RE.findall(text)]
         elif self.assigns or self.name in DECLARERS:
             given = [w.partition("=") for w in self.words if "=" in w]
             self.gives = [
                 (name[:-1], f"${{{name[:-1]}}}{value}") if name[-1:] == "+" else (name, value)
                 for name, _, value in given
             ]
-        # Whether it may be what ends a loop that waits: a test, or a count of its turns.
-        self.bounds = self.name in TESTS or bool(self.sets) or "((" in text
         tool = Path(first).name
         if tool == "git":
             cmd = parse_git(self.argv, ANYWHERE, {})
@@ -290,27 +291,20 @@ def nodes(items: List) -> Iterator[Node]:
         yield node
 
 
+def goes_on(loop: Block) -> bool:
+    """Whether LOOP may run for ever, as `while true` or `until make a` does: no test or count in
+    it brings it to an end."""
+    if loop.kind not in {"while", "until"}:
+        return False
+    cond, body = ([*commands(items)] for items in (loop.lists[1], loop.lists[-1]))
+    if any(c.math or c.name in MAY_END for c in cond):
+        return False
+    counts = any(c.math or c.name in TESTS for c in body)
+    return not counts or not any(c.name in STOPS for c in body)
+
+
 def commands(items: List) -> Iterator[Simple]:
     return (n for n in nodes(items) if isinstance(n, Simple))
-
-
-def only(node: Node | None) -> Node | None:
-    """The one command in the subshell NODE."""
-    if not isinstance(node, Block) or not node.subshell:
-        return None
-    members = [m for and_or in node.lists[0] for _, p in and_or for m in p.members]
-    return members[0] if len(members) == 1 else None
-
-
-def arithmetic(block: Block) -> Simple | None:
-    """The one command in `((n++))`, which the lexer reads as two subshells but which runs in
-    none."""
-    node = only(only(block))
-    if isinstance(node, Simple):
-        node.asks = [*node.asks, *NAME_RE.findall(" ".join(node.words))]
-        if node.sets or node.assigns:
-            return node
-    return None
 
 
 class Parser:
@@ -387,17 +381,19 @@ class Parser:
         word = self.word()
         if self.op() == "(" or word == "{":
             self.i += 1
-            block = self.close([self.read_list()], word or "(")
-            return arithmetic(block) or block
+            return self.arithmetic() or self.close([self.read_list()], word or "(")
         if word in {"if", "while", "until", "for", "select"}:
             start = self.i
             if word in {"for", "select"}:
                 self.skip("do")
             lists = self.run_in(start)
+            name, _, given = " ".join(self.tokens[start + 1 : self.i]).partition(" ")
             while self.more() and self.word() not in {"fi", "done"}:
                 self.i += 1  # `if`, `then`, `do` and the like
                 lists.append(self.read_list())
-            return self.close(lists, word)
+            block = self.close(lists, word)
+            block.gives = [(name, given)]  # `for NAME in WORDS`
+            return block
         if word == "case":
             return self.case()
         if word == "function":
@@ -406,11 +402,30 @@ class Parser:
         return self.simple()
 
     def close(self, lists: list[List], kind: str) -> Block:
-        """Step over the closing word or `)` and the redirections after it."""
+        """The block that the word or `)` here closes."""
         self.i += 1
+        self.redirections()
+        return Block(lists, kind)
+
+    def redirections(self) -> None:
         while "<" in self.op() or ">" in self.op():
             self.i += 2
-        return Block(lists, kind)
+
+    def arithmetic(self) -> Simple | None:
+        """The command `((n += 1))` from its second `(`, where that is what stands here: the lexer
+        reads two subshells."""
+        if self.op() != "(":
+            return None
+        end, depth = self.i + 1, 1
+        while depth and end < len(self.tokens):
+            depth += (self.tokens[end] == "(") - (self.tokens[end] == ")")
+            end += 1
+        inner = self.tokens[self.i + 1 : end - 1]
+        if self.tokens[end : end + 1] != [")"] or COMMANDS_RE.search(" ".join(inner)):
+            return None
+        self.i = end + 1
+        self.redirections()
+        return Simple([f"(({''.join(inner)}))"], substitutions(inner))
 
     def run_in(self, start: int) -> list[List]:
         """The substitutions in the tokens from START to here, as lists."""
@@ -458,7 +473,11 @@ class Parser:
                 if self.i == start + 1 and empty and not ASSIGNMENT_RE.match(self.tokens[start]):
                     self.i = start
                     return self.function()
-                self.skip(")")  # an array, `x=(a b)`
+                array = self.i
+                self.skip(")")  # `x=(a b)`
+                words[-1:] = [
+                    f"{w}({' '.join(self.tokens[array + 1 : self.i])})" for w in words[-1:]
+                ]
             elif "<" in op or ">" in op:
                 self.i += 1  # and its target
             elif op:
@@ -689,13 +708,14 @@ class Runs:
                         return found
             return [*found, fine]
 
-        a, b = (taken(v[0]) if v and isinstance(v[0], int) else runs for v in held)
+        a, b = (taken(v[0]) if len(v) == 1 and isinstance(v[0], int) else runs for v in held)
         if held[0] == held[1]:
             return flat(step(pair, run, run) for run in a)
         return flat(step(pair, x, y) for x, y in product(a, b))
 
     def loop(self, block: Block, pair: Pair) -> set[Pair]:
-        return {p.resumed("break") for p in self.inside(LEAVES, partial(self.turns, block), pair)}
+        done = self.inside(LEAVES, partial(self.turns, block), self.given(block, pair))
+        return {p.resumed("break") for p in done}
 
     def inside(self, stops: Collection[str], run: Run, pair: Pair) -> set[Pair]:
         """RUN where STOPS are what leaves a loop."""
@@ -707,11 +727,6 @@ class Runs:
     def turns(self, block: Block, start: Pair) -> set[Pair]:
         """The ends of a loop at the top of a turn. A run that has left it holds a `break`."""
         waits = block.kind in {"while", "until"}
-        # `while true` or `until make a` may go on for ever.
-        endless = waits and not (
-            any(c.name in MAY_END for c in commands(block.lists[1]))
-            or any(c.bounds for c in commands(block.lists[2]))
-        )
 
         def tested(s: State | None, ok: int) -> State | None:
             """S after the condition; a loop ends with the status of its body, OK."""
@@ -736,7 +751,7 @@ class Runs:
                 if not live:
                     out.add(p)
                     continue
-                if endless and len(live) == 1:
+                if goes_on(block) and len(live) == 1:
                     out.add(p.now(*(None if s in live else s for s in p.both)))
                 met.add(p)
                 todo.append((p, [s.ok if s else OK for s in p.both]))
@@ -753,11 +768,11 @@ class Runs:
         """Run SIMPLE, whose substitutions have run."""
         if simple.name in self.functions and simple.name not in self.calls:
             self.calls.append(simple.name)
-            pair = pair.now(*self.apart(*(s and self.save(simple, s) for s in pair.both)))
             body = partial(self.items, self.functions[simple.name].lists[0])
-            done = self.inside((), body, pair)
+            called = pair.each(lambda s: s._replace(saved=s.saved - self.arguments(s)))
+            done = self.inside((), body, self.given(simple, called))
             self.calls.pop()
-            return {p.resumed("return") for p in done}
+            return {p.now(*map(self.back, pair.both, p.resumed("return").both)) for p in done}
         if simple.gate and pair.lost and not pair.kept:
             self.found.setdefault(simple.gate, pair.check)
         failed = BAD if simple.may_check else FAIL
@@ -793,8 +808,8 @@ class Runs:
             return self.save(simple, s), s.ok if simple.subs else OK
         if name in DECLARERS:
             return self.save(simple, s), OK
-        if simple.sets:
-            return self.save(simple, s), None
+        if simple.math or name in FORGETS:
+            s = self.save(simple, s)
         turns = simple.pipefail()
         if turns is not None:
             return s._replace(pipefail=turns), OK
@@ -815,17 +830,29 @@ class Runs:
             return s, None
         return s, OK if test[2] in (IF_FAILED if value else IF_FINE) else FAIL
 
-    def save(self, simple: Simple, s: State) -> State:
-        """S with what SIMPLE gives the variables that a test reads."""
-        given = {name: s.value(text) for name, text in simple.gives if name in self.tracked}
+    def save(self, node: Node, s: State) -> State:
+        """S with what NODE gives the variables that a test reads."""
+        given = {name: s.value(text) for name, text in node.gives if name in self.tracked}
         return s._replace(saved=frozenset({**dict(s.saved), **given}.items()))
+
+    def given(self, node: Node, pair: Pair) -> Pair:
+        return pair.now(*self.apart(*pair.each(lambda s: self.save(node, s)).both))
+
+    @staticmethod
+    def arguments(s: State) -> frozenset[tuple[str, int | str]]:
+        """What `$1` and its kin hold."""
+        return frozenset(item for item in s.saved if item[0].isdigit())
+
+    def back(self, s: State | None, end: State | None) -> State | None:
+        """END, of a function that S called, with the arguments S has."""
+        return s and end and end._replace(saved=end.saved - self.arguments(end) | self.arguments(s))
 
 
 def read_by_tests(items: List) -> set[str]:
     """The variables that a test, an `exit` or a `case` reads, and those their values are from."""
     sources: dict[str, list[str]] = {}
-    for command in commands(items):
-        for name, text in command.gives:
+    for node in nodes(items):
+        for name, text in node.gives:
             sources.setdefault(name, []).extend(refs(text))
     todo = [name for node in nodes(items) for name in node.asks]
     found: set[str] = set()
