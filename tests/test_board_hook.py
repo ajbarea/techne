@@ -238,7 +238,7 @@ def test_budget_bounds_a_hanging_gh(pb, gh_stub: GhStub, monkeypatch: pytest.Mon
     gh_stub.rules([{"match": ["project"], "sleep": 5}])
     for key, value in gh_stub.env.items():
         monkeypatch.setenv(key, value)
-    with pytest.raises(pb.BoardError, match="timed out"):
+    with pytest.raises(pb.Unreachable, match=r"^`gh project view` timed out$"):
         pb.gh(["project", "view", "7"], pb.Budget(0.5))
     with pytest.raises(pb.BoardError, match="ran out of time"):
         pb.gh(["project", "view", "7"], pb.Budget(-1))

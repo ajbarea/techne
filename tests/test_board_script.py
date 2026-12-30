@@ -644,7 +644,13 @@ def test_a_lost_connection_is_told_from_a_refusal(pb, why):
                     f"{API}tls: failed to verify certificate: x509: unknown authority",
                     f'{API}net/http: invalid header field value for "Authorization"'):  # fmt: skip
         assert not isinstance(pb.refusal(refused, {}, budget), pb.Unreachable), refused
-    for status, kind in (("502", True), ("504", True), ("500", False), ("200", False)):
+    for status, kind in (
+        ("502", True),
+        ("503", True),
+        ("504", True),
+        ("500", False),
+        ("200", False),
+    ):
         got = pb.refusal("gh: Something went wrong", {":status": status}, budget)
         assert isinstance(got, pb.Unreachable) is kind, status
     assert isinstance(pb.refusal(why, {"retry-after": "5"}, budget), pb.RateLimited)
@@ -675,28 +681,42 @@ def test_a_lost_connection_fails_the_sync_only_when_it_lasts(board: GhStub, ago,
         assert last_file(board).read_text() == old  # so the next run looks back past this one
 
 
-def test_a_refusal_is_told_even_when_the_connection_is_lost_after_it(board: GhStub):
+@pytest.mark.parametrize(
+    ("after", "alone"),
+    [
+        ({"match": ["api", "graphql"], "stderr": f"{OFFLINE[0]}\n", "exit": 1}, 0),
+        ({"match": ["pr", "list", "-R", "ajbarea/then"], "stderr": "HTTP 429\n", "exit": 1}, 1),
+        ({"match": ["api", "graphql"], "stdout": '{"data": {}}'}, 1),
+    ],
+)
+def test_a_refusal_is_told_whatever_ends_the_run_after_it(board: GhStub, after, alone):
     last_sync(board, dt.datetime.now(dt.UTC))
+    now = dt.datetime.now(dt.UTC).isoformat()
+    repos = {"match": ["repo", "list"], "stdout": json.dumps(
+        [{"name": n, "pushedAt": now, "hasIssuesEnabled": n == "techne"}
+         for n in ("techne", "then")])}  # fmt: skip
     no = {"match": ["issue", "list"], "stderr": "HTTP 403: Forbidden\n", "exit": 1}
-    lost = {"match": ["api", "graphql"], "stderr": f"{OFFLINE[0]}\n", "exit": 1}
-    for rules, code in (([no, lost], 1), ([lost], 0)):
+    for rules, code in (([repos, no, after], 1), ([repos, after], alone)):
         board.rules([*rules, *techne_rules(), *board_rules()])
         proc = run(board, "sync")
         assert proc.returncode == code, proc.stdout + proc.stderr
-        assert ("failed techne: HTTP 403" in proc.stdout) is (code == 1)
+        assert ("failed techne: HTTP 403" in proc.stdout) is (no in rules)
 
 
-def test_reading_again_never_spends_the_time_the_rest_needs(bd, pb, monkeypatch, capsys):
-    """Eleven of thirteen repos hang: the two that answered are still filed."""
+@pytest.mark.parametrize(("hang", "reads_made", "filed"), [(11, 13, 2), (40, 15, 0), (2, 6, 2)])
+def test_repos_that_hang_never_spend_the_time_the_rest_needs(
+    bd, pb, monkeypatch, capsys, hang, reads_made, filed
+):
+    """HANG repos hang and two answer: the run always ends by itself, and files what it read."""
     clock = [0.0]
     monkeypatch.setattr(pb.time, "monotonic", lambda: clock[0])
-    names = [f"r{n:02}" for n in range(13)]
+    names = [f"r{n:02}" for n in range(hang + 2)]
     reads, wrote = [], []
 
     def found(slug, issues, since, budget):
         reads.append(slug)
         name = slug.split("/")[1]
-        if name < "r11":
+        if name < f"r{hang:02}":
             clock[0] += budget.timeout(bd.LIST_TIMEOUT)
             raise pb.Unreachable("timed out")
         return [bd.Found(name, name, "Issue", True)]
@@ -718,8 +738,8 @@ def test_reading_again_never_spends_the_time_the_rest_needs(bd, pb, monkeypatch,
     monkeypatch.setattr(bd, "write_all", write)
     monkeypatch.setattr(bd, "synced_lately", lambda board: True)
     assert bd.cmd_sync(pb.Board("o", 1), types.SimpleNamespace(days=3)) == 0
-    assert len(wrote) == 2 and "failed 11" in capsys.readouterr().out
-    assert len(reads) == 13
+    assert len(wrote) == filed and f"failed {hang + 2 - filed}\n" in capsys.readouterr().out
+    assert len(reads) == reads_made
 
 
 def test_a_write_that_lost_the_connection_is_left_to_the_next_run(board: GhStub):

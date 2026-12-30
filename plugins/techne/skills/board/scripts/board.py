@@ -342,26 +342,29 @@ def cmd_sync(board: pb.Board, args: argparse.Namespace) -> int:
             lost.pop(name, None)
             refused.append(f"{name}: {exc}")
 
-    for name, issues in repos:
-        read(name, issues)
-    for name, (issues, _) in list(lost.items()):  # once more: most outages are seconds long
-        if budget.left() < LONG_SECONDS / 2:  # the rest of the run still needs its time
-            break
-        read(name, issues)
-    offline = [f"{name}: {exc}" for name, (_, exc) in lost.items()]
-    # Ask about the items found, not for the whole board: its size then costs nothing, and an
-    # item is absent only when GitHub says so, under a project ID read for this run.
     try:
+        for name, issues in repos:
+            if budget.left() > LONG_SECONDS / 4:  # looking up and writing need the rest
+                read(name, issues)
+            else:
+                lost[name] = (issues, pb.Unreachable("not read: other repos took the time"))
+        for name, (issues, _) in list(lost.items()):  # once more: most outages last seconds
+            if budget.left() < LONG_SECONDS / 2:
+                break
+            read(name, issues)
+        # Ask about the items found, not for the whole board: its size then costs nothing, and an
+        # item is absent only when GitHub says so, under a project ID read for this run.
         ids = pb.board_ids(board, budget, refresh=True)
         on_board, open_ids = pb.items_on_board(
             ids, list(dict.fromkeys(row.id for row in found)), budget, LIST_TIMEOUT
         )
-    except pb.BoardError as exc:
-        for line in [*refused, *offline]:
+    except (pb.BoardError, ValueError, KeyError) as exc:
+        for line in [*refused, *(f"{name}: {why}" for name, (_, why) in lost.items())]:
             print(f"  failed {line}")
         if refused and isinstance(exc, pb.Unreachable):  # the refusal is a failure by itself
             raise pb.BoardError(str(exc)) from exc
         raise
+    offline = [f"{name}: {exc}" for name, (_, exc) in lost.items()]
     actions, counts = plan_sync(on_board, found, open_ids)
     done, failed, left = write_all(board, ids, actions, budget)
     for url, exc in failed:
