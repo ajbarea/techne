@@ -15,6 +15,7 @@
     "commits",
     "pull-requests"
   ],
+  "hooks": "./hooks/guards.json",
   "userConfig": {
     "block_attribution_trailers": {
       "type": "boolean",

@@ -67,11 +67,12 @@ def state(tmp_path):
     return tmp_path / "state"
 
 
-def run_guard(command, cwd, state, *, on=(SECRETS,), extra_env=None):
+EXPLORE = {"agent_type": "Explore"}
+
+
+def run_guard(command, cwd, state, *, on=(SECRETS,), extra_env=None, agent=EXPLORE):
     env = {**hook_env(on), "XDG_STATE_HOME": str(state), **(extra_env or {})}
-    payload = json.dumps(
-        {"cwd": str(cwd), "tool_input": {"command": command}, "agent_type": "Explore"}
-    )
+    payload = json.dumps({"cwd": str(cwd), "tool_input": {"command": command}, **agent})
     proc = subprocess.run(
         [HOOK_PYTHON, str(GUARDS)],
         input=payload,
@@ -259,6 +260,23 @@ def test_a_scanner_that_errors_refuses_rather_than_passing(repo, state, tmp_path
     bin_dir = fake(tmp_path, "gitleaks", "echo 'fatal: bad config' >&2\nexit 1\n")
     why = run_guard("git commit -m x", repo, state, extra_env={"PATH": only(bin_dir)})
     assert why and "gitleaks gave no verdict: fatal: bad config" in why
+
+
+@pytest.mark.parametrize(
+    ("agent", "name"),
+    [
+        ({"agent_id": "agent-7"}, "agent-7"),  # all that engine_guard.py's adapters send
+        ({"agent_id": "agent-7", **EXPLORE}, "Explore"),
+        ({}, ""),  # the main thread
+    ],
+)
+def test_the_catch_log_names_the_agent(repo, state, tmp_path, agent, name):
+    bin_dir = fake(tmp_path, "gitleaks", "echo boom >&2; exit 2")
+    path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+    _git(repo, "add", "a.txt")
+    assert run_guard("git commit -m x", repo, state, extra_env={"PATH": path}, agent=agent)
+    [event] = catches(state)
+    assert event["agent"] == name
 
 
 GGSHIELD_FOUND = {

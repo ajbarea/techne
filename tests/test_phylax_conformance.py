@@ -1,5 +1,5 @@
 """Advertised means enforced: each guard the docs' Guards table lists is probed through the real
-hooks.json handlers, as Claude Code runs them, and must refuse (or, for the one warning, warn).
+plugin's handlers, as Claude Code runs them, and must refuse (or, for the one warning, warn).
 
 The calls are the setup doctor's own (skills/setup/scripts/probes.py). An option without one
 fails, and so does one whose guard no longer fires, so the docs, the doctor and the hooks cannot
@@ -22,6 +22,8 @@ from conftest import (
     ROOT,
     _load,
     hook_env,
+    hook_events,
+    hook_handlers,
     load_phylax_hooks,
     run_hook_handler,
     stub_dir,
@@ -67,8 +69,9 @@ def test_every_option_has_a_probe(probes):
 # The hooks the doctor never runs. It compares them with the shipped ones, as all of hooks/.
 NOT_RUN = {
     ("Notification", "idle_prompt"): "it would move a session",
-    ("PreToolUse", "run_command"): "it answers Antigravity, not Claude Code",
 }
+# These answer another engine and name no option: test_engine_guard.py runs them on every probe.
+ENGINES = "/hooks/engine_guard.sh"
 
 
 def test_every_hook_of_an_option_is_run_or_named_as_not_run(tmp_path, probes):
@@ -78,6 +81,7 @@ def test_every_hook_of_an_option_is_run_or_named_as_not_run(tmp_path, probes):
         for event, groups in probes.load_hooks(PHYLAX).items()
         for group in groups
         for hook in group["hooks"]
+        if ENGINES not in hook["command"]
     ]
     unseen = set(NOT_RUN)
     for option, probe in probes.PROBES.items():
@@ -123,10 +127,10 @@ def pre_tool_use_handlers() -> list[tuple[str, str, dict]]:
     """(plugin, matcher, handler) for every PreToolUse command hook in every plugin."""
     found = []
     for path in sorted((ROOT / "plugins").glob("*/hooks/hooks.json")):
-        groups = json.loads(path.read_text())["hooks"].get("PreToolUse", [])
-        for group in groups:
+        plugin = path.parent.parent.name
+        for group in hook_events(plugin).get("PreToolUse", []):
             for handler in group["hooks"]:
-                found.append((path.parent.parent.name, group.get("matcher", ""), handler))
+                found.append((plugin, group.get("matcher", ""), handler))
     return found
 
 
@@ -145,7 +149,7 @@ def test_phylax_registers_the_refusing_pre_tool_use_hooks():
     matchers = {m for p, m, h in pre_tool_use_handlers() if p == "phylax" and can_refuse(h)}
     # Claude Code gives a matcher without Monitor a Monitor command as a Bash call, which the
     # loop guard could not tell from a foreground wait.
-    assert {"Bash|Monitor", "run_command", "Agent|Task"} <= matchers
+    assert {"Bash|Monitor", "Agent|Task"} <= matchers
     assert any("epistole" in m for m in matchers)
 
 
@@ -169,7 +173,7 @@ def test_a_refusing_pre_tool_use_hook_fails_closed(plugin, matcher, handler):
 def test_hooks_that_guard_nothing_are_left_alone():
     # Stop ignores the field, and the other events run no refusal.
     for path in (ROOT / "plugins").glob("*/hooks/hooks.json"):
-        for event, groups in json.loads(path.read_text())["hooks"].items():
+        for event, groups in hook_events(path.parent.parent.name).items():
             if event == "PreToolUse":
                 continue
             for group in groups:
@@ -182,11 +186,10 @@ def test_every_blocking_hook_with_its_options_off_exits_0_without_output(tmp_pat
     env = hook_env()
     payloads = {
         "Bash|Monitor": {"command": "git commit -m x"},
-        "run_command": {"CommandLine": "git commit -m x"},
         "Agent|Task": {"description": "d", "prompt": "p"},
     }
     for plugin, matcher, handler in pre_tool_use_handlers():
-        if plugin != "phylax" or not can_refuse(handler):
+        if plugin != "phylax" or not can_refuse(handler) or ENGINES in handler["command"]:
             continue
         tool = matcher if matcher in payloads else "mcp__plugin_epistole_epistole__create_draft"
         stdin = json.dumps(
@@ -207,7 +210,6 @@ EMAIL_TOOL = "mcp__plugin_epistole_epistole__create_draft"
 # option that arms each refusing matcher, and a call it would check
 ARMED = {
     "Bash|Monitor": ("block_secrets", {"command": "git commit -m x"}),
-    "run_command": ("block_secrets", {"command": "git commit -m x"}),
     "Agent|Task": ("require_subagent_model", {"description": "d", "prompt": "p"}),
     EMAIL_TOOL: ("email_greeting", {"body": "x"}),
 }
@@ -215,7 +217,7 @@ ARMED = {
 
 def refusing_phylax_handlers():
     for plugin, matcher, handler in pre_tool_use_handlers():
-        if plugin != "phylax" or not can_refuse(handler):
+        if plugin != "phylax" or not can_refuse(handler) or ENGINES in handler["command"]:
             continue
         key = matcher if matcher in ARMED else EMAIL_TOOL
         yield pytest.param(key, handler, id=matcher[:20])
@@ -247,16 +249,15 @@ def test_a_missing_python3_refuses_a_checkable_call_and_names_the_way_out(tmp_pa
     assert refused.returncode == 2
     assert "python3 is not on PATH" in refused.stderr
     assert "/phylax:setup" in refused.stderr and "/config" in refused.stderr
-    if key not in ("Bash|Monitor", "run_command"):
+    if key != "Bash|Monitor":
         assert option in refused.stderr  # the Bash guards share one text for several options
     # a guard that is off never reaches python3
     off = run_without_python(tmp_path, handler, stdin, [])
     assert (off.returncode, off.stdout, off.stderr) == (0, "", "")
 
 
-@pytest.mark.parametrize("key", ["Bash|Monitor", "run_command"])
-def test_a_bash_call_with_no_git_text_skips_python_even_when_a_guard_is_on(tmp_path, key):
-    (handler,) = [h for _, m, h in pre_tool_use_handlers() if m == key]
+def test_a_bash_call_with_no_git_text_skips_python_even_when_a_guard_is_on(tmp_path):
+    (handler,) = hook_handlers("phylax", "PreToolUse", "Bash|Monitor")
     stdin = json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls -la"}})
     proc = run_without_python(tmp_path, handler, stdin, ["block_secrets"])
     assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", "")
@@ -307,11 +308,7 @@ def test_an_unhandled_crash_in_a_guard_script_exits_2_with_the_way_out(tmp_path,
     assert "/phylax:setup" in proc.stderr
 
 
-BASH_HANDLERS = [
-    pytest.param(h, id=m)
-    for _, m, h in pre_tool_use_handlers()
-    if m in ("Bash|Monitor", "run_command")
-]
+BASH_HANDLERS = hook_handlers("phylax", "PreToolUse", "Bash|Monitor")
 
 
 @pytest.mark.parametrize("handler", BASH_HANDLERS)
@@ -341,22 +338,17 @@ def test_a_missing_python3_with_only_the_warning_on_refuses_nothing(tmp_path, ha
     ],
 )
 def test_a_missing_python3_checks_only_the_command_not_the_folder(tmp_path, handler, command, code):
-    """The folder, the transcript path, a description and Antigravity's workspace may say
-    github or hugh; only the command decides."""
+    """The folder, the transcript path and a description may say github or hugh; only the
+    command decides."""
     beside = "/home/hugh/github/until/x"
-    claude = {
+    payload = {
         "cwd": beside,
         "transcript_path": beside,
         "tool_input": {"command": command, "description": "git while pkill"},
     }
-    agy = {
-        "toolCall": {"args": {"CommandLine": command, "Cwd": beside}},
-        "workspacePaths": [beside],
-    }
-    for payload in (claude, agy):
-        stdin = json.dumps(payload, ensure_ascii=False).replace("\\\\u0067", "\\u0067")
-        proc = run_without_python(tmp_path, handler, stdin, ["block_secrets", "block_pkill_full"])
-        assert proc.returncode == code, (payload, proc.stderr)
+    stdin = json.dumps(payload, ensure_ascii=False).replace("\\\\u0067", "\\u0067")
+    proc = run_without_python(tmp_path, handler, stdin, ["block_secrets", "block_pkill_full"])
+    assert proc.returncode == code, proc.stderr
 
 
 @pytest.mark.parametrize(
@@ -467,7 +459,7 @@ def test_the_guard_s_own_exit_passes_through(tmp_path, key, handler, rc):
 
 @pytest.mark.parametrize(
     ("key", "handler"),
-    [p for p in refusing_phylax_handlers() if p.values[0] not in ("Bash|Monitor", "run_command")],
+    [p for p in refusing_phylax_handlers() if p.values[0] != "Bash|Monitor"],
 )
 def test_a_failing_python3_refuses_the_model_and_greeting_guards_with_the_way_out(
     tmp_path, key, handler
@@ -490,14 +482,7 @@ def test_a_missing_python3_refuses_a_unicode_escape_for_each_guard(tmp_path, han
     assert proc.returncode == 2 and option in proc.stderr, proc.stderr
 
 
-@pytest.mark.parametrize(
-    ("payload", "agy"),
-    [
-        ({"tool_name": "Bash", "tool_input": {"command": "git status"}, "cwd": "/tmp"}, False),
-        ({"toolCall": {"args": {"CommandLine": "git status", "Cwd": "/tmp"}}}, True),
-    ],
-)
-def test_a_crash_with_only_the_warning_on_warns_in_the_callers_shape(payload, agy):
+def test_a_crash_with_only_the_warning_on_warns():
     """Exit 0 drops stderr, so a crash the warning guard cannot refuse still says so."""
     code = (
         f"import runpy, sys; sys.path.insert(0, {str(HOOKS)!r});"
@@ -507,16 +492,14 @@ def test_a_crash_with_only_the_warning_on_warns_in_the_callers_shape(payload, ag
     )
     proc = subprocess.run(
         [HOOK_PYTHON, "-c", code],
-        input=json.dumps(payload),
+        input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status"}}),
         capture_output=True,
         text=True,
         env=hook_env(["warn_main_checkout_commit"]),
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
-    out = json.loads(proc.stdout)
-    text = out["reason"] if agy else out["systemMessage"]
-    assert ("decision" in out) is agy
+    text = json.loads(proc.stdout)["systemMessage"]
     assert "ZeroDivisionError" in text and "ran unchecked" in text
 
 

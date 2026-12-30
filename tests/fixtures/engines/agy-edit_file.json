@@ -1,0 +1,23 @@
+{
+  "artifactDirectoryPath": "/work/artifacts",
+  "conversationId": "00000000-0000-4000-8000-000000000001",
+  "cwd": "/work/repo",
+  "hookEventName": "PreToolUse",
+  "lastUserInput": "make the calls",
+  "modelName": "gemini-helium-low",
+  "rootConversationId": "00000000-0000-4000-8000-000000000001",
+  "stepIdx": 6,
+  "toolCall": {
+    "args": {
+      "Path": "/work/repo/new.txt",
+      "Replacement": "ho",
+      "Target": "hi"
+    },
+    "id": "call_1",
+    "name": "edit_file"
+  },
+  "transcriptPath": "/work/transcript.jsonl",
+  "workspacePaths": [
+    "/work/repo"
+  ]
+}

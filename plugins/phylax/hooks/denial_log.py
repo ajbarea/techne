@@ -2,7 +2,7 @@
 
 On a deny, a hook calls record_denial: one `deny` row goes to denied-calls.jsonl and a
 pending record is left for the session. The next call a phylax PreToolUse hook sees from that
-session (a Bash/run_command, Agent/Task or email-draft call; other tools run no phylax hook)
+session (a Bash, Agent/Task or email-draft call; other tools run no phylax hook)
 adds a `next_call` row under the same id. Commands are redacted and cut to COMMAND_MAX
 characters. The log stays on this machine (mode 0600) and is never sent anywhere.
 
@@ -430,9 +430,7 @@ def pending_any() -> bool:
 
 
 def session_id_of(data: dict) -> str:
-    return str(
-        data.get("session_id") or data.get("sessionId") or data.get("conversationId") or "default"
-    )
+    return str(data.get("session_id") or "default")
 
 
 def actor_of(data: dict) -> str:
@@ -443,20 +441,13 @@ def actor_of(data: dict) -> str:
 
 
 def harness_of(data: dict) -> str:
-    if isinstance(data.get("toolCall"), dict) or data.get("conversationId"):
-        return "agy"
-    return "claude-code"
+    """The engine an adapter names in the call; Claude Code's own calls name none."""
+    return str(data.get("engine") or "claude-code")
 
 
 def command_of(data: dict) -> object:
     tool_input = data.get("tool_input") or {}
-    tool_args = (data.get("toolCall") or {}).get("args") or {}
-    return (
-        tool_input.get("command")
-        or tool_args.get("CommandLine")
-        or tool_args.get("command")
-        or tool_input
-    )
+    return tool_input.get("command") or tool_input
 
 
 # What str() writes for a character of a string inside a list or a dict
@@ -514,15 +505,13 @@ def _drop_pending(path: str) -> None:
 
 
 def next_bash_call(payload: str) -> None:
-    """git_guards' check for a Bash or run_command call that git_options.pending_record let
-    through: link it to this actor's record, and sweep a stale folder. Never raises."""
+    """git_guards' check for a Bash call that git_options.pending_record let through: link it
+    to this actor's record, and sweep a stale folder. Never raises."""
     try:
         _sweep(pending_dir(), time.time())
         data = json.loads(payload)
         if isinstance(data, dict):
-            import hook_output
-
-            check_next_call(data, "run_command" if hook_output.from_agy(data) else "Bash")
+            check_next_call(data, "Bash")
     except Exception:
         pass
 

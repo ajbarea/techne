@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guard on email drafts: the body opens with the greeting for the local time of day.
 
-The hooks.json PreToolUse hook runs this when the email_greeting option is on, for
+The guards.json PreToolUse hook runs this when the email_greeting option is on, for
 epistole's create_draft and update_draft and the claude.ai Gmail connector's create_draft,
 update_draft, send_message and reply (a second Gmail connector's name carries a suffix,
 which the matcher allows). The first line of the body must start "Good morning" before 12:00,

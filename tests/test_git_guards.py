@@ -18,7 +18,6 @@ import time
 import pytest
 from conftest import (
     HOOK_PYTHON,
-    _load,
     hook_env,
     hook_handlers,
     hook_shell,
@@ -350,7 +349,7 @@ def _handlers() -> list[dict]:
 
 
 def run_handler(handler: dict, command: str, cwd: pathlib.Path, *, on, env_extra=None, **fields):
-    """Run the hooks.json fallback through sh, as Claude Code does for a shell-form hook."""
+    """Run the guards.json fallback through sh, as Claude Code does for a shell-form hook."""
     env = hook_env(on, drop=("PHYLAX_",), **(env_extra or {}))
     payload = json.dumps({"cwd": str(cwd), "tool_input": {"command": command}, **fields})
     proc = run_hook_handler("phylax", handler, payload, env)
@@ -1175,200 +1174,21 @@ def test_a_gone_folder_with_only_the_warning_on_runs_and_says_why(tmp_path):
     assert "not an existing folder" in warning and "ran unchecked" in warning
 
 
-def test_agy_payload_attribution_denied(tmp_path):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-b", "main")
-    _git(repo, "commit", "--allow-empty", "-m", "init")
-    env = hook_env([ATTRIBUTION])
-    payload = json.dumps(
-        {
-            "hookEventName": "PreToolUse",
-            "conversationId": "test-agy-conv",
-            "workspacePaths": [str(repo)],
-            "toolCall": {
-                "name": "run_command",
-                "args": {
-                    "CommandLine": "git commit -m 'feat: test\n\nCo-Authored-By: Claude'",
-                },
-            },
-        }
-    )
-    proc = subprocess.run(
-        [HOOK_PYTHON, str(GUARDS)], input=payload, capture_output=True, text=True, env=env
-    )
-    assert proc.returncode == 0
-    decision = json.loads(proc.stdout)
-    assert set(decision) == {"decision", "reason"}, decision
-    assert decision["decision"] == "deny"
-    assert "attribution" in decision["reason"].lower()
-
-
-def test_agy_payload_clean_allowed(tmp_path):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-b", "main")
-    _git(repo, "commit", "--allow-empty", "-m", "init")
-    env = hook_env([ATTRIBUTION])
-    payload = json.dumps(
-        {
-            "hookEventName": "PreToolUse",
-            "conversationId": "test-agy-conv",
-            "workspacePaths": [str(repo)],
-            "toolCall": {
-                "name": "run_command",
-                "args": {
-                    "CommandLine": "git commit -m 'feat: clean commit'",
-                },
-            },
-        }
-    )
-    proc = subprocess.run(
-        [HOOK_PYTHON, str(GUARDS)], input=payload, capture_output=True, text=True, env=env
-    )
-    assert proc.returncode == 0
-    assert proc.stdout == "" or "deny" not in proc.stdout
-
-
-def test_agy_payload_warning_is_an_allow_with_its_reason(tmp_path):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _git(repo, "init", "-b", "main")
-    _git(repo, "commit", "--allow-empty", "-m", "init")
-    _git(repo, "worktree", "add", "-q", str(tmp_path / "wt"), "-b", "side")
-    payload = json.dumps(
-        {
-            "hookEventName": "PreToolUse",
-            "workspacePaths": [str(repo)],
-            "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m 'feat: x'"}},
-        }
-    )
-    proc = subprocess.run(
-        [HOOK_PYTHON, str(GUARDS)],
-        input=payload,
-        capture_output=True,
-        text=True,
-        env=hook_env([MAIN_CHECKOUT]),
-    )
-    assert proc.returncode == 0, proc.stderr
-    out = json.loads(proc.stdout)
-    assert set(out) == {"decision", "reason"}, out
-    assert out["decision"] == "allow" and "main checkout" in out["reason"]
-
-
-def test_only_a_toolcall_payload_without_tool_name_reads_as_agy():
-    out = _load("hook_output", GUARDS.parent / "hook_output.py")
-    assert out.from_agy({"toolCall": {"name": "run_command"}})
-    assert not out.from_agy({"tool_name": "Bash", "toolCall": {"name": "run_command"}})
-    assert not out.from_agy({"tool_name": "Bash", "tool_input": {"command": "git status"}})
-    assert not out.from_agy({"toolCall": "run_command"})
-    assert not out.from_agy([])
-
-
-@pytest.mark.parametrize("agy", [False, True])
-def test_a_verdict_joins_its_denies_once_each_and_its_warnings_in_order(monkeypatch, capsys, agy):
+def test_a_verdict_joins_its_denies_once_each_and_its_warnings_in_order(monkeypatch, capsys):
     (checks,) = load_phylax_hooks(monkeypatch, "git_checks")
-    v = checks.Verdict(agy=agy)
+    v = checks.Verdict()
     v.denies += ["first", "second", "first"]
     v.warnings.append("ignored while a deny stands")
     v.emit()
     out = json.loads(capsys.readouterr().out)
-    reason = out["reason"] if agy else out["hookSpecificOutput"]["permissionDecisionReason"]
-    assert reason == "first\nsecond"
-    w = checks.Verdict(agy=agy)
+    assert out["hookSpecificOutput"]["permissionDecisionReason"] == "first\nsecond"
+    w = checks.Verdict()
     w.warnings += ["one", "two"]
     w.emit()
     out = json.loads(capsys.readouterr().out)
-    text = out["reason"] if agy else out["hookSpecificOutput"]["additionalContext"]
-    assert text == "one\ntwo"
-    assert agy or out["systemMessage"] == "one\ntwo"
-    checks.Verdict(agy=agy).emit()
+    assert out["hookSpecificOutput"]["additionalContext"] == out["systemMessage"] == "one\ntwo"
+    checks.Verdict().emit()
     assert capsys.readouterr().out == ""
-
-
-def test_agy_runs_the_checks_in_the_folder_run_command_names(tmp_path):
-    # Only the folder Cwd names has a linked worktree, so only a check run there warns.
-    work = tmp_path / "work"
-    other = tmp_path / "other"
-    for repo in (work, other):
-        repo.mkdir()
-        _git(repo, "init", "-b", "main")
-        _git(repo, "commit", "--allow-empty", "-m", "init")
-    _git(other, "worktree", "add", "-q", str(tmp_path / "wt"), "-b", "side")
-    payload = json.dumps(
-        {
-            "hookEventName": "PreToolUse",
-            "workspacePaths": [str(work)],
-            "toolCall": {
-                "name": "run_command",
-                "args": {"CommandLine": "git commit -m 'feat: x'", "Cwd": str(other)},
-            },
-        }
-    )
-    proc = subprocess.run(
-        [HOOK_PYTHON, str(GUARDS)],
-        input=payload,
-        capture_output=True,
-        text=True,
-        env=hook_env([MAIN_CHECKOUT]),
-    )
-    assert proc.returncode == 0, proc.stderr
-    out = json.loads(proc.stdout)
-    assert out["decision"] == "allow" and str(other) in out["reason"]
-
-
-def test_a_claude_payload_never_takes_its_folder_from_a_toolcall_cwd(tmp_path):
-    here = tmp_path / "here"
-    elsewhere = tmp_path / "elsewhere"
-    for repo in (here, elsewhere):
-        repo.mkdir()
-        _git(repo, "init", "-b", "main")
-        _git(repo, "commit", "--allow-empty", "-m", "init")
-    _git(elsewhere, "worktree", "add", "-q", str(tmp_path / "wt"), "-b", "side")
-    payload = json.dumps(
-        {
-            "tool_name": "Bash",
-            "cwd": str(here),
-            "tool_input": {"command": "git commit -m 'feat: x'"},
-            "toolCall": {"args": {"Cwd": str(elsewhere)}},
-        }
-    )
-    proc = subprocess.run(
-        [HOOK_PYTHON, str(GUARDS)],
-        input=payload,
-        capture_output=True,
-        text=True,
-        env=hook_env([MAIN_CHECKOUT]),
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert not proc.stdout.strip()  # here has no linked worktree; elsewhere would warn
-
-
-def test_an_agy_payload_with_its_own_cwd_keeps_it_over_the_workspace(tmp_path):
-    named = tmp_path / "named"
-    workspace = tmp_path / "workspace"
-    for repo in (named, workspace):
-        repo.mkdir()
-        _git(repo, "init", "-b", "main")
-        _git(repo, "commit", "--allow-empty", "-m", "init")
-    _git(named, "worktree", "add", "-q", str(tmp_path / "wt"), "-b", "side")
-    payload = json.dumps(
-        {
-            "hookEventName": "PreToolUse",
-            "cwd": str(named),
-            "workspacePaths": [str(workspace)],
-            "toolCall": {"name": "run_command", "args": {"CommandLine": "git commit -m 'feat: x'"}},
-        }
-    )
-    proc = subprocess.run(
-        [HOOK_PYTHON, str(GUARDS)],
-        input=payload,
-        capture_output=True,
-        text=True,
-        env=hook_env([MAIN_CHECKOUT]),
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert str(named) in json.loads(proc.stdout)["reason"]
 
 
 # --- units the mutation job found no test for ------------------------------------------
@@ -1555,16 +1375,15 @@ def test_a_git_timeout_names_the_subcommand_and_the_limit(monkeypatch, tmp_path)
     assert str(bare.value) == "git  timed out after 7s"
 
 
-def test_a_check_with_no_folder_warns_in_antigravitys_shape(monkeypatch, capsys):
+def test_a_check_with_no_folder_warns(monkeypatch, capsys):
     from conftest import load_phylax_hooks
 
     gc, options = load_phylax_hooks(monkeypatch, "git_checks", "git_options")
     _options_off(monkeypatch, options)
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_WARN_MAIN_CHECKOUT_COMMIT", "true")
-    data = {"toolCall": {"args": {"CommandLine": "git commit -m x"}}}
-    assert gc.check(data, "git commit -m x") == 0
+    assert gc.check({"tool_input": {"command": "git commit -m x"}}, "git commit -m x") == 0
     why = options.unchecked("the hook input names no folder")
-    assert json.loads(capsys.readouterr().out) == {"decision": "allow", "reason": why}
+    assert json.loads(capsys.readouterr().out)["systemMessage"] == why
 
 
 def test_a_shape_check_that_crashes_names_the_error_and_the_shape_options(monkeypatch, capsys):
@@ -1612,4 +1431,3 @@ def test_main_marks_the_shapes_checked_before_the_git_checks(monkeypatch, tmp_pa
     with pytest.raises(RuntimeError, match="after the shapes"):
         gg.main()
     assert gg.shapes_checked is True
-    assert gg.last_input == json.dumps(payload)  # the crash handler's warning reads its shape

@@ -210,7 +210,7 @@ describe('git guard', () => {
     expect(stamps).toEqual([])
   })
 
-  test("a subagent's call is left to the hooks.json fallback", { options: ATTRIBUTION }, async ($, on) => {
+  test("a subagent's call is left to the guards.json fallback", { options: ATTRIBUTION }, async ($, on) => {
     const { runs, stamps, bash } = engine(on, { stdout: DENY })
     // The engine stamps agentId on a subagent's call; the test stands in for it.
     const subagentCall = { tool: 'Bash', command: "git commit -m 'x'", agentId: 'agent-7' }
@@ -235,7 +235,7 @@ describe('git guard', () => {
     expect(bash).toEqual([])
   })
 
-  // Claude Code runs the hooks.json PreToolUse hook beneath every mod's tool.call hook and hands
+  // Claude Code runs the guards.json PreToolUse hook beneath every mod's tool.call hook and hands
   // it the call itself; `answer` stands in for that hook's decision.
   function fallback(on: On, answer: { deny?: string } = {}) {
     const checked: string[] = []
@@ -247,7 +247,7 @@ describe('git guard', () => {
   }
 
   for (const command of ['git diff; grep -rn WORD ~/.claude/settings.json', 'cat .claude/settings.local.json && git status']) {
-    test(`a command naming a settings file is checked by the hooks.json hook: ${command}`, { options: ATTRIBUTION }, async ($, on) => {
+    test(`a command naming a settings file is checked by the guards.json hook: ${command}`, { options: ATTRIBUTION }, async ($, on) => {
       const checked = fallback(on)
       const { bash, stamps } = engine(on, {})
       const out = await $.tool.call({ tool: 'Bash', command, tool_use_id: 'toolu_8' })
@@ -259,7 +259,7 @@ describe('git guard', () => {
     })
   }
 
-  test('the hooks.json hook refuses a command naming a settings file', { options: ATTRIBUTION }, async ($, on) => {
+  test('the guards.json hook refuses a command naming a settings file', { options: ATTRIBUTION }, async ($, on) => {
     const checked = fallback(on, { deny: 'phylax: this commit message carries an attribution line.' })
     const { bash } = engine(on, {})
     const out = await $.tool.call({ tool: 'Bash', command: "git add .claude/settings.json && git commit -m 'x'" })
@@ -270,7 +270,7 @@ describe('git guard', () => {
 
   const READ = 'cat .claude/settings.json; git status'
   for (const settings of [{ disableAllHooks: false }, { allowManagedHooksOnly: false }, { permissions: {} }]) {
-    test(`plugin hooks on (${JSON.stringify(settings)}): the hooks.json hook gets the command`, { options: ATTRIBUTION }, async ($, on) => {
+    test(`plugin hooks on (${JSON.stringify(settings)}): the guards.json hook gets the command`, { options: ATTRIBUTION }, async ($, on) => {
       const checked = fallback(on)
       const { bash } = engine(on, {}, undefined, false, settings)
       expect((await $.tool.call({ tool: 'Bash', command: READ })).deny).toBeUndefined()

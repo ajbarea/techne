@@ -94,10 +94,15 @@ def failed(found: dict, options=OPTIONS) -> set[str]:
 
 
 def edit_hooks(plugin: pathlib.Path, change) -> None:
-    path = plugin / "hooks" / "hooks.json"
-    data = json.loads(path.read_text())
+    """CHANGE the hooks of both files, the guards first; each file gets its own events back."""
+    paths = plugin / "hooks" / "guards.json", plugin / "hooks" / "hooks.json"
+    guards, rest = (json.loads(path.read_text()) for path in paths)
+    data = {**rest, "hooks": {**rest["hooks"], "PreToolUse": guards["hooks"]["PreToolUse"]}}
     change(data)
-    path.write_text(json.dumps(data))
+    guards["hooks"] = {k: v for k, v in data["hooks"].items() if k == "PreToolUse"}
+    data["hooks"] = {k: v for k, v in data["hooks"].items() if k != "PreToolUse"}
+    for path, part in zip(paths, (guards, data), strict=True):
+        path.write_text(json.dumps(part))
 
 
 def overwrite(plugin: pathlib.Path, text: str) -> None:
@@ -152,7 +157,7 @@ def test_no_hooks_in_hooks_json(tmp_path, plugin):
     edit_hooks(plugin, lambda data: data["hooks"].clear())
     done, found = check(plugin, tmp_path)
     assert failed(found) == set(OPTIONS)
-    assert "hooks.json starts no hook for Bash" in found["block_secrets"][1]
+    assert "phylax has no hook for Bash" in found["block_secrets"][1]
     assert done.returncode == 1 and "block_secrets" in done.stdout.splitlines()[-1]
 
 
@@ -240,9 +245,10 @@ def test_one_hook_missing_from_hooks_json(tmp_path, plugin, script, guards):
     assert done.returncode == 1
 
 
+@pytest.mark.parametrize("name", ["hooks.json", "guards.json"])
 @pytest.mark.parametrize("text", [None, "{", "[]"])
-def test_a_hooks_json_that_cannot_be_used(tmp_path, plugin, text):
-    path = plugin / "hooks" / "hooks.json"
+def test_a_hooks_file_that_cannot_be_used(tmp_path, plugin, text, name):
+    path = plugin / "hooks" / name
     path.unlink() if text is None else path.write_text(text)
     done, found = check(plugin, tmp_path)
     assert failed(found) == set(OPTIONS) and done.returncode == 1

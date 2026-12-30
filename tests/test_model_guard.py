@@ -13,7 +13,7 @@ from conftest import HOOK_PYTHON, _load, hook_env, hook_handlers, hook_shell, ru
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PLUGIN = ROOT / "plugins" / "phylax"
 GUARD = PLUGIN / "hooks" / "model_guard.py"
-HOOKS_JSON = PLUGIN / "hooks" / "hooks.json"
+HOOKS_JSON = PLUGIN / "hooks" / "guards.json"
 MANIFEST = PLUGIN / ".claude-plugin" / "plugin.json"
 OPTION = "require_subagent_model"
 
@@ -184,6 +184,20 @@ def test_built_in_types_that_inherit_are_checked(agent):
 )
 def test_types_whose_definition_decides_are_silent(agent):
     assert decision(run_guard(payload(subagent_type=agent))) is None
+
+
+# engine_guard.py names the engine in a call it passes on. Claude Code's settings and agent files
+# say nothing about the model another engine picks, so there the type alone decides.
+@pytest.mark.parametrize("engine", ["agy", "copilot"])
+@pytest.mark.parametrize(
+    ("agent", "refused"), [*((kind, True) for kind in INHERITING_TYPES), ("research", False)]
+)
+def test_another_engine_is_judged_by_the_type_alone(engine, agent, refused):
+    define(place("project"), agent, "haiku")
+    call = json.loads(payload(subagent_type=agent))
+    settings = {VAR: "haiku", FORCE: "haiku"}
+    assert decision(run_guard(json.dumps(call), **settings)) is None  # Claude Code's own call
+    assert bool(decision(run_guard(json.dumps(call | {"engine": engine}), **settings))) is refused
 
 
 def test_other_tools_are_silent():
@@ -738,18 +752,3 @@ def test_a_multi_line_value_is_unknown(mg, tmp_path):
     path = tmp_path / "d.md"
     path.write_text("---\nname: Explore\nmodel:\n  haiku\n---\n")
     assert mg.frontmatter(str(path))["model"] is mg.UNKNOWN
-
-
-def test_an_agy_subagent_call_is_not_guarded():
-    # agy hides a subagent's model from the model that dispatches it, so no call of its
-    # could ever name one: the guard reads Claude Code's Agent and Task alone.
-    stdin = json.dumps(
-        {
-            "hookEventName": "PreToolUse",
-            "workspacePaths": [str(PLACES["repo"])],
-            "toolCall": {"name": "invoke_subagent", "args": {"Subagents": [{"Prompt": "do it"}]}},
-        }
-    )
-    proc = run_guard(stdin)
-    assert proc.returncode == 0, proc.stderr
-    assert not proc.stdout.strip()

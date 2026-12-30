@@ -8,7 +8,7 @@ Install the plugins you need, check each one's requirements, and run a first ski
 
 ## Prerequisites
 
-[Claude Code](https://code.claude.com/docs) (the CLI, the desktop app, or an IDE extension) runs every plugin. Antigravity CLI, Codex and Copilot CLI run techne, graphe and dokimasia; see [Antigravity CLI](#antigravity-cli) and [Codex and Copilot CLI](#codex-and-copilot-cli). Each plugin's setup skill checks the rest and prints the install command for each tool that is missing.
+[Claude Code](https://code.claude.com/docs) (the CLI, the desktop app, or an IDE extension) runs every plugin. Antigravity CLI, Codex and Copilot CLI run techne, graphe and dokimasia, and phylax's guards also work in Antigravity, and in Copilot CLI by its reference (not yet seen live); see [Antigravity CLI](#antigravity-cli) and [Codex and Copilot CLI](#codex-and-copilot-cli). Each plugin's setup skill checks the rest and prints the install command for each tool that is missing.
 
 ## 1. Add the marketplace
 
@@ -58,6 +58,8 @@ agy plugin import claude
 
 Run `agy plugin list` to verify. Skills are discovered automatically and loaded on demand by Antigravity: call a skill by name (e.g. `audit`, `auto-commit`, `dokimasia:check`) or describe the task. Run `python3 ~/.gemini/config/plugins/techne/skills/setup/scripts/doctor.py` to confirm your local tools (`gh`, `uv`, `tmux`) are ready.
 
+phylax's guards then check Antigravity's calls with the options you saved in Claude Code; see [Other engines](configuration.md#other-engines).
+
 ## Codex and Copilot CLI
 
 techne, graphe and dokimasia also run in Codex and Copilot CLI. Codex and Copilot CLI read this repo's marketplace:
@@ -70,7 +72,7 @@ copilot plugin marketplace add ajbarea/techne
 copilot plugin install techne@techne
 ```
 
-Swap `techne` for `graphe` or `dokimasia` to add those, then ask for a skill by name ("use the techne audit skill") or describe the task. graphe's optional OpenAlex and Semantic Scholar keys come from Claude Code's plugin settings; in other CLIs, export `OPENALEX_API_KEY` and `S2_API_KEY` in your shell. techne's opt-in cleanup at session start is a Claude Code hook, and several techne skills (elenchus, seele, docs-site, deslop, reslop, docsync, research-grounded) hand part of their work to Claude Code subagents or `/code-review medium`; in other CLIs that step depends on what the agent offers. The other plugins rely on Claude Code's hooks, plugin settings or subagents and run there alone for now.
+Swap `techne` for `graphe` or `dokimasia` to add those, then ask for a skill by name ("use the techne audit skill") or describe the task. graphe's optional OpenAlex and Semantic Scholar keys come from Claude Code's plugin settings; in other CLIs, export `OPENALEX_API_KEY` and `S2_API_KEY` in your shell. techne's opt-in cleanup at session start is a Claude Code hook, and several techne skills (elenchus, seele, docs-site, deslop, reslop, docsync, research-grounded) hand part of their work to Claude Code subagents or `/code-review medium`; in other CLIs that step depends on what the agent offers. phylax's guards also work in Copilot CLI; see [Other engines](configuration.md#other-engines). The other plugins rely on Claude Code's hooks, plugin settings or subagents and run there alone for now.
 
 ## 3. Set up
 

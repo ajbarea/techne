@@ -43,7 +43,7 @@ const unreadable = (detail: string): Stopped => ({
   remedy: 'restart Claude Code',
 })
 
-// Why the hooks.json PreToolUse hook cannot be counted on under these merged settings, or
+// Why the guards.json PreToolUse hook cannot be counted on under these merged settings, or
 // undefined when they let it run. A value that is not plainly off counts as on.
 export function hookStopped(settings: unknown): Stopped | undefined {
   if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) return unreadable('not an object')
@@ -70,7 +70,7 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    // A subagent's call goes to the hooks.json PreToolUse fallback, which gets its own cwd;
+    // A subagent's call goes to the guards.json PreToolUse fallback, which gets its own cwd;
     // $.session.cwd() is the main thread's.
     if (e.agentId !== undefined || !GIT_OR_GH.test(e.command)) return next(e)
     // The session's id lets a deny pair with this session's next call (hooks/denial_log.py);
@@ -88,7 +88,7 @@ export const register: Register = (on, options) => {
       if (error instanceof Error && error.message.includes(HOST_HOLDS_SETTINGS)) return undefined
       throw error
     })
-    // The hooks.json PreToolUse hook runs inside next(e), and Claude Code hands it the call itself.
+    // The guards.json PreToolUse hook runs inside next(e), and Claude Code hands it the call itself.
     // With no stamp it runs the same git_guards.py, and refuses the call if that fails. Settings
     // can stop that hook while this module stays loaded, so step aside only while they let it run.
     if (run === undefined) {
@@ -114,7 +114,7 @@ export const register: Register = (on, options) => {
       if (blocking) return failed(`failed (${reason})`)
       $.ui.log(`phylax: the git guard failed (${reason}); the command ran unchecked.`)
     }
-    // The hooks.json fallback runs inside next(e). Naming this call there makes it stand down
+    // The guards.json fallback runs inside next(e). Naming this call there makes it stand down
     // for this call alone: any call this hook did not pass, it still checks.
     if (e.tool_use_id !== undefined) {
       const stamped = await $.env.set('PHYLAX_GUARD_CHECKED', e.tool_use_id)

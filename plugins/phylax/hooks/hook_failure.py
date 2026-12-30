@@ -1,6 +1,6 @@
 """The refusal a guard prints when it crashes, so a session is never stuck behind a broken one.
 
-hooks.json sets onFailure "block" on every refusing PreToolUse hook, so a crash refuses the
+guards.json sets onFailure "block" on every refusing PreToolUse hook, so a crash refuses the
 call. Claude Code's own text for that names no guard and no way out; the message here names
 the guard, the error and the phylax option that switches it off.
 

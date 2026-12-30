@@ -1,5 +1,5 @@
 """phylax's denied-calls log (hooks/denial_log.py, techne#399): each deny and the same session's
-next guarded call share one id, run through the hooks.json handlers as Claude Code runs them."""
+next guarded call share one id, run through the guards.json handlers as Claude Code runs them."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ from conftest import (
     ROOT,
     assert_log_line,
     hook_env,
+    hook_events,
     hook_handlers,
     load_phylax_hooks,
     run_hook_handler,
@@ -82,7 +83,7 @@ def bash(state, cwd, command, *, on, session=SESSION, agent_id=None, env_extra=N
 
 
 def tool(state, home, matcher, option, tool_name, tool_input, session=SESSION):
-    """Run the handler hooks.json registers for MATCHER on one TOOL_NAME call."""
+    """Run the handler guards.json registers for MATCHER on one TOOL_NAME call."""
     (handler,) = [
         h for h in hook_handlers("phylax", "PreToolUse", matcher) if option in h["command"]
     ]
@@ -278,9 +279,7 @@ def test_an_email_refusal_logs_a_clipped_redacted_draft(state, tmp_path):
     home.mkdir()
     (matcher,) = [
         g["matcher"]
-        for g in json.loads((ROOT / "plugins/phylax/hooks/hooks.json").read_text())["hooks"][
-            "PreToolUse"
-        ]
+        for g in hook_events("phylax")["PreToolUse"]
         if "email_greeting" in json.dumps(g)
     ]
     body = f"Hi Sam,\n\nSet API_TOKEN={FAKE} and it works. " + "x" * 3000
@@ -1253,15 +1252,15 @@ def test_a_long_body_refusal_is_logged_under_its_own_guard(state, repo):
 @pytest.mark.parametrize(
     ("data", "want"),
     [
-        ({"session_id": "s", "sessionId": "x", "conversationId": "y"}, "s"),
-        ({"session_id": "", "sessionId": "x", "conversationId": "y"}, "x"),
-        ({"sessionId": "", "conversationId": "y"}, "y"),
+        ({"session_id": "s"}, "s"),
+        ({"session_id": ""}, "default"),
+        ({"session_id": None}, "default"),
         ({"tool_use_id": "toolu_1"}, "default"),
         ({}, "default"),
         ({"session_id": 7}, "7"),
     ],
 )
-def test_session_id_of_each_key_in_order(dl, data, want):
+def test_session_id_of_a_call(dl, data, want):
     assert dl.session_id_of(data) == want
 
 
@@ -1281,9 +1280,8 @@ def test_actor_of_adds_a_subagent(dl, data, want):
 @pytest.mark.parametrize(
     ("data", "want"),
     [
-        ({"toolCall": {"args": {}}}, "agy"),
-        ({"conversationId": "c"}, "agy"),
-        ({"toolCall": "not a dict"}, "claude-code"),
+        ({"tool_name": "Bash", "engine": "agy"}, "agy"),
+        ({"engine": ""}, "claude-code"),
         ({"tool_name": "Bash"}, "claude-code"),
     ],
 )
@@ -1294,11 +1292,9 @@ def test_harness_of(dl, data, want):
 @pytest.mark.parametrize(
     ("data", "want"),
     [
-        ({"tool_input": {"command": "ls"}, "toolCall": {"args": {"CommandLine": "x"}}}, "ls"),
-        ({"toolCall": {"args": {"CommandLine": "agy cmd", "command": "y"}}}, "agy cmd"),
-        ({"toolCall": {"args": {"command": "agy2"}}}, "agy2"),
+        ({"tool_input": {"command": "ls"}}, "ls"),
         ({"tool_input": {"prompt": "p"}}, {"prompt": "p"}),
-        ({"toolCall": None, "tool_input": None}, {}),
+        ({"tool_input": None}, {}),
     ],
 )
 def test_command_of_each_shape(dl, data, want):
@@ -1386,7 +1382,7 @@ def test_next_call_rows_carry_every_field(dl, state, monkeypatch):
 def test_the_default_command_is_read_from_the_hook_input(dl, state):
     data = {"session_id": SESSION, "tool_input": {"command": "git add COMMITS.md"}}
     dl.record_denial(data, "block_commits_md", "no")
-    dl.check_next_call({"session_id": SESSION, "toolCall": {"args": {"CommandLine": "ls"}}}, "x")
+    dl.check_next_call({"session_id": SESSION, "tool_input": {"command": "ls"}}, "x")
     deny, nxt = rows(state)
     assert deny["command"] == "git add COMMITS.md" and nxt["command"] == "ls"
 
@@ -1617,13 +1613,14 @@ def test_two_shape_refusals_are_logged_as_one_reason(dl, state, monkeypatch):
     assert deny["reason"] == cs.FULL_DENY["pkill"] + "\n" + cs.LOOP_DENY
 
 
-def test_an_agy_call_is_logged_as_run_command(dl, state):
-    agy = {"conversationId": SESSION, "toolCall": {"args": {"CommandLine": "git add COMMITS.md"}}}
-    dl.record_denial(agy, "block_commits_md", "no")
-    nxt = {"conversationId": SESSION, "toolCall": {"args": {"CommandLine": "ls -la"}}}
+def test_a_call_from_another_engine_is_logged_under_its_name(dl, state):
+    call = {"session_id": SESSION, "engine": "agy", "tool_name": "Bash"}
+    denied_call = {**call, "tool_input": {"command": "git add COMMITS.md"}}
+    dl.record_denial(denied_call, "block_commits_md", "no")
+    nxt = {**call, "tool_input": {"command": "ls -la"}}
     dl.next_bash_call(json.dumps(nxt))
     deny, row = rows(state)
-    assert row["tool_name"] == "run_command" and row["command"] == "ls -la"
+    assert row["tool_name"] == "Bash" and row["command"] == "ls -la"
     assert row["harness"] == deny["harness"] == "agy"
 
 

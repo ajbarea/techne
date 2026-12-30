@@ -1,4 +1,4 @@
-"""Bad and good calls for each phylax option, sent through hooks.json as Claude Code sends them,
+"""Bad and good calls for each phylax option, sent through its hooks as Claude Code sends them,
 and what each guard answered.
 
 PROBES is the one list of these calls: the setup doctor runs it on the user's machine, and
@@ -47,10 +47,10 @@ DENY, WARN, MOVE, PASS, FAILED, ODD = "deny", "warn", "move", "pass", "failed", 
 RECORD, CLEAR = "record", "clear"
 # When several hooks answer one call, the first of these decides.
 RANK = (FAILED, ODD, DENY, MOVE, WARN, PASS)
-# The hooks.json fields this file follows. Another one, such as `if`, can keep a hook from running.
+# The hook fields this file follows. Another one, such as `if`, can keep a hook from running.
 GROUP_FIELDS = {"matcher", "hooks"}
 HOOK_FIELDS = {"type", "command", "timeout", "onFailure"}
-# Seconds a hook gets here, when hooks.json gives it more: a probe's repository holds one file.
+# Seconds a hook gets here, when the plugin gives it more: a probe's repository holds one file.
 LIMIT = 20.0
 WORKERS = 8
 SESSION = "phylax-check"
@@ -358,23 +358,33 @@ PROBES: dict[str, Probe] = {
 
 
 def load_hooks(plugin: Path) -> dict:
-    """PLUGIN's own hooks, by event. Raises OSError or ValueError when hooks.json is unusable."""
-    data = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-    hooks = data.get("hooks") if isinstance(data, dict) else None
-    if not isinstance(hooks, dict):
-        raise ValueError('no "hooks" object')
-    return hooks
+    """PLUGIN's own hooks, by event: hooks.json's, then those of the file the manifest names, which
+    Claude Code merges with them. Raises OSError or ValueError when either is unusable."""
+    merged: dict = {}
+    manifest = json.loads((plugin / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    named = manifest.get("hooks") if isinstance(manifest, dict) else None
+    if not isinstance(named, str):
+        raise ValueError("plugin.json names no file of guards")
+    for name in ("hooks/hooks.json", named):
+        data = json.loads((plugin / name).read_text(encoding="utf-8"))
+        hooks = data.get("hooks") if isinstance(data, dict) else None
+        if not isinstance(hooks, dict):
+            raise ValueError(f'no "hooks" object in {name}')
+        for event, groups in hooks.items():
+            merged.setdefault(event, []).extend(groups)
+    return merged
 
 
 def matches(matcher: str | None, tool: str) -> bool:
     """Whether Claude Code runs a group with MATCHER for TOOL: a list of names, or a regular
-    expression when it holds any other character.
+    expression when it holds any other character. `Task` counts as Agent, whose older name it is.
     https://code.claude.com/docs/en/hooks#matcher-patterns"""
     if not matcher or matcher == "*":
         return True
+    names = ("Agent", "Task") if tool == "Agent" else (tool,)
     if re.fullmatch(r"[A-Za-z0-9_\-,| ]+", matcher):
-        return tool in (name.strip() for name in re.split(r"[|,]", matcher))
-    return re.search(matcher, tool) is not None
+        return not {name.strip() for name in re.split(r"[|,]", matcher)}.isdisjoint(names)
+    return any(re.search(matcher, name) for name in names)
 
 
 def handlers_for(hooks: Mapping, event: str, tool: str = "") -> list[dict]:
@@ -593,7 +603,7 @@ def ask(
     """Send CASE to every hook Claude Code would run for it, with only OPTION on."""
     handlers = handlers_for(hooks, case.event, case.tool)
     if not handlers:
-        return Answer(PASS, f"hooks.json starts no hook for {case.tool or case.event}")
+        return Answer(PASS, f"phylax has no hook for {case.tool or case.event}")
     env = environment(option, values, plugin, case, state, ggshield)
     uid = os.getuid() if hasattr(os, "getuid") else 0
     record = state / "run" / f"phylax-restart-{uid}" / f"turn-{SESSION}.json"
@@ -700,7 +710,7 @@ def run(
     try:
         hooks = load_hooks(plugin)
     except (OSError, ValueError) as exc:
-        why = f"{plugin / 'hooks' / 'hooks.json'} cannot be used ({exc}), so no hook starts"
+        why = f"{plugin / 'hooks'} cannot be used ({exc}), so no hook starts"
         return dict.fromkeys(options, Result(False, f"not working: {why}"))
     try:
         box = Path(tempfile.mkdtemp(prefix="phylax-check-"))
