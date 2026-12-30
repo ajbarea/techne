@@ -479,6 +479,7 @@ def searched_since(stub: GhStub) -> int:
         (-5, 3, 3, None),  # a clock that was wrong
         (None, 3, 60, FIRST),
         ("not a time", 3, 60, FIRST),
+        ("2026-12-01T00:00:00", 3, 60, FIRST),  # no zone
     ],
 )
 def test_sync_looks_back_to_its_last_good_run(board: GhStub, ago, days, back, note):
@@ -613,6 +614,87 @@ def test_sync_counts_a_failing_repo_and_goes_on(board: GhStub):
     proc = run(board, "sync")
     assert proc.returncode == 1
     assert "failed 1" in proc.stdout and "a: the repo has disabled issues" in proc.stdout
+
+
+# As gh prints them: Go's network errors, gh's own words for no connection, GitHub's own outage.
+API = 'Post "https://api.github.com/graphql": '
+OFFLINE = [
+    f"{API}dial tcp 48.202.248.39:443: connect: network is unreachable",
+    f"{API}dial tcp 48.202.248.39:443: i/o timeout",
+    'Get "https://api.github.com/user": dial tcp: lookup api.github.com: no such host',
+    f"{API}net/http: TLS handshake timeout",
+    f"{API}read tcp 10.0.0.2:5->48.202.248.39:443: read: connection reset by peer",
+    "error connecting to api.github.com",
+    "non-200 OK status code: 502 Bad Gateway body: ",
+    "HTTP 503: Service Unavailable (https://api.github.com/graphql)",
+    "gh: Server Error (HTTP 502)",
+]
+
+
+@pytest.mark.parametrize("why", OFFLINE)
+def test_a_lost_connection_is_told_from_a_refusal(pb, why):
+    budget = pb.Budget(1)
+    assert isinstance(pb.refusal(why + "\n", {}, budget), pb.Unreachable)
+    for refused in ("HTTP 404: Not Found", "HTTP 401: Bad credentials", "issue 502 not found",
+                    "the repo has disabled issues", "HTTP 422: title: dial tcp"):  # fmt: skip
+        assert not isinstance(pb.refusal(refused, {}, budget), pb.Unreachable), refused
+    assert isinstance(pb.refusal(why, {"retry-after": "5"}, budget), pb.RateLimited)
+
+
+@pytest.mark.parametrize(
+    ("ago", "why", "code"),
+    [
+        (20, OFFLINE[0], 0),  # the next run catches up
+        (59, OFFLINE[0], 0),
+        (61, OFFLINE[0], 1),  # it lasts
+        (None, OFFLINE[0], 1),  # no sync ever worked
+        (-30, OFFLINE[0], 1),  # a time that has not come says nothing
+        (20, "the repo has disabled issues", 1),
+    ],
+)
+@pytest.mark.parametrize("call", ["issue", "repo"])  # one repo's listing, or the first call of all
+def test_a_lost_connection_fails_the_sync_only_when_it_lasts(board: GhStub, ago, why, code, call):
+    if ago is not None:
+        last_sync(board, dt.datetime.now(dt.UTC) - dt.timedelta(minutes=ago))
+        old = last_file(board).read_text()
+    lost = {"match": [call, "list"], "stderr": f"{why}\n", "exit": 1}
+    board.rules([lost, *techne_rules(), *board_rules()])
+    proc = run(board, "sync")
+    assert proc.returncode == code, proc.stdout + proc.stderr
+    assert why in proc.stdout + proc.stderr  # said either way
+    if ago is not None:
+        assert last_file(board).read_text() == old  # so the next run looks back past this one
+
+
+def test_a_write_that_lost_the_connection_is_left_to_the_next_run(board: GhStub):
+    last_sync(board, dt.datetime.now(dt.UTC))
+    rows = techne_rules(merged_prs=[("pull", 1), ("pull", 2)])
+    nodes = [node("In PR", "PVTI_1"), node("In PR", "PVTI_2")]
+    lost, no = ({"match": ["api", "graphql", f"item=PVTI_{n}"], "exit": 1, "stderr": f"{why}\n"}
+                for n, why in ((1, OFFLINE[0]), (2, "no")))  # fmt: skip
+    for bad, code in (([lost], 0), ([lost, no], 1)):
+        board.rules([*rows, membership(nodes, "N_1", done_from=1), *bad, *board_rules()])
+        proc = run(board, "sync")
+        assert proc.returncode == code and f"failed {len(bad)}" in proc.stdout, proc.stdout
+
+
+def test_a_repo_that_lost_the_connection_is_read_once_more(board: GhStub):
+    lost = {"match": ["issue", "list"], "stderr": f"{OFFLINE[0]}\n", "exit": 1}
+    board.rules([lost, *techne_rules(), *board_rules()])
+    run(board, "sync")
+    assert sum(a[:2] == ["issue", "list"] for a in board.argvs()) == 2
+    board.rules([{**lost, "stderr": "no\n"}, *techne_rules(), *board_rules()])
+    before = len(board.argvs())
+    run(board, "sync")
+    assert sum(a[:2] == ["issue", "list"] for a in board.argvs()[before:]) == 1
+
+
+@pytest.mark.parametrize("command", [["show"], ["idea", "a thought"]])
+def test_only_a_sync_forgives_a_lost_connection(board: GhStub, command: list[str]):
+    last_sync(board, dt.datetime.now(dt.UTC))
+    board.rules([{"match": ["api"], "stderr": f"{OFFLINE[0]}\n", "exit": 1},
+                 {"match": ["project"], "stderr": f"{OFFLINE[0]}\n", "exit": 1}])  # fmt: skip
+    assert run(board, *command).returncode == 1
 
 
 def test_idea_adds_a_draft_as_idea(board: GhStub):

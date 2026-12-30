@@ -54,5 +54,5 @@ Answer "what state is X in" from `show`. When a deploy just happened, run `live`
 
 - `board: no [board] table`: the board is not configured; offer `init`.
 - `board has no Status option 'X'`: the Status field lost an option; run `init` again.
-- A failed `sync` line names the repo or URL and gh's reason; the rest of the sync still ran. When GitHub refuses for a rate limit, `sync` stops there, exits 1 and says how long to wait; run it again after that, not before. It also stops when five writes in a row fail for the same reason.
+- A failed `sync` line names the repo or URL and gh's reason; the rest of the sync still ran. A repo that lost the connection is read once more, and what still failed waits for the next run: `sync` exits 0 for that while the last good sync is under an hour old. When GitHub refuses for a rate limit, `sync` stops there, exits 1 and says how long to wait; run it again after that, not before. It also stops when five writes in a row fail for the same reason.
 - `stopped at N rows`: a listing was cut off, so that repo is skipped rather than half read; with `sync`, a smaller `--days` shortens it, unless the sync is catching up to its last good run.

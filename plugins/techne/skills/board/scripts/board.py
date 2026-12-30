@@ -44,6 +44,7 @@ RUN_SECONDS = 120.0
 WRITES_PER_RUN = 80
 SAME_FAILURES = 5  # GitHub does not list its refusals: this many of one in a row end the writing
 MOST_DAYS = 60  # how far a sync looks back to its last good run
+QUIET = dt.timedelta(hours=1)  # how long a lost connection is no failure: four runs of the timer
 LONG_SECONDS = 1200.0  # a sync, or a read of the whole board: 500 pages when it is full
 BOARD_PAGE = f"""
 query($project: ID!, $after: String) {{
@@ -211,6 +212,15 @@ def last_sync_file(board: pb.Board) -> Path:
     return Path(base) / "techne" / f"board-{board.owner.lower()}-{board.number}-last-sync"
 
 
+def last_sync(board: pb.Board) -> dt.datetime | None:
+    """When the last good sync was, or None: none yet, or not a time with a zone."""
+    try:
+        last = dt.datetime.fromisoformat(last_sync_file(board).read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    return last if last.tzinfo else None
+
+
 def look_back(board: pb.Board, days: int, now: dt.datetime) -> tuple[dt.datetime, str | None]:
     """The time a sync looks back to, and what to say about it: DAYS ago, or the last sync that
     finished when that is longer ago, so changes made while syncs failed are caught up. It goes
@@ -218,13 +228,19 @@ def look_back(board: pb.Board, days: int, now: dt.datetime) -> tuple[dt.datetime
     asked = now - dt.timedelta(days=days)
     most = min(asked, now - dt.timedelta(days=MOST_DAYS))
     back = f"looked back {(now - most).days} days"
-    try:
-        last = dt.datetime.fromisoformat(last_sync_file(board).read_text(encoding="utf-8").strip())
-        if last < most:
-            return most, f"the last good sync was {(now - last).days} days ago: {back}"
-        return min(asked, last), None
-    except (OSError, ValueError, TypeError):  # none yet, or not a time with a zone
+    last = last_sync(board)
+    if last is None:
         return most, f"no earlier good sync on record: {back}"
+    if last < most:
+        return most, f"the last good sync was {(now - last).days} days ago: {back}"
+    return min(asked, last), None
+
+
+def synced_lately(board: pb.Board) -> bool:
+    """Whether a sync finished within QUIET. The next one looks back past a lost connection, so
+    until then it is no failure."""
+    last = last_sync(board)
+    return last is not None and dt.timedelta(0) <= dt.datetime.now(dt.UTC) - last <= QUIET
 
 
 def record_sync(board: pb.Board, now: dt.datetime) -> None:
@@ -276,11 +292,11 @@ def cmd_show(board: pb.Board, _args: argparse.Namespace) -> int:
 
 def write_all(
     board: pb.Board, ids: pb.BoardIds, actions: list[tuple[Found, str | None]], budget: pb.Budget
-) -> tuple[dict[str, int], list[str], int]:
-    """Do ACTIONS, moves before adds. Returns (how many of each were done, the failures, how many
-    were left for the next run)."""
+) -> tuple[dict[str, int], list[tuple[str, pb.BoardError]], int]:
+    """Do ACTIONS, moves before adds. Returns (how many of each were done, each URL that failed
+    with its error, how many were left for the next run)."""
     done = {"add": 0, "move": 0}
-    failures: list[str] = []
+    failures: list[tuple[str, pb.BoardError]] = []
     writes = tried = same = 0
     before = ""
     for row, item_id in sorted(actions, key=lambda action: action[1] is None):
@@ -292,7 +308,7 @@ def write_all(
             item = pb.add_node(ids, row.id, budget) if item_id is None else item_id
             pb.set_status(board, item, row.status, budget, ids)
         except pb.BoardError as exc:
-            failures.append(f"{row.url}: {exc}")
+            failures.append((row.url, exc))
             same = same + 1 if str(exc) == before else 1
             before = str(exc)
             # GitHub may ban a client that goes on.
@@ -311,14 +327,26 @@ def cmd_sync(board: pb.Board, args: argparse.Namespace) -> int:
     since = start.date().isoformat()
     repos = recent_repos(board.owner, start, budget)
     found: list[Found] = []
-    failures: list[str] = []
-    for name, issues in repos:
+    refused: list[str] = []
+    lost: dict[str, tuple[bool, pb.Unreachable]] = {}
+
+    def read(name: str, issues: bool) -> None:
         try:
-            found += repo_found(f"{board.owner}/{name}", issues, since, budget)
+            found.extend(repo_found(f"{board.owner}/{name}", issues, since, budget))
+            lost.pop(name, None)
         except pb.RateLimited:
             raise
+        except pb.Unreachable as exc:
+            lost[name] = (issues, exc)
         except (pb.BoardError, ValueError, KeyError) as exc:
-            failures.append(f"{name}: {exc}")
+            lost.pop(name, None)
+            refused.append(f"{name}: {exc}")
+
+    for name, issues in repos:
+        read(name, issues)
+    for name, (issues, _) in list(lost.items()):  # once more: most outages are seconds long
+        read(name, issues)
+    offline = [f"{name}: {exc}" for name, (_, exc) in lost.items()]
     # Ask about the items found, not for the whole board: its size then costs nothing, and an
     # item is absent only when GitHub says so, under a project ID read for this run.
     ids = pb.board_ids(board, budget, refresh=True)
@@ -327,16 +355,18 @@ def cmd_sync(board: pb.Board, args: argparse.Namespace) -> int:
     )
     actions, counts = plan_sync(on_board, found, open_ids)
     done, failed, left = write_all(board, ids, actions, budget)
-    failures += failed
-    if not failures and not left:
+    for url, exc in failed:
+        (offline if isinstance(exc, pb.Unreachable) else refused).append(f"{url}: {exc}")
+    if not refused and not offline and not left:
         try:
             record_sync(board, now)
         except OSError as exc:
-            failures.append(f"could not record this run, so the next looks back further: {exc}")
+            refused.append(f"could not record this run, so the next looks back further: {exc}")
     print(
         f"sync: {len(repos)} repo(s) pushed since {since}; "
         f"added {done['add']}, moved {done['move']}, unchanged {counts['unchanged']}, "
-        f"kept on Live {counts['live']}, archived {counts['archived']}, failed {len(failures)}"
+        f"kept on Live {counts['live']}, archived {counts['archived']}, "
+        f"failed {len(refused) + len(offline)}"
     )
     if note:
         print(f"  {note}")
@@ -347,9 +377,9 @@ def cmd_sync(board: pb.Board, args: argparse.Namespace) -> int:
             continue
         if row.id in on_board and on_board[row.id].archived:
             print(f"  archived but open {row.url}")
-    for line in failures:
+    for line in [*refused, *offline]:
         print(f"  failed {line}")
-    return 1 if failures else 0
+    return 1 if refused or (offline and not synced_lately(board)) else 0
 
 
 def cmd_idea(board: pb.Board, args: argparse.Namespace) -> int:
@@ -484,6 +514,7 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    board = None
     try:
         if args.command == "init":
             return cmd_init(args)
@@ -498,7 +529,8 @@ def main(argv: list[str] | None = None) -> int:
         return commands[args.command](board, args)
     except (pb.BoardError, ValueError, KeyError) as exc:
         print(f"board: {exc}", file=sys.stderr)
-        return 1
+        forgiven = args.command == "sync" and isinstance(exc, pb.Unreachable)
+        return 0 if forgiven and board and synced_lately(board) else 1
 
 
 if __name__ == "__main__":
