@@ -74,7 +74,7 @@ GIT_READS: dict[str, Collection[str]] = {
     "worktree": {"list"},
     "submodule": {"", "status", "summary"},
     "notes": {"", "list", "show"},
-    "reflog": {"", "show", "list", "exists"},
+    "reflog": {"", "show", "list", "exists", "HEAD"},
     "bisect": {"log", "view", "visualize"},
     "config": {"get", "list", "-l", "--list", "--get", "--get-all", "--get-regexp"},
     "symbolic-ref": {""},
@@ -97,15 +97,21 @@ GIT_BESIDE: dict[str, set[str]] = {
     "add": {"-A", "-u", "-v", "-f", "--all", "--update"},
 }  # fmt: skip
 # Of all these, the ones whose value may be the next word.
-GIT_VALUE = {"--sort", "--format", "-f", "--file", "--blob", "--type", "--default", "-e", "-n"}
+GIT_VALUE = {
+    "branch": {"--sort", "--format"},
+    "tag": {"--sort", "--format"},
+    "config": {"-f", "--file", "--blob", "--type", "--default"},
+    "clean": {"-e"},
+    "reflog": {"-n", "--max-count", "--date", "--format"},
+}
 # With one word (`git config user.name`) these read it, with two they write.
 GIT_ONE_WORD = {"config", "symbolic-ref"}
-# With one of these `git diff` is a check.
-GIT_DIFF_CHECKS = {"--check", "--exit-code", "--quiet"}
+# With one of these `git diff` and its kin are a check; --check makes one of log and show too.
+GIT_DIFF_CHECKS = {"--check", "--exit-code", "--quiet", "--no-index"}
 # The gh commands that only read, by their first or their second word; `gh api` reads unless one
 # of the options after it sends something.
 GH_READS = {
-    "", "search", "status", "help", "version", "completion", "list", "view", "diff", "get",
+    "", "search", "status", "help", "version", "completion", "list", "ls", "view", "diff", "get",
     "token", "item-list", "field-list",
 }  # fmt: skip
 GH_API_SENDS = ("-X", "--method", "-f", "--raw-field", "-F", "--field", "--input")
@@ -122,30 +128,33 @@ def git_reads(sub: str, args: list[str]) -> bool:
     """Whether `git SUB ARGS` only reads, so its failure stops nothing."""
     if HELP & set(args):
         return True
-    if sub not in GIT_READS or (sub == "diff" and GIT_DIFF_CHECKS & set(args)):
+    checks = GIT_DIFF_CHECKS if sub.startswith("diff") else {"--check"}
+    if sub not in GIT_READS or checks & set(args):
         return False
     reads = GIT_READS[sub]
     if not reads:
         return True
     options: list[str] = []
-    words: list[str] = []
+    words = 0
     rest = iter(args)
     for arg in rest:
-        if arg.startswith("--"):
+        if arg == "--":
+            words += len([*rest])
+        elif arg.startswith("--"):
             options.append(arg.partition("=")[0])
         elif arg.startswith("-"):
             options += [f"-{c}" for c in arg[1:] if c.isalpha()]
+        elif arg in reads and not options:
+            return True  # a subcommand: what follows is its own
         else:
-            words.append(arg)
-        if words and not options:
-            break  # a subcommand, or a name to make: what follows is its own
-        if arg in GIT_VALUE:
+            words += 1
+        if arg in GIT_VALUE.get(sub, ()):
             next(rest, None)
     if not all(o in reads or o in GIT_BESIDE.get(sub, ()) for o in options):
         return False
-    if any(o in reads for o in options) or (words or [""])[0] in reads:
+    if any(o in reads for o in options) or (not words and "" in reads):
         return True
-    return sub in GIT_ONE_WORD and len(words) == 1 and not [*rest]
+    return sub in GIT_ONE_WORD and words == 1
 
 
 def gh_reads(words: list[str], argv: list[str]) -> bool:
@@ -451,6 +460,11 @@ class World:
     last_failed = False  # and what `$?` tells
     failed = False  # whether FAILS ran
     stopped = ""  # the `exit` or `return` that ended the line, subshell or function at hand
+    # Whether the command at hand surely runs, and whether the and-or list at hand has met FAILS or
+    # a test that reads() can judge. Any other command is only taken to succeed, so an `exit` that
+    # hangs on one (`[ -z "$1" ] && exit 1`), or in an arm of an `if` or `case`, ends nothing.
+    sure = True
+    known = False
     ran: set[tuple[tuple[str, str], Simple]]  # the gates run after it, in a world of when()'s
 
     def __init__(self, tick: Callable[[], None]) -> None:
@@ -458,17 +472,12 @@ class World:
         self.functions: dict[str, Block] = {}
         self.calls: list[str] = []
         self.saved: dict[str, bool] = {}  # variables that hold such a status
-        # Each `exit` and `return` the line reaches when the pipe loses the status. Whether one
-        # runs often hangs on a test this cannot judge, so only one that the kept status alone
-        # reaches ends anything.
-        self.exits: set[Simple] = set()
 
     def when(self, fails: Simple, kept: bool) -> World:
         """This world so far, with FAILS failing from here on."""
         new = copy.copy(self)
         new.fails, new.kept, new.ran = fails, kept, set()
         new.functions, new.saved = dict(self.functions), dict(self.saved)
-        new.exits = set()
         return new
 
     def state(self) -> tuple[object, ...]:
@@ -476,13 +485,19 @@ class World:
         status = (self.pipefail, self.member_failed, self.last_failed, self.stopped)
         return *status, self.functions, self.saved
 
-    def run_list(self, items: List) -> bool:
-        """Run a list; whether its last command succeeded."""
+    def run_list(self, items: List, arm: bool = False) -> bool:
+        """Run a list; whether its last command succeeded. ARM: it may not run at all."""
         ok = True
+        outer = self.sure
+        sure = outer and not arm
         for and_or in items:
+            before, self.known = self.known, False
             for join, pipeline in and_or:
                 if not self.stopped and (not join or ok == (join == "&&")):
+                    self.sure = self.known if join else sure
                     ok = self.pipeline(pipeline)
+            self.known |= before
+        self.sure = outer
         return ok
 
     def pipeline(self, pipeline: Pipeline) -> bool:
@@ -508,9 +523,16 @@ class World:
 
     def block(self, block: Block) -> bool:
         on = self.pipefail
-        oks = [self.run_list(items) for items in block.lists]
+        arms = len(block.lists) > 1  # of an `if` or `case`, or the body of a loop
+        oks, stops = [], [""]
+        for items in block.lists:
+            oks.append(self.run_list(items, arms))
+            stops.append(self.stopped)
+            self.stopped = ""
         if block.subshell:
-            self.pipefail, self.stopped = on, ""
+            self.pipefail = on
+        else:
+            self.stopped = max(stops)
         return all(oks)
 
     def save(self, words: list[str]) -> None:
@@ -526,17 +548,16 @@ class World:
 
     def stop(self, simple: Simple) -> bool:
         """Run an `exit` or `return` that names no status of a pipe."""
-        if not self.kept:
-            self.exits.add(simple)
-        elif simple not in self.exits:
-            self.stopped = simple.name
+        if not self.sure or (simple.name == "return" and not self.calls):
+            return True
+        self.stopped = simple.name
         return simple.argv[1:] == ["0"]
 
     def simple(self, simple: Simple) -> bool:
         self.tick()
         inner = [self.block(b) for b in simple.subs]
         if simple is self.fails:
-            self.failed = True
+            self.failed = self.known = True
             return False
         if simple.assigns:
             self.save(simple.words)
@@ -551,6 +572,7 @@ class World:
             stopped = self.stop(simple)
             return stopped if verdict is None else verdict
         if verdict is not None:
+            self.known = True
             return verdict
         if simple.name in self.functions and simple.name not in self.calls:
             self.calls.append(simple.name)
@@ -577,7 +599,6 @@ def hidden(text: str) -> dict[tuple[str, str], str]:
             if not (check.piped and check.may_check):
                 continue
             lost, kept = (before.when(check, keeps) for keeps in (False, True))
-            kept.exits = lost.exits
             for later in whole[k:]:
                 lost.run_list([later])
                 kept.run_list([later])

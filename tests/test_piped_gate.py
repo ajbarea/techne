@@ -34,7 +34,10 @@ ACTS = [
       "|git config --global a.b c|git config --type bool a.b true|git symbolic-ref HEAD x"
       "|git symbolic-ref -d x|git clean -fd|git add -u|git tag -d x|git branch -f x y"
       "|git config --edit|git branch -d -r x|git branch -r x -d|git stash -u"
-      "|git reflog delete x").split("|"),
+      "|git reflog delete x|git reflog expire --all|git show --check|git log --check -1"
+      "|git diff-index --check HEAD|git diff-index --exit-code HEAD|git diff --no-index a b"
+      "|git clean -f -d|git config a.b c --local|git config a.b -- c"
+      "|git config a.b --unset").split("|"),
     *("gh pr create|gh pr ready 3|gh pr merge 3|gh pr checks 3|gh pr edit 3|gh run watch 3"
       "|gh run view 3 --exit-status|gh run rerun 3|gh issue close 3|gh made up|gh pr"
       "|gh api -X POST a/b|gh api -XPOST a/b|gh api a/b -f c=d|gh api a/b --input f"
@@ -48,14 +51,18 @@ READS = [
       "|git stash show -p|git worktree list|git submodule|git submodule status|git notes show"
       "|git reflog|git reflog show|git bisect log|git config --get a.b|git config get a.b"
       "|git branch --sort -committerdate|git tag --sort -v:refname|git tag -l --sort -x|git tag -n1"
-      "|git branch -avv|git branch -a --no-color|git branch --no-color|git config user.name"
+      "|git branch -avv|git branch --format|git branch -a --no-color|git branch --no-color"
+      "|git config user.name|git config -- a.b"
       "|git config --global --get a.b|git config --global a.b|git config --list --show-origin"
       "|git config --type=bool --get a.b|git config --type bool a.b|git config -f x a.b"
       "|git reflog -5|git reflog --date=iso -n 3|git symbolic-ref HEAD|git clean -nd"
       "|git symbolic-ref --short HEAD"
+      "|git clean -f -n|git clean -e -f -n|git clean -nd -- a|git add . -n|git add . --dry-run"
+      "|git reflog HEAD|git config a.b --local|git show --quiet x|git stash list --all"
       "|git clean -nfdx|git clean --dry-run|git add -n .|git add -An|git tag --no-merged x"
       "|git add --help|git commit -h|git -C . log|git ls-files x|git rev-parse HEAD").split("|"),
-    *("gh pr list|gh pr view 3|gh pr diff 3|gh pr status|gh run list|gh run view 3|gh search prs x"
+    *("gh pr list|gh pr ls|gh pr view 3|gh pr diff 3|gh pr status|gh run list|gh run view 3"
+      "|gh search prs x"
       "|gh api a/b|gh api a/b --jq .x|gh api -X GET a/b -f c=d|gh api -XGET a/b -f c=d"
       "|gh api --method=GET a/b -f c=d|gh auth status|gh --version|gh"
       "|gh api graphql -f query={x}|gh pr create --help|gh config get x").split("|"),
@@ -186,12 +193,40 @@ HIDDEN = [
     "f() { check | tail || return 1; }; f && git commit -m x",
     "f() { check | tail || return 1; git add a; }; f; f && git commit -m x",
     "f() { check | tail || exit 1; }; f; git commit -m x",
+    "f() { check | tail; }; f || exit 1; git commit -m x",
+    "{ echo a; check | tail; } || { echo failed; exit 1; }; git commit -m x",
     "for f in a b; do check $f | tail -1 || exit 1; done; git push",
     "(check | tail || exit 1; true) && git commit -m x",
     "check | tail || exit 0; git commit -m x",
     "(check | tail; exit $?) && git commit -m x",
     "[ -z a ] && exit 1; check | tail && git commit -m x",
     "check | tail && { [ -z a ] && exit 1; git commit -m x; }",
+    "run() {\n if check | tail -3; then\n  echo ok\n else\n  return 1\n fi\n}\n"
+    "run && git commit -m x",
+    "if check | tail; then echo ok; else echo bad; exit 1; fi && git commit -m x",
+    "for t in a b; do if check $t | tail -1; then echo ok; else exit 1; fi; done "
+    "&& git commit -m x",
+    "f() { check | tail; if [ $? -eq 0 ]; then return 0; else return 1; fi; }; f "
+    "&& git commit -m x",
+    "f() { case $1 in a) check | tail ;; *) echo usage; return 1 ;; esac; }; f a "
+    "&& git commit -m x",
+    "f() { if [ -f a ]; then check | tail; else return 1; fi; }; f && git commit -m x",
+    "die() { echo $1; exit 1; }\nmain() {\n [ -z a ] && die usage\n check | tail -3 || die failed\n"
+    " git commit -m x\n}\nmain",
+    "die() { exit 1; }; for t in a b; do [ -z a ] && die; check $t | tail || die; done; "
+    "git commit -m x",
+    "try() { for i in 1 2; do check | tail -3 && return 0; done; return 1; }; try "
+    "&& git commit -m x",
+    "if true; then check | tail || exit 1; fi; git commit -m x",
+    "[ -f a ] && { check | tail || exit 1; }; git commit -m x",
+    "check | tail && echo ok || exit 1; git commit -m x",
+    "check | tail || { [ -f a ] && echo a; exit 1; }; git commit -m x",
+    "check | tail && flock lock git commit -m x",
+    "function f { check | tail && git push; }; f",
+    "check | tail && flock lock gh pr merge 3",
+    "check | tail && flock lock git push",
+    "if [ -z a ]; then exit 1; fi; check | tail && git commit -m x",
+    "case a in b) exit 1 ;; esac; check | tail && git commit -m x",
     "args=()\ncheck | tail && git commit -m x",
     "check | tail; export rc=$?; [ $rc -eq 0 ] && git commit -m x",
     "check | tail; rc=$?; export rc; [ $rc -eq 0 ] && git commit -m x",
@@ -247,6 +282,14 @@ SEEN = [
     "check | tail; [ -z a ] && exit 1; git commit -m x",
     "check | tail; if [ -z a ]; then exit 1; fi; git commit -m x",
     "(check | tail || exit 1); git commit -m x",
+    "if [ -f a ]; then check | tail || exit 1; else git commit -m x; fi",
+    "case b in a) check | tail || exit 1 ;; b) git commit -m x ;; esac",
+    "check | tail || return 1; git commit -m x",
+    "check | tail; [ ${PIPESTATUS[0]} -eq 0 ] || { echo bad; exit 1; }; git commit -m x",
+    "f() { check | tail; [ ${PIPESTATUS[0]} -eq 0 ] || return 1; }; f && git commit -m x",
+    "f() { check | tail; return ${PIPESTATUS[0]}; }; f && git commit -m x",
+    "f() { return 1; }; f; check | tail; git commit -m x",
+    "exit 0; check | tail && git commit -m x",
     "(check | tail || exit 0) && git commit -m x",
     "{ check | tail || exit 1; } | cat; git commit -m x",
     "f() { check | tail || return 1; }; f; git commit -m x",
@@ -426,9 +469,11 @@ def test_an_alias_of_commit_is_a_commit(repo):
     assert denied(run_hook("check | tail && git ci -m x", repo, on=[PIPED]))
 
 
-def test_the_message_names_the_check_and_the_write(repo):
-    reason = denied(run_hook("make test | tail -3 && git push", repo, on=[PIPED]))
-    assert reason and "`git push`" in reason and "`make test`" in reason
+@pytest.mark.parametrize("write", ["git push", "flock lock git push"])
+def test_the_message_names_the_check_and_the_write_once(repo, write):
+    reason = denied(run_hook(f"make test | tail -3 && {write}", repo, on=[PIPED]))
+    assert reason and reason.count("`git push` would run even when `make test` fails") == 1
+    assert reason.count("exit status") == 1
 
 
 def test_a_line_bash_rejects_is_read_on_a_rough_split(repo):
@@ -440,6 +485,9 @@ def test_the_option_and_the_repo_switch_turn_it_off(repo):
     assert run_hook(line, repo, on=[]) is None
     _git(repo, "config", "phylax.blockPipedGate", "false")
     assert run_hook(line, repo, on=[PIPED]) is None
+    _git(repo, "init", "-q", "other")
+    assert denied(run_hook(line, repo / "other", on=[PIPED]))
+    assert run_hook(f"cd {repo} && {line}", repo / "other", on=[PIPED]) is None
 
 
 PIECE = "make a | tail; "

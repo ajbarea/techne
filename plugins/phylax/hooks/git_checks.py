@@ -1186,6 +1186,8 @@ class Guards:
         self.hooked = False
         # piped_gate.hidden(): the commands a check's lost status lets run, and that check.
         self.hidden: dict[tuple[str, str], str] = {}
+        # Those of them that `run` came across: it does not see one after `flock FILE`, say.
+        self.gated: set[tuple[str, str]] = set()
         self.verdict = Verdict()
         self._repo_off: dict[tuple[str, tuple[str, ...]], set[str]] = {}
 
@@ -1517,6 +1519,7 @@ class Guards:
     def check_piped_gate(
         self, gate: tuple[str, str], shown: str, cmd: Command, local: bool = True
     ) -> None:
+        self.gated.add(gate)
         check = self.hidden.get(gate)
         if check is None or not self.enabled(PIPED, cmd, local):
             return
@@ -2154,6 +2157,9 @@ def check(data: dict, raw: str) -> int:
 
             guards.hidden = piped_gate.hidden(stripped)
         guards.run(split_subcommands(tokens), cwd)
+        for kind, sub in [("git", "commit"), ("git", "push"), ("gh", "pr merge")]:
+            if (kind, sub) not in guards.gated:
+                guards.check_piped_gate((kind, sub), f"{kind} {sub}", Command(cwd))
         # The tokens above end a quote at the next one, also at one inside its own `$(...)`, so
         # this guard reads the line again. It need not when no git command can skip a hook. The
         # words tell of one the loop above does not see (in a function, after `flock FILE`).
