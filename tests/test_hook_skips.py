@@ -138,6 +138,9 @@ SKIPS = [
     "mkdir ../fresh && git config core.hooksPath ../fresh && git commit -m x",
     "git config core.hooksPath ../samples && git commit -m x",
     "D=$(mktemp -d); git -c core.hooksPath=$D commit -m x",
+    "git config core.hooksPath ../plain && git commit -m x",
+    "git config core.hooksPath /dev/null && git commit -m x >/dev/null 2>&1",
+    "mkdir ../fresh && chmod 755 ../fresh && git config core.hooksPath ../fresh && git commit -m x",
 ]
 RUNS = [
     "git commit -m '--no-verify is banned'",
@@ -159,16 +162,11 @@ RUNS = [
     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=me git commit -m x",
     "git config core.hooksPath ../good && git commit -m x",
     "git config core.hooksPath .git/hooks && git commit -m x",
-    "mkdir .new && cp ../good/* .new && cat ../good/pre-commit >.new/pre-commit && "
-    "chmod +x .new/pre-commit && git config core.hooksPath .new && git commit -m x",
     "chmod +x ../plain/* && git config core.hooksPath ../plain && git commit -m x",
     "chmod -R +x ../plain; git config core.hooksPath ../plain; git commit -m x",
     "git config core.hooksPath ../plain && chmod +x ../plain/pre-commit && git commit -m x",
-    "mkdir -p .new && cp ../good/pre-commit .new/ && git config core.hooksPath .new && "
-    "git commit -m x",
-    "cp -r ../good .new && git config core.hooksPath .new && git commit -m x",
-    "install -D -m 755 ../good/pre-commit .new/pre-commit; git config core.hooksPath .new; "
-    "git commit -m x",
+    'mkdir sub && cp -r ../good sub/hk && cd sub && git config core.hooksPath "$(pwd)/../../good"'
+    " && git commit -m x",
     'git config core.hooksPath "$(git rev-parse --show-toplevel)/../good" && git commit -m x',
     'git config core.hooksPath "$(pwd)/../good" && git commit -m x',
     "HUSKY=1 git commit -m x",
@@ -269,6 +267,12 @@ def test_a_folder_that_cannot_be_named_is_refused_as_unknown(world):
 )
 def test_a_folder_made_in_the_same_line_is_no_skip(world, command):
     assert refused(world, command) is None
+
+
+def test_a_folder_the_line_still_has_to_fill_is_refused_with_the_way_out(world):
+    command = "mkdir .new && cp ../good/pre-commit .new/ && git config core.hooksPath .new"
+    reason = refused(world, command)
+    assert reason and "in a call of its own" in reason
 
 
 def test_a_worktree_added_without_the_hooks_is_refused(world):

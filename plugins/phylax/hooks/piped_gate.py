@@ -38,7 +38,6 @@ SHOWS = READERS | {
 # git commands that write or check; any other only shows (`git log | head`).
 GIT_ACTS = {
     "commit", "push", "pull", "merge", "rebase", "am", "cherry-pick", "revert", "apply", "fsck",
-    "verify-commit", "verify-tag", "bisect",
 }  # fmt: skip
 GIT_DIFF_CHECKS = {"--check", "--exit-code", "--quiet"}
 # gh commands whose exit status is a verdict; any other only shows.
@@ -79,19 +78,23 @@ class Simple(Node):
             self.gate = None if NO_WRITE & set(self.argv) else ("gh", " ".join(words))
             self.may_check = tuple(words) in GH_CHECKS or "--exit-status" in self.argv
 
-    def reads(self, saved: dict[str, bool], last: bool) -> bool | None:
-        """The verdict of a test of `PIPESTATUS` (LAST: whether a member failed) or of a variable
-        that SAVED it; None for any other command, one that only prints it included."""
-        arithmetic = self.name.startswith("PIPESTATUS") or self.name in saved
-        if self.name not in TESTS and not arithmetic:
+    def reads(self, saved: dict[str, bool], pipe: bool, last: bool) -> bool | None:
+        """The verdict of a test of `PIPESTATUS` (PIPE: whether a member failed), of `$?` (LAST:
+        whether the pipeline did) or of a variable that SAVED one; None for any other command,
+        one that only prints it included."""
+        bare = self.name.strip("${}")  # the first word in `(( rc == 0 ))`
+        if self.name not in TESTS and not (
+            bare == "?" or bare in saved or bare.startswith("PIPESTATUS")
+        ):
             return None
         text = " ".join(self.words)
-        failed = last if "PIPESTATUS" in text else None
-        for name in VAR_RE.findall(text) + ([("", self.name)] if arithmetic else []):
-            failed = saved.get(name[0] or name[1], failed)
-        if failed is None:
+        failed = [
+            saved[n] for m in VAR_RE.findall(f"${bare} {text}") if (n := m[0] or m[1]) in saved
+        ]
+        failed += [pipe] if "PIPESTATUS" in text else [last] if "$?" in text else []
+        if not failed:
             return None
-        return failed == any(w in {"-ne", "!=", "-gt"} for w in self.words)
+        return failed[0] == any(w in {"-ne", "!=", "-gt"} for w in self.words)
 
     def pipefail(self) -> bool | None:
         """Whether this command turns pipefail on or off, None when it does neither."""
@@ -289,9 +292,10 @@ class World:
         self.pipefail = False
         self.failed = False  # whether FAILS ran
         self.member_failed = False  # in the pipeline before, what PIPESTATUS tells
+        self.last_failed = False  # and what `$?` tells
         self.functions: dict[str, Block] = {}
         self.calls: list[str] = []
-        self.saved: dict[str, bool] = {}  # variables that hold a PIPESTATUS: whether it failed
+        self.saved: dict[str, bool] = {}  # variables that hold such a status
         self.ran: list[Simple] = []  # the git and gh commands run after it
 
     def run_list(self, items: List) -> bool:
@@ -313,7 +317,8 @@ class World:
                 self.pipefail = on  # each member runs in a subshell
         self.member_failed = not all(oks)
         ok = all(oks) if on or self.kept else oks[-1]
-        return ok != pipeline.negated
+        self.last_failed = ok == pipeline.negated
+        return not self.last_failed
 
     def node(self, node: Node) -> bool:
         if isinstance(node, Simple):
@@ -339,12 +344,14 @@ class World:
                 self.saved.pop(name, None)
                 if "PIPESTATUS" in value:
                     self.saved[name] = self.member_failed
+                elif "$?" in value:
+                    self.saved[name] = self.last_failed
             # `x=$(...)` has the status of its last substitution
             return inner[-1] if inner else True
         turns = simple.pipefail()
         if turns is not None:
             self.pipefail = turns
-        verdict = simple.reads(self.saved, self.member_failed)
+        verdict = simple.reads(self.saved, self.member_failed, self.last_failed)
         if verdict is not None:
             return verdict
         if simple.name in self.functions and simple.name not in self.calls:

@@ -129,7 +129,7 @@ SWITCHES = {
 }
 HOOKS_PATH = "core.hookspath"
 # What `git config core.hooksPath` often names the repo's own folder with.
-TOP_CODE = ("$(git rev-parse --show-toplevel)", "$(pwd)")
+TOP_CODE = "$(git rev-parse --show-toplevel)"
 # `git config` options that take the next word as their value, and those that set nothing here:
 # they read, remove, or work on a file named in the command.
 CONFIG_VALUE = {"-t", "--type", "--default", "--comment", "--value", "--url"}
@@ -214,11 +214,13 @@ def config_sets(args: list[str]) -> str | None:
     return words[1]
 
 
-def holds_hook(folder: str) -> bool:
-    """Whether FOLDER has a file git would run as a hook: executable, and no `.sample`."""
+def holds_hook(folder: str, chmods: bool = False) -> bool:
+    """Whether FOLDER has a file git would run as a hook: no `.sample`, and executable, or in a
+    line that CHMODS."""
     try:
         with os.scandir(folder) as entries:
-            return any("." not in e.name and e.is_file() and os.access(e, os.X_OK) for e in entries)
+            files = [e for e in entries if "." not in e.name and e.is_file()]
+            return any(chmods or os.access(e, os.X_OK) for e in files)
     except (OSError, ValueError):
         return False
 
@@ -278,34 +280,31 @@ def reason(
     top: Callable[[], Path],
     sets: dict[str, str],
     env: dict[str, str],
-    filled: set[str],
+    chmods: bool,
 ) -> str | None:
     """Why CMD skips the hooks of the repo, whose folder TOP finds, or None. SETS holds the
-    variables this command line hands git, ENV every variable known here, FILLED the words that
-    may name a file this line puts in place."""
+    variables this command line hands git, ENV every variable known here, CHMODS whether the
+    line runs a chmod."""
     if cmd.sub == "config":
         value = config_sets(cmd.args)
         if value is None:
             return None
         root = top()
-        for code in TOP_CODE:
-            value = value.replace(code, str(root))
+        value = value.replace(TOP_CODE, str(root)).replace("$(pwd)", env.get("PWD", "$(pwd)"))
         place = os.path.expanduser(expand(value, env, unknown=None))
         if "$" in place or "`" in place:
             return (
                 "core.hooksPath would point at a folder this check cannot know, which may hold no "
                 "hook. Name the folder as it is"
             )
-        folder = os.path.normpath(root / place)
         if not root.is_dir() and not os.path.isabs(place) and place:
             return None  # in a repo this line makes: what it holds cannot be seen yet
-        names = {os.path.normpath(root / os.path.expanduser(expand(w, env))) for w in filled}
-        fills = any(name == folder or name.startswith(folder + "/") for name in names)
-        folder = os.path.realpath(folder)
-        if place and (fills or holds_hook(folder) or folder == hooks_folder(cmd, root, [], {})):
+        folder = os.path.realpath(root / place)
+        if place and (holds_hook(folder, chmods) or folder == hooks_folder(cmd, root, [], {})):
             return None
         return (
-            f"core.hooksPath would point at {place!r}, which holds no hook, so git would run none"
+            f"core.hooksPath would point at {place!r}, which holds no hook, so git would run none; "
+            "put the hooks there in a call of its own first"
         )
     word = no_verify(cmd.sub, option_words(cmd.args, env))
     if word:

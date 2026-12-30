@@ -361,8 +361,6 @@ HOOKED = {
     "switch",
     "worktree",
 }
-# Commands that put nothing in the folder they name (`mkdir hooks` leaves it empty).
-FILLS_NOTHING = {"git", "gh", "mkdir", "rm", "rmdir", "cd", *READERS} - {"chmod"}
 
 
 def repo_key(key: str) -> str:
@@ -1153,8 +1151,8 @@ class Guards:
         self.sets: dict[str, str] = {}
         # piped_gate.hidden(): the commands a check's lost status lets run, and that check.
         self.hidden: dict[tuple[str, str], str] = {}
-        # The words that may name a file this line puts in place, in a hooks folder perhaps.
-        self.filled: set[str] = set()
+        # Whether some command of this line is a chmod, which may make a hook executable.
+        self.chmods = False
         self.verdict = Verdict()
         self._repo_off: dict[tuple[str, tuple[str, ...]], set[str]] = {}
 
@@ -1482,7 +1480,7 @@ class Guards:
         def top() -> Path:
             return (self.toplevel(cmd) if cmd.cwd.is_dir() else None) or cmd.cwd
 
-        why = hook_skips.reason(cmd, top, self.sets, env, self.filled)
+        why = hook_skips.reason(cmd, top, self.sets, env, self.chmods)
         if why and self.enabled(SKIPPED, cmd):
             self.verdict.deny(
                 SKIPPED,
@@ -1541,12 +1539,7 @@ class Guards:
                 if Path(tok).name in WRITERS:  # also inside `<(printf ...)`
                     self.writer_text += "\n" + "\n".join(groups[k][j + 1 :])
                     break
-            if name and name not in FILLS_NOTHING:
-                self.filled.update(argv[1:])
-            else:
-                words = groups[k]
-                into = [j + 1 for j in range(len(words) - 1) if words[j] in CREATE_REDIRECTS]
-                self.filled.update(words[j] for j in into)
+            self.chmods = self.chmods or name == "chmod"
         env = {**os.environ, "PWD": str(cwd)}
         # Each variable as written before its heredocs are filled in and its files read,
         # for the body check alone (`raw_value`); `env` holds what bash would.

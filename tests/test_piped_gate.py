@@ -16,6 +16,7 @@ from test_git_guards import _git, denied, run_hook
 
 PIPED = "block_piped_gate"
 WRITES = ("git commit", "git push", "gh pr merge", "gh -R o/r pr merge")
+ACTS = "commit push pull merge rebase am cherry-pick revert apply fsck".split()
 BIN = {
     "check": "#!/bin/sh\necho failed\nexit 1\n",
     "git": '#!/bin/sh\necho "git $*" >>"$CALLS"\n[ -z "$FAIL" ] || exit 1\n',
@@ -83,6 +84,11 @@ HIDDEN = [
     "FAIL=1 git diff --cached --check | tail && git commit -m x",
     "check | tail && echo ${PIPESTATUS[0]} && git commit -m x",
     "check | tail && git push; git push --tags",
+    "check | tail; rc=$?; [ $rc -eq 0 ] && git commit -m x",
+    "check | tail; [ $? -eq 0 ] && git commit -m x",
+    "check | tail; (( $? == 0 )) && git commit -m x",
+    "check | tail; rc=$?; (( $rc == 0 )) && git commit -m x",
+    "check | tail; [ $? -ne 0 ] || git push",
     "check | while read -r l; do echo $l; done && git commit -m x",
     "! check | tail || git commit -m x",
     "echo a && check | tail && [[ -d . && -d .. ]] && git commit -m x",
@@ -94,6 +100,9 @@ SEEN = [
     "check && git commit -m x",
     "check > out.log 2>&1; rc=$?; tail -3 out.log; [ $rc -eq 0 ] && git commit -m x",
     "check | tail; git commit -m x",
+    "check | tail; echo $?; git commit -m x",
+    "check | tail; true; [ $? -eq 0 ] && git commit -m x",
+    "check; rc=$?; ls | tail; [ $rc -eq 0 ] && git commit -m x",
     "check | tail\ngit commit -m x",
     "check | tail & git commit -m x",
     "set -o pipefail; check | tail && git commit -m x",
@@ -146,6 +155,11 @@ def test_pipefail_switched_off_again_is_refused(repo):
     line = "set -o pipefail; set +o pipefail; check | tail && git commit -m x"
     assert writes(repo, line)
     assert denied(run_hook(line, repo, on=[PIPED]))
+
+
+@pytest.mark.parametrize("sub", sorted(ACTS))
+def test_a_git_command_that_writes_counts_as_a_check(repo, sub):
+    assert denied(run_hook(f"git {sub} x | tail && git push", repo, on=[PIPED]))
 
 
 @pytest.mark.parametrize("write", ["git push --dry-run", "git push -n o x", "git commit --help"])
