@@ -787,8 +787,8 @@ def change_dir(argv: list[str], cwd: Path, env: dict[str, str], dirstack: list[P
     old = cwd
     if name == "popd":
         cwd = dirstack.pop() if dirstack else cwd
-    elif args[:1] == ["-"]:
-        cwd = Path(env.get("OLDPWD", str(cwd)))
+    elif args == ["-"]:
+        cwd = Path(env.get("OLDPWD", cwd))
     elif name == "pushd" and not args:
         return cwd
     else:
@@ -930,7 +930,7 @@ def resolve_alias(cmd: Command) -> None:
         words = shlex.split(alias)
         while words and (words[0] in ALIAS_OPTIONS or words[0].startswith(ALIAS_OPTION_PREFIXES)):
             valued = ALIAS_OPTIONS.get(words[0], False)
-            if valued and len(words) > 1:
+            if valued and words[2:]:  # with nothing after its value there is no command
                 cmd.config.append((words[0], words[1]))
             elif words[0].startswith("--config-env="):
                 cmd.config.append(("--config-env", words[0].partition("=")[2]))
@@ -1095,10 +1095,8 @@ def gh_words(argv: list[str]) -> tuple[list[str], list[int], str | None]:
         if tok == "":
             i += 1  # cobra skips an empty argument when it looks for the subcommand
             continue
-        # Only where the next word decides the subcommand; `--name=$V` stays one option.
-        option = tok.startswith("-") and (
-            "=" in tok or (len(tok) > 2 and tok[1].isalpha())  # `-R$R` is one option
-        )
+        # Only where the next word decides the subcommand: `--name=$V` and `-R$R` stay one option.
+        option = tok.startswith("-") and ("=" in tok or tok[1:2].isalpha())
         if ("$" in tok or "`" in tok) and not option and words in ([], ["pr"], ["issue"]):
             unknown = tok
             break
@@ -1155,6 +1153,8 @@ class Verdict:
 
 
 class Guards:
+    hooked = False  # whether a git command seen so far runs hooks or may move their folder
+
     def __init__(self, bodies: list[tuple[str, str, bool]], who: str = ""):
         self.bodies = bodies
         # Files the subcommands so far write: the heredoc each was written from, or None
@@ -1182,8 +1182,6 @@ class Guards:
         self.created_scratch: list[str] = []
         self.writer_text = ""
         self.errors: list[str] = []
-        # Whether a git command seen so far runs hooks or may move their folder.
-        self.hooked = False
         # piped_gate.hidden(): the commands a check's lost status lets run, and that check.
         self.hidden: dict[tuple[str, str], str] = {}
         # Those of them that `run` came across: it does not see one after `flock FILE`, say.
@@ -1516,13 +1514,12 @@ class Guards:
                 "gets faster.",
             )
 
-    def check_piped_gate(
-        self, gate: tuple[str, str], shown: str, cmd: Command, local: bool = True
-    ) -> None:
+    def check_piped_gate(self, gate: tuple[str, str], cmd: Command) -> None:
         self.gated.add(gate)
         check = self.hidden.get(gate)
-        if check is None or not self.enabled(PIPED, cmd, local):
+        if check is None or not self.enabled(PIPED, cmd):
             return
+        shown = " ".join(gate)
         check = check if len(check) <= 60 else check[:57] + "..."
         self.verdict.deny(
             PIPED,
@@ -1705,7 +1702,7 @@ class Guards:
         resolve_alias(cmd)
         self.hooked = self.hooked or cmd.sub in HOOKED
         if cmd.sub in {"commit", "push"}:
-            self.check_piped_gate(("git", typed), f"git {cmd.sub}", cmd)
+            self.check_piped_gate(("git", typed), cmd)
         if cmd.sub in ADD_SUBCOMMANDS:
             self.pending_adds.append(cmd)
             self.check_add(cmd)
@@ -1738,7 +1735,7 @@ class Guards:
         # before one takes the word after it: `gh pr -b review TEXT 1`.
         rest = [a for j, a in enumerate(argv) if j and j not in at]
         if words == ["pr", "merge"]:
-            self.check_piped_gate(("gh", "pr merge"), "gh pr merge", Command(cwd), local=False)
+            self.check_piped_gate(("gh", "pr merge"), Command(cwd))
         if unknown is not None:
             on = [g for g in (BODIES, ATTRIBUTION) if self.enabled(g, Command(cwd), local=False)]
             if on:
@@ -2159,9 +2156,9 @@ def check(data: dict, raw: str) -> int:
 
             guards.hidden = piped_gate.hidden(stripped)
         end = guards.run(split_subcommands(tokens), cwd)
-        for kind, sub in [("git", "commit"), ("git", "push"), ("gh", "pr merge")]:
-            if (kind, sub) not in guards.gated:
-                guards.check_piped_gate((kind, sub), f"{kind} {sub}", Command(end))
+        for gate in [("git", "commit"), ("git", "push"), ("gh", "pr merge")]:
+            if gate not in guards.gated:
+                guards.check_piped_gate(gate, Command(end))
         # The tokens above end a quote at the next one, also at one inside its own `$(...)`, so
         # this guard reads the line again. It need not when no git command can skip a hook. The
         # words tell of one the loop above does not see (in a function, after `flock FILE`).

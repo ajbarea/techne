@@ -81,6 +81,8 @@ extra-paths = ["scripts", "tests", "plugins/epistole", "plugins/heuresis", "plug
     "tests/test_phylax_conformance.py",
 ]
 "plugins/phylax/hooks/git_checks.py" = [
+    "tests/test_hook_skips.py::test_a_case_table_judged_in_one_process",
+    "tests/test_piped_gate.py::test_a_case_table_judged_in_one_process",
     "tests/test_git_guards.py",
     "tests/test_secret_guard.py",
     "tests/test_body_gate.py",

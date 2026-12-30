@@ -661,7 +661,9 @@ def test_a_function_that_calls_itself_is_read_once(repo):
 
 def test_an_alias_of_commit_is_a_commit(repo):
     _git(repo, "config", "alias.ci", "commit")
-    assert denied(run_hook("check | tail && git ci -m x", repo, on=[PIPED]))
+    _git(repo, "config", "alias.up", "push")
+    for write in ("git ci -m x", "git up"):
+        assert denied(run_hook(f"check | tail && {write}", repo, on=[PIPED]))
 
 
 @pytest.mark.parametrize(
@@ -677,6 +679,19 @@ def test_the_message_names_the_check_and_the_write_once(repo, write):
     reason = denied(run_hook(f"make test | tail -3 && {write}", repo, on=[PIPED]))
     assert reason and reason.count("`git push` would run even when `make test` fails") == 1
     assert reason.count("exit status") == 1
+
+
+@pytest.mark.parametrize(
+    ("check", "shown"),
+    [("make " + "x" * 55, "make " + "x" * 55), ("make " + "x" * 56, "make " + "x" * 52 + "...")],
+)
+def test_the_message_in_full_and_a_long_check_cut_short(repo, check, shown):
+    reason = denied(run_hook(f"{check} | tail && gh pr merge 1", repo, on=[PIPED]))
+    assert reason and reason.startswith(
+        f"phylax: `gh pr merge` would run even when `{shown}` fails, since the pipe after it "
+        "replaces its exit status. Write the output to a file, keep the exit code, then read the "
+        "file: `CHECK > out.log 2>&1; rc=$?; tail out.log; [ $rc -eq 0 ] && gh pr merge`."
+    )
 
 
 @pytest.mark.parametrize(
@@ -701,6 +716,8 @@ def test_the_option_and_the_repo_switch_turn_it_off(repo):
     assert run_hook(f"cd {repo} && {line}", repo / "other", on=[PIPED]) is None
     locked = f"cd {repo} && check | tail && flock lock git push"
     assert run_hook(locked, repo / "other", on=[PIPED]) is None
+    merge = f"cd {repo} && check | tail && gh pr merge 1; cd {repo / 'other'}"
+    assert run_hook(merge, repo / "other", on=[PIPED]) is None
     named = f"check | tail && git -C {repo} commit -m x"
     assert run_hook(named, repo / "other", on=[PIPED]) is None
 

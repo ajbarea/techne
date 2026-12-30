@@ -23,7 +23,7 @@ sys.path.remove(SCRIPTS)
 FILES = {
     "pyproject.toml": """
         [tool.techne.mutation]
-        "plugins/p/hooks/guard.py" = ["tests/test_mapped.py"]
+        "plugins/p/hooks/guard.py" = ["tests/test_mapped.py::test_a", "tests/test_mapped.py"]
         [tool.techne.test-changed]
         "docs/" = ["tests/test_docs.py"]
         "NOTES.md" = []

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.util
 import json
 import os
@@ -98,7 +99,7 @@ def test_the_configured_modules_and_their_tests_exist():
     assert config
     for module, tests in config.items():
         assert (ROOT / module).is_file(), module
-        assert tests and all((ROOT / t).is_file() for t in tests), module
+        assert tests and all((ROOT / t.split("::")[0]).is_file() for t in tests), module
 
 
 # Tests that only measure hook speed rather than checking hook behavior.
@@ -309,6 +310,26 @@ def test_changed_since_runs_only_the_changed_functions(toy, tmp_path):
     out = tmp_path / "results.json"
     mutation.main(["--root", str(toy), "--changed-since", "HEAD", "--out", str(out)])
     assert {r.function for r in mutation.read_results(out).results} == {"refuses"}
+
+
+def test_a_recorded_checksum_does_not_kill(toy, tmp_path):
+    # The shipped checksums follow each mutant and are put back: this test passes for all of them.
+    hook, sums = toy / "hooks" / "guard.py", toy / "hooks.sha256"
+    line = hashlib.sha256(hook.read_bytes()).hexdigest() + "  guard.py\n"
+    sums.write_text(line)
+    (toy / "tests" / "test_guard.py").write_text(
+        "import hashlib, pathlib\nROOT = pathlib.Path(__file__).resolve().parent.parent\n\n\n"
+        "def test_shipped():\n    data = (ROOT / 'hooks/guard.py').read_bytes()\n"
+        "    assert hashlib.sha256(data).hexdigest() in (ROOT / 'hooks.sha256').read_text()\n"
+    )
+    out = tmp_path / "results.json"
+    mutation.main(["--root", str(toy), "--workers", "1", "--out", str(out), "--report-only"])
+    results = mutation.read_results(out).results
+    assert len(results) > 1 and {r.status for r in results} == {"survived"}
+    before = b"x = 1\n"
+    held = mutation.record_checksum(toy, hook.read_bytes(), before)
+    assert held == {sums: line}
+    assert sums.read_text() == hashlib.sha256(before).hexdigest() + "  guard.py\n"
 
 
 def test_red_unmutated_tests_stop_the_run(toy):
@@ -884,6 +905,50 @@ def test_a_detected_mutant_is_rechecked_unmutated_and_keeps_no_output(
     assert results and {r.status for r in results} == {status}
     assert {r.reason for r in results} == {""}
     assert calls and {budget for _, budget in calls} == {limit}
+
+
+def test_the_first_case_of_every_test_runs_before_any_second():
+    entries = ["tests/test_b.py::test_table", "tests/test_c.py", "tests/test_b.py"]
+    tests = [
+        "tests/test_b.py::test_table[1]",
+        "tests/test_c.py::test_z[a::b]",
+        "tests/test_b.py::test_a",
+        "tests/test_b.py::test_table_too",
+        "tests/test_new.py::test_a",
+        "tests/test_b.py::test_table[2]",
+        "tests/test_c.py::test_z[b[0]]",
+        "tests/test_c.py::test_z[c]",
+    ]
+    assert mutation.in_order(set(tests), entries) == tests
+
+
+@pytest.mark.parametrize(
+    ("said", "count"),
+    [
+        ("FAILED t.py::a - assert 0\n1 failed in 1s", 1),
+        ("FAILED t.py::a[x y] - assert 0\n1 failed in 1s", 2),
+        ("FAILED t.py::a[x y] - b]", 2),
+        ("ERROR t.py::b - OSError\n1 error in 1s", 3),
+        ("FAILED u.py::Test::c - assert 0", 4),  # in a file named whole
+        ("FAILED t.py::other - assert 0", 5),
+        ("pytest exited 2:\nERROR: not found", 5),
+        ("", 5),
+    ],
+)
+def test_the_tests_up_to_the_failure_are_the_ones_that_ran(said, count):
+    tests = ["t.py::a", "t.py::a[x y]", "t.py::b", "u.py", "v.py"]
+    assert mutation.up_to_the_failure(tests, said) == tests[:count]
+
+
+def test_a_kill_is_rechecked_with_the_tests_that_ran_and_once(toy, tmp_path, monkeypatch):
+    ran = [f"tests/test_guard.py::test_{c}" for c in "abc"]
+    said = [f"pytest exited 1:\nFAILED {ran[k]} - assert 0" for k in (1, 0, 1)]
+    outcomes = iter([mutation.Outcome("killed", 1.0, 3, "k", "", ran, 40.0, s) for s in said])
+    calls = _fake_mutant_runs(monkeypatch, None, ("passed", 0.1, ""))
+    last = mutation.Outcome("survived", 1.0, 3, "z", "", ran, 40.0)
+    monkeypatch.setattr(mutation, "run_mutant", lambda *a, **k: next(outcomes, last))
+    mutation.main(["--root", str(toy), "--workers", "1", "--report-only"])
+    assert [tests for tests, _ in calls] == [ran[:2]]  # the second kill's test passed in it
 
 
 def test_a_timeout_is_not_judged_by_an_unmutated_run_at_a_longer_limit(toy, tmp_path, monkeypatch):

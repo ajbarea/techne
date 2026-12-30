@@ -72,7 +72,8 @@ def world(tmp_path) -> World:
         "echo s >s; git add s; git commit -qm s; git format-patch -q -1 -o ..\n"
         "git checkout -q main; "
         "echo b >b; git add b; git commit -qm b; mkdir sub ../empty ../good ../plain ../samples\n"
-        "git config alias.ci commit\n"
+        "git config alias.ci commit; git config alias.same '-c core.hooksPath=.git/hooks commit'\n"
+        "git config alias.from-h '--config-env=core.hooksPath=H commit'; git config alias.cut -c\n"
         "git config alias.quick 'commit --no-verify'; git config alias.off "
         "'-c core.hooksPath=/dev/null commit'"
     )
@@ -108,6 +109,8 @@ SKIPS = [
     "git ci -n -m x",
     "git quick -m x",
     "git off -m x",
+    "H=/dev/null git from-h -m x",
+    "cd -- sub && git config core.hooksPath ../empty && git commit -m x",
     "F=--no-verify; git commit $F -m x",
     "timeout 60 git commit -nm x",
     "(cd . && git commit -nm x)",
@@ -206,6 +209,10 @@ RUNS = [
     "touch ./-n && git add -- -n && git commit -m x -- -n",
     "git commit -m x # --no-verify",
     "git -c core.hooksPath=.git/hooks commit -m x",
+    "git same -m x",
+    "H=$PWD/.git/hooks git from-h -m x",
+    "H=$PWD/.git/hooks git --config-env=core.hooksPath=H commit -m x",
+    "pushd >/dev/null 2>&1; git config core.hooksPath ../good && git commit -m x",
     "git -c core.hooksPath=$PWD/.git/hooks commit -m x",
     "git -c user.name=me commit -m x",
     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=me git commit -m x",
@@ -440,6 +447,20 @@ def test_a_hooks_folder_is_not_looked_for_in_a_repo_the_guard_cannot_know(world,
     assert world.bash(command).returncode == 0
     assert world.skipped(commit) == known
     assert known or not world.skipped(f"cd ../new && {commit}")
+
+
+def test_the_folder_after_a_bare_cd_or_a_cd_with_no_way_back(world, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("OLDPWD", raising=False)
+    for line in ("cd; cd repo; git SET", "cd -; git SET"):  # the second stays where it is
+        assert world.bash(line.replace("SET", "rev-parse --show-prefix")).stdout == "\n"
+        reason = refused(world, line.replace("SET", "config core.hooksPath ../empty"))
+        assert reason and "holds no hook" in reason
+
+
+def test_an_alias_of_an_option_alone_runs_nothing(world):
+    assert world.bash("git cut").returncode
+    assert refused(world, "git cut") is None
 
 
 def test_a_folder_the_line_still_has_to_fill_is_refused_with_the_way_out(world):
