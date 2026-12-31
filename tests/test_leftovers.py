@@ -13,6 +13,7 @@ import textwrap
 import threading
 import time
 import tomllib
+from collections.abc import Iterator
 
 import leftovers
 import pytest
@@ -22,11 +23,18 @@ SETTINGS = tomllib.loads((HERE.parent / "pyproject.toml").read_text())["tool"]["
 BOTH = pytest.mark.parametrize("workers", ["0", "2"])
 
 
+def heed_signals() -> None:
+    """nohup and a shell's `&` hand down ignored signals, which a run would keep."""
+    for name in (signal.SIGINT, signal.SIGHUP):
+        signal.signal(name, signal.SIG_DFL)
+
+
 class Checkout:
     """A repo with this plugin and these settings, and a temporary folder of its own."""
 
     def __init__(self, top: pathlib.Path) -> None:
         self.top, self.temp = top / "repo", top / "T"
+        self.runs: list[subprocess.Popen[str]] = []
         self.temp.mkdir(parents=True)
         (self.top / "tests").mkdir(parents=True)
         shutil.copy(HERE / "leftovers.py", self.top / "tests")
@@ -43,7 +51,7 @@ class Checkout:
     def start(self, workers: str, *before: str, **env: str) -> subprocess.Popen[str]:
         kept = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
         command = [*before, sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-n", workers]
-        return subprocess.Popen(
+        proc = subprocess.Popen(
             command,
             cwd=self.top,
             env={**kept, "TMPDIR": str(self.temp), **env},
@@ -51,16 +59,24 @@ class Checkout:
             stderr=subprocess.STDOUT,
             text=True,
             start_new_session=True,
+            preexec_fn=heed_signals,
         )
+        self.runs.append(proc)
+        return proc
+
+    def end(self) -> None:
+        """No process of a run outlives its test, however that ends."""
+        for proc in self.runs:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            if proc.stdout:
+                proc.stdout.close()
 
     def run(self, body: str, workers: str = "0", *before: str) -> tuple[int, str]:
         self.write("test_it.py", body)
         proc = self.start(workers, *before)
-        try:
-            said, _ = proc.communicate(timeout=60)
-        finally:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
+        said, _ = proc.communicate(timeout=60)
         return proc.returncode, said
 
     def left(self, pattern: str = "*") -> list[str]:
@@ -68,8 +84,10 @@ class Checkout:
 
 
 @pytest.fixture
-def checkout(tmp_path) -> Checkout:
-    return Checkout(tmp_path)
+def checkout(tmp_path) -> Iterator[Checkout]:
+    made = Checkout(tmp_path)
+    yield made
+    made.end()
 
 
 PASSES = """
@@ -170,7 +188,10 @@ def test_no_other_session_loses_its_folders(checkout, tmp_path):
     assert all(path.is_dir() for path in others)
     second = Checkout(tmp_path / "second")
     second.write("test_it.py", FAILS)
-    second.start("0", TMPDIR=str(checkout.temp)).communicate(timeout=60)
+    try:
+        second.start("0", TMPDIR=str(checkout.temp)).communicate(timeout=60)
+    finally:
+        second.end()
     assert checkout.left("of-*") == ["of-bad", "of-bad"]  # one of each checkout
 
 
@@ -236,11 +257,11 @@ def test_a_stopped_run_leaves_no_file_and_no_process(checkout, workers, whole_gr
         if sent != signal.SIGINT:  # a second Ctrl-C is the user's way to stop at once
             send(proc.pid, sent)
         said, _ = proc.communicate(timeout=30)
+        assert (proc.returncode, checkout.left()) == (2, []), said
+        assert not pathlib.Path(f"/proc/{child}").exists()
     finally:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGKILL)
-    assert (proc.returncode, checkout.left()) == (2, []), said
-    assert not pathlib.Path(f"/proc/{child}").exists()
+        with contextlib.suppress(FileNotFoundError, ValueError, ProcessLookupError):
+            os.kill(int(started.read_text()), signal.SIGKILL)
 
 
 def test_nohup_still_keeps_a_run_going(checkout):
