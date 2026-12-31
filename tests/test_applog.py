@@ -1573,6 +1573,64 @@ def test_a_log_far_past_its_limit_says_so_once(al, tmp_path: Path, capsys) -> No
 
 
 @posix
+def test_a_line_waits_for_a_slow_rotation_instead_of_complaining(
+    al, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """Another process is renaming, only slowly (techne#717). Past ten times the limit a line waits
+    for it; under that no line does."""
+    path = tmp_path / "g.log"
+    log = al.setup("demo", "1", file=path, stderr=False, max_bytes=200, lock_writes=False)
+    waits: list[float] = []
+    holder, lock = another(al, log), log._file._lock
+
+    def released_meanwhile(wait: float) -> bool:
+        waits.append(wait)
+        if wait:
+            holder._release()
+        return lock(wait)
+
+    monkeypatch.setattr(log._file, "_lock", released_meanwhile)
+    assert holder._lock(0)
+    while not any(waits):
+        assert path.stat().st_size < 4000
+        logging.getLogger("demo").info("x")
+    assert set(waits[:-1]) == {0} and waits[-1] == al.ROTATE_WAIT
+    # The line that waited rotated the file and stands in the new one.
+    assert (tmp_path / "g.log.1").stat().st_size > 2000 and len(read(path)) == 1
+    assert capsys.readouterr().err == "" and log.lost == 0
+
+
+@posix
+def test_a_holder_that_hangs_stops_one_line_and_not_the_next(
+    al, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    log = al.setup(
+        "demo", "1", file=tmp_path / "g.log", stderr=False, max_bytes=200, lock_writes=False
+    )
+    waits: list[float] = []
+    holder, lock = another(al, log), log._file._lock
+
+    def short(wait: float) -> bool:
+        waits.append(wait)
+        return lock(wait / 100)
+
+    monkeypatch.setattr(log._file, "_lock", short)
+    assert holder._lock(0)
+    for _ in range(40):
+        logging.getLogger("demo").info("x")
+    assert [w for w in waits if w] == [al.ROTATE_WAIT]
+    assert capsys.readouterr().err.count("past ten times its size limit") == 1 and log.lost == 0
+    # Once it has let go, the next slow rotation is worth a wait again.
+    holder._release()
+    logging.getLogger("demo").info("rotated")
+    assert (tmp_path / "g.log.1").exists() and holder._lock(0)
+    for _ in range(40):
+        logging.getLogger("demo").info("x")
+    assert [w for w in waits if w] == [al.ROTATE_WAIT] * 2
+    holder._release()
+
+
+@posix
 def test_only_a_held_lock_reads_as_one(al, tmp_path: Path, monkeypatch) -> None:
     """EALREADY is a BlockingIOError to Python too, and means nothing about our lock."""
 
@@ -1687,6 +1745,7 @@ def test_a_line_that_cannot_have_the_lock_is_counted_never_written_over(
     log = al.setup("demo", "1", file=path, stderr=False, lock_writes=True)
     monkeypatch.setattr(log._file, "_patience", 0.6)
     holder = another(al, log)
+    assert holder._patience == al.LOCK_WAIT  # a first line that finds it taken waits as long
     assert holder._lock(0)
     began = time.monotonic()
     for _ in range(5):

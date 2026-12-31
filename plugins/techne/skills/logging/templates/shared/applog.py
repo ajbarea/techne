@@ -84,6 +84,7 @@ MAX_DEPTH = 6  # objects inside objects
 MAX_LINE = 131072  # bytes; past it the line's own fields go, and it says so
 MASK = "[masked]"
 LOCK_WAIT = 5.0  # seconds a write waits for the lock where every write takes it
+ROTATE_WAIT = 1.0  # seconds a write waits for another process's rotation, far past the size limit
 
 # --- values ----------------------------------------------------------------------------------
 
@@ -695,7 +696,7 @@ class _File(logging.Handler):
         self.lock_path = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.lock")
         self._fd: int | None = None
         self._id = (0, 0)
-        self._patience = LOCK_WAIT
+        self._patience = LOCK_WAIT if lock_writes else ROTATE_WAIT
         self._waiting: deque[bytes] = deque()
         self._writer = 0  # the thread that is writing now
         self._held: int | None = None  # the lock file's descriptor, from opening to unlocking
@@ -793,20 +794,25 @@ class _File(logging.Handler):
             self._drop()
             found = self._open()
         if self._full(found, size):
-            if self._rotate():
+            # The others write on while one rotates. That takes milliseconds, but 84 were seen on a
+            # busy machine, so far past the limit they wait for its end (techne#717).
+            far = found.st_size > 10 * self.max_bytes
+            if self._rotate(self._patience if far else 0):
+                self._patience = ROTATE_WAIT
                 self._drop()
                 self._open()
-            elif found.st_size > 10 * self.max_bytes:
+            elif far:
+                self._patience = 0  # its holder hangs: do not stop the program at every line
                 held = OSError("another process keeps its lock, or there is none")
                 self.log.problem(held, lost=False, what="the log is past ten times its size limit")
         assert self._fd is not None
         return self._fd
 
-    def _rotate(self) -> bool:
-        """Rename the full file unless another process is doing so; True when the path may now
-        be a new file."""
+    def _rotate(self, wait: float = 0) -> bool:
+        """Rename the full file unless another process is still doing so after WAIT seconds; True
+        when the path may now be a new file."""
         try:
-            if not self._lock(0):
+            if not self._lock(wait):
                 return False
         except _Busy:
             return False  # this line goes to the file as it is

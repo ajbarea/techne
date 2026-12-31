@@ -1,16 +1,15 @@
-# phylax: text sent to a running shell is checked as a command
+# The shared logger waits for a slow rotation (#717)
 
-Branch `feat/guard-typed-377`. For #377, after #748.
+Branch `fix/applog-rotate-717`.
 
-- Done: Antigravity's `manage_task` (`Action: send_input`) and Copilot's `write_bash` and `write_powershell` go through the guards as a Bash call in no known folder; `hooks.json` starts the check for them. A plain answer to a prompt is no command. A hook on the engine's own tool name still gets the call.
-- Sources: the Antigravity hooks page and the tool's schema in agy 1.6.6; the Copilot hooks reference and the schemas in the packages 1.0.25 (which also takes key names such as `{enter}`) and 1.0.129. The two fixtures say `source`: nobody recorded them.
-- Tests: `tests/test_engine_guard.py`, the part "text sent to a running shell", runs the setup doctor's calls as typed text through both adapters.
-- Next: a clean review round and green CI, then the orchestrator merges and updates the installed phylax. Then klepsydra's matchers take the same tools (its own PR, after klepsydra#1265).
-- Last: Copilot's adapter needs one live session (a refused call and a harmless one).
-- Verify: `uv run pytest tests/test_engine_guard.py tests/test_phylax_conformance.py tests/test_phylax_probes.py`, `make lint`, `make guards`, then `scripts/mutation.py --changed-since origin/main --module FILE` for each changed hook module.
+- Cause, counted on macOS runners: no line is lost. One rotation now and then takes 35 to 84 ms instead of 2, the other writers fill the full file past ten times its limit meanwhile, and each then said that the lock was kept.
+- Done: the test checks the lines before the messages; past ten times the limit a line waits up to `ROTATE_WAIT` for the rotation, once per hang.
+- Next: a clean review round and green CI, then the orchestrator merges. Then `sync_logger.py` brings the sisters' copies up to date, on the orchestrator's word.
+- Verify: `uv run pytest tests/test_applog.py tests/test_sync_logger.py`, `make lint`, `make guards`.
 
 ## Carried over from main, still open
 
+- Text typed to a running shell (#752 is merged): klepsydra's matchers take the same tools (its own PR, after klepsydra#1265). Copilot's adapter needs one live session, with a refused call and a harmless one.
 - epistole reply reading (#735 is merged): update the installed epistole plugin.
 - Shorter review loop (its PR is merged), open in #569: the measures (rounds to clean, findings acted on, the eval of past incidents), `REVIEW.md` in the other repos, `/security-review` as a gate.
 - Tests of a change (#737 is merged): `test_slides_web.py` (about 800 s of work) and `test_mutation.py` (about 290 s) are the slowest files left. Refresh the times with `make test-unit PYTEST_JUNIT_DIR=DIR`, then `uv run python scripts/changed_tests.py --record DIR`.
