@@ -1561,6 +1561,9 @@ def job_shell():
     shell = subprocess.Popen(["bash", "-c", "sleep 60 & wait"])
     time.sleep(0.3)
     yield shell
+    # The job first: it would outlive the shell.
+    for job in pathlib.Path(f"/proc/{shell.pid}/task/{shell.pid}/children").read_text().split():
+        os.kill(int(job), signal.SIGKILL)
     shell.kill()
     shell.wait()
 
@@ -1777,7 +1780,7 @@ def test_handoff_refuses_a_shared_state_dir(env, old_claude):
 
 
 def test_handoff_never_escalates_past_sigterm(env):
-    child = subprocess.Popen(["bash", "-c", "trap '' TERM; sleep 60 & wait"])
+    child = subprocess.Popen(["bash", "-c", "trap '' TERM; exec sleep 60"])
     try:
         wait_for_trap(child.pid, signal.SIGTERM, "SigIgn")
         put_real_session(env, child)
@@ -1887,7 +1890,9 @@ def test_handoff_cancel_is_remembered(env, old_claude):
 
 def test_handoff_keeps_waiting_for_a_late_exit_and_resumes(env):
     # Slow SessionEnd hooks: the process exits well after TERM_WAIT.
-    child = subprocess.Popen(["bash", "-c", "trap 'sleep 2; exit 0' TERM; sleep 60 & wait"])
+    child = subprocess.Popen(
+        ["bash", "-c", "trap 'kill $!; sleep 2; exit 0' TERM; sleep 60 & wait"]
+    )
     try:
         wait_for_trap(child.pid, signal.SIGTERM, "SigCgt")
         put_real_session(env, child)
@@ -1958,7 +1963,7 @@ def test_docs_list_every_carried_flag(sr):
 # A fixed sleep waits for the hook's countdown, so it runs alone (#542).
 @pytest.mark.serial
 def test_handoff_ctrl_c_while_waiting_stops_the_wait_without_a_traceback(env):
-    child = subprocess.Popen(["bash", "-c", "trap '' TERM; sleep 60 & wait"])
+    child = subprocess.Popen(["bash", "-c", "trap '' TERM; exec sleep 60"])
     try:
         wait_for_trap(child.pid, signal.SIGTERM, "SigIgn")
         put_real_session(env, child)

@@ -4,7 +4,9 @@ Branch `fix/test-leftovers`. Sister branches of the same name in pharos and aria
 
 - Done: `tests/leftovers.py`, a pytest plugin that conftest.py loads. Each run gets a folder with a name of its own and holds a lock on it. It is removed at the end (also after Ctrl-C and SIGTERM), a killed run's by the next run, and only the last failed run's stays. A passed test that leaves something fails. pharos and ariadne hold copies: edit it here, then copy it.
 - Rejected: pytest's own numbered folders (a run that ends frees its number, so its last removal hit the next run's folder: 10 of 500 runs, found in review); one fixed `--basetemp` (two runs in one checkout clear each other's); the folder all repos share; klepsydra's box.
+- A program that names /tmp itself is not seen by the plugin; a step in validate.yml looks there after the tests.
 - Next: CI, then the orchestrator merges; techne first, since the sisters name its copy.
+- After the merge: the docs-site sync carries `render.mjs` (Chrome's `--disable-component-update`) to pharos, keryx and bioradio-music.
 - Verify: `uv run pytest tests/test_leftovers.py`, `make lint`, `make guards`.
 
 ## Carried over from main, still open
