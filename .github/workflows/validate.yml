@@ -18,7 +18,23 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The check that main requires. Without `always()` GitHub would skip this job when one of the
+  # others fails, and a skipped job counts as passed (https://docs.github.com/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds).
   validate:
+    needs: [tests, tex]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job that tests/ci-skips.toml leans on has passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "tests, tex: $RESULTS"
+          [ "$RESULTS" = "success success" ]
+
+  tests:
+    name: lint, tests and docs
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -216,7 +232,7 @@ jobs:
       - name: Shared action-pin check (composite action)
         uses: $/.github/actions/check-action-pins
 
-  # Beside `validate`, not in it: TeX Live is some 275 MB, and a slow mirror must not use up that
+  # Beside `tests`, not in it: TeX Live is some 275 MB, and a slow mirror must not use up that
   # job's time. Without TECHNE_NO_TEX these files fail when a TeX tool is missing.
   tex:
     name: documents built with TeX Live
@@ -246,7 +262,7 @@ jobs:
         run: uv run --locked pytest -n auto tests/test_latex_e2e.py tests/test_length_budget.py
 
   # The shared logger is copied into programs that run on Windows and macOS, where files are
-  # locked, renamed and appended to by other rules than on the job above. It needs four packages,
+  # locked, renamed and appended to by other rules than on Linux. It needs four packages,
   # not the dev group, some of whose linters are built for Linux.
   logger:
     name: shared logger (${{ matrix.os }})

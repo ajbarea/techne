@@ -8,7 +8,7 @@ A test that never runs guards nothing, and a green run hides it. Each skip CI ma
     reason = "needs Windows PowerShell"  # what the skip prints, all of it; * stands for any text
     why = "CI runs on Linux; a test run in WSL covers it"
 
-- On when $CI is set, as pytest itself reads it. On a person's machine a tool may be missing.
+- On when $CI is set and not empty. On a person's machine a tool may be missing.
 - A test marked xfail(run=False) counts as a skip: it does not run either.
 - Not seen: a test that -m, -k or --ignore leaves out, one that returns early or calls
   pytest.xfail(), and what runs outside pytest.
@@ -22,11 +22,12 @@ import os
 import pathlib
 import re
 import tomllib
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import pytest
 
 LIST = pathlib.Path(__file__).with_name("ci-skips.toml")
+SENT = "ci_skips"  # what a pytest-xdist worker found, in what it hands to the main process
 NOT_RUN = "[NOTRUN] "  # how pytest starts the reason of an xfail(run=False)
 OVER = pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED  # the second: every file skipped
 
@@ -37,7 +38,7 @@ class Allowed(NamedTuple):
 
     def covers(self, nodeid: str, reason: str) -> bool:
         at, rest = nodeid[: len(self.test)], nodeid[len(self.test) :]
-        named = at == self.test and rest[:1] in ("", "/", ":", "[")
+        named = at == self.test and rest[:1] in ("", "/", ":", "[", "@")  # @: an xdist group
         return named and self.reason.fullmatch(reason) is not None
 
 
@@ -67,10 +68,10 @@ def skip_reason(report: pytest.CollectReport | pytest.TestReport) -> str | None:
     """Why REPORT's test did not run, as pytest prints it, or None when it ran."""
     if not report.skipped:
         return None
-    expected = getattr(report, "wasxfail", None)
+    expected: str | None = getattr(report, "wasxfail", None)
     if expected is not None:  # else it ran and failed, as its mark says
         return expected if expected.startswith(NOT_RUN) else None
-    said = report.longrepr[2] if isinstance(report.longrepr, tuple) else str(report.longrepr)
+    said: str = report.longrepr[2] if isinstance(report.longrepr, tuple) else str(report.longrepr)
     return said.removeprefix("Skipped").removeprefix(": ")
 
 
@@ -79,13 +80,13 @@ class Skips:
 
     def __init__(self, listed: list[Allowed]) -> None:
         self.listed = listed
-        self.found: dict[tuple[str, str], list[str]] = {}  # (file, reason): the tests
+        self.found: dict[tuple[str, str], None] = {}  # (test, reason), in order and once each
 
     def note(self, report: pytest.CollectReport | pytest.TestReport) -> None:
         reason = skip_reason(report)
         if reason is None or any(one.covers(report.nodeid, reason) for one in self.listed):
             return
-        self.found.setdefault((report.nodeid.split("::")[0], reason), []).append(report.nodeid)
+        self.found[report.nodeid, reason] = None
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         self.note(report)
@@ -93,7 +94,15 @@ class Skips:
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
         self.note(report)  # a file that skips as a whole
 
+    @pytest.hookimpl(optionalhook=True)  # pytest-xdist's: a worker process has ended
+    def pytest_testnodedown(self, node: Any) -> None:
+        # Its reports came here too, but of two files that skip on one line only the first did.
+        for test, reason in getattr(node, "workeroutput", {}).get(SENT, []):
+            self.found[test, reason] = None
+
     def pytest_sessionfinish(self, session: pytest.Session) -> None:
+        if hasattr(session.config, "workeroutput"):  # this is such a worker
+            session.config.workeroutput[SENT] = list(self.found)
         if self.found and session.exitstatus in OVER:
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
 
@@ -102,12 +111,15 @@ class Skips:
             return
         say = terminalreporter.write_line
         terminalreporter.section("skipped in CI, and not on the list", red=True)
-        for (_, reason), tests in self.found.items():
+        alike: dict[tuple[str, str], list[str]] = {}
+        for test, reason in self.found:
+            alike.setdefault((test.split("::")[0], reason), []).append(test)
+        for (_, reason), tests in alike.items():
             more = f" and {len(tests) - 1} more" if len(tests) > 1 else ""
             say(f"{tests[0]}{more}: {reason}")
         say(f"These fail the run. Make them run here, or add a [[skip]] with why to {LIST.name}.")
         if os.environ.get("GITHUB_ACTIONS") == "true":
-            count = sum(map(len, self.found.values()))
+            count = len(self.found)
             say(f"::error title=Skipped in CI::{count} not in {LIST.name}; this log names them")
 
 

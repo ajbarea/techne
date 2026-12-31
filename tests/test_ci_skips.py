@@ -79,7 +79,9 @@ def test_a_run_without_skips_passes(run):
 
 def test_a_failure_stays_one_and_the_skip_is_still_named(run):
     code, said = run(SKIPS + "    def test_bad(): assert False\n")
-    assert code == 1 and "1 failed" in said and SECTION in said, said
+    named = said.partition(SECTION)[2].partition("These fail")[0]
+    assert code == 1 and "1 failed" in said, said
+    assert "test_skips" in named and "test_bad" not in named, said
 
 
 def test_a_run_that_is_stopped_keeps_its_exit_code(run):
@@ -130,6 +132,21 @@ def test_each_way_to_skip_is_seen_and_can_be_listed(run, workers):
     listed = [entry(f"tests/test_{way}.py", PRINTED.get(way, "why")) for way in WAYS]
     code, said = run(files, "".join(listed), "-n", workers)
     assert code == 0 and SECTION not in said, said
+
+
+@BOTH
+def test_two_files_that_skip_through_one_line_are_both_seen(run, workers):
+    """pytest-xdist passes on only one report of each file, line and reason."""
+    files = {
+        "need.py": 'import pytest\ndef tool(): pytest.skip("why", allow_module_level=True)',
+        "test_a.py": "import need\nneed.tool()",
+        "test_b.py": "import need\nneed.tool()",
+        "test_c.py": "def test_c(): pass",
+    }
+    code, said = run(files, entry("tests/test_a.py", "why"), "-n", workers)
+    assert code == 1 and "tests/test_b.py: why" in said.partition(SECTION)[2], said
+    code, said = run(files, "", "-n", workers, GITHUB_ACTIONS="true")
+    assert code == 1 and "::2 not in ci-skips.toml" in said, said  # each once, not once a worker
 
 
 def test_a_run_whose_only_file_skips_fails(run):
@@ -207,6 +224,13 @@ def test_a_broken_list_stops_the_run_outside_ci_too(run):
     code, said = run("def test_a(): pass", "[[skip]]\n", CI="")
     assert code == 4 and "ci-skips.toml: a [[skip]] has test, reason and why" in said, said
     assert "Traceback" not in said
+
+
+def test_an_entry_covers_its_test_in_an_xdist_group(tmp_path):
+    """pytest-xdist up to 3.8 puts the group's name after the test's with --dist loadgroup."""
+    (tmp_path / "list.toml").write_text(entry("tests/test_it.py::test_a", "no fork"))
+    (one,) = ci_skips.read(tmp_path / "list.toml")
+    assert one.covers("tests/test_it.py::test_a@group", "no fork")
 
 
 def test_a_star_reaches_over_the_lines_of_a_reason(tmp_path):

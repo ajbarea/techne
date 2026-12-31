@@ -15,15 +15,16 @@ found="$(sed -nE 's/^#import "@preview\/([a-z0-9-]+):([0-9]+\.[0-9]+\.[0-9]+)".*
 	printf 'FAIL: no @preview package is imported in: %s\n' "$*" >&2
 	exit 1
 }
+mkdir -p "$cache"
+work="$(mktemp -d "$cache/.part-XXXXXX")"
+trap 'rm -rf -- "${work:?}"' EXIT
 while read -r name version; do
 	folder="$cache/$name/$version"
-	[[ -f "$folder/typst.toml" ]] && continue
-	mkdir -p "$cache/$name"
-	part="$(mktemp -d "$cache/$name/.part-XXXXXX")"
-	trap 'rm -rf -- "${part:?}" "${part:?}.tar.gz"' EXIT
+	[[ -d "$folder" ]] && continue # it was moved there whole
+	mkdir -p "$cache/$name" "$work/$name-$version"
 	curl -fsSL --retry 5 --retry-all-errors --max-time 60 \
-		"https://packages.typst.org/preview/$name-$version.tar.gz" -o "$part.tar.gz"
-	tar -xzf "$part.tar.gz" -C "$part"
-	mv -T "$part" "$folder"
+		"https://packages.typst.org/preview/$name-$version.tar.gz" -o "$work/package.tar.gz"
+	tar -xzf "$work/package.tar.gz" -C "$work/$name-$version"
+	mv -T "$work/$name-$version" "$folder"
 	printf 'fetched %s %s\n' "$name" "$version"
 done <<<"$found"

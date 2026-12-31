@@ -48,7 +48,7 @@ test = "tests/test_techne_doctor.py::test_techne_toml_the_tools_reject_is_not_re
 reason = "below 3.11 the doctor has no TOML parser"
 why = "as above"
 
-# --- the shared logger on Windows and macOS; the job `validate` runs all of these on Linux ---
+# --- the shared logger on Windows and macOS; the job `tests` runs all of these on Linux ---
 
 [[skip]]
 test = "tests/test_applog.py"

@@ -346,6 +346,15 @@ def test_a_run_that_ends_leaves_a_running_one_alone(checkout, passes):
     assert checkout.left("test_second0") == []
 
 
+def test_no_word_gets_into_a_run_s_path_by_chance(checkout):
+    """Hook tests look for git and gh in their input, which names the folder."""
+    code, said = checkout.run("""
+        import re
+        def test_a(tmp_path): assert re.fullmatch("[0-9a-f]{8}", tmp_path.parents[1].name)
+    """)
+    assert code == 0, said
+
+
 def test_a_run_that_ends_waits_for_one_that_makes_its_folder(checkout):
     """The new folder has no lock yet, and looks like a killed run's."""
     checkout.write(
@@ -353,14 +362,13 @@ def test_a_run_that_ends_waits_for_one_that_makes_its_folder(checkout):
         f"""
         import os, pathlib, time, leftovers
         pytest_plugins = ["leftovers"]
-        real, top = leftovers.tempfile.mkdtemp, pathlib.Path({str(checkout.top)!r})
-        def mkdtemp(*args, **kwargs):
-            made = real(*args, **kwargs)
-            if "SLOW" in os.environ and kwargs.get("dir") == leftovers.own_root():
+        real, top = pathlib.Path.mkdir, pathlib.Path({str(checkout.top)!r})
+        def mkdir(self, *args, **kwargs):
+            real(self, *args, **kwargs)
+            if "SLOW" in os.environ and self.parent == leftovers.own_root():
                 (top / "made").touch()
                 time.sleep(2)
-            return made
-        leftovers.tempfile.mkdtemp = mkdtemp
+        pathlib.Path.mkdir = mkdir
         real_remove = leftovers.remove
         def remove(folder):  # the first run ends while the second makes its folder
             while not (top / "made").exists(): time.sleep(0.02)
