@@ -460,8 +460,10 @@ TOOLS = {
 
 
 @pytest.fixture(autouse=True)
-def _empty_home(monkeypatch, tmp_path_factory):
+def _empty_home(tmp_path, monkeypatch, tmp_path_factory):
     """Every test, and every script it runs, has an empty home: no roster of repos, no login.
+    tmp_path comes first, and so goes last: pytest removes a passed test's folder with os.open,
+    which some tests patch.
     Only the programs in TOOLS are still found. It starts in an empty folder too: a git call that
     loses its `-C PATH` would otherwise act on the checkout the suite runs in."""
     start = tmp_path_factory.mktemp("cwd")

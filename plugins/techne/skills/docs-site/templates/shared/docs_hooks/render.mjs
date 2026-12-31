@@ -24,7 +24,9 @@ try {
     headless: true,
     // Chrome's sandbox needs user namespaces that CI runners and WSL often lack; the
     // diagram source is the repo's own, and Mermaid's strict security level still applies.
-    args: ["--no-sandbox"],
+    // Chrome starts to download its components, and a build that ends meanwhile leaves the
+    // download's folder in the temporary folder.
+    args: ["--no-sandbox", "--disable-component-update"],
   });
 } catch (err) {
   say({ error: `Chrome would not start: ${err.message}`, kind: "unavailable" });
