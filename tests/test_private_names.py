@@ -264,6 +264,13 @@ def test_signed_out_skips_loudly(repo, gh_stub):
     assert "SKIP" in result.stderr and "signed in" in result.stderr
 
 
+@pytest.mark.parametrize("ci", ["", "true"])
+def test_in_ci_the_skip_says_that_it_belongs_there(repo, gh_stub, ci):
+    gh_stub.env["CI"] = ci
+    result = run(repo, gh_stub, _rules([]))
+    assert ("as it should be in CI" in result.stderr) is bool(ci), result.stderr
+
+
 def test_no_visible_private_repo_skips_loudly(repo, gh_stub):
     result = run(repo, gh_stub, _rules([]))
     assert result.returncode == 0

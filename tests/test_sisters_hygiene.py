@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import itertools
 import json
 import os
 import re
@@ -5111,11 +5112,10 @@ SESSIONS = {
 UNDATABLE = {("binary", "repaired, then an edit away from the move")}
 
 
-@pytest.mark.parametrize("session", SESSIONS)
-@pytest.mark.parametrize("move", MOVES)
+@pytest.mark.parametrize(
+    ("move", "session"), [c for c in itertools.product(MOVES, SESSIONS) if c not in UNDATABLE]
+)
 def test_every_move_and_session_is_flagged_until_repaired(fleet, hy, move, session):
-    if (move, session) in UNDATABLE:
-        pytest.skip("git's content cannot tell this cell apart")
     advance, paths = MOVES[move]
     wt = moved_text_file(fleet, **advance)
     SESSIONS[session](wt, paths)

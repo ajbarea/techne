@@ -44,6 +44,11 @@ BOMS = (b"\xff\xfe", b"\xfe\xff")
 
 
 def skip(reason: str) -> int:
+    if os.environ.get("CI"):
+        reason += (
+            "; as it should be in CI, whose public log must hold no such name."
+            " `make guards` scans on a machine where the owner is signed in"
+        )
     print(f"SKIP: private repo name scan: {reason}", file=sys.stderr)
     return 0
 

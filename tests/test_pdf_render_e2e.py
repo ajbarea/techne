@@ -1,9 +1,9 @@
 """End-to-end tests for graphe:pdf against a real Typst compile.
 
 These need the typst wheel, and the first compile fetches cmarker from Typst
-Universe. CI declines that network dependency and says so with
-TECHNE_NO_TYPST=1; without the declaration a machine that cannot compile fails
-here rather than reporting a green run that rendered nothing.
+Universe, which CI does ahead (scripts/fetch_typst_packages.sh). A machine that
+cannot compile says so with TECHNE_NO_TYPST=1; without it these fail rather than
+reporting a green run that rendered nothing.
 """
 
 from __future__ import annotations

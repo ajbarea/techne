@@ -34,7 +34,8 @@ from collections.abc import Callable, Iterable, Mapping
 
 import pytest
 
-pytest_plugins = ["leftovers"]  # a passed run leaves nothing in the temporary folder
+# A passed run leaves nothing in the temporary folder; in CI, a skip that is not listed fails.
+pytest_plugins = ["leftovers", "ci_skips"]
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKILLS = ROOT / "plugins" / "techne" / "skills"
