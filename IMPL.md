@@ -1,16 +1,11 @@
-# Tests that meet a full minute, and stale harmless-mutant entries (#759, #761)
+# No slice in progress
 
-Branch `fix/small-759-761`.
-
-- #759: `test_engine_guard.py` asks Claude Code's side again when the texts differ, so a minute, an hour or a greeting that changes in between is no failure. `test_elenchus_foldback.py` no longer types today's date. Left: `test_board_script.py::searched_since` and one test in `test_sisters_hygiene.py` can fail in the seconds around midnight.
-- #761: 42 entries that excused no survivor in the run of 2026-12-31 are gone, 24 are new (each read against the code), so 97 are listed. The two `on_clock` mutants and 14 in `cleanup.Scan` were real gaps: tests, no entries.
-- `scripts/mutation.py` names the entries that excused no survivor, only after a run of every mutant. Its run folders have hexadecimal names (found in the review of #764).
-- Review round 1: clean but for Minor findings, fixed. Rebased onto #764.
-- Next: the orchestrator merges. After the next weekly run: both modules at 0 survivors, no unused entry.
-- Verify: `uv run pytest tests/test_mutation.py tests/test_command_shapes.py tests/test_engine_guard.py`, `make lint`, `make guards`. `tests/test_cleanup_markdown.py` only in the bwrap box.
+Skips in CI (#763, PR #764), tests that meet a full minute (#759) and stale harmless-mutant entries (#761, PR #765) are merged. The next branch puts its own slice here.
 
 ## Carried over from main, still open
 
+- After the next weekly mutation run (PR #765 is merged): `command_shapes.py` and `cleanup.py` should have 0 survivors, and the report should name no unused entry of `mutation/equivalent.toml`.
+- Midnight: `test_board_script.py::searched_since` and one test in `test_sisters_hygiene.py` can fail in the seconds around it.
 - Skips in CI (#764 is merged): `tests/ci_skips.py` and `tests/leftovers.py` have copies in the Python sisters. Edit them here, then copy.
 - Slow log rotation (#717, PR #757 is merged): run `sync_logger.py` for the copies in keryx and klepsydra if they are not done, on the orchestrator's word. The fold's label needs `Environment="ELENCHUS_PR_LABELS=engine:opus"` in the user unit `elenchus-foldback.service`. #758 holds an older fault of locked writes, not started.
 - Text typed to a running shell (#752 is merged): klepsydra's matchers take the same tools (its own PR, after klepsydra#1265). Copilot's adapter needs one live session, with a refused call and a harmless one.
