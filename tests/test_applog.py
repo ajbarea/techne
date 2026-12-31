@@ -29,7 +29,6 @@ import subprocess
 import sys
 import threading
 import time
-import timeit
 import types
 from collections import Counter
 from collections.abc import Iterator
@@ -37,6 +36,7 @@ from pathlib import Path
 
 import jsonschema
 import pytest
+from growth import grows_linearly
 
 ROOT = Path(__file__).resolve().parent.parent
 SKILL = ROOT / "plugins" / "techne" / "skills" / "logging"
@@ -233,11 +233,11 @@ def test_a_cut_masks_from_the_first_start_and_an_uncut_text_keeps_its_end(al) ->
 def test_a_hostile_text_costs_no_more_than_its_length(al) -> None:
     """Each start of a token in a long run of them must not read the run again."""
 
-    def took(n: int) -> float:
+    def at(n: int):
         text = ("gh" + "p_") * n
-        return min(timeit.repeat(lambda: al._no_tokens(al._head(text, len(text))), number=20))
+        return lambda: al._no_tokens(al._head(text, len(text)))
 
-    assert took(16000) < 12 * took(4000)
+    assert grows_linearly(at(16000), at(4000), fast=0)
 
 
 def test_the_schema_refuses_a_wrong_line() -> None:

@@ -1,7 +1,7 @@
 """Whether a call's cost grows linearly with its input, judged by timing it at two sizes.
 
-research(2026-12): other programs only ever add time, so the least of several samples is the
-one to compare (https://docs.python.org/3/library/timeit.html, the note at Timer.repeat).
+research(2026-12): other programs only ever add time, so the lesser of two samples is the truer
+one (https://docs.python.org/3/library/timeit.html, the note at Timer.repeat).
 """
 
 import time
@@ -31,15 +31,16 @@ def stays_under(
     """Whether the seconds LARGE measures are under LIMIT times those SMALL measures, or under
     TRIVIAL seconds.
 
-    The two take turns, so a slow moment reaches both, and the least of each counts. A ratio
-    that is too high after ROUNDS turns gets up to MORE_ROUNDS in all (techne#749): a slow
-    moment passes, while code that is slow stays over the limit however often it is timed. A
-    pass needs all ROUNDS too, or one slow moment of SMALL would hide a slow LARGE."""
-    least_large = least_small = float("inf")
+    The two take turns, and each large sample is compared with the lesser of the small ones just
+    before and after it. A slow moment that covers a whole turn slows both sides, so it can spoil
+    only the turns it begins or ends in (techne#749). Most turns decide: ROUNDS of them, and up
+    to MORE_ROUNDS while most are over the limit. Noise in half the turns still misleads it."""
+    under, before = 0, small()
     for turn in range(1, MORE_ROUNDS + 1):
-        least_small = min(least_small, small())
-        least_large = min(least_large, large())
-        if turn >= ROUNDS and least_large < max(limit * least_small, trivial):
+        big, after = large(), small()
+        under += big < max(limit * min(before, after), trivial)
+        before = after
+        if turn >= ROUNDS and under > turn / 2:
             return True
     return False
 
