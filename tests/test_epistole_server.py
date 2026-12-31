@@ -14,6 +14,7 @@ from epistole import auth, server
 from epistole.gmail import Mailbox
 from epistole_fake import FakeService, http_error
 from google.auth.exceptions import RefreshError
+from growth import stays_under
 from mcp.server.mcpserver.exceptions import ToolError
 
 TOML = """
@@ -2253,14 +2254,13 @@ def test_checking_a_long_text_takes_linear_time(env):
         body = "A line of <plain> text & more, caf\u00e9.  \n" * lines
         svc.drafts.clear()
         drafted(app, body)
-        start = time.perf_counter()
+        start = time.process_time()
         call(app, "send_draft", body=body, **D1)
-        return time.perf_counter() - start
+        return time.process_time() - start
 
     seconds(100)
-    small = min(seconds(3_000) for _ in range(3))  # over 100 kB
-    large = min(seconds(24_000) for _ in range(3))
-    assert large < small * 8 * 4  # quadratic would be 64 times
+    # Eight times the lines, from over 100 kB: quadratic would be 64 times the cost.
+    assert stays_under(8 * 4, lambda: seconds(24_000), lambda: seconds(3_000))
 
 
 # What an answer leaves out: cut bodies, recipients, further results, draft ids.
