@@ -63,6 +63,7 @@ def world(tmp_path) -> World:
     env = {k: v for k, v in hook_env([SKIPPED], ("GIT_", "OLDPWD")).items() if k[:4] != "GIT_"}
     env |= {f"GIT_{r}_{f}": "t@t" for r in ("AUTHOR", "COMMITTER") for f in ("NAME", "EMAIL")}
     env |= {"HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1", "GIT_EDITOR": "true"}
+    env |= {"TMPDIR": str(tmp_path)}  # for the command that runs mktemp
     repo.mkdir()
     w = World(repo, ran, env)
     made = w.bash(

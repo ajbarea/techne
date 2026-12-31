@@ -280,11 +280,12 @@ def test_installer_refuses_a_download_whose_sha256_differs(tmp_path):
     curl = bindir / "curl"
     # Writes a well-formed release tarball holding a stand-in binary where curl's --output
     # points, as a tampered download would: only the sha256 check stands between it and the cache.
+    # Its own folder lies beside that, in the one the installer removes.
     curl.write_text(
         "#!/bin/sh\n"
         'while [ "$1" != --output ]; do shift; done\n'
-        'out="$2"; name="$(basename "$out" .tar.gz)"; d="$(mktemp -d)"\n'
-        'mkdir "$d/$name" && printf "#!/bin/sh\\n" >"$d/$name/hyperfine"\n'
+        'out="$2"; name="$(basename "$out" .tar.gz)"; d="$out.d"\n'
+        'mkdir -p "$d/$name" && printf "#!/bin/sh\\n" >"$d/$name/hyperfine"\n'
         'tar -czf "$out" -C "$d" "$name"\n'
     )
     curl.chmod(0o755)

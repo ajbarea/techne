@@ -8,6 +8,7 @@ child processes, since sending SIGTERM to the right pid, and nothing else, is th
 
 from __future__ import annotations
 
+import contextlib
 import json
 import mmap
 import os
@@ -1558,10 +1559,11 @@ def old_claude(env):
 @pytest.fixture
 def job_shell():
     """A real shell with a background job, standing in for a shell that must not close."""
-    shell = subprocess.Popen(["bash", "-c", "sleep 60 & wait"])
+    shell = subprocess.Popen(["bash", "-c", "sleep 60 & wait"], start_new_session=True)
     time.sleep(0.3)
     yield shell
-    shell.kill()
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(shell.pid, signal.SIGKILL)  # and the job, which would outlive the shell
     shell.wait()
 
 
@@ -1777,7 +1779,7 @@ def test_handoff_refuses_a_shared_state_dir(env, old_claude):
 
 
 def test_handoff_never_escalates_past_sigterm(env):
-    child = subprocess.Popen(["bash", "-c", "trap '' TERM; sleep 60 & wait"])
+    child = subprocess.Popen(["bash", "-c", "trap '' TERM; exec sleep 60"])
     try:
         wait_for_trap(child.pid, signal.SIGTERM, "SigIgn")
         put_real_session(env, child)
@@ -1887,7 +1889,9 @@ def test_handoff_cancel_is_remembered(env, old_claude):
 
 def test_handoff_keeps_waiting_for_a_late_exit_and_resumes(env):
     # Slow SessionEnd hooks: the process exits well after TERM_WAIT.
-    child = subprocess.Popen(["bash", "-c", "trap 'sleep 2; exit 0' TERM; sleep 60 & wait"])
+    child = subprocess.Popen(
+        ["bash", "-c", "trap 'kill $!; sleep 2; exit 0' TERM; sleep 60 & wait"]
+    )
     try:
         wait_for_trap(child.pid, signal.SIGTERM, "SigCgt")
         put_real_session(env, child)
@@ -1958,7 +1962,7 @@ def test_docs_list_every_carried_flag(sr):
 # A fixed sleep waits for the hook's countdown, so it runs alone (#542).
 @pytest.mark.serial
 def test_handoff_ctrl_c_while_waiting_stops_the_wait_without_a_traceback(env):
-    child = subprocess.Popen(["bash", "-c", "trap '' TERM; sleep 60 & wait"])
+    child = subprocess.Popen(["bash", "-c", "trap '' TERM; exec sleep 60"])
     try:
         wait_for_trap(child.pid, signal.SIGTERM, "SigIgn")
         put_real_session(env, child)

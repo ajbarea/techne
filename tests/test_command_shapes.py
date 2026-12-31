@@ -84,6 +84,7 @@ def bash_run(command: str, tmp_path: pathlib.Path) -> tuple[list[str], str]:
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "SHAPE_LOG": str(log),
         "SHAPE_TOP": str(os.getpid()),
+        "TMPDIR": str(tmp_path),  # the Rust stdbuf keeps its library there and leaves it
     }
     work = tmp_path / "work"
     work.mkdir(exist_ok=True)
