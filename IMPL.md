@@ -6,7 +6,8 @@ Branch `ci/skips-declared`, worktree `.claude/worktrees/ci-skips`.
 - PR #764, issue #763. Seen on GitHub: a planted skip turned all four jobs of `throwaway/ci-skips-red` red, each naming only that skip. Branch and worktree are removed.
 - Round 1 (`/code-review medium` and an independent reader), all fixed: pytest-xdist passes on one of two files that skip on one line, so workers now hand over what they found; the `tex` job did not block a merge, so `validate` is now a small job that needs `tests` and `tex`; a random folder name with `gh` in it made a latency test skip in about 1 run of 100, so `leftovers.py` now makes hexadecimal names; three small ones.
 - Checked: 34 hand mutants of the plugin all caught; the mutation jobs' environment with CI=true (7382 pass, no skip). The `tex` job takes 70 s beside the main one.
-- Next: round 2 on the change since 38d45fe (guard code: until clean, at most 5); job times against 999 to 1520 s in the PR body. The sisters' branches hold the plugin, a list and a test; each needs its issue and PR. A change to `ci_skips.py` goes to all of them. Then #759 and #761 in one PR if context allows. Report each PR with `fleet send`; never merge.
+- Round 2 (the change since 38d45fe, at 713de41): clean, only Minor findings; two tests added for them.
+- Next: one last read of the whole change, then the orchestrator merges this first and the sisters' copies after it. The sisters' PRs are open. A change to `ci_skips.py` goes to all of them. Then #759 and #761 in one PR if context allows. Report each PR with `fleet send`; never merge.
 - Verify: `uv run pytest tests/test_ci_skips.py`, `make lint`, `make guards`, `CI=true uv run pytest FILE`. Tests of `hygiene.py` run only in CI or the bwrap box.
 
 Resume notes for the other repos and the orchestrator's decisions of 09:40, in full: `reports/2026-12-31-ci-skips-resume.md` in the private fleet notes, since this repo is public.

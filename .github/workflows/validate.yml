@@ -19,7 +19,8 @@ concurrency:
 
 jobs:
   # The check that main requires. Without `always()` GitHub would skip this job when one of the
-  # others fails, and a skipped job counts as passed (https://docs.github.com/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds).
+  # others fails, and a skipped job counts as passed:
+  # https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/collaborating-on-repositories-with-code-quality-features/troubleshooting-required-status-checks
   validate:
     needs: [tests, tex]
     if: always()

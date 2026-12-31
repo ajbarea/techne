@@ -149,6 +149,18 @@ def test_two_files_that_skip_through_one_line_are_both_seen(run, workers):
     assert code == 1 and "::2 not in ci-skips.toml" in said, said  # each once, not once a worker
 
 
+def test_it_works_where_pytest_xdist_is_not_installed(run):
+    code, said = run(SKIPS, "", "-p", "no:xdist")
+    assert code == 1 and "test_skips: no [such] tool (yet)" in said, said
+
+
+def test_a_worker_that_crashes_does_not_hide_a_skip(run):
+    crash = SKIPS + "    def test_crash():\n        import os\n        os._exit(3)\n"
+    code, said = run(crash, "", "-n", "2")
+    assert code == 1 and "INTERNALERROR" not in said, said
+    assert "test_skips: no [such] tool (yet)" in said.partition(SECTION)[2], said
+
+
 def test_a_run_whose_only_file_skips_fails(run):
     """pytest ends it with 5, no tests collected, which some callers take for a pass."""
     source = 'import pytest\npytest.importorskip("no_such_module")\ndef test_a(): pass'
