@@ -1,9 +1,9 @@
 """End-to-end tests for graphe:latex against a real TeX Live.
 
-These build actual documents, so they need latexmk and poppler. CI does not
-install TeX; it sets TECHNE_NO_TEX=1 to say so out loud. Without that variable
-a machine missing the toolchain fails here rather than reporting a green run
-that quietly tested nothing.
+These build actual documents, so they need latexmk and poppler. In CI the job `tex`
+of validate.yml has them; the main job sets TECHNE_NO_TEX=1 to leave them to it. Without
+that variable a machine missing the toolchain fails here rather than reporting a green
+run that quietly tested nothing.
 """
 
 from __future__ import annotations

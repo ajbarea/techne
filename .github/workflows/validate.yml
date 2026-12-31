@@ -91,24 +91,40 @@ jobs:
           npm ci --prefix "$cli" --ignore-scripts --no-audit --no-fund --loglevel=error
           echo "MERMAID_SVG_CLI_DIR=$cli" >> "$GITHUB_ENV"
 
-      # Slowest tests are named in the log; JUnit XML feeds the summary below.
+      # graphe:pdf's template imports one package that Typst downloads at its first compile. It is
+      # fetched here, so a slow server is retried, and kept, so most runs ask no server at all.
+      - name: Keep Typst's packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/typst/packages
+          key: typst-${{ hashFiles('plugins/graphe/skills/pdf/templates/document.typ.tmpl') }}
+      - name: Fetch the Typst package of the markdown template
+        run: bash scripts/fetch_typst_packages.sh plugins/graphe/skills/pdf/templates/document.typ.tmpl
+
+      # Slowest tests are named in the log; JUnit XML feeds the summary below. A test that skips
+      # fails the run unless tests/ci-skips.toml names it.
       - name: Structural checks + pytest
         run: |
           touch "$RUNNER_TEMP/tests-start"
           make test PYTEST_JUNIT_DIR=pytest-results PYTEST_ARGS="--durations=25"
         env:
-          # No TeX Live on the runner, so graphe:latex's end-to-end cases cannot
-          # build. Declaring the opt-out is what keeps them from skipping unseen:
-          # without this the suite fails rather than reporting a green run that
-          # tested nothing. The gate parsers themselves run here unconditionally.
+          # The job `tex` runs the tests that build with TeX Live.
           TECHNE_NO_TEX: "1"
-          # graphe:pdf's renders compile through Typst, whose first run fetches
-          # cmarker from Typst Universe. Declining that keeps the pipeline
-          # hermetic; the markdown front end is covered here unconditionally.
-          TECHNE_NO_TYPST: "1"
-          # techne:theoros's lifecycle tests drive real tmux sessions. Where the runner
-          # has tmux they run regardless; the declaration only permits its absence.
-          TECHNE_NO_TMUX: "1"
+
+      # research(2026-12): tmpfs takes `casefold` since Linux 6.13, and the runner has 7.0
+      # (https://docs.kernel.org/filesystems/tmpfs.html).
+      - name: Tests of a folder that takes a.mp4 and A.MP4 for one name
+        run: |
+          top="$RUNNER_TEMP/anycase"
+          mkdir "$top"
+          sudo mount -t tmpfs -o "casefold,size=256m,uid=$(id -u),mode=700" tmpfs "$top"
+          mkdir "$top/t"
+          chattr +F "$top/t"
+          touch "$top/t/a"
+          [ -e "$top/t/A" ] || { echo "::error::$top/t tells a from A, so these tests would skip"; exit 1; }
+          uv run pytest --basetemp="$top/t/run" \
+            tests/test_epistole_mime.py::test_allowlist_home_check_catches_case_variant \
+            tests/test_vids_studio_upload.py::test_main_never_overwrites_an_input
 
       - name: Hook tests on the oldest supported python3
         run: make test-hooks-oldest PYTEST_JUNIT_DIR=pytest-results/oldest
@@ -200,9 +216,38 @@ jobs:
       - name: Shared action-pin check (composite action)
         uses: $/.github/actions/check-action-pins
 
+  # Beside `validate`, not in it: TeX Live is some 275 MB, and a slow mirror must not use up that
+  # job's time. Without TECHNE_NO_TEX these files fail when a TeX tool is missing.
+  tex:
+    name: documents built with TeX Live
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+          # setup-uv v10.4.2 ships hashes only up to uv 0.13.12; pin Astral's x86_64 Linux hash.
+          checksum: "5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9"
+          enable-cache: true
+          prune-cache: true
+          save-cache: false
+
+      - name: Install TeX Live, biber and poppler
+        timeout-minutes: 15
+        run: >-
+          bash scripts/install_apt_deps.sh latexmk texlive-latex-recommended texlive-extra-utils
+          texlive-bibtex-extra biber poppler-utils
+
+      - name: Test what builds with TeX Live
+        run: uv run --locked pytest -n auto tests/test_latex_e2e.py tests/test_length_budget.py
+
   # The shared logger is copied into programs that run on Windows and macOS, where files are
-  # locked, renamed and appended to by other rules than on the job above. It needs two packages,
-  # not the dev group, whose linters are built for Linux.
+  # locked, renamed and appended to by other rules than on the job above. It needs four packages,
+  # not the dev group, some of whose linters are built for Linux.
   logger:
     name: shared logger (${{ matrix.os }})
     strategy:
@@ -222,6 +267,9 @@ jobs:
           enable-cache: false
 
       - name: Test the shared logger
+        env:
+          PYTHONPATH: tests # for ci_skips, which conftest.py loads elsewhere
         run: >-
           uv run --no-project --python 3.12 --with pytest==9.2.0 --with jsonschema==4.26.0
-          pytest --noconftest -ra -o addopts= tests/test_applog.py
+          --with numpy==2.6.0 --with ruff==0.17.8
+          pytest --noconftest -p ci_skips -ra -o addopts= tests/test_applog.py

@@ -145,7 +145,7 @@ HOOK_TESTS := tests/test_git_guards.py tests/test_engine_guard.py tests/test_com
 test-hooks-oldest:      ## Hook and doctor tests with the code under test run on the oldest python3
 	@py="$$(uv python find --no-project $(HOOKS_OLDEST_PYTHON) 2>/dev/null || { uv python install -q $(HOOKS_OLDEST_PYTHON) && uv python find --no-project $(HOOKS_OLDEST_PYTHON); })"; \
 	[ -n "$$py" ] || { echo "FAIL: no Python $(HOOKS_OLDEST_PYTHON) from uv" >&2; exit 1; }; \
-	export TECHNE_GUARD_PYTHON="$$py"; $(call pytest_passes,uv run pytest,$(HOOK_TESTS))
+	export TECHNE_GUARD_PYTHON="$$py"; $(call pytest_passes,uv run --with numpy pytest,$(HOOK_TESTS))
 
 actionlint:             ## actionlint GHA workflow validator (.github/workflows/), pinned in uv.lock
 	@uv run actionlint

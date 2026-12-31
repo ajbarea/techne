@@ -58,12 +58,18 @@ def test_a_clock_as_coarse_as_windows_hides_no_quadratic_cost(monkeypatch):
         assert growth.grows_linearly(clock.work(4 * cost), clock.work(cost)), cost
 
 
-@pytest.mark.parametrize(("small", "large", "linear"), COSTS)
-@pytest.mark.parametrize("lasts", [0.01, 0.05, 0.15, 0.3, 1.0, 3.0])
+@pytest.mark.parametrize(
+    ("lasts", "small", "large", "linear"),
+    [
+        (lasts, *cost)
+        for lasts in [0.01, 0.05, 0.15, 0.3, 1.0, 3.0]
+        for cost in COSTS
+        # Slower throughout, so cheap a call is not too cheap to matter any more.
+        if not (cost[1] < 0.002 and lasts > 0.15)
+    ],
+)
 def test_one_slow_moment_changes_no_verdict(monkeypatch, small, large, linear, lasts):
     # The runner is five times slower for a while, from each moment of the first turns on.
-    if large < 0.002 and lasts > 0.15:
-        pytest.skip("five times slower throughout, it is not too cheap to matter")
     for ms in range(0, 400, 5):
         clock = Clock(ms / 1000, ms / 1000 + lasts, 5)
         monkeypatch.setattr(time, "process_time", clock)

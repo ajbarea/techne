@@ -1,0 +1,66 @@
+# The tests CI may skip, and why. Any other skip fails its run (ci_skips.py says how to write one).
+# Make the test run before you add it here.
+
+# --- each runs elsewhere in validate.yml ---
+
+[[skip]]
+test = "tests/test_latex_e2e.py"
+reason = "opted out of TeX builds"
+why = "the job `tex` runs this file with TeX Live, and fails there when a tool is missing"
+
+[[skip]]
+test = "tests/test_latex_e2e.py"
+reason = "not installed: texcount (texlive-extra-utils)"
+why = "as above"
+
+[[skip]]
+test = "tests/test_length_budget.py"
+reason = "texcount not available or TECHNE_NO_TEX=1"
+why = "as above"
+
+[[skip]]
+test = "tests/test_epistole_mime.py::test_allowlist_home_check_catches_case_variant"
+reason = "case-sensitive filesystem"
+why = "the step after the tests runs it in a folder that takes a.mp4 and A.MP4 for one name"
+
+[[skip]]
+test = "tests/test_vids_studio_upload.py::test_main_never_overwrites_an_input"
+reason = "a case-sensitive file system: FINAL.MP4 is another file"
+why = "as above"
+
+[[skip]]
+test = "tests/test_board_hook.py::test_below_3_11_the_hook_does_nothing"
+reason = "no python3 3.9 here; make test-hooks-oldest runs this file on one"
+why = "the step after the tests is make test-hooks-oldest"
+
+[[skip]]
+test = "tests/test_techne_doctor.py::test_script_on_python_before_3_11_prints_the_fix_not_a_traceback"
+reason = "runs under make test-hooks-oldest"
+why = "as above"
+
+[[skip]]
+test = "tests/test_board_hook.py"
+reason = "the hook files nothing below 3.11"
+why = "make test-hooks-oldest runs the hook on 3.9; make test runs these on the current Python"
+
+[[skip]]
+test = "tests/test_techne_doctor.py::test_techne_toml_the_tools_reject_is_not_reported_ok"
+reason = "below 3.11 the doctor has no TOML parser"
+why = "as above"
+
+# --- the shared logger on Windows and macOS; the job `validate` runs all of these on Linux ---
+
+[[skip]]
+test = "tests/test_applog.py"
+reason = "POSIX modes, signals or fork"
+why = "Windows has none of them"
+
+[[skip]]
+test = "tests/test_applog.py"
+reason = "Windows always locks"
+why = "the case without a lock does not exist there"
+
+[[skip]]
+test = "tests/test_applog.py"
+reason = "no /dev/full"
+why = "only Linux has that device"

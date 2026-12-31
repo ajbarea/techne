@@ -1040,13 +1040,18 @@ def test_a_new_class_the_session_leaves_out_is_offered_to_the_next_fold(checked)
     assert [i["pr"] for i in plan["new_classes"]["too-word"]] == ["3", "4"]
 
 
-@pytest.mark.parametrize("step", ["session-plan", "edit", "missed", "commit"])
-@pytest.mark.parametrize(("said", "code"), [("", 1), ("", 2), ("found", 0)])
+@pytest.mark.parametrize(
+    ("step", "said", "code"),
+    [
+        (step, said, code)
+        for said, code in [("", 1), ("", 2), ("found", 0)]
+        for step in ["session-plan", "edit", "missed", "commit"]
+        if code or step in ("edit", "commit")  # the other two always say something
+    ],
+)
 def test_a_check_that_crashes_stops_the_run(checked, step, said, code):
     """Exit 1 with nothing said is a crash of python, not a refusal with a reason, and a check
     that names a fault did not pass."""
-    if step in ("session-plan", "missed") and code == 0:
-        pytest.skip("it always says something")
     program(
         checked["bin"] / "python3",
         f'#!/bin/bash\n[ "$2" = {step} ] && {{ echo -n {said}; exit {code}; }}\n'

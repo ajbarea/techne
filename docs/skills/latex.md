@@ -70,7 +70,7 @@ latexmk driving local TeX Live pdflatex. Not tectonic: it ships its own biblatex
 
 `make test-unit` runs the suite. The gate parsers are covered by unit tests over fixture log text, which is where every defect found so far has lived: a regex that matched nothing, or a finding reported when it should have been suppressed. Six end-to-end cases build real documents and assert the exit code.
 
-Those need TeX Live, and CI does not install it. Rather than let them skip unnoticed, a guard test fails when the toolchain is missing and `TECHNE_NO_TEX=1` is not set; `validate.yml` sets it and says why. The suite therefore either built the documents or declared in writing that it did not.
+Those need TeX Live, which in CI only the `tex` job of `validate.yml` installs. Rather than let them skip unnoticed, a guard test fails when the toolchain is missing and `TECHNE_NO_TEX=1` is not set. The main job sets it, and `tests/ci-skips.toml` names the tests it leaves to the `tex` job.
 
 ## See also
 

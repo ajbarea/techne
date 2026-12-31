@@ -557,13 +557,19 @@ OTHER = {"file_path": "/free", "path": "/free", "content": "t", "old_string": ""
 OTHER |= {"input": " *** Update File: /free", "subagent_type": "free", "agent_type": "free"}
 
 
-@pytest.mark.parametrize("extra", [*OTHER, "view", "create"])
-@pytest.mark.parametrize("tool", GIVEN)
+@pytest.mark.parametrize(
+    ("tool", "extra"),
+    [
+        (tool, extra)
+        for tool in GIVEN
+        for extra in [*OTHER, "view", "create"]
+        # Bash's command is the call itself, so it can hold no second one.
+        if not (tool == "bash" and extra in ("view", "create"))
+    ],
+)
 def test_no_second_field_hides_what_a_copilot_call_names(engine, tool, extra):
     """The guards see the thing the engine acts on, or the call cannot be read."""
     more = {"command": extra} if extra in ("view", "create") else {extra: OTHER[extra]}
-    if tool == "bash" and "command" in more:
-        pytest.skip("the command is the call itself")
     for name in (tool, engine.COPILOT_TOOLS[tool]):
         try:
             found = calls(engine, "copilot", {"toolName": name, "toolArgs": more | GIVEN[tool]})

@@ -1,13 +1,13 @@
-# A test run leaves nothing in the temporary folder (ajbarea/klepsydra#1182)
+# In CI a skipped test fails the run (ci-skips-sisters)
 
-Branch `fix/test-leftovers`. Sister branches of the same name in pharos and ariadne.
+Branch `ci/skips-declared`, worktree `.claude/worktrees/ci-skips`.
 
-- Done: `tests/leftovers.py`, a pytest plugin that conftest.py loads. Each run gets a folder with a name of its own and holds a lock on it. It is removed at the end (also after Ctrl-C and SIGTERM), a killed run's by the next run, and only the last failed run's stays. A passed test that leaves something fails. pharos and ariadne hold copies: edit it here, then copy it.
-- Rejected: pytest's own numbered folders (a run that ends frees its number, so its last removal hit the next run's folder: 10 of 500 runs, found in review); one fixed `--basetemp` (two runs in one checkout clear each other's); the folder all repos share; klepsydra's box.
-- A program that names /tmp itself is not seen by the plugin; a step in validate.yml looks there after the tests.
-- Next: CI, then the orchestrator merges; techne first, since the sisters name its copy.
-- After the merge: the docs-site sync carries `render.mjs` (Chrome's `--disable-component-update`) to pharos, keryx and bioradio-music.
-- Verify: `uv run pytest tests/test_leftovers.py`, `make lint`, `make guards`.
+- Done: the list, `reports/2026-12-31-ci-skips-sisters.md` in the private fleet notes (kind and cause of every skip). `tests/ci_skips.py` + `tests/ci-skips.toml` + `tests/test_ci_skips.py`; `.github/workflows/validate.yml` (job `tex`, Typst package fetched and cached, numpy and ruff in the logger job, a casefold tmpfs step); impossible parameter pairs no longer generated (foldback -2, engine_guard -2, growth -3, hygiene -1, no assertion lost).
+- Checked: hand mutants of the plugin; the mutation jobs' environment with CI=true (7382 pass, no skip); a probe on GitHub (TeX 49 s in apt, 284 TeX and Typst tests pass, casefold tests pass).
+- Next: issue and PR (label `engine:opus`, assignee ajbarea, `Result:` line, the assertion count before and after), then an undeclared skip on a throwaway branch must turn GitHub red (delete the branch after), measure the job times against 999 to 1520 s, `/code-review medium` and a fresh Opus reader per round (guard code: until clean, at most 5). Then the sisters, one PR each, copying `ci_skips.py` unchanged. Then #759 and #761 in one PR if context allows. Report each PR with `fleet send`; never merge.
+- Verify: `uv run pytest tests/test_ci_skips.py`, `make lint`, `make guards`, `CI=true uv run pytest FILE`. Tests of `hygiene.py` run only in CI or the bwrap box.
+
+Resume notes for the other repos and the orchestrator's decisions of 09:40, in full: `reports/2026-12-31-ci-skips-resume.md` in the private fleet notes, since this repo is public.
 
 ## Carried over from main, still open
 
