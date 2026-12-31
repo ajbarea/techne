@@ -1,11 +1,11 @@
-# The shared logger waits for a slow rotation (#717)
+# The shared logger does not take a slow rotation for a stuck lock (#717)
 
 Branch `fix/applog-rotate-717`.
 
 - Cause, counted on macOS runners: no line is lost. One rotation now and then takes tens of milliseconds (212 at most) instead of 2, mostly since one rename stalls. The others fill the file past ten times its small limit meanwhile, and each then said that the lock was kept.
 - Done: the test checks the lines before the messages. A rotation stamps the lock file when it begins, and the message is said only when that stamp is over `HUNG` seconds old.
 - Rejected: waiting for the rotation. A signal in the wait could lose the line, and every short program paid the wait.
-- Next: a clean review round and green CI, then the orchestrator merges. Then `sync_logger.py` brings the sisters' copies up to date, on the orchestrator's word.
+- Reviewed until clean. Next: green CI, then the orchestrator merges. Then `sync_logger.py` brings the sisters' copies up to date, on the orchestrator's word.
 - Verify: `uv run pytest tests/test_applog.py tests/test_sync_logger.py`, `make lint`, `make guards`.
 
 ## Carried over from main, still open
