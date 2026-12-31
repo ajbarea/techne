@@ -1,19 +1,16 @@
-# In CI a skipped test fails the run (ci-skips-sisters)
+# Tests that meet a full minute, and stale harmless-mutant entries (#759, #761)
 
-Branch `ci/skips-declared`, worktree `.claude/worktrees/ci-skips`.
+Branch `fix/small-759-761`.
 
-- Done: the list, `reports/2026-12-31-ci-skips-sisters.md` in the private fleet notes (kind and cause of every skip). `tests/ci_skips.py` + `tests/ci-skips.toml` + `tests/test_ci_skips.py`; `.github/workflows/validate.yml` (job `tex`, Typst package fetched and cached, numpy and ruff in the logger job, a casefold tmpfs step); impossible parameter pairs no longer generated (foldback -2, engine_guard -2, growth -3, hygiene -1, no assertion lost).
-- PR #764, issue #763. Seen on GitHub: a planted skip turned all four jobs of `throwaway/ci-skips-red` red, each naming only that skip. Branch and worktree are removed.
-- Round 1 (`/code-review medium` and an independent reader), all fixed: pytest-xdist passes on one of two files that skip on one line, so workers now hand over what they found; the `tex` job did not block a merge, so `validate` is now a small job that needs `tests` and `tex`; a random folder name with `gh` in it made a latency test skip in about 1 run of 100, so `leftovers.py` now makes hexadecimal names; three small ones.
-- Checked: 34 hand mutants of the plugin all caught; the mutation jobs' environment with CI=true (7382 pass, no skip). The `tex` job takes 70 s beside the main one.
-- Round 2 (the change since 38d45fe, at 713de41): clean, only Minor findings; two tests added for them.
-- Next: one last read of the whole change, then the orchestrator merges this first and the sisters' copies after it. The sisters' PRs are open. A change to `ci_skips.py` goes to all of them. Then #759 and #761 in one PR if context allows. Report each PR with `fleet send`; never merge.
-- Verify: `uv run pytest tests/test_ci_skips.py`, `make lint`, `make guards`, `CI=true uv run pytest FILE`. Tests of `hygiene.py` run only in CI or the bwrap box.
-
-Resume notes for the other repos and the orchestrator's decisions of 09:40, in full: `reports/2026-12-31-ci-skips-resume.md` in the private fleet notes, since this repo is public.
+- #759: `test_engine_guard.py` asks Claude Code's side again when the texts differ, so a minute, an hour or a greeting that changes in between is no failure. `test_elenchus_foldback.py` no longer types today's date. Left: `test_board_script.py::searched_since` and one test in `test_sisters_hygiene.py` can fail in the seconds around midnight.
+- #761: 42 entries that excused no survivor in the run of 2026-12-31 are gone, 24 are new (each read against the code), 97 stay. The two `on_clock` mutants and 14 in `cleanup.Scan` were real gaps: tests, no entries.
+- `scripts/mutation.py` names the entries that excused no survivor, only after a run of every mutant. Its run folders have hexadecimal names (found in the review of #764).
+- Next: one reader, then the orchestrator merges. After the next weekly run: both modules at 0 survivors, no unused entry.
+- Verify: `uv run pytest tests/test_mutation.py tests/test_command_shapes.py tests/test_engine_guard.py`, `make lint`, `make guards`. `tests/test_cleanup_markdown.py` only in the bwrap box.
 
 ## Carried over from main, still open
 
+- Skips in CI (#764 is merged): `tests/ci_skips.py` and `tests/leftovers.py` have copies in the Python sisters. Edit them here, then copy.
 - Slow log rotation (#717, PR #757 is merged): run `sync_logger.py` for the copies in keryx and klepsydra if they are not done, on the orchestrator's word. The fold's label needs `Environment="ELENCHUS_PR_LABELS=engine:opus"` in the user unit `elenchus-foldback.service`. #758 holds an older fault of locked writes, not started.
 - Text typed to a running shell (#752 is merged): klepsydra's matchers take the same tools (its own PR, after klepsydra#1265). Copilot's adapter needs one live session, with a refused call and a harmless one.
 - epistole reply reading (#735 is merged): update the installed epistole plugin.

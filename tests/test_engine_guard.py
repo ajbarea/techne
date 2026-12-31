@@ -225,6 +225,10 @@ def test_every_engine_gets_claude_codes_verdict_and_reason(tmp_path, world, prob
         claude = probes.ask(case, option, {}, PHYLAX, probes.load_hooks(PHYLAX), tmp_path / str(n))
         assert claude.kind == case.want, claude
         got = world.hook(name, SEND[name](case.tool, dict(case.tool_input), case.cwd))
+        if got[1] != claude.text:  # a reason may name the time, and the minute may have passed
+            claude = probes.ask(
+                case, option, {}, PHYLAX, probes.load_hooks(PHYLAX), tmp_path / f"{n}-again"
+            )
         assert got == (kinds[claude.kind], claude.text), case.what
         assert case.says in got[1]
 

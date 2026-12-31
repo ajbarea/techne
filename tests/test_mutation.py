@@ -11,6 +11,7 @@ import pathlib
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import textwrap
@@ -288,7 +289,7 @@ def test_a_subprocess_test_kills_the_mutants_it_reaches(toy, tmp_path):
     assert code == 1
 
 
-def test_an_equivalent_survivor_is_listed_and_does_not_fail(toy, tmp_path):
+def test_an_equivalent_survivor_is_listed_and_does_not_fail(toy, tmp_path, capsys):
     out = tmp_path / "results.json"
     mutation.main(["--root", str(toy), "--workers", "1", "--out", str(out)])
     survivors = [r for r in mutation.read_results(out).results if r.status == "survived"]
@@ -296,10 +297,62 @@ def test_an_equivalent_survivor_is_listed_and_does_not_fail(toy, tmp_path):
     (toy / "mutation" / "equivalent.toml").write_text(
         "".join(f'[[mutant]]\nhash = "{r.key}"\nwhy = "nothing calls it"\n\n' for r in survivors)
     )
+    with (toy / "mutation" / "equivalent.toml").open("a") as f:
+        f.write('[[mutant]]\nhash = "abc"\nwhy = "gone"\n')
+    capsys.readouterr()
     assert mutation.main(["--root", str(toy), "--workers", "1", "--out", str(out)]) == 0
-    assert {r.status for r in mutation.read_results(out).results if r.function == "unreached"} == {
-        "equivalent"
-    }
+    ran = mutation.read_results(out)
+    assert {r.status for r in ran.results if r.function == "unreached"} == {"equivalent"}
+    assert capsys.readouterr().out.partition(UNUSED)[2].count("- `") == 1 == ran.shards
+
+
+UNUSED = "Entries of mutation/equivalent.toml that excused no survivor"
+
+
+def test_the_entries_that_excuse_no_survivor_are_the_unused_ones():
+    def r(status, key):
+        return mutation.Result("m.x_f__mutmut_1", "m.py", "f", status, key, 1.0, 1)
+
+    ran = [r("equivalent", "in use"), r("killed", "killed"), r("timeout", "timeout")]
+    listed = dict.fromkeys(("in use", "killed", "timeout", "gone"), "why")
+    assert list(mutation.unused_entries(ran, listed)) == ["killed", "timeout", "gone"]
+
+
+@pytest.mark.parametrize(
+    ("shards", "complete", "named"),
+    [([2, 2], True, True), ([2], True, False), ([0, 0], True, False), ([2, 2], False, False)],
+)
+def test_only_the_merge_of_every_shard_names_the_unused_entries(
+    tmp_path, capsys, shards, complete, named
+):
+    (tmp_path / "mutation").mkdir()
+    (tmp_path / "mutation" / "equivalent.toml").write_text(
+        '[[mutant]]\nhash = "abc"\nwhy = "gone"\n'
+    )
+    files = []
+    for n, of in enumerate(shards):
+        files.append(str(tmp_path / f"{n}.json"))
+        row = mutation.Result(**_sample_result_dict())
+        mutation.write_results(
+            pathlib.Path(files[-1]), [row], planned=1, complete=complete or n == 0, shards=of
+        )
+    mutation.main(["--root", str(tmp_path), "--report-only", "--merge", *files])
+    said = capsys.readouterr().out.partition(UNUSED)[2]
+    assert ("- `abc` gone" in said) is named, said
+
+
+def test_a_run_folder_is_private_and_its_random_part_spells_no_word(tmp_path, monkeypatch):
+    monkeypatch.setattr(mutation.tempfile, "tempdir", str(tmp_path))
+    env = mutation.pytest_env(ROOT)
+    folder = pathlib.Path(env["TMPDIR"]).parent
+    assert re.fullmatch(r"mutation-run-[0-9a-f]{8}", folder.name) and folder.parent == tmp_path
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+
+
+def test_no_entry_is_called_unused_while_a_mutant_is_unjudged():
+    error = mutation.Result("m.x_f__mutmut_1", "m.py", "f", "error", "k", 1.0, 1)
+    assert mutation.unused_entries([error], {"gone": "why"}) == {}
+    assert mutation.unused_entries([], {"gone": "why"}) == {"gone": "why"}
 
 
 def test_changed_since_runs_only_the_changed_functions(toy, tmp_path):
@@ -309,7 +362,8 @@ def test_changed_since_runs_only_the_changed_functions(toy, tmp_path):
     )
     out = tmp_path / "results.json"
     mutation.main(["--root", str(toy), "--changed-since", "HEAD", "--out", str(out)])
-    assert {r.function for r in mutation.read_results(out).results} == {"refuses"}
+    ran = mutation.read_results(out)
+    assert {r.function for r in ran.results} == {"refuses"} and ran.shards == 0
 
 
 def test_a_recorded_checksum_does_not_kill(toy, tmp_path):

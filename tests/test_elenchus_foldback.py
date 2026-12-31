@@ -1081,7 +1081,8 @@ def test_a_first_session_that_changes_more_than_the_catalog_ends_the_run(checked
 def test_both_sessions_only_read_and_edit(checked):
     assert fold(checked, "unlisted good").returncode == 0, log(checked)
     calls = re.findall(r"--model .*", ran(checked, "claude"))
-    folder = checked["dir"] / f"curate-{dt.datetime.now().astimezone():%F}"
+    folder = checked["dir"] / "curate-DAY"  # the run may have started before midnight
+    calls = [re.sub(r"(?<=/curate-)\d{4}-\d\d-\d\d(?= )", "DAY", call) for call in calls]
     wanted = ("--model claude-opus-5-6 --restricted --tools Read,Edit,Glob,Grep "
               f"--strict-mcp-config --add-dir {folder} --permission-mode acceptEdits "
               "--max-turns {} --no-session-persistence --output-format text")  # fmt: skip

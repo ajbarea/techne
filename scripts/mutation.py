@@ -36,7 +36,8 @@ source (`mutmut apply`), and the tests run against the real files:
 single test (FILE::NAME) named before them runs first among those that reach a function: a quick
 one that ends most mutants there saves the rest.
 A survivor whose mutated function is listed in mutation/equivalent.toml (by the `hash` of the
-mutated function's source, with the reason) counts as equivalent, not survived. A timeout counts
+mutated function's source, with the reason) counts as equivalent, not survived. A run of every
+mutant, or the merge of all its shards, names the entries that excused none. A timeout counts
 as detected, as Stryker counts it, when the same tests finish unmutated within the same limit;
 otherwise the mutant is judged by its module's tests, and a timeout those share is an error.
 Exit 0 when no mutant survived, 1 when one did (0 with --report-only), and 1 on any error, even
@@ -68,6 +69,7 @@ import json
 import os
 import pathlib
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -127,13 +129,15 @@ class Outcome(NamedTuple):
 
 class LoadedResults(NamedTuple):
     """What an --out JSON file holds: its RESULT rows, whether its final complete record is
-    present, the PLANNED mutant count from its first record (None for legacy bare lists), and
-    the OUTSIDE count skipped by --changed-since."""
+    present, the PLANNED mutant count from its first record (None for legacy bare lists), the
+    OUTSIDE count skipped by --changed-since, and how many SHARDS the run of every mutant it
+    is part of has (0 for a run of some modules or of a change)."""
 
     results: list[Result]
     complete: bool
     planned: int | None = None
     outside: int = 0
+    shards: int = 0
 
 
 def load_config(root: pathlib.Path = ROOT) -> dict[str, list[str]]:
@@ -181,6 +185,16 @@ def load_equivalent(root: pathlib.Path = ROOT) -> dict[str, str]:
     if not path.is_file():
         return {}
     return {e["hash"]: e["why"] for e in tomllib.loads(path.read_text()).get("mutant", [])}
+
+
+def unused_entries(results: list[Result], equivalent: dict[str, str]) -> dict[str, str]:
+    """The EQUIVALENT entries that excused no survivor among RESULTS, a run of every mutant: the
+    function changed, so the key matches nothing, or a test kills the mutant after all. None
+    when a mutant could not be judged, since an entry may be that one's."""
+    if any(r.status == "error" for r in results):
+        return {}
+    used = {r.key for r in results if r.status == "equivalent"}
+    return {key: why for key, why in equivalent.items() if key not in used}
 
 
 def function_spans(source: str) -> dict[str, tuple[int, int]]:
@@ -316,9 +330,18 @@ def mutated_lines(pristine: str, mutated: str) -> tuple[set[int], str]:
     return lines, "\n".join(diff[:8])
 
 
+def new_folder(prefix: str) -> str:
+    """A new private folder in the temporary folder. Its random part is hexadecimal: a test skips
+    when the path holds `git`, which mkdtemp's letters can spell, and in CI a skip that
+    tests/ci-skips.toml does not list fails the run, so the mutant would count as killed."""
+    path = os.path.join(tempfile.gettempdir(), prefix + secrets.token_hex(4))
+    os.mkdir(path, 0o700)
+    return path
+
+
 def pytest_env(root: pathlib.Path, extra: dict[str, str] | None = None) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("MUTANT_", "MUTATION_"))}
-    own = tempfile.mkdtemp(prefix="mutation-run-")  # run_tests removes it
+    own = new_folder("mutation-run-")  # run_tests removes it
     env["PYTHONPYCACHEPREFIX"], env["TMPDIR"] = own, os.path.join(own, "tmp")
     os.mkdir(env["TMPDIR"])  # a killed run, or a failed one, leaves its folders in there
     return {**env, **(extra or {})}
@@ -583,9 +606,11 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"no results file at {', '.join(missing)}: no shard wrote one")
         merged: list[Result] = []
         incomplete_notes: list[str] = []
+        every_mutant = True
         for f in args.merge:
             loaded = read_results(f)
             merged.extend(loaded.results)
+            every_mutant &= loaded.shards == len(args.merge)
             if not loaded.complete:
                 if loaded.planned is not None:
                     done = len(loaded.results) + loaded.outside
@@ -598,6 +623,7 @@ def main(argv: list[str] | None = None) -> int:
             args.report_only,
             incomplete=incomplete_notes,
             file_count=len(args.merge),
+            unused=unused_entries(merged, load_equivalent(args.root)) if every_mutant else {},
         )
     root = args.root.resolve()
     config = load_config(root)
@@ -633,7 +659,7 @@ def main(argv: list[str] | None = None) -> int:
     handlers = {}
     if threading.current_thread() is threading.main_thread():
         handlers = {sig: signal.signal(sig, stop) for sig in STOP_SIGNALS}
-    base = pathlib.Path(tempfile.mkdtemp(prefix="mutation-"))
+    base = pathlib.Path(new_folder("mutation-"))
     results: list[Result] = []
     planned = 0
     outside = 0
@@ -750,8 +776,10 @@ def main(argv: list[str] | None = None) -> int:
         for sig, previous in handlers.items():
             signal.signal(sig, previous)
         shutil.rmtree(base, ignore_errors=True)
-    write_results(args.out, results, planned=planned, complete=True, outside=outside)
-    return report(results, args.summary, args.report_only, incomplete=[])
+    shards = 0 if args.module or args.changed_since else of
+    write_results(args.out, results, planned=planned, complete=True, outside=outside, shards=shards)
+    unused = unused_entries(results, equivalent) if shards == 1 else {}
+    return report(results, args.summary, args.report_only, incomplete=[], unused=unused)
 
 
 def read_results(path: pathlib.Path) -> LoadedResults:
@@ -792,7 +820,8 @@ def read_results(path: pathlib.Path) -> LoadedResults:
     # is not a finished run.
     if complete and planned is not None and len(results) + outside != planned:
         complete = False
-    return LoadedResults(results, complete, planned, outside)
+    shards = data[-1].get("shards", 0) if complete else 0
+    return LoadedResults(results, complete, planned, outside, shards)
 
 
 def write_results(
@@ -802,6 +831,7 @@ def write_results(
     planned: int | None = None,
     complete: bool = False,
     outside: int = 0,
+    shards: int = 0,
 ) -> None:
     if out is None:
         return
@@ -818,6 +848,8 @@ def write_results(
             end["planned"] = planned
         end["results"] = len(results)
         end["outside"] = outside
+        if shards:
+            end["shards"] = shards
         payload.append(end)
     partial = out.with_name(out.name + ".partial")
     partial.write_text(json.dumps(payload, indent=1) + "\n")
@@ -831,9 +863,11 @@ def report(
     *,
     incomplete: list[str] | None = None,
     file_count: int = 0,
+    unused: dict[str, str] | None = None,
 ) -> int:
-    """Print and (with SUMMARY) append the score table; INCOMPLETE, when given, adds a status
-    line naming each incomplete file, or saying the run is complete when it is empty."""
+    """Print and (with SUMMARY) append the score table and the UNUSED entries of
+    mutation/equivalent.toml; INCOMPLETE, when given, adds a status line naming each incomplete
+    file, or saying the run is complete when it is empty."""
     status_line = ""
     if incomplete:
         status_line = f"Status: incomplete ({'; '.join(incomplete)})\n"
@@ -848,6 +882,11 @@ def report(
     table = score_table(results)
     # A blank line, so the table after the status line is a Markdown table, not paragraph text.
     output = f"{status_line}\n{table}" if status_line else table
+    if unused:
+        output += (
+            "\n\nEntries of mutation/equivalent.toml that excused no survivor (renew or drop):\n"
+        )
+        output += "\n".join(f"- `{key}` {why}" for key, why in unused.items())
     print(output)
     if not report_only:  # the gating run only: a --report-only merge would repeat each line
         for line in survivor_annotations(results, pathlib.Path(".")):
