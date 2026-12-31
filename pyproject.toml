@@ -40,6 +40,8 @@ testpaths = ["tests"]
 # path and tests import it directly.
 pythonpath = ["tests", "plugins/epistole", "plugins/heuresis", "plugins/schole"]
 addopts = "-q --strict-markers -ra"
+# Only a failed test keeps its folder; tests/leftovers.py removes the rest of the run.
+tmp_path_retention_policy = "failed"
 # make test-unit runs the suite across pytest-xdist workers, then the serial cases alone.
 markers = [
     "serial: a wall-clock bound with little headroom, so it runs alone after the parallel pass (make test-unit)",

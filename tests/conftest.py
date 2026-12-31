@@ -34,6 +34,8 @@ from collections.abc import Callable, Iterable, Mapping
 
 import pytest
 
+pytest_plugins = ["leftovers"]  # a passed run leaves nothing in the temporary folder
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKILLS = ROOT / "plugins" / "techne" / "skills"
 DOC_SKILLS = ROOT / "plugins" / "graphe" / "skills"

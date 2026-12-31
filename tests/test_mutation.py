@@ -596,6 +596,22 @@ def test_only_a_test_failure_or_a_broken_import_counts_as_failed(tmp_path, body,
     assert mutation.run_tests(tmp_path, ["test_one.py"], 30)[0] == status
 
 
+@pytest.mark.parametrize(
+    ("ending", "status"),
+    [("", "passed"), ("assert False", "failed"), ("time.sleep(60)", "timeout")],
+)
+def test_a_run_leaves_nothing_in_the_temporary_folder(tmp_path, monkeypatch, ending, status):
+    temporary = tmp_path / "T"
+    temporary.mkdir()
+    monkeypatch.setattr(mutation.tempfile, "tempdir", str(temporary))
+    monkeypatch.setenv("TMPDIR", str(temporary))
+    (tmp_path / "test_one.py").write_text(
+        f"import tempfile, time\ndef test_one(tmp_path):\n    tempfile.mkdtemp()\n    {ending}\n"
+    )
+    assert mutation.run_tests(tmp_path, ["test_one.py"], 3)[0] == status
+    assert list(temporary.iterdir()) == []
+
+
 def test_changed_since_counts_only_mutants_on_changed_lines(toy, tmp_path):
     # As cargo-mutants' --in-diff: a survivor on an untouched line of a changed function stays
     # the weekly run's, so a pull request answers only for the lines it wrote.

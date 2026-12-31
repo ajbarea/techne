@@ -318,7 +318,9 @@ def mutated_lines(pristine: str, mutated: str) -> tuple[set[int], str]:
 
 def pytest_env(root: pathlib.Path, extra: dict[str, str] | None = None) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("MUTANT_", "MUTATION_"))}
-    env["PYTHONPYCACHEPREFIX"] = tempfile.mkdtemp(prefix="mutation-pyc-")
+    own = tempfile.mkdtemp(prefix="mutation-run-")  # run_tests removes it
+    env["PYTHONPYCACHEPREFIX"], env["TMPDIR"] = own, os.path.join(own, "tmp")
+    os.mkdir(env["TMPDIR"])  # a killed run, or a failed one, leaves its folders in there
     return {**env, **(extra or {})}
 
 
