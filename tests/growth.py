@@ -11,11 +11,11 @@ ROUNDS = 3
 MORE_ROUNDS = 9
 
 
-def cpu_per_call(run: Callable[[], object], span: float = 0.02) -> float:
+def cpu_per_call(run: Callable[[], object], span: float = 0.05) -> float:
     """The CPU seconds one call of RUN takes. CPU time, unlike wall time, does not count the
     moments another process holds the core. RUN is repeated until the process clock has moved
     SPAN seconds, as timeit's autorange does, because a runner's process clock can tick in
-    milliseconds and read a fast call as 0.0 (techne#432)."""
+    milliseconds (about 16 on Windows) and read a fast call as 0.0 (techne#432)."""
     calls, start = 0, time.process_time()
     while True:
         run()
@@ -51,8 +51,9 @@ def grows_linearly(
     """Whether a call on four times the input (LARGE) costs under nine times one on the
     base input (SMALL): about four when linear, sixteen when quadratic, whatever the
     machine's speed. One call of LARGE under FAST seconds has no growth worth measuring;
-    a single call cannot read faster than the work it did, so that skip never hides a
-    slow pattern, and a noisy one only sends it to the measured comparison."""
+    a single call reads at most one clock tick less than the work it did, so that skip
+    hides nothing slower than FAST and a tick (about 16 ms on Windows), and a noisy one only sends
+    it to the measured comparison."""
     start = time.process_time()
     large()
     if time.process_time() - start < fast:

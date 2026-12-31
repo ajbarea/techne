@@ -9,16 +9,18 @@ import pytest
 
 
 class Clock:
-    """A process clock that ticks every 4 ms, like a runner's (techne#432). Each call of a fake
-    workload advances the true CPU time by its cost, times FACTOR while that is between START
-    and UNTIL: a slow moment of the runner, which reaches whatever runs in it."""
+    """A process clock that ticks every TICK seconds, like a runner's (techne#432). Each call of
+    a fake workload advances the true CPU time by its cost, times FACTOR while that is between
+    START and UNTIL: a slow moment of the runner, which reaches whatever runs in it."""
 
-    def __init__(self, start: float = 0.0, until: float = 0.0, factor: float = 1.0):
-        self.true = 0.0
+    def __init__(
+        self, start: float = 0.0, until: float = 0.0, factor: float = 1.0, tick: float = 0.004
+    ):
+        self.true, self.tick = 0.0, tick
         self.start, self.until, self.factor = start, until, factor
 
     def __call__(self) -> float:
-        return self.true // 0.004 * 0.004
+        return self.true // self.tick * self.tick
 
     def work(self, cost: float):
         def run():
@@ -39,10 +41,21 @@ COSTS = [
 
 
 @pytest.mark.parametrize(("small", "large", "linear"), COSTS)
-def test_linearity_reads_a_coarse_clock_right(monkeypatch, small, large, linear):
-    clock = Clock()
+@pytest.mark.parametrize("tick", [0.004, 0.015625])
+def test_linearity_reads_a_coarse_clock_right(monkeypatch, small, large, linear, tick):
+    clock = Clock(tick=tick)
     monkeypatch.setattr(time, "process_time", clock)
     assert growth.grows_linearly(clock.work(large), clock.work(small)) is linear
+
+
+def test_a_clock_as_coarse_as_windows_hides_no_quadratic_cost(monkeypatch):
+    # From one millisecond on the base input, so that a large call lasts longer than a tick.
+    for tenths in range(10, 100):
+        clock = Clock(tick=0.015625)
+        monkeypatch.setattr(time, "process_time", clock)
+        cost = tenths / 10_000
+        assert not growth.grows_linearly(clock.work(16 * cost), clock.work(cost)), cost
+        assert growth.grows_linearly(clock.work(4 * cost), clock.work(cost)), cost
 
 
 @pytest.mark.parametrize(("small", "large", "linear"), COSTS)
@@ -77,9 +90,9 @@ def test_slow_first_turns_are_outvoted_and_most_turns_are_not():
     assert not growth.stays_under(9, samples(4, {0, 1, 2, 3, 4}), samples(1, set()))
 
 
-@pytest.mark.parametrize("slow", [{0, 1}, {0, 2, 4, 6, 8}, {1, 3, 5, 7, 9}])
+@pytest.mark.parametrize("slow", [{0, 1}, {0, 1, 3, 4}, {0, 2, 4, 6, 8}, {1, 3, 5, 7, 9}])
 def test_slow_small_samples_do_not_hide_quadratic_work(slow):
-    # Both around the first large sample, then one beside every large sample.
+    # Both around one large sample or two of the first four, then one beside each.
     assert not growth.stays_under(9, samples(16, set()), samples(1, slow))
 
 
