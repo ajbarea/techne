@@ -5,7 +5,9 @@ Branch `fix/applog-rotate-717`.
 - Cause, counted on macOS runners: no line is lost. One rotation now and then takes tens of milliseconds (212 at most) instead of 2, mostly since one rename stalls. The others fill the file past ten times its small limit meanwhile, and each then said that the lock was kept.
 - Done: the test checks the lines before the messages. A rotation stamps the lock file when it begins, and the message is said only when that stamp is over `HUNG` seconds old.
 - Rejected: waiting for the rotation. A signal in the wait could lose the line, and every short program paid the wait.
-- Reviewed until clean. Next: green CI, then the orchestrator merges. Then `sync_logger.py` brings the sisters' copies up to date, on the orchestrator's word.
+- Reviewed until clean. Next: green CI, then the orchestrator merges. Then `sync_logger.py` brings the copies in ariadne, keryx, klepsydra and pharos up to date, on the orchestrator's word.
+- Same brief (techne-small), all built and reviewed, never merged by the worker: PR #755 (#745, head `62ad115`, CI green), PR #756 (#749, head `22bf693`), PR #757 (this branch). Left: green CI on #756 and #757, a last look at their comments, then `fleet done`.
+- For that report: 31 of 3,000 macOS runs had the message before and 0 of 3,000 after, with no line lost or doubled. The clock-set-back line came after that count and is only tested. The fold's label needs `Environment="ELENCHUS_PR_LABELS=engine:opus"` under `[Service]` in the user unit `elenchus-foldback.service`, a `systemctl --user daemon-reload`, and the updated techne plugin. #758 holds an older fault of locked writes, not started. The probe branch is deleted.
 - Verify: `uv run pytest tests/test_applog.py tests/test_sync_logger.py`, `make lint`, `make guards`.
 
 ## Carried over from main, still open
