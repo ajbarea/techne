@@ -2132,7 +2132,10 @@ def check(data: dict, raw: str) -> int:
     return the hook's exit code."""
     if not data.get("cwd"):
         # python3 starts in the plugin's folder, so its own cwd says nothing about the repo.
-        why = "the hook input names no folder"
+        why = (
+            "the hook input names no folder (text sent to a running shell has none: give this "
+            "command a call of its own)"
+        )
         print(f"phylax git guard error: {why}", file=sys.stderr)
         if not blocking_on():
             json.dump(hook_output.warn(unchecked(why)), sys.stdout)

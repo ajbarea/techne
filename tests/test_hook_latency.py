@@ -1,8 +1,8 @@
 """Latency budgets for the plugin hooks that run on every tool call, prompt or session (techne#277).
 
-Each case runs a hook through the command its hooks.json registers, as Claude Code runs it
-(`sh -c`, the plugin root filled in), on a fixed input, and takes the median of RUNS runs after
-WARMUP. The floor, `python3 -c pass` through the same `sh -c`, is timed in the same rounds,
+Each case runs a hook through the command its hooks.json or guards.json registers, as Claude Code
+runs it (`sh -c`, the plugin root filled in), on a fixed input, and takes the median of RUNS runs
+after WARMUP. The floor, `python3 -c pass` through the same `sh -c`, is timed in the same rounds,
 interleaved, so a slower or busier machine moves both. A budget is a ratio to that floor: what
 a hook may spend past Python's own startup, derived from the ratios measured in
 fixtures/hook_latency/baseline.json (budget()). Noise only ever adds time, so a case over its

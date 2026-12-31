@@ -4,9 +4,10 @@ git_guards.py calls check() on a Bash call that may hold one of these shapes whi
 on, before its git checks. Two shapes are refused:
 
 - `block_background_loops`: a background command (`run_in_background`, which engine_guard.py
-  sets for Antigravity, since that backgrounds every command after 10 s) whose `while` or
-  `until` loop is bounded neither by a nonzero `timeout` around the shell that runs it nor by
-  bash's clock, `$SECONDS`, in its condition or in a test that breaks out of its body. Such a
+  sets for Antigravity, since that backgrounds every command after 10 s, and for text sent to a
+  running shell in any engine) whose `while` or `until` loop is bounded neither by a nonzero
+  `timeout` around the shell that runs it nor by bash's clock, `$SECONDS`, in its condition or in
+  a test that breaks out of its body. Such a
   wait can run for hours (a network error reads as "pending"). A `while read` loop whose input
   is a file or a here-string ends with it and passes; one fed by a pipe may never end. In the
   foreground, such a loop is refused when it runs `sleep`: at the call's timeout Claude Code

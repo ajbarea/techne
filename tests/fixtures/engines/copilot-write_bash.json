@@ -1,0 +1,12 @@
+{
+  "cwd": "/work/repo",
+  "sessionId": "00000000-0000-4000-8000-000000000001",
+  "source": "from the reference, not recorded: the payload of https://docs.github.com/en/copilot/reference/hooks-reference and the tool's schema in Copilot CLI's packages 1.0.25 and 1.0.129, since the page does not name the tool",
+  "timestamp": 1767000000000,
+  "toolArgs": {
+    "delay": 5,
+    "input": "echo one\n",
+    "shellId": "shell-1"
+  },
+  "toolName": "write_bash"
+}

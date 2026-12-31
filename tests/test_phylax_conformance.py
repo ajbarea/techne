@@ -75,7 +75,8 @@ ENGINES = "/hooks/engine_guard.sh"
 
 
 def test_every_hook_of_an_option_is_run_or_named_as_not_run(tmp_path, probes):
-    """A new event, matcher or field in hooks.json fails here until the doctor follows it."""
+    """A new event, matcher or field in hooks.json or guards.json fails here until the doctor
+    follows it."""
     shipped = [
         (event, group, hook, set(re.findall(r"PLUGIN_OPTION_([A-Z_]+)", hook["command"])))
         for event, groups in probes.load_hooks(PHYLAX).items()
@@ -95,7 +96,7 @@ def test_every_hook_of_an_option_is_run_or_named_as_not_run(tmp_path, probes):
             sent = [c for c in cases if c.event == event and probes.matches(matcher, c.tool)]
             assert bool(sent) != ((event, matcher) in NOT_RUN), (option, event, matcher)
             unseen.discard((event, matcher))
-    assert not unseen, "NOT_RUN names a hook that hooks.json does not have"
+    assert not unseen, "NOT_RUN names a hook that neither hooks.json nor guards.json has"
     for event, group, hook, names in shipped:
         assert group.keys() <= probes.GROUP_FIELDS and hook.keys() <= probes.HOOK_FIELDS, event
         assert {name.lower() for name in names} & set(probes.PROBES), hook

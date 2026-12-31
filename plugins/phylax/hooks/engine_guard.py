@@ -9,8 +9,9 @@ settings file whose PreToolUse hooks judge the call as well.
 An engine is its two functions in ENGINES. `calls` yields the call in Claude Code's form, or
 nothing for a tool no guard reads. A tool without a Claude Code name here keeps the engine's own,
 so a hook for every tool (`*`) is asked about it too; Antigravity's tools that read or search files
-are among those, so a HOOKS_FILE's hook on `Read` is not. A call it cannot read raises, which
-refuses it.
+are among those, so a HOOKS_FILE's hook on `Read` is not. Text sent to a running shell is two calls:
+the engine's own, and the command the text makes there, unless it only answers a prompt. A call it
+cannot read raises, which refuses it.
 `say` writes the verdict; both engines take it on stdout with exit 0.
 
 Runs on the system python3, so it stays compatible with 3.9 (macOS's).
@@ -21,7 +22,10 @@ Runs on the system python3, so it stays compatible with 3.9 (macOS's).
 # a `Subagents` list, so both are read. Its `Model` is the calling model's to fill in: refused
 # without one, a live session named `flash_lite` and went through. Copilot's come from its reference
 # (https://docs.github.com/en/copilot/reference/hooks-reference), and its tools' argument names
-# from the schemas in its own 1.0.129 package, since no page has them: not yet seen live.
+# from the schemas in its own 1.0.129 package, since no page has them: not yet seen live. The tools
+# that send text to a running shell are from Antigravity's page and its 1.6.6 schema, and from
+# Copilot's packages alone: 1.0.25 offers `write_bash` and says which key names it takes; 1.0.129
+# still reads its fields, though the changelog drops typed input at 1.0.62. Not recorded either.
 
 from __future__ import annotations
 
@@ -72,6 +76,32 @@ def fields(value: object, what: str) -> Mapping:
     raise core.Broken(f"the hook input's {what} is not an object")
 
 
+# A line that answers a prompt, and so is no command: yes, no, quit, a number, or Enter alone.
+ANSWER = re.compile(r"y|n|yes|no|q|[0-9]*", re.I)
+
+
+def typed(base: Mapping, sent: str) -> Iterator[dict]:
+    """SENT, text for a shell that already runs, as the command it makes there, if any. No engine
+    says which folder that shell is in, so the call names none; its project stays the session's.
+    `typed` keeps the text out of phylax's log: a password goes to a prompt the same way."""
+    sent = sent.replace("\r", "\n")  # the Enter key
+    if all(map(ANSWER.fullmatch, re.split(r"[\n\x03\x04]", sent))):  # with Ctrl-C and Ctrl-D
+        return
+    if re.search(r"[\000-\011\013-\037\177-\237]", sent):  # C0 without the newline, DEL, C1
+        raise core.Broken(
+            "the text for the shell holds a control key (such as Tab or an arrow) that changes "
+            "its line"
+        )
+    if not re.search(r"(?<!\\)(?:\\\\)*\n\Z", sent):  # a backslash before it continues the line
+        raise core.Broken(
+            "the text for the shell does not end with Enter (send whole lines, with a newline at "
+            "the end)"
+        )
+    bash = {"command": sent, "run_in_background": True}  # the call ends before the command does
+    where = {"project": base["cwd"], "cwd": "", "typed": True}
+    yield {**base, **where, "tool_name": "Bash", "tool_input": bash}
+
+
 # --- Antigravity -------------------------------------------------------------------------
 
 # Its built-in agent types, by the Claude Code type that runs on the same model: `research` takes
@@ -110,6 +140,8 @@ AGY_TOOLS = {
     "edit_file": "Edit",
     "invoke_subagent": "Agent",
 }
+# What `manage_task` does besides sending its Input to a running command.
+AGY_TASK_ACTIONS = ("list", "status", "kill")
 
 
 def agy_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
@@ -135,6 +167,8 @@ def agy_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
         args = fields(args, "args")
         named = mcp_names(text(args, "ServerName"), text(args, "ToolName"))
         args = args.get("Arguments") or {}
+    elif name == "manage_task":
+        named = ["Bash", name]
     else:
         # An MCP server set to "eager": true has its tools under names of their own. `agy plugin
         # install` (1.6.6) drops a matcher for these, so only a hook written in Antigravity's own
@@ -178,6 +212,11 @@ def agy_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
                 spawn["model"] = model
             yield {**base, "tool_name": "Agent", "tool_input": spawn}
     else:
+        if name == "manage_task" and "Bash" in named:
+            named.remove("Bash")
+            other = text(args, "Action") in AGY_TASK_ACTIONS
+            if not other or args.get("Input") is not None:  # null is a field left out
+                yield from typed(base, text(args, "Input"))
         for tool in named:
             yield {**base, "tool_name": tool, "tool_input": dict(args)}
 
@@ -217,6 +256,15 @@ COPILOT_TOOLS = {
     "task": "Agent",
     "Task": "Agent",
 }
+# Those that send text to a running shell, which have no name in Claude Code.
+COPILOT_TYPES = ("write_bash", "write_powershell")
+
+
+def copilot_text(sent: str) -> str:
+    """SENT as Copilot CLI 1.0.25 hands it to the shell: a key for its name in braces, then one
+    return for each line end. The keys that change the line are all \\x1b here."""
+    sent = re.sub(r"\{(?:up|down|left|right|backspace)\}", "\x1b", sent.replace("{enter}", "\r"))
+    return re.sub(r"\r?\n", "\r", sent)
 
 
 # What only a call that changes a file holds: part of one, then all of it.
@@ -225,7 +273,10 @@ WRITES = {"file_text", "content"}
 
 
 def copilot_tools(raw: str, given: object) -> set[str]:
-    """What Claude Code calls the tool RAW, asked with GIVEN: two names when it writes and edits."""
+    """What Claude Code calls the tool RAW, asked with GIVEN: two names when it writes and edits, or
+    when it sends a command to a running shell."""
+    if raw in COPILOT_TYPES:
+        return {"Bash", raw}
     if raw in ("str_replace_editor", "Edit") and isinstance(given, Mapping):
         # One tool with a `command` of its own: view, create, insert or str_replace.
         if given.get("command") == "view" and not (EDITS | WRITES) & given.keys():
@@ -247,7 +298,7 @@ def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
         return
     if len({json.dumps(value, sort_keys=True) for value in held}) > 1:
         raise core.Broken(f"the call gives {' and '.join(names)} different values")
-    if len(tools) > 1:
+    if len(tools) > 1 and raw not in COPILOT_TYPES:
         raise core.Broken("the call both creates a file and edits one")
     given, tool = held[0], tools[0]
     base = {
@@ -263,7 +314,12 @@ def copilot_calls(data: Mapping, covers: Covers) -> Iterator[dict]:
     if tool == "Edit" and isinstance(given, str):
         given = {"input": given}  # a bare patch
     args = fields({} if given in (None, "") else given, "tool input")
-    if tool == "Bash":
+    if raw in COPILOT_TYPES:
+        if covers("Bash"):
+            yield from typed(base, copilot_text(text(args, "input")))
+        if covers(raw):
+            yield {**base, "tool_name": raw, "tool_input": dict(args)}
+    elif tool == "Bash":
         later = args.get("mode") == "async" or args.get("detach") is True
         bash = {"command": text(args, "command"), "run_in_background": later}
         yield {**base, "tool_input": bash}

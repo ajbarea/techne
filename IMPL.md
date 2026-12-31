@@ -1,16 +1,13 @@
-# phylax: one set of guards, an adapter per engine
+# phylax: text sent to a running shell is checked as a command
 
-Branch `feat/guard-core-377`. For #377 and #359.
+Branch `feat/guard-typed-377`. For #377, after #748.
 
-- Done: every PreToolUse guard is in `hooks/guards.json`, which the plugin manifest names and Claude Code merges with `hooks.json`. `guard_core.py` runs those that can refuse for another engine, with the options saved in Claude Code's `settings.json`; `engine_guard.py` holds the Antigravity and Copilot adapters; `engine_guard.sh` refuses when python3 gives no answer. No guard knows an engine any more.
-- Why two files: `agy plugin install` (1.6.5) moves `hooks/hooks.json` into a file of its own and leaves `guards.json` alone, so the copy it makes runs the adapter alone, on the whole list.
-- Tests: `tests/test_engine_guard.py` sends the setup doctor's calls (one bad, one near miss for each option) through Claude Code's hooks and both adapters, and compares verdict and reason. A guard without calls there fails.
-- Agy's payloads in `tests/fixtures/engines` were recorded live on 1.6.5. Copilot's follow its reference only: test them live before calling that adapter done.
-- Another settings file's hooks (`engine_guard.sh ENGINE FILE`) all judge the call, and one that gives no verdict refuses. klepsydra adds its fleet guard this way.
-- Reviewed: eleven rounds by fresh readers; the last two say mergeable.
-- Next: green CI on the PR, then the orchestrator merges, then klepsydra's half (`feat/guard-core-adapters`). The working notes are in `~/.local/state/fleet-orchestrator/guard-core/STATE.md`: read it first.
-- Last: Copilot's adapter needs one live session (a refused call and a harmless one). After the merge, update the installed phylax plugin before klepsydra's half is installed.
-- Verify: `uv run pytest tests/test_engine_guard.py tests/test_phylax_conformance.py tests/test_phylax_probes.py`, then `make lint` and `make guards`. Before a push that changes a guard, run `scripts/mutation.py --changed-since origin/main` in shards: CI fails on one survivor.
+- Done: Antigravity's `manage_task` (`Action: send_input`) and Copilot's `write_bash` and `write_powershell` go through the guards as a Bash call in no known folder; `hooks.json` starts the check for them. A plain answer to a prompt is no command. A hook on the engine's own tool name still gets the call.
+- Sources: the Antigravity hooks page and the tool's schema in agy 1.6.6; the Copilot hooks reference and the schemas in the packages 1.0.25 (which also takes key names such as `{enter}`) and 1.0.129. The two fixtures say `source`: nobody recorded them.
+- Tests: `tests/test_engine_guard.py`, the part "text sent to a running shell", runs the setup doctor's calls as typed text through both adapters.
+- Next: a clean review round and green CI, then the orchestrator merges and updates the installed phylax. Then klepsydra's matchers take the same tools (its own PR, after klepsydra#1265).
+- Last: Copilot's adapter needs one live session (a refused call and a harmless one).
+- Verify: `uv run pytest tests/test_engine_guard.py tests/test_phylax_conformance.py tests/test_phylax_probes.py`, `make lint`, `make guards`, then `scripts/mutation.py --changed-since origin/main --module FILE` for each changed hook module.
 
 ## Carried over from main, still open
 

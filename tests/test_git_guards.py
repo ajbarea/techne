@@ -1128,6 +1128,12 @@ def test_a_folder_path_through_a_file_is_named(tmp_path):
     assert reason and "is not an existing folder" in reason
 
 
+NO_FOLDER = (
+    "the hook input names no folder (text sent to a running shell has none: give this command "
+    "a call of its own)"
+)
+
+
 @pytest.mark.parametrize(
     ("key", "code"),
     [
@@ -1148,7 +1154,7 @@ def test_input_with_no_folder_fails_closed_for_each_blocking_guard(key, code):
     proc = subprocess.run(
         [HOOK_PYTHON, str(GUARDS)], input=payload, capture_output=True, text=True, env=env
     )
-    lines = ["phylax git guard error: the hook input names no folder"]
+    lines = [f"phylax git guard error: {NO_FOLDER}"]
     if code == 2:
         lines.append(
             f"{FAIL_CLOSED} To switch it off, turn off the phylax option {key} in /config, "
@@ -1382,7 +1388,7 @@ def test_a_check_with_no_folder_warns(monkeypatch, capsys):
     _options_off(monkeypatch, options)
     monkeypatch.setenv("CLAUDE_PLUGIN_OPTION_WARN_MAIN_CHECKOUT_COMMIT", "true")
     assert gc.check({"tool_input": {"command": "git commit -m x"}}, "git commit -m x") == 0
-    why = options.unchecked("the hook input names no folder")
+    why = options.unchecked(NO_FOLDER)
     assert json.loads(capsys.readouterr().out)["systemMessage"] == why
 
 
