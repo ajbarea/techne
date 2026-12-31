@@ -521,6 +521,10 @@ def test_wrappers_that_run_a_command_string(cs, command, want):
         ("for ((;;)); do sleep 5; done", [True]),
         ("for ((;;)); do [ $SECONDS -gt 1800 ] && break; sleep 1; done", [False]),
         ("for ((;;)); do sleep 1; done; for ((;;)); do sleep 1; done", [True]),
+        (  # the condition's last word is `if`, which opens no `if` for the clock test
+            "while echo if; do [ $SECONDS -gt 9 ] && { if false; then break; fi; }; sleep 5; done",
+            [True],
+        ),
         ("for (( ; ; )); do sleep 5; done", [True]),
         ("for ((i=0; i<3; i++)); do sleep 1; done", [False]),
         ("T=/usr/bin/timeout bash -c 'while true; do :; done'", [True]),  # an assignment

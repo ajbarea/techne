@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 import random
 
+import pytest
 from conftest import CLEANUP_SCRIPT
 from markdown_it import MarkdownIt
 
@@ -105,6 +106,38 @@ def test_simple_pieces_alone_match_commonmark():
             continue
         text = piece + "\n"
         assert scanner_heads(text) == commonmark_heads(text), repr(piece)
+
+
+@pytest.mark.parametrize(
+    ("text", "heads"),
+    [
+        ("Title\n=\n", [(0, 1, "Title")]),  # one `=` is an underline
+        ("#\n", [(0, 1, "")]),
+        ("# a\tb\n", [(0, 1, "a b")]),  # tab stops are four columns apart
+        # What comes before the paragraph leaves no list open, so the underline makes a heading.
+        ("# a\nb\n---\n", [(0, 1, "a"), (1, 2, "b")]),
+        ("> q\n\nb\n---\n", [(2, 2, "b")]),
+        ("<!-- x -->\nb\n---\n", [(1, 2, "b")]),
+        ("<!--\nx\n-->\nb\n---\n", [(3, 2, "b")]),
+        ("```\nx\n```\nb\n---\n", [(3, 2, "b")]),
+    ],
+)
+def test_the_scanner_reads_these_headings(text, heads):
+    assert cleanup.Scan(text).heads == heads
+    assert scanner_heads(text) == commonmark_heads(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "hazards"),
+    [
+        (" ```\nx\n```\ny\n", {0, 1, 2}),  # a fence opened with indent, to its end
+        ("- a\n```\nx\n```\n", {1, 2, 3}),  # one opened in a list item
+        ("```\nx\n```\n", set()),
+        ('[a]: <x> "title"\n', {0}),  # a definition with a title may be a paragraph
+    ],
+)
+def test_the_scanner_doubts_exactly_these_lines(text, hazards):
+    assert cleanup.Scan(text).hazards == hazards
 
 
 def test_every_span_prune_accepts_is_the_commonmark_section():
