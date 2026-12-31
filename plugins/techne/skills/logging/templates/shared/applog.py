@@ -830,10 +830,11 @@ class _File(logging.Handler):
 
     def _hung(self) -> bool:
         """Whether the rotation another process holds the lock for began long ago. One takes
-        milliseconds, but 84 were seen on a busy machine: time enough for the others to write the
-        file past ten times a small limit, with nothing wrong (techne#717)."""
+        milliseconds, but over 100 were seen on a busy machine: time enough for the others to write
+        the file past ten times a small limit, with nothing wrong (techne#717). A time to come
+        counts too: the clock was set back."""
         try:
-            return time.time() - os.stat(self.lock_path).st_mtime > HUNG
+            return abs(time.time() - os.stat(self.lock_path).st_mtime) > HUNG
         except OSError:
             return True
 

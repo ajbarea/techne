@@ -1562,14 +1562,19 @@ def test_forks_beside_writing_threads_lose_and_repeat_nothing(tmp_path: Path, lo
 
 
 @posix
-def test_a_log_far_past_its_limit_says_so_once(al, tmp_path: Path, capsys) -> None:
+@pytest.mark.parametrize("ago", [6, -3600])  # a time to come: the clock was set back
+def test_a_log_far_past_its_limit_says_so_once(al, tmp_path: Path, capsys, ago: int) -> None:
     log = al.setup("demo", "1", file=tmp_path / "g.log", stderr=False, max_bytes=200)
     holder = another(al, log)
     assert holder._lock(0)
-    began = time.time() - al.HUNG - 1
+    began = time.time() - ago
     os.utime(holder.lock_path, (began, began))
-    while (tmp_path / "g.log").stat().st_size <= 10 * 200:
+    for _ in range(100):
+        if (tmp_path / "g.log").stat().st_size > 10 * 200:
+            break
         logging.getLogger("demo").info("x")
+    else:
+        pytest.fail("a hundred lines did not fill the file")
     assert capsys.readouterr().err == ""  # each found it within ten times
     for _ in range(3):
         logging.getLogger("demo").info("x")
