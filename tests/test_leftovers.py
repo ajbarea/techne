@@ -56,7 +56,11 @@ class Checkout:
     def run(self, body: str, workers: str = "0", *before: str) -> tuple[int, str]:
         self.write("test_it.py", body)
         proc = self.start(workers, *before)
-        said, _ = proc.communicate(timeout=60)
+        try:
+            said, _ = proc.communicate(timeout=60)
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
         return proc.returncode, said
 
     def left(self, pattern: str = "*") -> list[str]:
@@ -321,6 +325,55 @@ def test_a_run_that_ends_leaves_a_running_one_alone(checkout, passes):
     assert checkout.left("test_second0") == []
 
 
+def test_a_run_that_ends_waits_for_one_that_makes_its_folder(checkout):
+    """The new folder has no lock yet, and looks like a killed run's."""
+    checkout.write(
+        "conftest.py",
+        f"""
+        import os, pathlib, time, leftovers
+        pytest_plugins = ["leftovers"]
+        real, top = leftovers.tempfile.mkdtemp, pathlib.Path({str(checkout.top)!r})
+        def mkdtemp(*args, **kwargs):
+            made = real(*args, **kwargs)
+            if "SLOW" in os.environ and kwargs.get("dir") == leftovers.own_root():
+                (top / "made").touch()
+                time.sleep(2)
+            return made
+        leftovers.tempfile.mkdtemp = mkdtemp
+        real_remove = leftovers.remove
+        def remove(folder):  # the first run ends while the second makes its folder
+            while not (top / "made").exists(): time.sleep(0.02)
+            real_remove(folder)
+        if "SLOW" not in os.environ: leftovers.remove = remove
+        """,
+    )
+    checkout.write("test_it.py", PASSES)
+    first = checkout.start("0")
+    deadline = time.monotonic() + 60
+    while not list(checkout.temp.glob("pytest-*/*/r")):  # it has its folder, and its lock
+        assert first.poll() is None and time.monotonic() < deadline
+        time.sleep(0.02)
+    runs = [first, checkout.start("0", SLOW="1")]
+    said = [proc.communicate(timeout=60)[0] for proc in runs]
+    assert [proc.returncode for proc in runs] == [0, 0], said
+    assert checkout.left() == []
+
+
+def test_a_program_started_after_the_run_can_be_stopped(checkout):
+    checkout.write(
+        "conftest.py",
+        """
+        import atexit, pathlib, signal
+        def told(): (pathlib.Path(__file__).parent / "said").write_text(
+            str(signal.SIG_IGN in map(signal.getsignal, (1, 2, 15))))
+        atexit.register(told)  # before the plugin's, and so after it
+        pytest_plugins = ["leftovers"]
+        """,
+    )
+    code, said = checkout.run(PASSES)
+    assert (code, (checkout.top / "tests" / "said").read_text()) == (0, "False"), said
+
+
 def test_many_runs_at_once_all_pass_and_leave_nothing(checkout):
     checkout.write("test_it.py", PASSES)
     for _ in range(3):
@@ -393,12 +446,13 @@ def test_a_fork_that_outlives_a_failed_run_does_not_keep_its_folder(checkout):
         def test_bad(tmp_path):
             (tmp_path / "of-bad").touch()
             if not os.fork():
+                os.setsid()  # it outlives the run
                 for fd in range(256):  # all but the lock's, so that nobody waits for the output
                     if not os.path.isdir(f"/proc/self/fd/{fd}"):
                         try: os.close(fd)
                         except OSError: pass
                 deadline = time.monotonic() + 60
-                while not os.path.exists("over") and time.monotonic() < deadline: time.sleep(0.05)
+                while os.path.exists("tests") and time.monotonic() < deadline: time.sleep(0.05)
                 os._exit(0)
             assert False
     """
@@ -406,8 +460,8 @@ def test_a_fork_that_outlives_a_failed_run_does_not_keep_its_folder(checkout):
         for _ in range(2):
             assert checkout.run(body)[0] == 1
         assert checkout.left("of-bad") == ["of-bad"]
-    finally:
-        (checkout.top / "over").touch()
+    finally:  # the forks end when this is gone
+        shutil.rmtree(checkout.top / "tests")
 
 
 def test_a_fork_of_the_run_that_ends_removes_nothing(checkout):
@@ -448,7 +502,7 @@ def test_a_shared_fixture_is_judged_when_it_is_over(checkout, workers, scope):
     code, said = checkout.run(body.format(scope=scope, end="shutil.rmtree(made)"), workers)
     assert (code, checkout.left()) == (0, []), said
     code, said = checkout.run(body.format(scope=scope, end="pass"), workers)
-    assert code == 1 and "share, or this test, left wide-" in said, said
+    assert code == 1 and "share, left wide-" in said, said
 
 
 @pytest.mark.parametrize("elsewhere", [True, False])
