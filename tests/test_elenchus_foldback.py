@@ -52,6 +52,14 @@ case "$1 $2" in
     [ "${STUB_PR:-}" != fails ] || exit 1
     echo "$*" >"$STUB_DIR/pr"
     [ "${STUB_PR:-}" != late ] || { echo 1 >"$STUB_DIR/opened"; exit 1; } ;;
+"pr edit") # the real one refuses a label the repo lacks and then adds none
+    [ -f "$STUB_DIR/pr" ] || { echo "no pull requests found" >&2; exit 1; }
+    label="${*: -1}"
+    case "$label" in
+    --add-label=documentation | --add-label=engine:opus | "--add-label=help wanted") ;;
+    *) echo "'${label#*=}' not found" >&2; exit 1 ;;
+    esac
+    echo "$*" >>"$STUB_DIR/labelled" ;;
 "api -X") printf "%b" "${STUB_CLOSED:-}" ;;
 *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac
@@ -1267,6 +1275,42 @@ def test_a_pr_that_opened_before_gh_failed_keeps_its_branch(checked):
     assert fold(checked, "good", STUB_PR="late").returncode == 1
     assert "is open" in checked["ran"].stderr
     assert branches(checked) and (checked["dir"] / "pending").exists()
+
+
+def labelled(world) -> list[str]:
+    path = world["stub"] / "labelled"
+    return path.read_text().splitlines() if path.exists() else []
+
+
+@pytest.mark.parametrize(
+    ("setting", "added", "refused"),
+    [
+        ("engine:opus", ["engine:opus"], []),
+        (" engine:opus , help wanted,", ["engine:opus", "help wanted"], []),
+        ("no-such,-R,engine:opus", ["engine:opus"], ["no-such", "-R"]),
+        ("no-such", [], ["no-such"]),
+        ("no-such,\nengine:opus\n", ["engine:opus"], ["no-such"]),
+        ("", [], []),
+        (" , ", [], []),
+        (None, [], []),
+    ],
+)
+def test_the_pr_gets_the_labels_the_owner_names(checked, setting, added, refused):
+    env = {} if setting is None else {"ELENCHUS_PR_LABELS": setting}
+    assert fold(checked, "good", **env).returncode == 0, log(checked)
+    (branch,) = [ref.split()[1].removeprefix("refs/heads/") for ref in branches(checked)]
+    want = f"pr edit {branch} -R ajbarea/techne --add-label="
+    assert labelled(checked) == [want + label for label in added]
+    assert "--label documentation " in (checked["stub"] / "pr").read_text()
+    said = re.findall(r"the PR is open without the label '(.*)' of", log(checked))
+    assert said == refused and "fold-back done" in log(checked)
+    # A label that failed leaves the published fold as it was.
+    assert GOOD_LINE in (pushed(checked) or "") and (checked["dir"] / "pending").exists()
+
+
+def test_no_label_is_asked_for_when_no_pr_opened(checked):
+    assert fold(checked, "good", STUB_PR="fails", ELENCHUS_PR_LABELS="engine:opus").returncode == 1
+    assert labelled(checked) == [] and "without the label" not in log(checked)
 
 
 def test_a_branch_someone_else_moved_is_not_deleted(checked):

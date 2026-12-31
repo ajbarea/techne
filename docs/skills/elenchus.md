@@ -139,6 +139,14 @@ WantedBy=timers.target
 
 The job logs to `~/.local/state/elenchus/foldback.log`, and a run that fails also prints the end of that log to the journal. It needs `gh` signed in, `uv`, `claude` and `gitleaks`. The repair gets only the time left of the unit's `TimeoutStartSec`, so keep that at 3600. A systemd user service does not get your shell's `PATH` ([systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#%24PATH)), so the job looks for each program in its own `PATH`, in `~/.local/bin`, under nvm (the newest Node that has it), and then asks your login shell. It uses a program only when nobody but you or root can write to it or its folder, and names one it refuses. When one is missing it stops before it does anything, and names it.
 
+The PR has the label `documentation`. To give it more, for example the one your repo uses for the model that wrote a PR, name them in `ELENCHUS_PR_LABELS`, separated by commas, in the unit's `[Service]` section:
+
+```ini
+Environment="ELENCHUS_PR_LABELS=engine:opus"
+```
+
+The labels are added once the PR is open. One the repo does not have is named in the log and left out, and the PR stays.
+
 ## Configuration
 
 Reads optional per-repo hints from the `## elenchus` section of `.claude/skill-context.md`, as committed on the default branch's commit (full commit ids from the host, never a ref name; the working tree's copy is never loaded), so a pull request cannot soften its own review: known destructive operations, load-bearing surfaces, reproduce recipes, and what "the feature works" means in this repo. Falls back to `## audit`, `## theoros`, then the `Makefile`. Runs without any config. For [`/code-review medium`](https://code.claude.com/docs/en/code-review-local) and Anthropic's managed reviews, a repo can add a root `REVIEW.md` from the skill's [template](https://github.com/ajbarea/techne/blob/main/plugins/techne/skills/elenchus/references/review-template.md). `scripts/own_checks.py` lists the files a change edits that are part of its own checks (CI, hooks, tests, tool config at the repo root or in any package's folder, review rules, and any file the base's workflows, git hooks or tool config runs), which the report flags one by one.
