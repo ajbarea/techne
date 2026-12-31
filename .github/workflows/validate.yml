@@ -93,7 +93,9 @@ jobs:
 
       # Slowest tests are named in the log; JUnit XML feeds the summary below.
       - name: Structural checks + pytest
-        run: make test PYTEST_JUNIT_DIR=pytest-results PYTEST_ARGS="--durations=25"
+        run: |
+          touch "$RUNNER_TEMP/tests-start"
+          make test PYTEST_JUNIT_DIR=pytest-results PYTEST_ARGS="--durations=25"
         env:
           # No TeX Live on the runner, so graphe:latex's end-to-end cases cannot
           # build. Declaring the opt-out is what keeps them from skipping unseen:
@@ -110,6 +112,12 @@ jobs:
 
       - name: Hook tests on the oldest supported python3
         run: make test-hooks-oldest PYTEST_JUNIT_DIR=pytest-results/oldest
+
+      # tests/leftovers.py sees only what goes through TMPDIR; this sees what names /tmp itself.
+      - name: The tests left nothing in /tmp
+        run: |
+          left="$(find /tmp -mindepth 1 -maxdepth 1 -newer "$RUNNER_TEMP/tests-start" ! -name 'uv-*.lock')"
+          [ -z "$left" ] || { echo "::error::a test, or a program it starts, left this in /tmp:"; echo "$left"; exit 1; }
 
       # After both test steps, so a failure in either is listed.
       - name: Test summary

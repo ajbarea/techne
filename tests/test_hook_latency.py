@@ -338,6 +338,7 @@ def case_env(case: Case, home: pathlib.Path) -> dict[str, str]:
         XDG_STATE_HOME=str(home / ".local" / "state"),
         XDG_CACHE_HOME=str(home / ".cache"),
         XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_RUNTIME_DIR=str(home.parent),  # without one, stale_restart keeps its records in /tmp
         CLAUDE_CONFIG_DIR=str(home / ".claude"),
         CLAUDE_PLUGIN_DATA=str(home / "plugin-data"),
     )
