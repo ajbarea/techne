@@ -2,8 +2,9 @@
 
 Branch `fix/applog-rotate-717`.
 
-- Cause, counted on macOS runners: no line is lost. One rotation now and then takes 35 to 84 ms instead of 2, the other writers fill the full file past ten times its limit meanwhile, and each then said that the lock was kept.
-- Done: the test checks the lines before the messages; past ten times the limit a line waits up to `ROTATE_WAIT` for the rotation, once per hang.
+- Cause, counted on macOS runners: no line is lost. One rotation now and then takes 30 to 120 ms instead of 2, since one rename stalls. The others fill the file past ten times its small limit meanwhile, and each then said that the lock was kept.
+- Done: the test checks the lines before the messages. A rotation stamps the lock file when it begins, and the message is said only when that stamp is over `HUNG` seconds old.
+- Rejected: waiting for the rotation. A signal in the wait could lose the line, and every short program paid the wait.
 - Next: a clean review round and green CI, then the orchestrator merges. Then `sync_logger.py` brings the sisters' copies up to date, on the orchestrator's word.
 - Verify: `uv run pytest tests/test_applog.py tests/test_sync_logger.py`, `make lint`, `make guards`.
 
