@@ -1564,14 +1564,68 @@ def test_forks_beside_writing_threads_lose_and_repeat_nothing(tmp_path: Path, lo
 
 
 @posix
-def test_a_log_far_past_its_limit_says_so_once(al, tmp_path: Path, capsys) -> None:
+@pytest.mark.parametrize("ago", [6, -3600])  # a time to come: the clock was set back
+def test_a_log_far_past_its_limit_says_so_once(al, tmp_path: Path, capsys, ago: int) -> None:
     log = al.setup("demo", "1", file=tmp_path / "g.log", stderr=False, max_bytes=200)
     holder = another(al, log)
     assert holder._lock(0)
-    for _ in range(30):
+    began = time.time() - ago
+    os.utime(holder.lock_path, (began, began))
+    for _ in range(100):
+        if (tmp_path / "g.log").stat().st_size > 10 * 200:
+            break
+        logging.getLogger("demo").info("x")
+    else:
+        pytest.fail("a hundred lines did not fill the file")
+    assert capsys.readouterr().err == ""  # each found it within ten times
+    for _ in range(3):
         logging.getLogger("demo").info("x")
     holder._release()
     assert capsys.readouterr().err.count("past ten times its size limit") == 1 and log.lost == 0
+
+
+@posix
+def test_a_rotation_that_is_only_slow_is_no_complaint(
+    al, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """The others write on while one renames, here past ten times the limit (techne#717)."""
+    path = tmp_path / "g.log"
+    log = al.setup("demo", "1", file=path, stderr=False, max_bytes=200, lock_writes=False)
+    logging.getLogger("demo").info("full")
+    rotating, shift, sizes = another(al, log), al._File._shift, []
+    rotating._ready(1)  # it has the file open, as a process that wrote before
+    long_ago = time.time() - 60
+    os.utime(rotating.lock_path, (long_ago, long_ago))  # the rotation before this one
+
+    def slowly(self) -> None:
+        if self is rotating:
+            for _ in range(30):
+                logging.getLogger("demo").info("x")
+            sizes.append(path.stat().st_size)
+        shift(self)
+
+    monkeypatch.setattr(al._File, "_shift", slowly)
+    assert rotating._rotate() and sizes[0] > 10 * 200
+    assert capsys.readouterr().err == "" and log.lost == 0
+    assert (tmp_path / "g.log.1").stat().st_size == sizes[0]
+
+
+@posix
+def test_a_lock_file_that_is_gone_or_cannot_be_stamped_still_rotates(
+    al, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    path = tmp_path / "g.log"
+    log = al.setup("demo", "1", file=path, stderr=False, max_bytes=200, lock_writes=False)
+
+    def refuse(*_: object, **__: object) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr(al.os, "utime", refuse)
+    logging.getLogger("demo").info("x")
+    logging.getLogger("demo").info("y")
+    assert (tmp_path / "g.log.1").exists() and capsys.readouterr().err == ""
+    os.unlink(log._file.lock_path)
+    assert log._file._hung()
 
 
 @posix
@@ -1782,24 +1836,24 @@ threads = [threading.Thread(target=go, args=(p,)) for p in range(2)]
 
 def write_at_once(folder: Path, processes: int, count: int, size: int, locked: bool) -> int:
     """PROCESSES programs write COUNT lines each to one file; asserts that no line is lost, split
-    or written twice, and returns how many files the rotation made."""
+    or written twice, then that none of them complained, and returns how many files the rotation
+    made. The lines come first, so a complaint fails with its answer: were they all there?"""
     path = folder / "many.log"
     args = [str(count), str(path), str(size), "1" if locked else "0"]
     running = [
         subprocess.Popen([PY, "-c", WRITER, str(n), *args], env=child_env(), stderr=subprocess.PIPE)
         for n in range(processes)
     ]
-    for one in running:
-        _, err = one.communicate(timeout=300)
-        assert (one.returncode, err) == (0, b"")
+    said = [(one.communicate(timeout=300)[1].decode(), one.returncode) for one in running]
     files = [p for p in folder.iterdir() if p.name.startswith("many.log")]
     rows = [r for p in files for r in read(p)]
     seen = Counter((r["who"], r["part"], r["i"]) for r in rows if r["event"] is None)
     wanted = {(str(n), p, i) for n in range(processes) for p in range(2) for i in range(count // 2)}
-    assert set(seen) == wanted and set(seen.values()) == {1}
+    assert set(seen) == wanted and set(seen.values()) == {1}, said
     assert Counter(r["event"] for r in rows if r["event"]) == {
         "process.start": processes, "process.stop": processes,
-    }  # fmt: skip
+    }, said  # fmt: skip
+    assert said == [("", 0)] * processes, "every line is there, once and whole"
     return len(files)
 
 
