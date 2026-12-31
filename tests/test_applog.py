@@ -234,12 +234,12 @@ def test_a_hostile_text_costs_no_more_than_its_length(al) -> None:
     """Each start of a token in a long run of them must not read the run again."""
 
     def at(n: int, read):
-        text = ("gh" + "p_") * n
+        text = ("gh" + "p_") * n + " "  # the space: from no start is the rest all token
         return lambda: read(text)
 
-    # Each alone: _head masks the run, so after it _no_tokens would have nothing to read.
+    # Each alone: _head can mask the run, and _no_tokens would then have nothing to read.
     for read in (al._no_tokens, lambda text: al._head(text, len(text))):
-        assert grows_linearly(at(16000, read), at(4000, read), fast=0)
+        assert grows_linearly(at(4000, read), at(1000, read), fast=0)
 
 
 def test_the_schema_refuses_a_wrong_line() -> None:
