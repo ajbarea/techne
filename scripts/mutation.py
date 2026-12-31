@@ -130,14 +130,14 @@ class Outcome(NamedTuple):
 class LoadedResults(NamedTuple):
     """What an --out JSON file holds: its RESULT rows, whether its final complete record is
     present, the PLANNED mutant count from its first record (None for legacy bare lists), the
-    OUTSIDE count skipped by --changed-since, and how many SHARDS the run of every mutant it
-    is part of has (0 for a run of some modules or of a change)."""
+    OUTSIDE count skipped by --changed-since, and which SHARD of a run of every mutant it is,
+    such as 2/32 (empty for a run of some modules or of a change)."""
 
     results: list[Result]
     complete: bool
     planned: int | None = None
     outside: int = 0
-    shards: int = 0
+    shard: str = ""
 
 
 def load_config(root: pathlib.Path = ROOT) -> dict[str, list[str]]:
@@ -606,17 +606,19 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"no results file at {', '.join(missing)}: no shard wrote one")
         merged: list[Result] = []
         incomplete_notes: list[str] = []
-        every_mutant = True
+        shards = set()
         for f in args.merge:
             loaded = read_results(f)
             merged.extend(loaded.results)
-            every_mutant &= loaded.shards == len(args.merge)
+            shards.add(loaded.shard)
             if not loaded.complete:
                 if loaded.planned is not None:
                     done = len(loaded.results) + loaded.outside
                     incomplete_notes.append(f"{f} ({done}/{loaded.planned} planned)")
                 else:
                     incomplete_notes.append(f"{f} (no complete record)")
+        of = len(args.merge)
+        every_mutant = shards == {f"{i}/{of}" for i in range(1, of + 1)}
         return report(
             merged,
             args.summary,
@@ -776,9 +778,9 @@ def main(argv: list[str] | None = None) -> int:
         for sig, previous in handlers.items():
             signal.signal(sig, previous)
         shutil.rmtree(base, ignore_errors=True)
-    shards = 0 if args.module or args.changed_since else of
-    write_results(args.out, results, planned=planned, complete=True, outside=outside, shards=shards)
-    unused = unused_entries(results, equivalent) if shards == 1 else {}
+    part = "" if args.module or args.changed_since else f"{shard}/{of}"
+    write_results(args.out, results, planned=planned, complete=True, outside=outside, shard=part)
+    unused = unused_entries(results, equivalent) if part == "1/1" else {}
     return report(results, args.summary, args.report_only, incomplete=[], unused=unused)
 
 
@@ -820,8 +822,8 @@ def read_results(path: pathlib.Path) -> LoadedResults:
     # is not a finished run.
     if complete and planned is not None and len(results) + outside != planned:
         complete = False
-    shards = data[-1].get("shards", 0) if complete else 0
-    return LoadedResults(results, complete, planned, outside, shards)
+    shard = data[-1].get("shard", "") if complete else ""
+    return LoadedResults(results, complete, planned, outside, shard)
 
 
 def write_results(
@@ -831,7 +833,7 @@ def write_results(
     planned: int | None = None,
     complete: bool = False,
     outside: int = 0,
-    shards: int = 0,
+    shard: str = "",
 ) -> None:
     if out is None:
         return
@@ -848,8 +850,8 @@ def write_results(
             end["planned"] = planned
         end["results"] = len(results)
         end["outside"] = outside
-        if shards:
-            end["shards"] = shards
+        if shard:
+            end["shard"] = shard
         payload.append(end)
     partial = out.with_name(out.name + ".partial")
     partial.write_text(json.dumps(payload, indent=1) + "\n")

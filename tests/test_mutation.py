@@ -303,7 +303,7 @@ def test_an_equivalent_survivor_is_listed_and_does_not_fail(toy, tmp_path, capsy
     assert mutation.main(["--root", str(toy), "--workers", "1", "--out", str(out)]) == 0
     ran = mutation.read_results(out)
     assert {r.status for r in ran.results if r.function == "unreached"} == {"equivalent"}
-    assert capsys.readouterr().out.partition(UNUSED)[2].count("- `") == 1 == ran.shards
+    assert capsys.readouterr().out.partition(UNUSED)[2].count("- `") == 1 and ran.shard == "1/1"
 
 
 UNUSED = "Entries of mutation/equivalent.toml that excused no survivor"
@@ -320,7 +320,13 @@ def test_the_entries_that_excuse_no_survivor_are_the_unused_ones():
 
 @pytest.mark.parametrize(
     ("shards", "complete", "named"),
-    [([2, 2], True, True), ([2], True, False), ([0, 0], True, False), ([2, 2], False, False)],
+    [
+        (["1/2", "2/2"], True, True),
+        (["1/2", "2/2"], False, False),
+        (["1/2"], True, False),
+        (["1/2", "1/2"], True, False),  # one shard, named twice
+        (["", ""], True, False),
+    ],
 )
 def test_only_the_merge_of_every_shard_names_the_unused_entries(
     tmp_path, capsys, shards, complete, named
@@ -330,11 +336,11 @@ def test_only_the_merge_of_every_shard_names_the_unused_entries(
         '[[mutant]]\nhash = "abc"\nwhy = "gone"\n'
     )
     files = []
-    for n, of in enumerate(shards):
+    for n, shard in enumerate(shards):
         files.append(str(tmp_path / f"{n}.json"))
         row = mutation.Result(**_sample_result_dict())
         mutation.write_results(
-            pathlib.Path(files[-1]), [row], planned=1, complete=complete or n == 0, shards=of
+            pathlib.Path(files[-1]), [row], planned=1, complete=complete or n == 0, shard=shard
         )
     mutation.main(["--root", str(tmp_path), "--report-only", "--merge", *files])
     said = capsys.readouterr().out.partition(UNUSED)[2]
@@ -363,7 +369,7 @@ def test_changed_since_runs_only_the_changed_functions(toy, tmp_path):
     out = tmp_path / "results.json"
     mutation.main(["--root", str(toy), "--changed-since", "HEAD", "--out", str(out)])
     ran = mutation.read_results(out)
-    assert {r.function for r in ran.results} == {"refuses"} and ran.shards == 0
+    assert {r.function for r in ran.results} == {"refuses"} and ran.shard == ""
 
 
 def test_a_recorded_checksum_does_not_kill(toy, tmp_path):

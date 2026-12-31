@@ -3,9 +3,10 @@
 Branch `fix/small-759-761`.
 
 - #759: `test_engine_guard.py` asks Claude Code's side again when the texts differ, so a minute, an hour or a greeting that changes in between is no failure. `test_elenchus_foldback.py` no longer types today's date. Left: `test_board_script.py::searched_since` and one test in `test_sisters_hygiene.py` can fail in the seconds around midnight.
-- #761: 42 entries that excused no survivor in the run of 2026-12-31 are gone, 24 are new (each read against the code), 97 stay. The two `on_clock` mutants and 14 in `cleanup.Scan` were real gaps: tests, no entries.
+- #761: 42 entries that excused no survivor in the run of 2026-12-31 are gone, 24 are new (each read against the code), so 97 are listed. The two `on_clock` mutants and 14 in `cleanup.Scan` were real gaps: tests, no entries.
 - `scripts/mutation.py` names the entries that excused no survivor, only after a run of every mutant. Its run folders have hexadecimal names (found in the review of #764).
-- Next: one reader, then the orchestrator merges. After the next weekly run: both modules at 0 survivors, no unused entry.
+- Review round 1: clean but for Minor findings, fixed. Rebased onto #764.
+- Next: the orchestrator merges. After the next weekly run: both modules at 0 survivors, no unused entry.
 - Verify: `uv run pytest tests/test_mutation.py tests/test_command_shapes.py tests/test_engine_guard.py`, `make lint`, `make guards`. `tests/test_cleanup_markdown.py` only in the bwrap box.
 
 ## Carried over from main, still open
