@@ -436,4 +436,15 @@ save "$until $branch" pending
 gh pr create -R "$gh_repo" --head "$branch" --base main --label documentation \
     --assignee "$owner" --title "$title" --body "$body"
 published=""
+# The owner's own labels, one at a time and only now: gh refuses a label the repo lacks, and that
+# must cost neither the PR nor the next label.
+asked="${ELENCHUS_PR_LABELS:-}"
+IFS=, read -ra labels <<<"${asked//$'\n'/,}"
+for label in "${labels[@]}"; do
+    label="${label#"${label%%[![:space:]]*}"}"
+    label="${label%"${label##*[![:space:]]}"}"
+    [ -n "$label" ] || continue
+    timeout 60 gh pr edit "$branch" -R "$gh_repo" --add-label="$label" ||
+        echo "the PR is open without the label '$label' of ELENCHUS_PR_LABELS: gh could not add it"
+done
 echo "== $(date -Is) fold-back done"
