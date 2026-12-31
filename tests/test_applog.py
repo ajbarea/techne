@@ -1780,24 +1780,24 @@ threads = [threading.Thread(target=go, args=(p,)) for p in range(2)]
 
 def write_at_once(folder: Path, processes: int, count: int, size: int, locked: bool) -> int:
     """PROCESSES programs write COUNT lines each to one file; asserts that no line is lost, split
-    or written twice, and returns how many files the rotation made."""
+    or written twice, then that none of them complained, and returns how many files the rotation
+    made. The lines come first, so a complaint fails with its answer: were they all there?"""
     path = folder / "many.log"
     args = [str(count), str(path), str(size), "1" if locked else "0"]
     running = [
         subprocess.Popen([PY, "-c", WRITER, str(n), *args], env=child_env(), stderr=subprocess.PIPE)
         for n in range(processes)
     ]
-    for one in running:
-        _, err = one.communicate(timeout=300)
-        assert (one.returncode, err) == (0, b"")
+    said = [(one.communicate(timeout=300)[1].decode(), one.returncode) for one in running]
     files = [p for p in folder.iterdir() if p.name.startswith("many.log")]
     rows = [r for p in files for r in read(p)]
     seen = Counter((r["who"], r["part"], r["i"]) for r in rows if r["event"] is None)
     wanted = {(str(n), p, i) for n in range(processes) for p in range(2) for i in range(count // 2)}
-    assert set(seen) == wanted and set(seen.values()) == {1}
+    assert set(seen) == wanted and set(seen.values()) == {1}, said
     assert Counter(r["event"] for r in rows if r["event"]) == {
         "process.start": processes, "process.stop": processes,
-    }  # fmt: skip
+    }, said  # fmt: skip
+    assert said == [("", 0)] * processes, "every line is there, once and whole"
     return len(files)
 
 
