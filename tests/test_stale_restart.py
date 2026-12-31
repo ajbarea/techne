@@ -8,6 +8,7 @@ child processes, since sending SIGTERM to the right pid, and nothing else, is th
 
 from __future__ import annotations
 
+import contextlib
 import json
 import mmap
 import os
@@ -1558,13 +1559,11 @@ def old_claude(env):
 @pytest.fixture
 def job_shell():
     """A real shell with a background job, standing in for a shell that must not close."""
-    shell = subprocess.Popen(["bash", "-c", "sleep 60 & wait"])
+    shell = subprocess.Popen(["bash", "-c", "sleep 60 & wait"], start_new_session=True)
     time.sleep(0.3)
     yield shell
-    # The job first: it would outlive the shell.
-    for job in pathlib.Path(f"/proc/{shell.pid}/task/{shell.pid}/children").read_text().split():
-        os.kill(int(job), signal.SIGKILL)
-    shell.kill()
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(shell.pid, signal.SIGKILL)  # and the job, which would outlive the shell
     shell.wait()
 
 

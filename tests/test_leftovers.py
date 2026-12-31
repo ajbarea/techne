@@ -65,7 +65,7 @@ class Checkout:
         return proc
 
     def end(self) -> None:
-        """No process of a run outlives its test, however that ends."""
+        """No process of a run's group outlives the test, however that ends."""
         for proc in self.runs:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
