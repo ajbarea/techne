@@ -95,10 +95,10 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 
 ### check-time-vs-run-time: Checked state is not the state at run time
 
-- **Symptom:** a guard validates a path or object, then the command acts on something else: a symlink created later in the same command, a file swapped between check and use, an env var the command sets.
-- **Question:** between the moment the guard reads the state and the moment the command acts, what can change it, including the command itself?
+- **Symptom:** a guard validates a path or object, then the command acts on something else: a symlink the command creates, a file swapped in between, an env var it sets.
+- **Question:** between check and use, what can change the state, including the command itself?
 - **Guard:** resolve once and act on the resolved value (a realpath, a file descriptor, a pinned SHA), or deny the shapes that create state mid-command; a test that creates the state inside the guarded command.
-- **Incidents:** klepsydra#1257 r1 to r3 (2026-12-30): a terminal closed, or a screen came back, mid-change and went untold.
+- **Incidents:** klepsydra#1257 r1 to r3 (2026-12-30): a terminal closed, or a screen came back, mid-change and went untold; techne#752 r1 (2026-12-30): text sent to a shell was judged before its line was complete.
 
 ### over-broad-trigger: The guard fires on commands it was not meant for
 
@@ -133,7 +133,7 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** a valid but uncommon input (a bare repo, a worktree of a bare repo, a submodule, a detached HEAD, a path with spaces or a leading dash) takes a branch nobody wrote for it.
 - **Question:** what shapes can this input take in the wild, and is each one a test case or an explicit refusal?
 - **Guard:** the shape list written into the test module as a parametrized table before the code; an unknown shape fails closed with a named reason.
-- **Incidents:** klepsydra#1136 r1 (2026-12-26): another clone's live worktree was called safe to remove; klepsydra#1252 r1 (2026-12-29): a guard turned to CRLF read as harmless; klepsydra#1259 r1 to r2 (2026-12-30): a sync missed that `!` rules undo earlier ones.
+- **Incidents:** klepsydra#1252 r1 (2026-12-29): a guard turned to CRLF read as harmless; klepsydra#1259 r1 to r2 (2026-12-30): a sync missed that `!` rules undo earlier ones; techne#752 r1 to r2 (2026-12-30): a null field got a harmless call refused.
 
 ### asymmetric-signal: One source wins whoever set it
 
