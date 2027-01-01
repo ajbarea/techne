@@ -98,7 +98,7 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** a guard validates a path or object, then the command acts on something else: a symlink the command creates, a file swapped in between, an env var it sets.
 - **Question:** between check and use, what can change the state, including the command itself?
 - **Guard:** resolve once and act on the resolved value (a realpath, a file descriptor, a pinned SHA), or deny the shapes that create state mid-command; a test that creates the state inside the guarded command.
-- **Incidents:** klepsydra#1257 r1 to r3 (2026-12-30): a terminal or screen change went untold; techne#752 r1 (2026-12-30): text reached a shell before its line was complete.
+- **Incidents:** klepsydra#1257 r1 to r3 (2026-12-30): a terminal or screen change went untold; techne#752 r1 (2026-12-30): text sent to a shell was judged before its line was complete.
 
 ### over-broad-trigger: The guard fires on commands it was not meant for
 
@@ -112,7 +112,7 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** it works on the author's machine and crashes or silently skips on another OS, an older interpreter, a managed-settings path, or a config location the code never read.
 - **Question:** which OS, interpreter versions, networks and config locations does this run under, and which of them has a test or a CI leg?
 - **Guard:** hook and doctor tests on the oldest supported interpreter (`make test-hooks-oldest`); every config path the platform defines listed and tested; an unknown host fails closed with a named reason.
-- **Incidents:** techne#202 (2026-10-23): epistole hung Gmail calls on IPv6-routed Macs; techne#304 r1 to r24 (2026-12-10): the guard ignored Enterprise hosts and `GIT_DIR`; klepsydra#1259 r1 (2026-12-30): a folder variable missed timed sync.
+- **Incidents:** techne#202 (2026-10-23): epistole hung Gmail calls on a Mac whose IPv6 route dropped packets; techne#304 r1 to r24 (2026-12-10): the guard ignored Enterprise hosts and `GIT_DIR`; klepsydra#1259 r1 (2026-12-30): a folder variable never reached the timed sync.
 
 ### hot-path-latency: Slow work on a path that runs on every call
 
@@ -133,14 +133,14 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** a valid but uncommon input (a bare repo, a worktree of a bare repo, a submodule, a detached HEAD, a path with spaces or a leading dash) takes a branch nobody wrote for it.
 - **Question:** what shapes can this input take in the wild, and is each one a test case or an explicit refusal?
 - **Guard:** the shape list written into the test module as a parametrized table before the code; an unknown shape fails closed with a named reason.
-- **Incidents:** klepsydra#1252 r1 (2026-12-29): CRLF read harmless; klepsydra#1259 r1 to r2 (2026-12-30): a sync missed that `!` rules undo earlier ones; techne#752 r1 to r2 (2026-12-30): a null field refused a harmless call.
+- **Incidents:** klepsydra#1252 r1 (2026-12-29): a CRLF guard read as harmless; klepsydra#1259 r1 to r2 (2026-12-30): a sync missed that `!` rules undo earlier ones; techne#752 r1 to r2 (2026-12-30): a null field refused a harmless call.
 
 ### asymmetric-signal: One source wins whoever set it
 
 - **Symptom:** a value committed to the repo, or set by one party, overrides every other party's setting, so one clone's choice silently applies to everyone.
 - **Question:** who can set each input this decision reads, and should a shared committed value outrank a local one, or the reverse?
 - **Guard:** an explicit, documented precedence order, tested with conflicting values from each source.
-- **Incidents:** klepsydra#1257 r1 (2026-12-30): a window the user closed counted as Windows' doing.
+- **Incidents:** klepsydra#1257 r1 (2026-12-30): a window the user put away counted as Windows' doing.
 
 ### undiagnosable-failure: Every failure reads the same
 
@@ -183,7 +183,7 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** a check passes everywhere, including on the case it was written to reject, while tests are green and the prose calls it enforced.
 - **Question:** what input makes this guard fail, and has anyone switched off the thing it protects and watched a test go red? When a change moves, ports or rewrites a test, does the new test still fail on everything the old one caught?
 - **Guard:** a mutation check: flip each guard condition in turn and confirm a test fails (mutmut, Stryker, or by hand), against both versions of a moved test; assert that edit scripts changed the file. A budget read from a tool (strace, a profiler) also runs with the tool stubbed (`STRACE=false`) and on the old code: zero or an unchanged count fails ([Tessl](https://tessl.io/registry/testland/perf-budget-gate/quality)).
-- **Incidents:** klepsydra#497 r1 (2026-11-20): `STRACE=false` passed the fork budget on main; sphragis#335 r3 (2026-12-25): rank 32 alone passed every write; klepsydra#1258 r2 to r3 (2026-12-30): a 60 s wait passed stale labels.
+- **Incidents:** klepsydra#497 r1 (2026-11-20): a fork budget passed with `STRACE=false` and on main; sphragis#335 r3 (2026-12-25): tested at rank 32 only, so always writing 32 passed; klepsydra#1258 r2 to r3 (2026-12-30): a 60 s wait passed stale labels.
 
 ### instance-patch: The same fix again instead of a guard
 
@@ -211,9 +211,9 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 ### partial-lock: A lock that only some writers take
 
 - **Symptom:** one path holds a lock for its whole operation, while another writes the same thing without taking it, and the write lands in the middle.
-- **Question:** list every path that writes to what the lock protects. Does each take it? What does the holder do when a writer that must not take it, the user, writes? Does the lock promise the holder a turn? `flock` promises no order, so steady shared holders can keep an exclusive holder out forever.
-- **Guard:** one helper every writer goes through, a test that writes during the held operation, and a test with several writers back to back that the holder still gets its turn.
-- **Incidents:** klepsydra#1303 (2026-12-31): a worker's report reached the orchestrator pane during a handover, whose lock `fleet send` never took, and stopped the handover; klepsydra#1312 (2026-12-31): the first fix's lock lost to four senders.
+- **Question:** list every path that writes to what the lock protects. Does each take it? What does the holder do when a writer that must not take it, the user, writes? Does the lock promise the holder a turn? `flock` does not: steady shared holders can keep an exclusive one out forever.
+- **Guard:** one helper every writer goes through; a test that writes during the held operation; a test that the holder gets its turn against back-to-back writers.
+- **Incidents:** klepsydra#1303 (2026-12-31): `fleet send` never took the handover's lock, so a worker's report stopped the handover; klepsydra#1312 (2026-12-31): the first fix's lock lost to four senders.
 
 ### kill-by-pattern: Killing or cleaning up by pattern hits a sibling's processes
 
@@ -258,7 +258,7 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** names, emails, usernames or ids from mined sources appear in committed results, fixtures or example ids, while substring exclusions drop real people.
 - **Question:** is every tracked file scanned for identities before release, and are exclusions structural matches on the parsed local part and domain?
 - **Guard:** a release-time scan of every tracked file of every extension; structural exclusions, never substrings; redact the release, not the corpus, flag redacted rows, and recompute the verdicts to show no number moved; the same substitution on both sides of any join key.
-- **Incidents:** techne#194 r4 (2026-10-22): negative cases put private names in fixtures; klepsydra#660 r1 to r3 (2026-12-01): private session data reached a tracked dump; klepsydra#804 r5 to r8 (2026-12-08): key-name redaction missed secrets in free text.
+- **Incidents:** techne#194 r4 (2026-10-22): negative cases put private names in fixtures; klepsydra#660 r1 to r3 (2026-12-01): a private session dump sat where `git add` takes it; klepsydra#804 r5 to r8 (2026-12-08): key-name redaction missed secrets in free text.
 
 ### rejected-idea-returns: A design dead end reappears in the build
 
