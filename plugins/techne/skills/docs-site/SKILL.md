@@ -111,6 +111,10 @@ python3 <skill-dir>/scripts/sync_shared.py --check <repo>  # drift only
 ```
 
 `/techne:sisters` check 14 runs `--check` across the fleet.
+`--check` also reports shared files that are present but not loaded: overrides need
+`custom_dir = "overrides"` under `[project.theme]`, `reveal.js` needs
+`extra_javascript = ["javascripts/reveal.js"]`, and the Mermaid prune script needs a prune
+step in the docs workflow. These checks use parsed TOML and ignore commented-out settings.
 
 research(2026-09): Zensical cannot install a shared theme or module yet (both are on its
 roadmap, undated), and `custom_dir` takes a local path, so the copies are vendored and kept
