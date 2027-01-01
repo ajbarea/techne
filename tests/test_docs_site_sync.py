@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SKILL = Path(__file__).resolve().parents[1] / "plugins" / "techne" / "skills" / "docs-site"
 SYNC = SKILL / "scripts" / "sync_shared.py"
 SHARED = SKILL / "templates" / "shared"
@@ -18,7 +20,8 @@ def run(*args: object) -> subprocess.CompletedProcess[str]:
 
 # The [project] lines a Mermaid site needs to load the figure stylesheet and script.
 FIGURE_LINES = (
-    'extra_css = ["stylesheets/figures.css"]\nextra_javascript = ["javascripts/figures.js"]\n'
+    'extra_css = ["stylesheets/figures.css"]\n'
+    'extra_javascript = ["javascripts/reveal.js", "javascripts/figures.js"]\n'
 )
 # The theme fonts shared.css's fallback faces are matched to, as [project] dotted keys.
 FONT_LINES = 'theme.font.text = "Inter"\ntheme.font.code = "JetBrains Mono"\n'
@@ -27,8 +30,21 @@ FONT_LINES = 'theme.font.text = "Inter"\ntheme.font.code = "JetBrains Mono"\n'
 def site(tmp_path: Path, *, unit: bool = True, pytest: bool = True, prune: bool = False) -> Path:
     repo = tmp_path / "site"
     (repo / "docs").mkdir(parents=True)
+    workflow = repo / ".github" / "workflows" / "docs.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text(
+        "jobs:\n"
+        "  docs:\n"
+        "    steps:\n"
+        "      - name: Build Documentation\n"
+        "        run: uv run python -m zensical build --clean\n"
+        "      - name: Prune Mermaid cache\n"
+        "        run: python3 docs_hooks/prune_cache.py\n"
+    )
     nav = '[project]\nnav = [{ "Home" = "index.md" }]\n'
-    (repo / "zensical.toml").write_text(nav + FIGURE_LINES + FONT_LINES)
+    (repo / "zensical.toml").write_text(
+        nav + FIGURE_LINES + FONT_LINES + 'theme.custom_dir = "overrides"\n'
+    )
     (repo / "tests" / "unit" if unit else repo / "tests").mkdir(parents=True)
     (repo / "pyproject.toml").write_text(
         '[dependency-groups]\ndev = ["pytest"]\n' if pytest else ""
@@ -119,6 +135,100 @@ def test_check_reports_drift_and_writes_nothing(tmp_path: Path) -> None:
     assert drifted.returncode == 1
     assert "docs/javascripts/reveal.js differs" in drifted.stdout
     assert (repo / "docs/javascripts/reveal.js").read_text() == "// edited in the site\n"
+
+
+def test_check_reports_shared_overrides_that_zensical_does_not_load(tmp_path: Path) -> None:
+    repo = site(tmp_path)
+    run(repo)
+    assert run("--check", repo).returncode == 0
+
+    toml = repo / "zensical.toml"
+    good = toml.read_text()
+    toml.write_text(
+        good.replace('theme.custom_dir = "overrides"', '# theme.custom_dir = "overrides"')
+    )
+    result = run("--check", repo)
+    assert result.returncode == 1
+    assert "overrides/main.html is unused" in result.stdout
+    assert 'zensical.toml does not set custom_dir = "overrides"' in result.stdout
+
+    toml.write_text(good)
+    assert run("--check", repo).returncode == 0
+
+
+def test_check_reports_reveal_when_extra_javascript_does_not_load_it(tmp_path: Path) -> None:
+    repo = site(tmp_path)
+    run(repo)
+    assert run("--check", repo).returncode == 0
+
+    toml = repo / "zensical.toml"
+    good = toml.read_text()
+    toml.write_text(
+        good.replace(
+            'extra_javascript = ["javascripts/reveal.js", "javascripts/figures.js"]',
+            'extra_javascript = ["javascripts/figures.js"]',
+        ).replace(
+            'extra_javascript = ["javascripts/reveal.js"]',
+            'extra_javascript = ["javascripts/other.js"]',
+        )
+    )
+    result = run("--check", repo)
+    assert result.returncode == 1
+    assert "docs/javascripts/reveal.js is unused" in result.stdout
+    assert '"javascripts/reveal.js" in extra_javascript' in result.stdout
+
+    toml.write_text(good)
+    assert run("--check", repo).returncode == 0
+
+
+def test_settings_that_cannot_be_read_are_not_reported_as_unused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = site(tmp_path)
+    (repo / "docs" / "flow.md").write_text("```mermaid\ngraph LR\n  A --> B\n```\n")
+    with (repo / "zensical.toml").open("a") as toml:
+        toml.write(FORMAT_LINE)
+    run(repo)
+    # Python 3.10 has no tomllib: a module of that name that cannot be imported stands in for it.
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "tomllib.py").write_text('raise ModuleNotFoundError("tomllib")\n')
+    monkeypatch.setenv("PYTHONPATH", str(shim))
+    result = run("--check", repo)
+    assert "is unused" not in result.stdout
+    assert "does not point the mermaid fence" not in result.stdout
+    assert result.returncode == 0
+    monkeypatch.delenv("PYTHONPATH")
+
+    with (repo / "zensical.toml").open("a") as toml:
+        toml.write("broken = [\n")
+    assert "is unused" not in run("--check", repo).stdout
+
+
+def test_check_reports_mermaid_prune_when_the_docs_workflow_lacks_it(tmp_path: Path) -> None:
+    repo = site(tmp_path)
+    (repo / "docs" / "flow.md").write_text("```mermaid\ngraph LR\n  A --> B\n```\n")
+    with (repo / "zensical.toml").open("a") as toml:
+        toml.write(FORMAT_LINE)
+    run(repo)
+    assert run("--check", repo).returncode == 0
+
+    workflow = repo / ".github" / "workflows" / "docs.yml"
+    workflow.write_text(
+        "jobs:\n"
+        "  docs:\n"
+        "    steps:\n"
+        "      - name: Build Documentation\n"
+        "        run: uv run python -m zensical build --clean\n"
+    )
+    result = run("--check", repo)
+    assert result.returncode == 1
+    assert "docs.yml has no prune step" in result.stdout
+
+    workflow.unlink()
+    result = run("--check", repo)
+    assert result.returncode == 1
+    assert "no docs workflow was found" in result.stdout
 
 
 def test_a_repo_without_zensical_is_skipped(tmp_path: Path) -> None:
@@ -284,14 +394,22 @@ def test_check_reports_a_mermaid_site_that_does_not_load_the_figure_files(tmp_pa
     assert 'does not list extra_javascript entry "javascripts/figures.js"' in result.stdout
     (repo / "zensical.toml").write_text(
         '[project]\nextra_css = ["stylesheets/extra.css", "stylesheets/figures.css"]\n'
-        'extra_javascript = ["javascripts/figures.js"]\n' + FONT_LINES + FORMAT_LINE
+        'extra_javascript = ["javascripts/reveal.js", "javascripts/figures.js"]\n'
+        + FONT_LINES
+        + 'theme.custom_dir = "overrides"\n'
+        + FORMAT_LINE
     )
     assert run("--check", repo).returncode == 0
 
 
 def test_a_site_without_a_diagram_gets_no_figure_files(tmp_path: Path) -> None:
     repo = site(tmp_path)
-    (repo / "zensical.toml").write_text("[project]\nnav = []\n" + FONT_LINES)
+    (repo / "zensical.toml").write_text(
+        "[project]\nnav = []\n"
+        'extra_javascript = ["javascripts/reveal.js"]\n'
+        + FONT_LINES
+        + 'theme.custom_dir = "overrides"\n'
+    )
     assert run(repo).returncode == 0
     assert not (repo / "docs" / "stylesheets" / "figures.css").exists()
     assert not (repo / "docs" / "javascripts" / "figures.js").exists()
@@ -314,7 +432,11 @@ def test_a_tilde_fence_counts_as_a_diagram(tmp_path: Path) -> None:
 def test_an_older_synced_lockfile_is_updated_but_a_sites_own_is_refused(tmp_path: Path) -> None:
     repo = site(tmp_path)
     (repo / "zensical.toml").write_text(
-        "[project]\nnav = []\n" + FIGURE_LINES + FONT_LINES + FORMAT_LINE
+        "[project]\nnav = []\n"
+        + FIGURE_LINES
+        + FONT_LINES
+        + 'theme.custom_dir = "overrides"\n'
+        + FORMAT_LINE
     )
     run(repo)
     lock = repo / "docs_hooks" / "package-lock.json"
@@ -489,7 +611,10 @@ def test_a_figure_entry_written_as_a_table_counts_as_listed(tmp_path: Path) -> N
     (repo / "docs" / "flow.md").write_text("```mermaid\ngraph LR\n  A --> B\n```\n")
     (repo / "zensical.toml").write_text(
         '[project]\nextra_css = ["stylesheets/figures.css"]\n'
-        'extra_javascript = [{ path = "javascripts/figures.js", defer = true }]\n' + FORMAT_LINE
+        'extra_javascript = ["javascripts/reveal.js", '
+        '{ path = "javascripts/figures.js", defer = true }]\n'
+        + FORMAT_LINE
+        + 'theme.custom_dir = "overrides"\n'
     )
     run(repo)
     assert "does not list" not in run("--check", repo).stdout
@@ -526,7 +651,8 @@ def test_check_reports_a_site_whose_fonts_the_fallback_faces_do_not_match(
         assert run("--check", repo).returncode == 0, theme
     # The table form techne's own zensical.toml uses passes like the dotted keys.
     toml.write_text(
-        good.replace(FONT_LINES, "")
-        + '[project.theme]\nfont.text = "Inter"\nfont.code = "JetBrains Mono"\n'
+        good.replace(FONT_LINES, "").replace('theme.custom_dir = "overrides"\n', "")
+        + '[project.theme]\ncustom_dir = "overrides"\n'
+        'font.text = "Inter"\nfont.code = "JetBrains Mono"\n'
     )
     assert run("--check", repo).returncode == 0

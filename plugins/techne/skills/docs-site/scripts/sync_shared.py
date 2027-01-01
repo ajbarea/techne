@@ -14,7 +14,9 @@ renderer; --check also reports such a site whose zensical.toml does not point th
 fence at it or does not load the figure files, and one whose ruff config would lint
 docs_hooks/ under the site's own rules (techne lints the canonical copy). It also reports a
 site whose theme fonts are not Inter and JetBrains Mono, the fonts shared.css's
-metric-matched fallback faces are computed for.
+metric-matched fallback faces are computed for. It reports override files without
+custom_dir = "overrides", reveal.js without an extra_javascript entry, and prune_cache.py
+without a prune step in the docs workflow.
 
 Every shared file names techne as its canonical home, and a sync only replaces a file that
 does: a site's own hand-written version is refused unless --force is given, so its
@@ -32,7 +34,7 @@ from pathlib import Path
 
 try:
     import tomllib
-except ImportError:  # Python 3.10: the ruff check is skipped
+except ImportError:  # Python 3.10: the checks that read TOML are skipped
     tomllib = None
 
 sys.dont_write_bytecode = True  # the plugin cache stays as installed
@@ -69,9 +71,61 @@ FILES = (
 )
 
 
+OVERRIDE_FILES = (
+    Path("overrides") / "main.html",
+    Path("overrides") / "partials" / "copyright.html",
+    Path("docs") / "stylesheets" / "shared.css",
+    Path("docs") / "javascripts" / "shared.js",
+)
+
+
+def read_project(repo: Path) -> dict | None:
+    """Read zensical.toml as TOML, or None when it is absent or invalid."""
+    if tomllib is None:
+        return None
+    try:
+        return tomllib.loads((repo / "zensical.toml").read_text(errors="replace"))
+    except tomllib.TOMLDecodeError:
+        return None
+
+
+def configured_custom_dir(repo: Path) -> str | None:
+    project = read_project(repo)
+    if project is None:
+        return None
+    return project.get("project", {}).get("theme", {}).get("custom_dir")
+
+
+def configured_extra(repo: Path, key: str) -> list[str]:
+    project = read_project(repo)
+    if project is None:
+        return []
+    entries = project.get("project", {}).get(key, [])
+    return [
+        entry.get("path") if isinstance(entry, dict) else entry
+        for entry in entries
+        if isinstance(entry, (dict, str))
+    ]
+
+
+def configured_mermaid_renderer(repo: Path) -> bool:
+    project = read_project(repo)
+    if project is None:  # not readable as TOML here: the text is all there is to go by
+        return FORMAT in (repo / "zensical.toml").read_text(errors="replace")
+    extensions = project.get("project", {}).get("markdown_extensions", {})
+    if not isinstance(extensions, dict):
+        return False
+    pymdownx = extensions.get("pymdownx", {})
+    if not isinstance(pymdownx, dict):
+        return False
+    superfences = pymdownx.get("superfences", {})
+    custom = superfences.get("custom_fences", []) if isinstance(superfences, dict) else []
+    return any(isinstance(entry, dict) and entry.get("format") == FORMAT for entry in custom)
+
+
 def uses_mermaid(repo: Path) -> bool:
     """The site draws Mermaid diagrams, or is already set up to."""
-    if FORMAT in (repo / "zensical.toml").read_text(errors="replace"):
+    if configured_mermaid_renderer(repo):
         return True
     fence = re.compile(r"^\s*(```|~~~)\s*mermaid\b", re.M)
     return any(fence.search(md.read_text(errors="replace")) for md in (repo / "docs").rglob("*.md"))
@@ -145,6 +199,60 @@ def font_mismatch(repo: Path) -> str | None:
     if wrong and variant != "modern":
         wrong.append(f"variant = {variant!r}")
     return ", ".join(wrong) or None
+
+
+def unused_overrides(repo: Path) -> list[Path]:
+    """Shared override assets that custom_dir does not load; none if it cannot be read."""
+    if read_project(repo) is None or configured_custom_dir(repo) == "overrides":
+        return []
+    return [rel for rel in OVERRIDE_FILES if (repo / rel).is_file()]
+
+
+def reveal_unused(repo: Path) -> bool:
+    """Whether extra_javascript lacks a synced reveal.js; False if it cannot be read."""
+    if read_project(repo) is None or not (repo / "docs" / "javascripts" / "reveal.js").is_file():
+        return False
+    return "javascripts/reveal.js" not in configured_extra(repo, "extra_javascript")
+
+
+def uncommented(text: str) -> str:
+    """Drop YAML comment-only lines without treating a value in prose as YAML."""
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
+def docs_workflows(repo: Path) -> list[Path]:
+    """Find workflow files that build or deploy this Zensical docs site."""
+    found = []
+    folder = repo / ".github" / "workflows"
+    if not folder.is_dir():
+        return found
+    paths = sorted((*folder.glob("*.yml"), *folder.glob("*.yaml")))
+    named = [path for path in paths if path.stem.lower() in {"docs", "documentation", "pages"}]
+    if named:
+        return named
+    for path in paths:
+        text = uncommented(path.read_text(errors="replace"))
+        lower = text.lower()
+        if "zensical" in lower or "docs_hooks" in lower or "prune mermaid" in lower:
+            found.append(path)
+    return found
+
+
+def prune_unused(repo: Path) -> tuple[str | None, list[Path]]:
+    """Report the docs workflow state for a synced prune_cache.py."""
+    if not (repo / "docs_hooks" / "prune_cache.py").is_file():
+        return None, []
+    workflows = docs_workflows(repo)
+    if not workflows:
+        return "no docs workflow", []
+    missing = []
+    for path in workflows:
+        text = uncommented(path.read_text(errors="replace"))
+        if "prune_cache.py" not in text:
+            missing.append(path)
+    if missing:
+        return "missing prune step", missing
+    return None, []
 
 
 def in_use(repo: Path, folder: str) -> bool:
@@ -221,7 +329,37 @@ def main() -> int:
                 is_copy=is_synced_copy,
                 own="the site's own version",
             )
-        if uses_mermaid(repo) and FORMAT not in (repo / "zensical.toml").read_text():
+        for rel in unused_overrides(repo):
+            drift += 1
+            print(
+                f"{repo.name}: {rel.as_posix()} is unused; zensical.toml does not set "
+                'custom_dir = "overrides"; add it under [project.theme] '
+                "(see the docs-site skill, Shared files)"
+            )
+        if reveal_unused(repo):
+            drift += 1
+            print(
+                f"{repo.name}: docs/javascripts/reveal.js is unused; zensical.toml does not list "
+                '"javascripts/reveal.js" in extra_javascript; add it under [project] '
+                "(see the docs-site skill, Shared files)"
+            )
+        prune_state, prune_workflows = prune_unused(repo)
+        if prune_state == "no docs workflow":
+            drift += 1
+            print(
+                f"{repo.name}: docs_hooks/prune_cache.py is unused; no docs workflow was found; "
+                "add a docs workflow with a Prune Mermaid cache step "
+                "(see the docs-site skill, Mermaid diagrams)"
+            )
+        elif prune_state == "missing prune step":
+            drift += 1
+            names = ", ".join(path.name for path in prune_workflows)
+            print(
+                f"{repo.name}: docs_hooks/prune_cache.py is unused; {names} has no prune step "
+                "for python3 docs_hooks/prune_cache.py; add a Prune Mermaid cache step "
+                "(see the docs-site skill, Mermaid diagrams)"
+            )
+        if uses_mermaid(repo) and not configured_mermaid_renderer(repo):
             drift += 1
             print(
                 f"{repo.name}: zensical.toml does not point the mermaid fence at {FORMAT} "
