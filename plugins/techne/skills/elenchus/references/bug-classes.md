@@ -123,10 +123,10 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 
 ### order-nondeterminism: Output depends on iteration or scheduling order
 
-- **Symptom:** a verdict, file or test result changes between runs on the same input: set or dict order, `PYTHONHASHSEED`, directory listing order, thread timing.
+- **Symptom:** a verdict, file or test result changes between runs on one input.
 - **Question:** does any result depend on the order of a set, a directory listing, a hash or concurrent completion?
-- **Guard:** sort before deciding or emitting; run the test under several `PYTHONHASHSEED` values or shuffled inputs.
-- **Incidents:** klepsydra#1252 r1 (2026-12-29): a changing count named the same trouble twice.
+- **Guard:** sort before deciding or emitting; test under several `PYTHONHASHSEED` values or shuffled inputs.
+- **Incidents:** klepsydra#1252 r1 (2026-12-29): a changing count named the same trouble twice; techne#764 r1 (2026-12-31): a random folder name failed 1 CI run in 100.
 
 ### unenumerated-input-shape: An input shape the code never listed
 
