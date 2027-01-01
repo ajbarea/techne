@@ -110,8 +110,8 @@ def configured_extra(repo: Path, key: str) -> list[str]:
 
 def configured_mermaid_renderer(repo: Path) -> bool:
     project = read_project(repo)
-    if project is None:  # not readable as TOML here: the text is all there is to go by
-        return FORMAT in (repo / "zensical.toml").read_text(errors="replace")
+    if project is None:
+        return False
     extensions = project.get("project", {}).get("markdown_extensions", {})
     if not isinstance(extensions, dict):
         return False
@@ -359,7 +359,11 @@ def main() -> int:
                 "for python3 docs_hooks/prune_cache.py; add a Prune Mermaid cache step "
                 "(see the docs-site skill, Mermaid diagrams)"
             )
-        if uses_mermaid(repo) and not configured_mermaid_renderer(repo):
+        if (
+            read_project(repo) is not None
+            and uses_mermaid(repo)
+            and not configured_mermaid_renderer(repo)
+        ):
             drift += 1
             print(
                 f"{repo.name}: zensical.toml does not point the mermaid fence at {FORMAT} "
