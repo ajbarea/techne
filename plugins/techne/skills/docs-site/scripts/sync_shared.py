@@ -34,7 +34,7 @@ from pathlib import Path
 
 try:
     import tomllib
-except ImportError:  # Python 3.10: the ruff check is skipped
+except ImportError:  # Python 3.10: the checks that read TOML are skipped
     tomllib = None
 
 sys.dont_write_bytecode = True  # the plugin cache stays as installed
@@ -110,8 +110,8 @@ def configured_extra(repo: Path, key: str) -> list[str]:
 
 def configured_mermaid_renderer(repo: Path) -> bool:
     project = read_project(repo)
-    if project is None:
-        return False
+    if project is None:  # not readable as TOML here: the text is all there is to go by
+        return FORMAT in (repo / "zensical.toml").read_text(errors="replace")
     extensions = project.get("project", {}).get("markdown_extensions", {})
     if not isinstance(extensions, dict):
         return False
@@ -202,15 +202,15 @@ def font_mismatch(repo: Path) -> str | None:
 
 
 def unused_overrides(repo: Path) -> list[Path]:
-    """Shared override assets whose custom_dir setting does not load them."""
-    if configured_custom_dir(repo) == "overrides":
+    """Shared override assets that custom_dir does not load; none if it cannot be read."""
+    if read_project(repo) is None or configured_custom_dir(repo) == "overrides":
         return []
     return [rel for rel in OVERRIDE_FILES if (repo / rel).is_file()]
 
 
 def reveal_unused(repo: Path) -> bool:
-    """Whether a synced reveal.js file is absent from extra_javascript."""
-    if not (repo / "docs" / "javascripts" / "reveal.js").is_file():
+    """Whether extra_javascript lacks a synced reveal.js; False if it cannot be read."""
+    if read_project(repo) is None or not (repo / "docs" / "javascripts" / "reveal.js").is_file():
         return False
     return "javascripts/reveal.js" not in configured_extra(repo, "extra_javascript")
 

@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SKILL = Path(__file__).resolve().parents[1] / "plugins" / "techne" / "skills" / "docs-site"
 SYNC = SKILL / "scripts" / "sync_shared.py"
 SHARED = SKILL / "templates" / "shared"
@@ -142,7 +144,9 @@ def test_check_reports_shared_overrides_that_zensical_does_not_load(tmp_path: Pa
 
     toml = repo / "zensical.toml"
     good = toml.read_text()
-    toml.write_text(good.replace('custom_dir = "overrides"', '# custom_dir = "overrides"'))
+    toml.write_text(
+        good.replace('theme.custom_dir = "overrides"', '# theme.custom_dir = "overrides"')
+    )
     result = run("--check", repo)
     assert result.returncode == 1
     assert "overrides/main.html is unused" in result.stdout
@@ -175,6 +179,30 @@ def test_check_reports_reveal_when_extra_javascript_does_not_load_it(tmp_path: P
 
     toml.write_text(good)
     assert run("--check", repo).returncode == 0
+
+
+def test_settings_that_cannot_be_read_are_not_reported_as_unused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = site(tmp_path)
+    (repo / "docs" / "flow.md").write_text("```mermaid\ngraph LR\n  A --> B\n```\n")
+    with (repo / "zensical.toml").open("a") as toml:
+        toml.write(FORMAT_LINE)
+    run(repo)
+    # Python 3.10 has no tomllib: a module of that name that cannot be imported stands in for it.
+    shim = tmp_path / "shim"
+    shim.mkdir()
+    (shim / "tomllib.py").write_text('raise ModuleNotFoundError("tomllib")\n')
+    monkeypatch.setenv("PYTHONPATH", str(shim))
+    result = run("--check", repo)
+    assert "is unused" not in result.stdout
+    assert "does not point the mermaid fence" not in result.stdout
+    assert result.returncode == 0
+    monkeypatch.delenv("PYTHONPATH")
+
+    with (repo / "zensical.toml").open("a") as toml:
+        toml.write("broken = [\n")
+    assert "is unused" not in run("--check", repo).stdout
 
 
 def test_check_reports_mermaid_prune_when_the_docs_workflow_lacks_it(tmp_path: Path) -> None:
