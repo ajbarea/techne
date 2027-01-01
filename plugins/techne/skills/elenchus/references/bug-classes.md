@@ -91,63 +91,63 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** a guard that parses a command line allows or denies a string bash runs differently: a comment, newline, quote, glob or expansion the parser reads one way and bash another.
 - **Question:** for each token rule in the parser, what does bash itself do with this string, and has a test asked bash rather than the parser's author?
 - **Guard:** a differential test that feeds generated strings to both the parser and the real shell and fails on any disagreement; after a second round of new corners, stop parsing and delegate to the real implementation, or deny the shape outright.
-- **Incidents:** a private rm-approval hook r1 (2026-10-21): `rm -rf logs/a # note`, a newline, then `rm -rf ~`, where shlex's comment rule hid the second line; techne#304 r1 to r31 (2026-12-10): new spellings of a `gh` write passed the fork guard round after round.
+- **Incidents:** a private rm-approval hook r1 (2026-10-21): shlex hid `rm -rf ~` after a comment and newline; techne#304 r1 to r31 (2026-12-10): `gh` write spellings passed the fork guard round after round.
 
 ### check-time-vs-run-time: Checked state is not the state at run time
 
 - **Symptom:** a guard validates a path or object, then the command acts on something else: a symlink the command creates, a file swapped in between, an env var it sets.
 - **Question:** between check and use, what can change the state, including the command itself?
 - **Guard:** resolve once and act on the resolved value (a realpath, a file descriptor, a pinned SHA), or deny the shapes that create state mid-command; a test that creates the state inside the guarded command.
-- **Incidents:** klepsydra#1257 r1 to r3 (2026-12-30): a terminal closed, or a screen came back, mid-change and went untold; techne#752 r1 (2026-12-30): text sent to a shell was judged before its line was complete.
+- **Incidents:** klepsydra#1257 r1 to r3 (2026-12-30): a terminal or screen change went untold; techne#752 r1 (2026-12-30): text reached a shell before its line was complete.
 
 ### over-broad-trigger: The guard fires on commands it was not meant for
 
 - **Symptom:** a deny or rewrite note hits a benign command that shares a word with the dangerous one, so users learn to route around the guard or switch it off.
 - **Question:** which legitimate commands share this trigger's word or shape, and does each still pass with no note?
 - **Guard:** a table of benign look-alikes tested beside every trip case; deny notes that name a command the user can actually run.
-- **Incidents:** techne#194 r1 to r3 (2026-10-22): a model guard refused agents that pin their own model, then stood down; techne#692 r1 (2026-12-25): any branch a PR was once opened against hid its stranded commits; klepsydra#1258 r3 (2026-12-30): one missed wait cut every later wait, failing slow reloads.
+- **Incidents:** techne#194 r1 to r3 (2026-10-22): a model guard refused agents that pin their model, then stood down; techne#692 r1 (2026-12-25): an old PR branch hid stranded commits; klepsydra#1258 r3 (2026-12-30): one missed wait broke later slow reloads.
 
 ### unmodeled-host-config: The code assumes one host, version or config
 
 - **Symptom:** it works on the author's machine and crashes or silently skips on another OS, an older interpreter, a managed-settings path, or a config location the code never read.
 - **Question:** which OS, interpreter versions, networks and config locations does this run under, and which of them has a test or a CI leg?
 - **Guard:** hook and doctor tests on the oldest supported interpreter (`make test-hooks-oldest`); every config path the platform defines listed and tested; an unknown host fails closed with a named reason.
-- **Incidents:** techne#202 (2026-10-23): epistole, built on WSL2 (no IPv6 behind NAT), hung every Gmail call on a Mac whose IPv6 route dropped packets, because httplib2 and urllib3 try addresses in turn; techne#304 r1 to r24 (2026-12-10): the guard ignored an Enterprise host and `GIT_DIR`; klepsydra#1259 r1 (2026-12-30): a documented folder variable never reached the timed sync, which said all was well.
+- **Incidents:** techne#202 (2026-10-23): epistole hung Gmail calls on IPv6-routed Macs; techne#304 r1 to r24 (2026-12-10): the guard ignored Enterprise hosts and `GIT_DIR`; klepsydra#1259 r1 (2026-12-30): a folder variable missed timed sync.
 
 ### hot-path-latency: Slow work on a path that runs on every call
 
 - **Symptom:** a hook or per-prompt check adds noticeable delay to every command: network calls, filesystem walks over 9P or NFS, sequential subprocesses.
 - **Question:** how often does this path run, and what is its worst-case wall time on the slowest supported filesystem and network?
 - **Guard:** return before any slow call when the trigger is absent; batch or cache the slow call; a test that times the hook against a budget.
-- **Incidents:** a private rm-approval hook r4 (2026-10-21): `/mnt` listed over 9P on every call; techne#692 r1 (2026-12-25): one network call per missing head.
+- **Incidents:** a private rm-approval hook r4 (2026-10-21): `/mnt` walked over 9P on every call; techne#692 r1 (2026-12-25): missing heads made one network call each.
 
 ### order-nondeterminism: Output depends on iteration or scheduling order
 
 - **Symptom:** a verdict, file or test result changes between runs on the same input: set or dict order, `PYTHONHASHSEED`, directory listing order, thread timing.
 - **Question:** does any result depend on the order of a set, a directory listing, a hash or concurrent completion?
 - **Guard:** sort before deciding or emitting; run the test under several `PYTHONHASHSEED` values or shuffled inputs.
-- **Incidents:** klepsydra#1252 r1 (2026-12-29): a changing count in the name told the same trouble twice.
+- **Incidents:** klepsydra#1252 r1 (2026-12-29): a changing count named the same trouble twice.
 
 ### unenumerated-input-shape: An input shape the code never listed
 
 - **Symptom:** a valid but uncommon input (a bare repo, a worktree of a bare repo, a submodule, a detached HEAD, a path with spaces or a leading dash) takes a branch nobody wrote for it.
 - **Question:** what shapes can this input take in the wild, and is each one a test case or an explicit refusal?
 - **Guard:** the shape list written into the test module as a parametrized table before the code; an unknown shape fails closed with a named reason.
-- **Incidents:** klepsydra#1252 r1 (2026-12-29): a guard turned to CRLF read as harmless; klepsydra#1259 r1 to r2 (2026-12-30): a sync missed that `!` rules undo earlier ones; techne#752 r1 to r2 (2026-12-30): a null field got a harmless call refused.
+- **Incidents:** klepsydra#1252 r1 (2026-12-29): CRLF read harmless; klepsydra#1259 r1 to r2 (2026-12-30): a sync missed that `!` rules undo earlier ones; techne#752 r1 to r2 (2026-12-30): a null field refused a harmless call.
 
 ### asymmetric-signal: One source wins whoever set it
 
 - **Symptom:** a value committed to the repo, or set by one party, overrides every other party's setting, so one clone's choice silently applies to everyone.
 - **Question:** who can set each input this decision reads, and should a shared committed value outrank a local one, or the reverse?
 - **Guard:** an explicit, documented precedence order, tested with conflicting values from each source.
-- **Incidents:** klepsydra#1257 r1 (2026-12-30): a window the user put away counted as Windows' doing.
+- **Incidents:** klepsydra#1257 r1 (2026-12-30): a window the user closed counted as Windows' doing.
 
 ### undiagnosable-failure: Every failure reads the same
 
 - **Symptom:** a check fails, but its message cannot say why: stderr discarded, exceptions collapsed to one line, every cause mapped to one exit code.
 - **Question:** if this fails on a user's machine, does the output name the cause well enough to fix it without a rerun under a debugger?
 - **Guard:** keep the first line of stderr or the exception in the message; one test per failure cause asserting its distinct reason.
-- **Incidents:** klepsydra#1258 r2 (2026-12-30): long waits hit the limit before naming the failure.
+- **Incidents:** klepsydra#1258 r2 (2026-12-30): long waits hit the limit without naming the failure.
 
 ### option-injection: A value is parsed as an option
 
@@ -161,14 +161,14 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** a new env var, preference or argument is interpolated into `rm`, `rsync --delete`, an overwrite or a shell string, so `.`, `..`, a real user folder or a quote destroys data or injects a command.
 - **Question:** which commands does this override reach, and what stops a dangerous value before each one?
 - **Guard:** an allow-list pattern plus a refusal of a non-empty foreign folder, with refusal tests for `.`, `..`, a real user folder and a quote, all in the same change as the override.
-- **Incidents:** klepsydra#31 (2026-10-20): `KLEPSYDRA_STAGE` in `scripts/build-windows.sh` could aim `rsync --delete` at a real folder in the Windows user profile, and a `'` injected PowerShell.
+- **Incidents:** klepsydra#31 (2026-10-20): `KLEPSYDRA_STAGE` could aim `rsync --delete` at a Windows user folder, and `'` injected PowerShell.
 
 ### inconsistent-verdict-quantifier: Halves of one check use different quantifiers
 
 - **Symptom:** a negative control passes even with detection killed in one cell, because one half asserts `all(...)` over every cell and the other `bool(filtered)`, an `any` over a subset.
 - **Question:** across the family of verdicts in this file, is each one an any or an all, and do they agree?
 - **Guard:** read the verdicts side by side along one dimension; trip the control by silencing one cell and requiring the verdict to flip.
-- **Incidents:** techne#403 r1 (2026-11-23): phylax passed a scanner's exit 2 that the pre-push hook refused.
+- **Incidents:** techne#403 r1 (2026-11-23): phylax passed exit 2 that the pre-push hook refused.
 - **Reviewed:** 2026-11-20
 
 ### live-ammunition-test: A destructive command's test trusts the code under test
@@ -176,28 +176,28 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** a test calls a command that deletes, and only the guard it checks stops a real run; break that guard and the test acts on the real machine.
 - **Question:** if every guard in the code under test were gone, what could this test still reach?
 - **Guard:** the test setup, not the code, plants the home, config and targets, and fails a removal aimed at the real ones. Mutants run where the real files do not exist (`bwrap` with `/usr`, `/etc` and a box of copies, or a CI runner), proven first by a failing `ls /home`.
-- **Incidents:** techne#684 (2026-12-25): with the guard against `--no-fetch --auto` broken on purpose, its own test ran the real cleanup and removed three merged worktrees.
+- **Incidents:** techne#684 (2026-12-25): a broken `--no-fetch --auto` guard let its test remove three real worktrees.
 
 ### vacuous-guard: A guard or check that cannot fail
 
 - **Symptom:** a check passes everywhere, including on the case it was written to reject, while tests are green and the prose calls it enforced.
 - **Question:** what input makes this guard fail, and has anyone switched off the thing it protects and watched a test go red? When a change moves, ports or rewrites a test, does the new test still fail on everything the old one caught?
 - **Guard:** a mutation check: flip each guard condition in turn and confirm a test fails (mutmut, Stryker, or by hand), against both versions of a moved test; assert that edit scripts changed the file. A budget read from a tool (strace, a profiler) also runs with the tool stubbed (`STRACE=false`) and on the old code: zero or an unchanged count fails ([Tessl](https://tessl.io/registry/testland/perf-budget-gate/quality)).
-- **Incidents:** klepsydra#497 r1 (2026-11-20): a fork budget passed with `STRACE=false` and on main, which forked as often on its two-file fixture; sphragis#335 r3 (2026-12-25): a record was tested at rank 32 only, so always writing 32 passed; klepsydra#1258 r2 to r3 (2026-12-30): a 60 s wait passed labels that stayed too long.
+- **Incidents:** klepsydra#497 r1 (2026-11-20): `STRACE=false` passed the fork budget on main; sphragis#335 r3 (2026-12-25): rank 32 alone passed every write; klepsydra#1258 r2 to r3 (2026-12-30): a 60 s wait passed stale labels.
 
 ### instance-patch: The same fix again instead of a guard
 
 - **Symptom:** the same correction is made a second, third, fourth time (a widened regex, a re-stamped provenance, a re-typed table), and wrong output ships between fixes.
 - **Question:** is this the second time this fix was needed (say so out loud), and what structural change would make a third impossible, or why is a guard not worth it?
 - **Guard:** on the second occurrence, build the guard (a canonical format instead of a wider regex, a generated table, a CI assert) and trip it before trusting it.
-- **Incidents:** klepsydra#959 r2 (2026-12-22): r1 fixed only the refresh path; klepsydra#1252 r2 to r3 (2026-12-29): each fix left failures untold, until one rule covered the whole check; klepsydra#1257 r2 to r5 (2026-12-30): each fix for screen changes missed another case.
+- **Incidents:** klepsydra#959 r2 (2026-12-22): r1 fixed only refresh; klepsydra#1252 r2 to r3 (2026-12-29): fixes left failures untold until one rule covered the check; klepsydra#1257 r2 to r5 (2026-12-30): screen fixes missed another case.
 
 ### green-exit-not-a-verdict: The exit code reports the last process, not the work
 
 - **Symptom:** a step reports success while the log says failure or nothing was produced. Seen on `gh pr checks --watch` (exit 0 before late jobs are listed), a verify piped to `tail` (`&&` commits on red), a backgrounded pipe or task notification (the wrapper's code, not the command's), `latexmk` with every citation `[?]`, `tar --strip-components` extracting nothing, `python -m` on a module with no `__main__` guard, and ugrep exiting 2 on a complex pattern that `if grep` reads as no match.
 - **Question:** was the exit code captured from the command itself, and does the output, or the count of produced artifacts, agree with it?
 - **Guard:** `cmd > log 2>&1; rc=$?`, then read the log; never put a verify left of a pipe or gate a commit on one; read `gh run view <id> --json conclusion` after a watch, and `mergeStateStatus` before a merge.
-- **Incidents:** pharos (2026-08-06): a notification said exit 0 for a run whose log said `MAKE_CI_EXIT=2`; techne#697 (2026-12-25): `--watch` ended before required jobs appeared; klepsydra#1137 r1 (2026-12-26): a survey with no answer read as 0 taken back.
+- **Incidents:** pharos (2026-08-06): exit 0 hid `MAKE_CI_EXIT=2`; techne#697 (2026-12-25): `--watch` ended before required jobs; klepsydra#1137 r1 (2026-12-26): no survey answers read as zero.
 - **Reviewed:** 2026-12-25
 
 ### overlapping-gate-runs: A second gate or an unbounded watcher reports a superseded run
@@ -207,6 +207,13 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Guard:** one gate at a time; stop the old watcher before a new run; bounded polls, never an `until` with no exit; read the log, not the notification.
 - **Incidents:** pharos (2026-08-06): three superseded-run notices in one session and an unbounded watcher that ran 3 h 13 min.
 - **Reviewed:** 2026-11-20
+
+### partial-lock: A lock that only some writers take
+
+- **Symptom:** one path holds a lock for its whole operation, while another writes the same thing without taking it, and the write lands in the middle.
+- **Question:** list every path that writes to what the lock protects. Does each take it? What does the holder do when a writer that must not take it, the user, writes? Does the lock promise the holder a turn? `flock` promises no order, so steady shared holders can keep an exclusive holder out forever.
+- **Guard:** one helper every writer goes through, a test that writes during the held operation, and a test with several writers back to back that the holder still gets its turn.
+- **Incidents:** klepsydra#1303 (2026-12-31): a worker's report reached the orchestrator pane during a handover, whose lock `fleet send` never took, and stopped the handover; klepsydra#1312 (2026-12-31): the first fix's lock lost to four senders.
 
 ### kill-by-pattern: Killing or cleaning up by pattern hits a sibling's processes
 
@@ -220,7 +227,7 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** a test asserting "X is refused" makes a real call after a rebase changes its precondition, a child falls back to the live default, or a reviewer's probe writes to the owner's home; the run passes or hangs on an ESTABLISHED socket.
 - **Question:** which hosts, paths and credentials does each call, subprocess or probe see, and what does it use when a variable is unset?
 - **Guard:** a suite-level socket guard with a host allow-list; pass targets to children explicitly (`env=os.environ | {...}`); set sandbox values suite-wide at import (a failing recording `gh` stub, a fake slug); rerun offline after every rebase (`unshare -rn`); sandbox review probes (a temp dir writable, no network).
-- **Incidents:** klepsydra#514 (2026-11-20): report tests ran the real `prune_shots.py --apply` on the live briefing with real `gh`; klepsydra#808 r27 (2026-12-09): a reviewer's probes ran with the real `HOME`, emptying `~/.gitconfig`; klepsydra#1130 r1 (2026-12-25): with `GIT_DIR` set, a new test committed to the caller's repo.
+- **Incidents:** klepsydra#514 (2026-11-20): report tests ran live `prune_shots.py --apply` with real `gh`; klepsydra#808 r27 (2026-12-09): review probes ran with real `HOME` and emptied `~/.gitconfig`; klepsydra#1130 r1 (2026-12-25): `GIT_DIR` made a test commit to the caller's repo.
 
 ### async-flake-excluded-not-awaited: Racing async fields hidden by exclusion
 
@@ -251,7 +258,7 @@ A class kept by a prune pass gets **Reviewed:** the pass's date, after **Inciden
 - **Symptom:** names, emails, usernames or ids from mined sources appear in committed results, fixtures or example ids, while substring exclusions drop real people.
 - **Question:** is every tracked file scanned for identities before release, and are exclusions structural matches on the parsed local part and domain?
 - **Guard:** a release-time scan of every tracked file of every extension; structural exclusions, never substrings; redact the release, not the corpus, flag redacted rows, and recompute the verdicts to show no number moved; the same substitution on both sides of any join key.
-- **Incidents:** techne#194 r4 (2026-10-22): negative test cases written to keep private names out put two of them in; klepsydra#660 r1 to r3 (2026-12-01): a dump of private session data was written where `git add` would commit it; klepsydra#804 r5 to r8 (2026-12-08): redaction by key name let secrets in free text through.
+- **Incidents:** techne#194 r4 (2026-10-22): negative cases put private names in fixtures; klepsydra#660 r1 to r3 (2026-12-01): private session data reached a tracked dump; klepsydra#804 r5 to r8 (2026-12-08): key-name redaction missed secrets in free text.
 
 ### rejected-idea-returns: A design dead end reappears in the build
 
